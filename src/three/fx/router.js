@@ -11,6 +11,8 @@ import { createSprites } from './sprites.js'; // per-skill 2D-parity flipbook sp
 import { createKit, resolveSkill, resolveSpell } from './skills/index.js'; // per-skill themed VFX (consulted before the generic kind mapping)
 import { CHAMPIONS, parseKitTags } from '../../../shared/moba/champions.js'; // read-only: skill.pierce / champ colour / stance tags
 import { getSkillIdentity } from './identity.js';
+import { createTurretBurst } from './turret-burst.js';
+import { createSkillPresentation } from './skill-presentation.js';
 
 const S = 0.01; // mirrors world scale used by Renderer.js
 const rnd = (a = 1, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));
@@ -59,6 +61,9 @@ const STYLE_PASSTHROUGH = new Set(['obj', 'tether', 'link', 'shadow', 'echo', 't
 export function createFx({ THREE, scene, source, camera, mode, quality }) {
   const lite = !(quality && quality.lite === false), Q = quality || {};
   const root = new THREE.Group(); root.name = 'fx'; scene.add(root);
+  const turretBurst = createTurretBurst(root);
+  const presentation = mode === 'team' ? createSkillPresentation(root, source) : null;
+  const themedTurrets = new Set();
   const parts = createParticles(THREE, scene, Math.min(Q.particles || 600, mode === 'story' ? 1500 : 2500));
   const sh = createShapes(THREE, scene, { cap: Math.max(72, (Q.flips || 18) * 4) + 90 });
   const tg = createTelegraphs(THREE, scene, { cap: Q.teles || 10, S });
@@ -215,6 +220,16 @@ export function createFx({ THREE, scene, source, camera, mode, quality }) {
   // 'fx' kinds
   function onFx(m) {
     if (disposed || !m || typeof m !== 'object') return;
+    presentation?.event(m);
+    if (m.k === 'circle' && m.turretCommand === 'r' && turretBurst.add(m)) {
+      if (m.oid) themedTurrets.add(m.oid);
+      presentation?.record('embedded', 'r');
+      return;
+    }
+    if (m.k === 'objEnd' && themedTurrets.delete(m.oid)) {
+      objects.onFx({ ...m, boom: false });
+      return;
+    }
     const baseFl = flairOf(m.sid), fl = visualOf(m, baseFl);
     const col = Number.isFinite(m.color) ? m.color : (fl.identity ? fl.identity.primary : 0x39c2ff), st = m.k === 'spell' ? null : styleOf(m);
     try { spr.cast(m, col); } catch (_) { /* sprite bug must never break fx */ }
@@ -663,6 +678,8 @@ export function createFx({ THREE, scene, source, camera, mode, quality }) {
     update(dtSec) {
       if (disposed) return; dtSec = Math.min(0.1, dtSec || 0);
       tg.update(dtSec); stepBolts(dtSec); stepZones(dtSec); stepCC(dtSec); stepNums(dtSec); stepObjs(dtSec); objects.update(dtSec); pollHp(dtSec); spr.update(dtSec); parts.step(dtSec); sh.update(dtSec);
+      turretBurst.update(dtSec);
+      presentation?.update(dtSec);
       for (const l of lights) { const u = l.userData; if (u.t < u.dur) { u.t += dtSec; l.intensity = u.peak * Math.max(0, 1 - u.t / u.dur) ** 2; } else l.intensity = 0; }
       shake *= Math.max(0, 1 - dtSec * 9);
     },
@@ -670,13 +687,14 @@ export function createFx({ THREE, scene, source, camera, mode, quality }) {
     pingWorld,
     get shakeAmt() { return shake; },
     setViewport(hPx, fov) { parts.setViewport(hPx, fov || (camera && camera.fov) || 40); },
-    stats() { return { particles: parts.count, flips: sh.count + spr.count, teles: tg.count, bolts: bolts.length }; },
+    stats() { return { particles: parts.count, flips: sh.count + spr.count, teles: tg.count, bolts: bolts.length, turretBursts: turretBurst.count, presentation: presentation?.stats() }; },
     dispose() {
       disposed = true; for (const o of offs) { try { o(); } catch (_) { /* ignore */ } }
       bolts.length = 0; objs.length = 0; hpSeen.clear(); lvSeen.clear(); deadSeen.clear(); zones.length = 0; ccs.length = 0;
       for (const n of nums) root.remove(n.sp); for (const s of [...nums.map((n) => n.sp), ...numFree]) s.material.dispose(); nums.length = 0; numFree.length = 0;
       for (const t of numTex.values()) t.dispose(); numTex.clear();
       objects.dispose(); spr.dispose(); parts.dispose(); sh.dispose(); tg.dispose(); scene.remove(root);
+      turretBurst.dispose(); themedTurrets.clear(); presentation?.dispose();
     },
   };
 }

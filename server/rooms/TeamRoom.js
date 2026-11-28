@@ -3818,6 +3818,7 @@ export class TeamRoom extends Room {
     const a = entry.sid ? this._ent(entry.sid) : null;
     const b = entry.id ? this._ent(entry.id) : null;
     const c = entry.t ? this._ent(entry.t) : null;
+    const presenter = entry.casterId ? this._ent(entry.casterId) : null;
     const anchor = a || b || c;
     const x = Number.isFinite(entry.x) ? entry.x : Number.isFinite(entry.x0) ? entry.x0 : anchor ? anchor.x : NaN;
     const y = Number.isFinite(entry.y) ? entry.y : Number.isFinite(entry.y0) ? entry.y0 : anchor ? anchor.y : NaN;
@@ -3835,7 +3836,10 @@ export class TeamRoom extends Room {
       if ((entry.k !== 'cc' && !this.canSee(team, a, now)) || !this.canSee(team, b, now) || !this.canSee(team, c, now)) continue;
       const own = (a && a.team === team) || (b && b.team === team) || (c && c.team === team);
       if (!own && Number.isFinite(x) && !this._nearTeam(team, x, y) && !(Number.isFinite(x2) && this._nearTeam(team, x2, y2))) continue;
-      this._sendTeam(team, 'fx', entry);
+      if (presenter && !this.canSee(team, presenter, now)) {
+        const { casterId, slot, ...visible } = entry;
+        this._sendTeam(team, 'fx', visible);
+      } else this._sendTeam(team, 'fx', entry);
     }
     this._sendTeam('all', 'fx', entry);
   }

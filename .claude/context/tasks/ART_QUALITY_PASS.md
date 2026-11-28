@@ -3,6 +3,8 @@
 **Status:** Inventory verified; one-champion asset brief drafted. No artist/service selected, no assets commissioned, and no production art approved.
 **Scope:** Team Mode in Phaser 2D and the opt-in Three.js renderer.
 
+The [Three.js practice ground](../../../tools/vfx-lab/cleaner/README.md) opens the game's offline renderer and controls at the former lab URL. The [champion prompts](../../../tools/vfx-lab/prompts/) cover idle, basic attack, and Q/W/E/R in one file per champion.
+
 ## Non-negotiable constraints
 
 - Do not create production icons or signature VFX by hand-writing SVG, emoji, or decorative code particles. Coding work is asset loading, renderer integration, technical normalization, fallback/error handling, and QA.

@@ -94,15 +94,27 @@ export class ChampView {
     this.champ = c.champ;
     const [model, , left] = LOOK[c.champ] || ['Knight', '1H_Sword', null];
     const [hs, ws] = ROLE_SIZE[def.role] || [CHAMP_SCALE, 1], look = def.look || {}, [kh, kw] = SIZE_K[c.champ] || [1, 1];
-    const proc = model.startsWith('P:'), skel = SKEL.has(model), pal = look.palette || [0xffffff, 0xffffff];
+    const presentation = models.presentation || models.lab;
+    const mop = c.champ === 'cleaner' ? models.presentation?.mop : null;
+    const proc = !mop && model.startsWith('P:'), skel = SKEL.has(model), pal = look.palette || [0xffffff, 0xffffff];
     this.mats = []; this.own = []; this.rig = null; let bones = {};
-    if (proc) {
+    if (mop) {
+      this.model = SkeletonUtils.clone(mop.scene);
+      this.model.traverse(object => {
+        if (!object.isMesh) return;
+        object.material = object.material.clone();
+        this.mats.push(object.material);
+      });
+      this.mopTool = this.model.getObjectByName('Tool_Mop');
+      this.bucketTool = this.model.getObjectByName('Tool_Bucket');
+      this.model.scale.setScalar(.82);
+    } else if (proc) {
       const [, kind, variant] = model.split(':'); this.rig = new ProcRig(c.champ, kind, pal, variant); this.model = this.rig.model; this.mats.push(this.rig.mat); bones = this.rig.bones;
     } else this.model = SkeletonUtils.clone((models.base[model] || models.base.Knight).scene);
-    const CK = 0.8; this.model.scale.set(CK * hs * ws * kw, CK * hs * kh, CK * hs * ws * kw);
+    const CK = 0.8; if (!mop) this.model.scale.set(CK * hs * ws * kw, CK * hs * kh, CK * hs * ws * kw);
     this.root.add(this.model);
     let hasHead = false;
-    if (!proc) {
+    if (!proc && !mop) {
       const gmap = models.gray && models.gray[model];
       const tint = new THREE.Color(1, 1, 1).lerp(new THREE.Color(pal[0]), skel ? 0.42 : gmap ? 0.8 : 0.5), capeTint = new THREE.Color(1, 1, 1).lerp(new THREE.Color(pal[1]), skel ? 0.5 : gmap ? 0.85 : 0.5);
       this.model.traverse((o) => {
@@ -140,18 +152,32 @@ export class ChampView {
     this.ring = new THREE.Mesh(new THREE.RingGeometry(0.34, 0.42, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: TEAM_COL[c.team] || TEAM_COL.neutral, transparent: true, opacity: 0.9, depthWrite: false, toneMapped: false }));
     this.ring.position.y = 0.03; this.root.add(this.ring);
     this.mixer = this.rig ? null : new THREE.AnimationMixer(this.model);
-    this.clips = models.clips; this.act = {}; this.cur = null; this.busy = 0; this.dead = false; this.flashT = 0; this.atkRecoil = 0;
+    this.clips = mop ? mop.animations : models.clips;
+    this.act = {}; this.cur = null; this.busy = 0; this.dead = false; this.flashT = 0; this.atkRecoil = 0;
+    this.skillPoses = presentation?.poses[c.champ];
+    this.skillClips = mop ? null : presentation?.clips;
     this._alpha = 1; this._buffs = ''; this._stanceCol = 0; this._hoverCol = 0;
     this._hatId = ''; this.hatSprite = null; this._hatY = THREE.MathUtils.clamp(1.38 * (hs / CHAMP_SCALE) * kh, 1.24, 1.56);
     this.px = c.x; this.py = c.y; this.yaw = c.team === 'blue' ? -0.7 : 2.4; this.faceYaw = undefined; this.speed = 0; this.moving = false; this.seq = c.action_seq || 0;
     this.team = c.team;
-    this.play('Idle', 0);
+    if (this.bucketTool) this.bucketTool.visible = false;
+    this.play(mop ? 'Mop_Idle' : 'Idle', 0);
   }
   action(name) {
     if (!this.mixer) return null;
     let a = this.act[name];
     if (!a) { const clip = this.clips.find((k) => k.name === name); if (!clip) return null; a = this.act[name] = this.mixer.clipAction(clip); }
     return a;
+  }
+  presentationAction(name) {
+    if (!this.mixer || !this.skillClips) return null;
+    if (!Object.hasOwn(this.act, name)) {
+      const source = this.skillClips.get(name);
+      const tracks = source?.tracks.filter(track =>
+        this.model.getObjectByName(THREE.PropertyBinding.parseTrackName(track.name).nodeName));
+      this.act[name] = tracks?.length ? this.mixer.clipAction(new THREE.AnimationClip(name, source.duration, tracks)) : null;
+    }
+    return this.act[name];
   }
   play(name, fade = 0.15, { once = false, ts = 1 } = {}) {
     if (this.rig) { if (!once) this.rig.mode = name; return; }
@@ -216,7 +242,9 @@ export class ChampView {
     if (Number.isFinite(tx) && Number.isFinite(ty)) this.faceYaw = Math.atan2(tx - this.px, ty - this.py);
     const wStyle = WEAPON_STYLE[this.champ] || (this.ranged ? 'channel' : 'chop');
     const pKind = PROC_KIND_MAP[wStyle] || (this.ranged ? 'cast' : 'swing');
-    this.oneShot(this.ranged ? (this.def.role === 'Marksman' ? '1H_Ranged_Shoot' : 'Spellcast_Shoot') : '1H_Melee_Attack_Slice_Horizontal', 2.0, pKind);
+    const clip = this.mopTool ? (this.bucketTool?.visible ? 'Mop_Toss' : 'Mop_Sweep') :
+      this.ranged ? (this.def.role === 'Marksman' ? '1H_Ranged_Shoot' : 'Spellcast_Shoot') : '1H_Melee_Attack_Slice_Horizontal';
+    this.oneShot(clip, 2.0, pKind);
     this._triggerPropAnim(wStyle, 0.32);
     this.atkRecoil = 0.16;
   }
@@ -252,21 +280,35 @@ export class ChampView {
       this.model.position.z = 0;
     }
     this.ring.visible = !c.dead;
+    const bucket = this.mopTool && (c._stance || parseKitTags(c.buffs).stance) === 'bucket';
+    if (this.mopTool) this.mopTool.visible = !bucket;
+    if (this.bucketTool) this.bucketTool.visible = bucket;
     if (!this.dead) {
       if (c.action_seq !== this.seq) {
         this.seq = c.action_seq; const slot = c.action;
         if (slot && slot.length === 1 && 'qwer'.includes(slot)) {
+          const authored = this.skillPoses?.['qwer'.indexOf(slot)];
           const wStyle = WEAPON_STYLE[this.champ] || (this.ranged ? 'channel' : 'chop');
-          const propKind = slot === 'q' ? wStyle : slot === 'w' ? 'raise' : slot === 'e' ? 'thrust' : (this.ranged ? 'channel' : 'spin');
-          const pKind = slot === 'e' ? 'dash' : slot === 'w' ? 'raise' : slot === 'r' ? (this.ranged ? 'cast' : 'spin') : (PROC_KIND_MAP[wStyle] || 'swing');
-          this.oneShot(SLOT_ANIM[this.ranged ? 'ranged' : 'melee'][slot], 1.5, pKind);
+          const propKind = authored?.prop || (slot === 'q' ? wStyle : slot === 'w' ? 'raise' : slot === 'e' ? 'thrust' : (this.ranged ? 'channel' : 'spin'));
+          const pKind = authored?.proc || (slot === 'e' ? 'dash' : slot === 'w' ? 'raise' : slot === 'r' ? (this.ranged ? 'cast' : 'spin') : (PROC_KIND_MAP[wStyle] || 'swing'));
+          const mopClip = this.mopTool && ({
+            q: bucket ? 'Mop_Toss' : 'Mop_Sweep',
+            w: 'Mop_Switch',
+            e: bucket ? 'Mop_Bubble' : 'Mop_Slide',
+            r: bucket ? 'Mop_Flood' : 'Mop_Spin'
+          })[slot];
+          const clip = mopClip || (authored && this.presentationAction(authored.clip) ? authored.clip : SLOT_ANIM[this.ranged ? 'ranged' : 'melee'][slot]);
+          this.oneShot(clip, 1.5, pKind);
           this._triggerPropAnim(propKind, slot === 'r' ? 0.52 : 0.38);
         }
       }
       if (this.busy > 0) this.busy -= dt;
       else {
         const moving = this.moving ? this.speed > 25 : this.speed > 70; this.moving = moving;
-        if (moving) this.play('Running_A', 0.12, { ts: THREE.MathUtils.clamp(this.speed / 300, 0.7, 1.7) }); else this.play('Idle', 0.2);
+        if (moving) {
+          const walk = this.mopTool ? 'Mop_Walk' : this.presentationAction('Walking_B') ? 'Walking_B' : 'Running_A';
+          this.play(walk, 0.12, { ts: THREE.MathUtils.clamp(this.speed / 300, 0.7, 1.7) });
+        } else this.play(this.mopTool ? 'Mop_Idle' : this.presentationAction('Idle_B') ? 'Idle_B' : 'Idle', 0.2);
       }
     }
     if (this.rig) this.rig.update(dt, this.speed, this.dead); else this.mixer.update(dt);
