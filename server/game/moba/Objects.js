@@ -68,7 +68,7 @@ const CMD = {
   },
   detonate: (o, ch, slot, spec, turrets, now) => {
     if (!turrets.length) return false;
-    for (const t of turrets) o._explode(t, now, 1 + (t.heat || 0) * (spec.objcmd.heatMulPerPct || 0));
+    for (const t of turrets) o._explode(t, now, 1 + (t.heat || 0) * (spec.objcmd.heatMulPerPct || 0), slot);
     o.room.kits.feed('detonate');
     return true;
   },
@@ -386,12 +386,13 @@ export class Objects {
     if (h !== t.hSent) { t.hSent = h; this.room._fx({ k: 'objHeat', oid: t.oid, h }); }
   }
 
-  _explode(t, now, mul) {
+  _explode(t, now, mul, commandSlot) {
     if (!this.list.has(t.oid)) return;
     const ex = t.obj.heat.explode, room = this.room, o = t.owner;
     const spec = { dmg: ex.dmg, stun: ex.stun, color: t.color, _slot: t.slot };
     const amount = t.explodeAmt * mul;
-    room._fx({ k: 'circle', sid: o.id, slot: t.slot, x: round(t.x), y: round(t.y), r: ex.radius, delay: 0, color: t.color });
+    room._fx({ k: 'circle', sid: o.id, slot: t.slot, x: round(t.x), y: round(t.y), r: ex.radius, delay: 0, color: t.color,
+      ...(commandSlot ? { oid: t.oid, turretCommand: commandSlot, turretHeat: t.heat || 0 } : {}) });
     this._remove(t, true);
     for (const e of this._enemiesIn(t.team, t.x, t.y, ex.radius)) room.skills._applyHit(o, e, spec, amount, now, t.x, t.y);
   }

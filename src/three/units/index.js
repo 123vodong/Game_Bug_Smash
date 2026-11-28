@@ -10,16 +10,17 @@ import { HpBars } from './hpbars.js';
 import { syncStructures } from './structures.js';
 import { loadChampionModels, ChampView } from './champions.js';
 import { ChampIcons } from './icons.js';
+import { loadSkillModels } from '../assets/skill-assets.js';
 
 const COLS = { ally: 0x5fe36a, foe: 0xff4f5f, me: 0x39e8ff, neutral: 0xffd23f };
 const each = (m, fn) => { if (m && m.forEach) m.forEach(fn); };
 
-export function createUnits({ scene, source } = {}) {
+export function createUnits({ scene, source, mode, models: initialModels, hideLocal = false, hideActor, showIcons = true } = {}) {
   const root = new THREE.Group(); root.name = 'units'; scene.add(root);
   const b = makeBatches(scene), hp = new HpBars(scene), icons = new ChampIcons(scene);
   const batchList = Object.values(b), seen = new Set(), seenU = new Set(); // reused every frame
   const champs = new Map(), minions = new Map(), flashes = new Map(), lunges = new Map();
-  let models = null, disposed = false, hoverId = null, hoverRel = '', hoverScale = 0.62;
+  let models = initialModels || null, disposed = false, hoverId = null, hoverRel = '', hoverScale = 0.62;
   const hoverRing = new THREE.Mesh(
     new THREE.RingGeometry(0.82, 1.0, 32).rotateX(-Math.PI / 2),
     new THREE.MeshBasicMaterial({ color: 0xff4a4a, transparent: true, opacity: 0.88, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }),
@@ -28,7 +29,13 @@ export function createUnits({ scene, source } = {}) {
   hoverRing.renderOrder = 12;
   hoverRing.visible = false;
   root.add(hoverRing);
-  const ready = loadChampionModels().then((m) => { if (!disposed) models = m; }).catch((e) => console.warn('[units] champion models failed', e));
+  const bundle = initialModels ? Promise.resolve(initialModels) : Promise.all([
+    loadChampionModels(),
+    mode === 'team' ? loadSkillModels().catch(error => { console.warn('[units] skill art fallback', error); return null; }) : null
+  ]).then(([base, skillModels]) => skillModels ? { ...base, presentation: skillModels } : base);
+  const ready = bundle.then((m) => {
+    if (!disposed) models = m;
+  }).catch((e) => console.warn('[units] champion models failed', e));
 
   const myTeam = (st) => { const me = st.champions && st.champions.get && st.champions.get(source.localId); return me ? me.team : 'blue'; };
   const entity = (id) => { const st = source.state(); return st && ((st.champions && st.champions.get(id)) || (st.units && st.units.get(id)) || (st.structures && st.structures.get(id))); };
@@ -74,8 +81,12 @@ export function createUnits({ scene, source } = {}) {
       if (!v) { if (!models) return; v = new ChampView(root, c, id, models); champs.set(id, v); }
       const pc = pred && id === myId && !c.dead ? Object.assign(Object.create(c), { x: pred.x, y: pred.y }) : c; // online prediction for the local champion
       v.update(pc, dt);
-      v.root.visible = !(c.stealthed && c.team !== team);
-      if (!c.dead && v.root.visible) { if (!window.__three?.hud?.hideChampBars) hp.add(pc.x * S, 1.5, pc.y * S, 0.95, 0.11, c.maxHp > 0 ? c.hp / c.maxHp : 0, id === myId ? COLS.me : c.team === team ? COLS.ally : COLS.foe); icons.add(c.champ, pc.x * S, 1.9, pc.y * S); }
+      const visible = !(c.stealthed && c.team !== team);
+      v.root.visible = visible && !(hideLocal && id === myId) && !hideActor?.(id);
+      if (!c.dead && visible) {
+        if (!window.__three?.hud?.hideChampBars) hp.add(pc.x * S, 1.5, pc.y * S, 0.95, 0.11, c.maxHp > 0 ? c.hp / c.maxHp : 0, id === myId ? COLS.me : c.team === team ? COLS.ally : COLS.foe);
+        if (showIcons) icons.add(c.champ, pc.x * S, 1.9, pc.y * S);
+      }
     });
     for (const [id, v] of champs) if (!seen.has(id)) v.root.visible = false; // fog-hidden / left
     // minions, monsters, misc units

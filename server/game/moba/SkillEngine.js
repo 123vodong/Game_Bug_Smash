@@ -568,7 +568,7 @@ export class SkillEngine {
     const slot = spec._slot || caster._lastCastSlot || 'q';
     if (t.utype === 'obj') { // v6: placed objects take damage only (immune to CC / knockback / execute / marks)
       if (amount > 0) this.room._dealDamage(caster, t, amount, { kind: 'skill', dmgType: skillDamageType(spec) });
-      if (!quiet) this.room._fx({ k: 'hit', id: t.id, color: spec.color });
+      if (!quiet) this.room._fx({ k: 'hit', id: t.id, casterId: caster.id, slot, color: spec.color });
       return;
     }
     if (spec.suppress && spec.suppress.strikeAtEnd && !spec._strike) { this._startSuppress(caster, t, spec, amount, now); return; } // 3.4: dmg/execute/detonate wait for the strike
@@ -640,7 +640,7 @@ export class SkillEngine {
         this.room._knockback(t, kx / kd, ky / kd, spec.knockback.dist, spec.wallStun ? spec.wallStun.ms : 0, now);
       }
     }
-    if (!quiet || t.etype === 'champ') this.room._fx({ k: 'hit', id: t.id, color: spec.color });
+    if (!quiet || t.etype === 'champ') this.room._fx({ k: 'hit', id: t.id, casterId: caster.id, slot, color: spec.color });
     // Chain lightning bounce to nearby distinct enemies
     if (spec.chain && !isChainHop && amount > 0) {
       const bounces = Math.max(1, spec.chain.bounces || 2);

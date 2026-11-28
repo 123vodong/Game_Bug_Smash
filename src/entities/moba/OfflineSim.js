@@ -62,7 +62,7 @@ const SELF_TYPES = new Set(['circle', 'zone', 'cone', 'line', 'arc']);
 const angDiff = (a, b) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; else if (d < -Math.PI) d += Math.PI * 2; return d; };
 
 export class OfflineSim {
-  constructor({ champ, name, emit, lobbyMs = 0, spells = null, allies = null, enemies = null, hat = '', world = null, sandbox = false }) {
+  constructor({ champ, name, emit, lobbyMs = 0, spells = null, allies = null, enemies = null, hat = '', world = null, sandbox = false, practiceGround = false }) {
     this.localId = 'me';
     this._emitRaw = emit; // unfiltered channel (gping goes to BOTH teams even when the caster is in fog)
     // 2026-11-25: the floor (size, fountains, bushes, nav). Story Mode passes its own; 5v5 = the Open Office.
@@ -76,6 +76,7 @@ export class OfflineSim {
     };
     this.t = Date.now();
     this.sandbox = !!sandbox;
+    this.practiceGround = this.sandbox && practiceGround;
     this.noCd = this.sandbox;    // Sandbox practice: 0s cooldowns for local player (toggleable)
     this.noMana = this.sandbox;  // Sandbox practice: 0 mana cost for local player (toggleable)
     this.godMode = this.sandbox; // Sandbox practice: 0 HP damage taken for local player (toggleable)
@@ -312,6 +313,10 @@ export class OfflineSim {
   _start() {
     const st = this.state;
     st.phase = 'playing'; st.startedAt = this.t;
+    if (this.practiceGround) {
+      this._startPracticeGround();
+      return;
+    }
     let bi = 0;
     for (const team of ['blue', 'red']) {
       // Offline draft picks first (TeamSelectScene): ids or { champ, name?, role?, spells? }.
@@ -349,6 +354,26 @@ export class OfflineSim {
     st.champions.forEach((c) => this._spawnPet(c));
     this._waveAt = this.t + 1500;
     this.emit('announce', { title: '⚔️ SHIP IT!', sub: 'Offline practice — bots fill every seat', color: '#ffd23f', big: true });
+  }
+
+  _startPracticeGround() {
+    const st = this.state;
+    st.structures.clear();
+    st.relics = [];
+    this._waveAt = Infinity;
+    const me = st.champions.get(this.localId);
+    const center = { x: this.world.w / 2, y: this.world.h / 2 };
+    this.debug('tp', center.x - 155, center.y + 65);
+    this.debug('level', 9);
+    me.ranks = { q: 3, w: 2, e: 2, r: 1 };
+    me.skillPoints = 0;
+    this._spawnPet(me);
+    const ally = this._addChamp('practice-ally', 'blue', 'ops', 'Đồng minh', false);
+    Object.assign(ally, { x: center.x - 115, y: center.y - 235, hp: ally.maxHp * .6 });
+    const target = this._addChamp('practice-enemy', 'red', 'guard', 'Địch tập', false);
+    Object.assign(target, { x: center.x + 225, y: center.y - 117 });
+    this._spawnDummy(me);
+    this._updateBushes();
   }
 
   _addUnit(u) {
@@ -498,8 +523,7 @@ export class OfflineSim {
   }
 
   // ───────────────────────── tick ─────────────────────────
-  update(dtMs) {
-    const now = Date.now();
+  update(dtMs, now = Date.now()) {
     const dt = Math.min(0.1, Math.max(0, (now - this.t) / 1000));
     this.t = now;
     const st = this.state;
@@ -2067,7 +2091,7 @@ export class OfflineSim {
         for (const e of this._foesOf(o.team, (e) => dist(e, o) <= oc.radius + this._radius(e) && dist(e, o) >= (oc.inner || 0))) { // donut: the centre is safe
           if (e.champ) { e.slowUntil = Math.max(e.slowUntil || 0, t + oc.slow.ms); e.slowPct = Math.max(e.slowPct || 0, Math.round(oc.slow.pct * 100)); }
         }
-      } else if (oc.cmd === 'detonate') this._turretExplode(o, 1 + o.heat * (oc.heatMulPerPct || 0));
+      } else if (oc.cmd === 'detonate') this._turretExplode(o, 1 + o.heat * (oc.heatMulPerPct || 0), slot);
     }
     if (sk.buff) this._setBuff(c, slot, sk.buff, sk.duration || 3000);
     fx({ k: 'buff', sid: c.id, slot, color: sk.color });
@@ -2313,9 +2337,10 @@ export class OfflineSim {
     const h = Math.max(0, Math.min(10, Math.round(o.heat / 10)));
     if (h !== o.heatTenths) { o.heatTenths = h; this.emit('fx', { k: 'objHeat', oid: o.oid, h }); }
   }
-  _turretExplode(o, mul) {
+  _turretExplode(o, mul, commandSlot) {
     const owner = this.state.champions.get(o.owner), ex = o.ob.heat.explode;
-    this.emit('fx', { k: 'circle', sid: o.owner, slot: o.slot, x: Math.round(o.x), y: Math.round(o.y), r: ex.radius, delay: 0, color: 0xff9800 });
+    this.emit('fx', { k: 'circle', sid: o.owner, slot: o.slot, x: Math.round(o.x), y: Math.round(o.y), r: ex.radius, delay: 0, color: 0xff9800,
+      ...(commandSlot ? { oid: o.oid, turretCommand: commandSlot, turretHeat: o.heat } : {}) });
     if (owner) {
       const dmg = R.scaledAmount(ex.dmg, owner.level, owner.ad, owner.ap, owner.maxHp) * mul;
       for (const e of this._foesOf(o.team, (e) => dist(e, o) <= ex.radius + this._radius(e))) {
@@ -2737,7 +2762,10 @@ export class OfflineSim {
     if (slot === 'r' && c.champ === 'embedded' && augs.includes('evo_volt_overdrive')) c._servoOverdriveUntil = t + 4000;
     const skDmgType = skillDamageType(sk);
     const amt = (spec) => R.scaledAmount(spec, c.level, c.ad, c.ap, c.maxHp) * rankDmgMul;
-    const fx = (p) => this.emit('fx', m._echo ? { ...p, echo: true } : p); // echo copies tag every fx
+    const fx = (p) => {
+      const event = p.k === 'hit' ? { ...p, casterId: c.id, slot } : p;
+      this.emit('fx', m._echo ? { ...event, echo: true } : event);
+    };
     let strikePhase = false; // true while a suppress strike resolves (its CC already ran at the channel start)
     const effects = (e) => {
       if (!e.champ && e.kind !== 'dummy') return;

@@ -8,6 +8,7 @@ Bug Smash is a browser game using Phaser 3.70, plain JavaScript ES modules, and 
 
 - `src/scenes/`, `src/entities/`, `src/systems/`, `src/ui/`, `src/core/`, and `src/data/`: Phaser client.
 - `src/three/`: opt-in Three.js renderer and its HUD, world, units, and effects.
+- `src/story2/`: Story Mode 2.0, loaded on demand.
 - `server/`: Colyseus server, room logic, authoritative rules, and server tests.
 - `shared/moba/`: game data and rules shared by client and server.
 - `assets/`: game art and audio; `docs/`: design and gameplay documentation.
@@ -17,9 +18,9 @@ Some repository planning documents describe earlier versions of the game. When d
 
 ## Development and verification
 
+- Keep work focused to conserve context. Start from the relevant entry point, read only the files needed for the request, and keep edits and updates concise.
 - Keep the client compatible with static hosting: use existing browser APIs and project dependencies; don't add a build system or dependency without a clear need.
 - Preserve the game’s bug-smashing and programmer-office theme.
 - For JavaScript changes, run `node --check` on every modified `.js` file.
-- For server or multiplayer changes, run the relevant smoke tests in `server/tests/` and use `tools/playtest/` when the change affects gameplay or networking.
-- For gameplay or rendering changes, verify the affected flow in a browser or with the existing playtest tools when available; report anything that could not be verified.
+- Keep verification lightweight. Run a quick relevant smoke check if it can run without starting a server. Leave detailed gameplay and multiplayer testing to the user. Start a server or run a full browser playtest only if the user explicitly requests it.
 - Do not commit, push, or create/merge a pull request unless the user explicitly requests it.

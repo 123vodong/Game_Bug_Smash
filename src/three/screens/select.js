@@ -112,10 +112,12 @@ async function runMatch(source, { Renderer, mode = 'team' }, onStop, matchOpts =
   running = handle; return handle;
 }
 
-export async function launchOffline({ champ, name, spells, hat, sandbox = false, lobbyMs = 0 } = {}, deps, onStop, matchOpts = {}) {
+export async function launchOffline({ champ, name, spells, hat, sandbox = false, lobbyMs = 0, world, practiceGround = false } = {}, deps, onStop, matchOpts = {}) {
   const { createSimSource } = await import('../core/SimSource.js');
   const useHat = hat !== undefined ? hat : getHat();
-  const source = await createSimSource({ offline: { champ, name: name || 'Intern', spells, hat: useHat, sandbox, lobbyMs } });
+  const source = await createSimSource({
+    offline: { champ, name: name || 'Intern', spells, hat: useHat, sandbox, lobbyMs, world, practiceGround }
+  });
   return runMatch(source, deps, onStop, matchOpts);
 }
 
