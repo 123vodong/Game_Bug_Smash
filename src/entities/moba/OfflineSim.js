@@ -973,6 +973,23 @@ export class OfflineSim {
       return;
     }
     this._botMaintain(c, null);
+    // Join a teammate's fight (an ally trading with an enemy champion nearby) unless we'd be badly outnumbered.
+    if (c.hp > c.maxHp * 0.55) {
+      const reach = c._role === 'jungle' || c._role === 'support' ? 2600 : 1700;
+      let go = null, gd = Infinity;
+      for (const a of this.state.champions.values()) {
+        if (a === c || a.dead || a.team !== c.team || dist(c, a) > reach) continue;
+        let foe = null;
+        for (const e of this.state.champions.values()) if (!e.dead && e.team !== c.team && dist(a, e) < 800 && (!foe || dist(a, e) < dist(a, foe))) foe = e;
+        if (!foe) continue;
+        let ally = 1, enemy = 0;
+        for (const o of this.state.champions.values()) { if (o.dead || dist(o, foe) > 1100) continue; if (o.team === c.team) ally++; else enemy++; }
+        if (ally < enemy * 0.9) continue;
+        const d = dist(c, foe);
+        if (d < gd) { gd = d; go = foe; }
+      }
+      if (go && gd > c.range * 0.8 + 40) { c._order = { type: 'move', x: go.x, y: go.y }; return; }
+    }
     const lane = LANE_OF_ROLE[c._role];
     let goal;
     if (!lane) {
@@ -982,7 +999,19 @@ export class OfflineSim {
       const tw = [...this.state.structures.values()].filter((s) => s.team === c.team && s.lane === lane && s.alive)
         .sort((a, b) => a.tier - b.tier)[0];
       const path = laneFor(c.team, lane);
-      goal = tw ? { x: tw.x + (path[path.length - 1].x - tw.x) * 0.08, y: tw.y + (path[path.length - 1].y - tw.y) * 0.08 } : path[1];
+      // Walk out to meet the wave instead of waiting at the tower: follow the front of our wave in this lane, else stage 35% of the way out.
+      let front = null;
+      for (const u of this.state.units.values()) {
+        if (!u.alive || u.team !== c.team || !u.path || u.path[0].x !== path[0].x || u.path[0].y !== path[0].y) continue;
+        if (!front || dist(u, f) > dist(front, f)) front = u;
+      }
+      const last = path[path.length - 1];
+      if (front) {
+        const d = dist(front, f) || 1;
+        goal = { x: front.x + (f.x - front.x) / d * (CHAMPIONS[c.champ].ranged ? 240 : 130), y: front.y + (f.y - front.y) / d * (CHAMPIONS[c.champ].ranged ? 240 : 130) };
+      } else {
+        goal = tw ? { x: tw.x + (last.x - tw.x) * 0.35, y: tw.y + (last.y - tw.y) * 0.35 } : path[1];
+      }
     }
     if (dist(c, goal) > 90) c._order = { type: 'move', x: goal.x + (Math.random() - 0.5) * 120, y: goal.y + (Math.random() - 0.5) * 120 };
   }

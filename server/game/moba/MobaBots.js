@@ -253,7 +253,9 @@ export class MobaBots {
 
     // Late game: group up and push one lane together.
     const enemyTowersDown = [...room.structs.values()].filter((s) => s.team !== team && !s.alive).length;
-    if (room.matchMs(now) >= GROUP_AFTER_MS || enemyTowersDown >= GROUP_AFTER_TOWERS) {
+    // Numbers advantage (enemies dead): press it now instead of waiting for the late-game timer.
+    const numbersUp = alive.length >= 3 && alive.length - enemiesAlive >= 2 && avgHp > 0.5;
+    if (room.matchMs(now) >= GROUP_AFTER_MS || enemyTowersDown >= GROUP_AFTER_TOWERS || numbersUp) {
       if (!plan.group || now >= plan.groupUntil) {
         plan.group = this._pushLane(team);
         plan.groupUntil = now + 45000;
@@ -331,6 +333,9 @@ export class MobaBots {
 
     b.lastMode = 'objective';
     if (this._objective(b, ch, ctx, now)) return;
+
+    b.lastMode = 'assist';
+    if (this._assist(b, ch, ctx, now)) return;
 
     b.lastMode = b.role;
     if (b.role === 'jungle') this._jungle(b, ch, ctx, now);
@@ -1118,6 +1123,35 @@ export class MobaBots {
     return false;
   }
 
+  /** Join a teammate's fight: an ally is trading with enemy champions nearby and we won't be outnumbered there. */
+  _assist(b, ch, ctx, now) {
+    if (ctx.hp < 0.55) return false;
+    const room = this.room;
+    const reach = b.role === 'jungle' || b.role === 'support' ? 2600 : 1700; // laners stay near their wave
+    let best = null, bestD = Infinity;
+    for (const a of room.champs.values()) {
+      if (a === ch || a.dead || a.team !== ch.team) continue;
+      const da = dist(ch, a);
+      if (da > reach) continue;
+      let foe = null, fd = Infinity;
+      for (const e of room.champs.values()) {
+        if (e.dead || e.team === ch.team || !room.canSee(ch.team, e, now)) continue;
+        const d = dist(a, e);
+        if (d < 800 && d < fd) { fd = d; foe = e; }
+      }
+      if (!foe || this._enemyTowerAt(foe.x, foe.y, ch.team, 80)) continue;
+      const p = this._localPowers(ch.team, foe.x, foe.y, 1100);
+      if (p.ally + this._power(ch) < p.enemy * 0.9) continue; // we would only add a body to a lost fight
+      if (da < bestD) { bestD = da; best = foe; }
+    }
+    if (!best) return false;
+    const d = dist(ch, best), want = Math.max(120, ch.range * 0.8);
+    if (d <= want + 40) return false; // already in reach: _pickFight engages next tick
+    const k = (d - want) / d;
+    this._move(b, ch, ch.x + (best.x - ch.x) * k, ch.y + (best.y - ch.y) * k);
+    return true;
+  }
+
   /** Use ults / big skills on an epic monster (ignores the champion-only heuristics). */
   _offensiveCastsOnUnit(b, ch, u, now) {
     for (const slot of ['r', 'q', 'e']) {
@@ -1173,7 +1207,7 @@ export class MobaBots {
       const s = room.structs.get(t.id);
       if (s && s.alive) ownP = Math.max(ownP, t.p);
     }
-    let targetP = frontP >= 0 ? frontP - (ch.def.ranged ? 240 : 130) : ownP - 260;
+    let targetP = frontP >= 0 ? frontP - (ch.def.ranged ? 240 : 130) : ownP + 700; // no wave yet: walk out past our tower, don't idle behind it (the unsafe check below pulls back if outgunned)
     const tanked = enemyTower && this._towerTanked(enemyTower, team);
     if (enemyTower && !tanked) targetP = Math.min(targetP, enemyTowerP - (TOWER.range + 90));
     targetP = Math.max(150, targetP);
