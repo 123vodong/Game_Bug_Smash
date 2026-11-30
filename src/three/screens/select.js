@@ -12,6 +12,7 @@ import { SaveManager } from '../../core/SaveManager.js';
 import { t, tText } from '../../core/I18n.js';
 import { HATS, isHatUnlocked } from '../../data/cosmetics.js';
 import { getPid } from '../../core/Identity.js';
+import { WORLD_5V5 } from '../../entities/moba/world.js'; // online matches always play on the Open Office: the 3D renderer builds walls/bushes/nav from source.world
 
 const SPELL_KEY = 'bugsmash.team.spells';
 const ROLES = ['ALL', 'Tank', 'Fighter', 'Mage', 'Marksman', 'Assassin', 'Jungler', 'Support'];
@@ -126,7 +127,7 @@ export async function launchOnline({ champ, name, spells, hat }, deps, onStop, f
   const useHat = hat !== undefined ? hat : getHat();
   const room = await Room.joinTeam({ champ, name: name || 'Intern', hat: useHat, spells });
   const source = Room.createNetSource(room, {
-    champ, onMenu: () => { if (running) running.stop(); },
+    world: WORLD_5V5, champ, onMenu: () => { if (running) running.stop(); },
     onPracticeOffline: () => { if (running) running.stop(); (fallback || (() => launchOffline({ champ, name, spells, hat: useHat }, deps, onStop, matchOpts)))(); },
   });
   return runMatch(source, deps, onStop, matchOpts);
@@ -142,6 +143,7 @@ async function rejoinMatch(deps, { champ, name } = {}) {
       return null;
     }
     const source = deps.Room.createNetSource(room, {
+      world: WORLD_5V5,
       champ: champ || '',
       onMenu: () => { if (running) running.stop(); },
       onPracticeOffline: () => { if (running) running.stop(); launchOffline({ champ: isChampionId(champ) ? champ : 'pixel', name: name || 'Intern' }, deps, back, { onPlayAgain: back }); },
@@ -482,6 +484,7 @@ function showCustom(deps, preset = {}) {
       }
       const back = () => showCustom(deps, { champ, name: playerName, hat });
       const source = Room.createNetSource(room, {
+        world: WORLD_5V5,
         champ,
         onMenu: () => { if (running) running.stop(); },
         onPracticeOffline: () => { if (running) running.stop(); launchOffline({ champ, name: playerName, hat }, deps, back, { onPlayAgain: back }); },
