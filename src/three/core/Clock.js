@@ -17,7 +17,7 @@ export class ServerClock {
     if (!m || !Number.isFinite(m.serverNow) || !Number.isFinite(m.t)) return false;
     const rtt = now - m.t; if (rtt < 0 || rtt > 30000) return false;
     this.lastRtt = rtt;
-    if (typeof window !== 'undefined' && window.__bsPerf) window.__bsPerf.setPing(rtt);
+    if (typeof window !== 'undefined' && window.__bsPerf) { window.__bsPerf.setPing(rtt); if (m.load) window.__bsPerf.setServerLoad?.(m.load); }
     if (rtt < this.bestRtt) { this.bestRtt = rtt; this.offset = m.serverNow + rtt / 2 - now; this.set = true; return true; }
     return false;
   }

@@ -124,6 +124,15 @@ export function mountPerfHud() {
       pingAt = 0;
       renderPing(Date.now());
     },
+    /** Server load from the `time` reply: { cpu %, tickAvg ms, tickMax ms, el ms } (see server/game/perf.js). */
+    setServerLoad(l) {
+      if (!l || !Number.isFinite(l.cpu)) return;
+      extraEl.textContent = `· srv ${l.cpu}% · tick ${l.tickAvg}/${l.tickMax} ms`;
+      extraEl.style.display = '';
+      // Colour by tick time and event-loop delay, not by cpu%: a throttled host (e.g. 0.1 vCPU) keeps cpu% low but its ticks stretch.
+      extraEl.style.color = l.tickMax >= 50 || l.el >= 40 ? '#ff5e5e' : l.tickMax >= 25 || l.el >= 20 ? '#ffd23f' : '#5fe07a';
+      extraEl.title = `Server CPU ${l.cpu}% of one core, tick avg ${l.tickAvg} ms / max ${l.tickMax} ms (budget 50 ms), event-loop delay p95 ${l.el} ms. Red = ticks or timers run late: the host is starved (ping spikes).`;
+    },
     setExtra(text) {
       const s = text == null ? '' : String(text).trim();
       if (s) {

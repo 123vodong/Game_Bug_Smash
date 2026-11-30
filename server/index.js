@@ -20,6 +20,7 @@ import { TeamRoom } from './rooms/TeamRoom.js';
 import { publicIdOf } from './game/identity.js';
 import { Presence } from './game/Presence.js';
 import { Ranking } from './game/Ranking.js';
+import { perfSnapshot } from './game/perf.js';
 
 const PORT = process.env.PORT || 2567;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -56,6 +57,16 @@ app.get('/api/stats', async (_req, res) => {
   } catch (err) {
     res.json({ online: 0, bots: 0, rooms: 0, teamOnline: 0, teamRooms: 0 });
   }
+});
+
+// Server load (readable with a plain browser, no dashboard needed): cpu = % of one core used by this
+// process over the last ~3 s, tickAvg/tickMax = ms per game tick, el = event-loop delay p95 in ms.
+// A throttled host shows up as cpu near its cap and a growing tickMax / el (= players see ping spikes).
+app.get('/api/perf', (_req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Cache-Control', 'no-cache');
+  const m = process.memoryUsage();
+  res.json({ ...perfSnapshot(), uptimeS: Math.round(process.uptime()), rssMb: Math.round(m.rss / 1048576), heapMb: Math.round(m.heapUsed / 1048576) });
 });
 
 // Team Mode custom rooms: newest first, ≤ 50.

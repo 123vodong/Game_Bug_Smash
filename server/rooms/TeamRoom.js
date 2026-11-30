@@ -90,6 +90,7 @@ import { sanitizeHat } from '../data/cosmetics.js'; // EP-06: the arena's hat al
 import { publicIdOf } from '../game/identity.js';
 import { Presence } from '../game/Presence.js';
 import { Ranking } from '../game/Ranking.js';
+import { noteTick, perfSnapshot } from '../game/perf.js';
 import { perfScore } from '../../shared/moba/ranks.js';
 
 // Dev-only hooks are OPT-IN (fail-closed): start the server with BUG_SMASH_DEBUG=1.
@@ -304,7 +305,7 @@ export class TeamRoom extends Room {
       if (now - (client.userData.timeAt || 0) < 500) return;
       client.userData.timeAt = now;
       const t = msg && Number.isFinite(msg.t) ? msg.t : 0;
-      client.send('time', { serverNow: now, t });
+      client.send('time', { serverNow: now, t, load: perfSnapshot() }); // load = server cpu % / tick ms (shown in the client PerfHud)
     });
     if (DEBUG_HOOKS) {
       this.onMessage('debug', (client, msg) => this._onDebug(client.sessionId, msg));
@@ -314,7 +315,7 @@ export class TeamRoom extends Room {
       this.onMessage('debug', () => { });
     }
 
-    this.setSimulationInterval((dt) => this._tick(dt), TICK_MS);
+    this.setSimulationInterval((dt) => { const t0 = performance.now(); this._tick(dt); noteTick(performance.now() - t0); }, TICK_MS);
     this._updateMetadata();
     console.log('[TeamRoom] created', this.roomId);
   }

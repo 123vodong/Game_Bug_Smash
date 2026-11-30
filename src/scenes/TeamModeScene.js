@@ -729,6 +729,7 @@ export default class TeamModeScene extends Phaser.Scene {
         const now = Date.now(), rtt = now - m.t;
         if (!Number.isFinite(m.serverNow) || !Number.isFinite(m.t) || rtt < 0 || rtt > 30000) break;
         window.__bsPerf?.setPing(rtt);
+        if (m.load) window.__bsPerf?.setServerLoad?.(m.load);
         if (rtt < this._bestRtt) { this._bestRtt = rtt; this._clockOffset = m.serverNow + rtt / 2 - now; this._clockSet = true; }
         break;
       }

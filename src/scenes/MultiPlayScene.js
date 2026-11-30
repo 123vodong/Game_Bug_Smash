@@ -4057,7 +4057,7 @@ export default class MultiPlayScene extends Phaser.Scene {
     });
     on('time', (m) => {
       const rtt = Date.now() - m.t;
-      if (Number.isFinite(m.t) && rtt >= 0 && rtt <= 30000) window.__bsPerf?.setPing(rtt);
+      if (Number.isFinite(m.t) && rtt >= 0 && rtt <= 30000) { window.__bsPerf?.setPing(rtt); if (m.load) window.__bsPerf?.setServerLoad?.(m.load); }
     });
     on('feed', (m) => this._overlay.feed({
       text: m.text, color: m.color, mine: !!this.localId && (m.a === this.localId || m.b === this.localId),
