@@ -31,7 +31,25 @@ const poses = {
   hr: [pose('Throw', 'thrust'), raise, summon, channel],
   lint: [pose('Throw', 'thrust'), pose('Work_A', 'slam'), pose('Use_Item', 'raise'), channel],
   barista: [shoot, raise, pose('Throw', 'swing', 'sweep'), pose('Use_Item', 'cast')],
-  oncall: [dash, shoot, lift, channel]
+  oncall: [dash, shoot, lift, channel],
+  lex: [sweep, pose('Melee_Block_Attack', 'raise'), dash, pose('Hammer', 'slam')],
+  closer: [dash, raise, pose('Dodge_Forward', 'spin'), channel],
+  growth: [pose('Throw', 'thrust'), shoot, raise, dash],
+  wire: [shoot, raise, summon, channel],
+  indie: [dash, shoot, raise, channel],
+  mod: [pose('Throw', 'thrust'), pose('Work_A', 'slam'), pose('Hammer', 'slam'), channel],
+  ledger: [sweep, raise, pose('Work_B', 'slam'), pose('Hammer', 'slam')],
+  roadmap: [shoot, raise, dash, pose('Melee_2H_Attack_Chop', 'slam')],
+  recruiter: [pose('Throw', 'thrust'), summon, dash, pose('Melee_1H_Attack_Stab', 'thrust')],
+  arch: [summon, shoot, raise, channel],
+  cloudy: [shoot, raise, dash, channel],
+  router: [shoot, summon, dash, channel],
+  em: [shoot, raise, pose('Hammer', 'slam'), channel],
+  cabler: [pose('Throw', 'thrust'), shoot, pose('Work_C', 'slam'), dash],
+  viral: [shoot, raise, summon, channel],
+  clip: [shoot, raise, dash, channel],
+  ticket: [shoot, raise, summon, channel],
+  aide: [shoot, raise, lift, channel]
 };
 
 let sharedClips;

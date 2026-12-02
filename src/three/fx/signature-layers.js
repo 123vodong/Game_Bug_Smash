@@ -21,7 +21,25 @@ const profiles = {
   hr:       [['parcel', 7, .66], ['arc', 8, .78], ['plate', 9, .95], ['parcel', 14, 1.3]],
   lint:     [['blade', 6, .58], ['plate', 8, .71], ['leaf', 7, .7], ['blade', 13, 1.1]],
   barista:  [['water', 11, .79], ['mist', 11, .89], ['water', 10, .92], ['water', 16, 1.23]],
-  oncall:   [['beam', 7, .8], ['pixel', 9, .95], ['parcel', 12, .95], ['pixel', 15, 1.15]]
+  oncall:   [['beam', 7, .8], ['pixel', 9, .95], ['parcel', 12, .95], ['pixel', 15, 1.15]],
+  lex: [['blade', 8, .8], ['plate', 8, .75], ['blade', 10, .95], ['plate', 14, 1.2]],
+  closer: [['arc', 7, .72], ['parcel', 6, .7], ['arc', 9, .9], ['beam', 13, 1.1]],
+  growth: [['leaf', 7, .7], ['pixel', 7, .7], ['leaf', 9, .9], ['beam', 14, 1.15]],
+  wire: [['pixel', 7, .7], ['plate', 8, .8], ['pixel', 9, .9], ['plate', 15, 1.2]],
+  indie: [['pixel', 7, .7], ['block', 8, .8], ['pixel', 9, .9], ['block', 14, 1.15]],
+  mod: [['plate', 7, .7], ['block', 9, .9], ['plate', 8, .8], ['block', 15, 1.2]],
+  ledger: [['plate', 7, .7], ['parcel', 7, .75], ['plate', 9, .9], ['block', 15, 1.2]],
+  roadmap: [['plate', 7, .7], ['arc', 9, .85], ['beam', 10, .95], ['block', 16, 1.3]],
+  recruiter: [['blade', 6, .6], ['parcel', 7, .7], ['blade', 8, .85], ['pixel', 13, 1.1]],
+  arch: [['block', 8, .8], ['beam', 9, .9], ['plate', 9, .9], ['mist', 15, 1.25]],
+  cloudy: [['mist', 8, .8], ['beam', 8, .8], ['orb', 9, .9], ['beam', 15, 1.3]],
+  router: [['pixel', 7, .7], ['orb', 8, .8], ['pixel', 9, .9], ['beam', 14, 1.2]],
+  em: [['plate', 7, .7], ['arc', 8, .8], ['plate', 9, .9], ['block', 15, 1.2]],
+  cabler: [['beam', 8, .8], ['parcel', 6, .65], ['arc', 9, .9], ['beam', 14, 1.1]],
+  viral: [['orb', 7, .7], ['pixel', 7, .7], ['orb', 9, .9], ['arc', 14, 1.2]],
+  clip: [['arc', 7, .7], ['plate', 7, .7], ['beam', 9, .9], ['arc', 14, 1.2]],
+  ticket: [['plate', 7, .7], ['arc', 8, .8], ['parcel', 8, .85], ['beam', 15, 1.2]],
+  aide: [['plate', 6, .65], ['mist', 9, .9], ['arc', 8, .85], ['plate', 15, 1.2]]
 };
 
 const impactEvents = new Set(['hit', 'objEnd', 'cc', 'revive', 'knock', 'petatk']);

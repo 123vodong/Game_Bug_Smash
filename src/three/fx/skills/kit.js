@@ -11,6 +11,8 @@ export function createKit(b) {
   k.me = (m, o = M) => { const p = b.pos(m.sid); if (p) { o.x = p.x; o.y = p.y; } else if (fin(m.x0) && fin(m.y0)) { o.x = m.x0; o.y = m.y0; } else { o.x = fin(m.x) ? m.x : 0; o.y = fin(m.y) ? m.y : 0; } return o; };
   /** best target point of a message (m.x/y, else m.x1/y1, else caster) */
   k.at = (m) => { if (fin(m.x) && fin(m.y)) { A.x = m.x; A.y = m.y; } else if (fin(m.x1) && fin(m.y1)) { A.x = m.x1; A.y = m.y1; } else k.me(m, A); return A; };
+  /** facing angle of a message (area fx carry `a`, others dx/dy) */
+  k.ang = (m) => (fin(m.a) ? m.a : Math.atan2(m.dy || 0, m.dx || 1));
   const shape = (type, x, y, size, color, o = {}) => sh.add({ type, x: x * S, y: y * S, z: o.z === undefined ? 0.09 : o.z, rot: o.rot || 0, sx: size * S, sz: (o.sz === undefined ? size : o.sz) * S, dur: o.dur || 0.5, delay: o.delay || 0, color, alpha: o.alpha === undefined ? 1 : o.alpha, prio: o.prio === undefined ? 0 : o.prio });
   k.shape = shape;
   /** ring / hex at the TRUE radius (telegraph-grade, prio 1) */
