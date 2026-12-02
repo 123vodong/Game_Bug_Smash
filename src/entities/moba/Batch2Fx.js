@@ -52,16 +52,18 @@ rec('circle', 'liquidate', (f, { x, y, r, delay }) => {
 
 // ───────────── Roadmap ─────────────
 PROJ.stickyNote = { head: 'window_01', core: 'flare_01', w: 1.1, h: 1.1, spin: 7, deco: (f, s, dt) => { if (every(s, '_d', dt, 0.05)) puff(f, s, 'star_04', 0xffe066, { s0: 22, s1: 6, life: 0.3 }); } };
-rec('buff', 'stakeholder', (f, { x, y }) => {
+rec('buff', 'milestoneFlag', (f, { x, y }) => { // fallback burst; the pole and pennant are the live beacon object
   sp(f, 'circle_03', x, y - 40, { size: 60, size1: 190, life: 520, tint: 0x3f8cff, a0: 0.8 });
   for (let i = 0; i < N(f, 6); i++) { const t = (i / 6) * TAU; sp(f, 'circle_02', x + Math.cos(t) * 54, y - 46 + Math.sin(t) * 40, { size: 26, size1: 34, life: 620, delay: i * 30, tint: 0x9fc8ff, a0: 0.9 }); }
   gl(f, '✓', x, y - 100, { size: 28, bold: true, color: '#fff1a8', dy: -30, life: 700 });
 });
-rec('dash', 'pivotBack', (f, { x0, y0, x1, y1 }) => {
+const pivot = (f, { x0, y0, x1, y1 }) => {
   SHAPES.line(f, x0, y0 - 30, x1, y1 - 30, { tex: 'trace_03', w: 0.3, tint: 0x3f8cff, life: 380 });
   lineSteps(x0, y0, x1, y1, N(f, 4), (x, y, k) => sp(f, 'star_04', x, y - 30, { size: 24, size1: 10, life: 360, delay: (1 - k) * 160, tint: 0xfff1a8 })); // reverse trail
   sp(f, 'circle_03', x1, y1, { size: 30, size1: 130, life: 320, tint: 0xfff1a8 });
-});
+};
+rec('dash', 'pivotBack', pivot);
+rec('blink', 'pivotBack', pivot); // recast: back to the origin, or to the Milestone flag
 
 // ───────────── Recruiter ─────────────
 PROJ.coldCall = { head: 'magic_01', core: 'star_09', w: 1.6, h: 1.6, spin: 9, deco: (f, s, dt) => { if (every(s, '_d', dt, 0.045)) puff(f, s, 'circle_05', 0xff6fae, { s0: 24, s1: 6, life: 0.3 }); } };
@@ -156,7 +158,7 @@ rec('circle', 'portScan', (f, { x, y, r, delay }) => {
   SHAPES.ring(f, x, y, r, { life: d, tint: 0x2ee6a6, depth: GROUND });
   fbx(f, 'crosshair', x, y - 20, { size: r * 1.4, life: 450, delay: d, tint: 0x2ee6a6 });
 });
-rec('dash', 'reroute', (f, { x0, y0, x1, y1 }) => { SHAPES.line(f, x0, y0 - 24, x1, y1 - 24, { tex: 'trace_03', w: 0.2, tint: 0x2ee6a6, life: 360 }); sp(f, 'spark_05', x1, y1 - 30, { size: 30, size1: 100, life: 240, tint: 0xffffff }); });
+rec('dash', 'networkPort', (f, { x0, y0, x1, y1 }) => { SHAPES.line(f, x0, y0 - 24, x1, y1 - 24, { tex: 'trace_03', w: 0.2, tint: 0x2ee6a6, life: 360 }); sp(f, 'spark_05', x1, y1 - 30, { size: 30, size1: 100, life: 240, tint: 0xffffff }); });
 rec('buff', 'broadcast', (f, { x, y }) => { for (let i = 0; i < 3; i++) sp(f, 'circle_03', x, y - 60, { size: 40, size1: 220, life: 520, delay: i * 130, tint: 0x2ee6a6, a0: 0.8 }); gl(f, '📶', x, y - 120, { size: 26, dy: -20, life: 700 }); });
 
 // ───────────── new fx kinds ─────────────

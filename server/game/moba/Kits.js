@@ -62,6 +62,12 @@ export class Kits {
   /** Current whole units of resource `key`. */
   units(ch, key) { return Math.floor((ch._res?.[key] || 0) + 1e-6); }
 
+  /** An attack or skill damaged enemy champion `t`: `kit.res.gainOnHit` units (Closer leads). */
+  onChampHit(src, t) {
+    const r = src.def?.kit?.res;
+    if (r?.gainOnHit && t.etype === 'champ' && src._res) src._res[r.key] = Math.min(r.max, (src._res[r.key] || 0) + r.gainOnHit);
+  }
+
   /**
    * Scale a spec for hold charge `o.f` (0..1) and for spent resource units. Returns
    * { spec, mul, units } or null when the spend gate fails (nothing is spent here).
@@ -77,6 +83,9 @@ export class Kits {
       if (sc.width) spec.width = spec.width * lerp(sc.width, f);
       if (sc.radius) spec.radius = spec.radius * lerp(sc.radius, f);
       if (sc.knockback && spec.knockback) spec.knockback = { ...spec.knockback, dist: spec.knockback.dist * lerp(sc.knockback, f) };
+      if (sc.disarm && spec.disarm) spec.disarm = { ...spec.disarm, ms: spec.disarm.ms * lerp(sc.disarm, f) };
+      if (sc.bounce && spec.bounce) { const n = Math.round(lerp(sc.bounce, f)); spec.bounce = n > 0 ? { ...spec.bounce, count: n } : null; }
+      if (h.fullMark && f >= h.fullMark.at) spec.mark = h.fullMark.mark; // a near-full charge adds a mark (Growth E: Tracked)
     }
     const sp = spec0.spend;
     if (sp && ch._res && sp.res in ch._res) {
@@ -94,6 +103,7 @@ export class Kits {
         if (per.stunMs) spec.stun = { ...(spec.stun || {}), ms: (spec.stun?.ms || 0) + per.stunMs * units };
         if (per.slowPct) spec.slow = { ms: 1500, ...(spec.slow || {}), pct: Math.min(0.9, (spec.slow?.pct || 0) + per.slowPct * units) };
         if (per.count) spec.count = (spec.count || 1) + per.count * units;
+        if (per.buff) { const b = { ...(spec.buff || {}) }; for (const k in per.buff) b[k] = (b[k] || 0) + per.buff[k] * units; spec.buff = b; }
       }
     }
     return { spec, mul, units };

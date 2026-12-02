@@ -1541,7 +1541,7 @@ export class OfflineSim {
     if (c.dead || c.recallUntil || this._ccLocked(c) || c._flightUntil > this.t) return; // no recall in flight (land first)
     let dur = c.augments?.includes('recall_opt') ? Math.round(R.RECALL_MS * 0.65) : R.RECALL_MS;
     // v6 beacon: a live allied beacon shortens the recall and ends there instead of the fountain.
-    const bc = this._objs.find((o) => o.kind === 'beacon' && o.team === c.team && this.t < o.until);
+    const bc = this._objs.find((o) => o.kind === 'beacon' && !o.ob?.noRecall && o.team === c.team && this.t < o.until);
     c._recallTo = bc ? bc.oid : null;
     if (bc) dur = Math.min(dur, bc.allyRecallMs || dur);
     c.recallUntil = this.t + dur; c._order = null; c.targetId = ''; c.action = 'recall'; c.action_seq++;
@@ -1868,6 +1868,7 @@ export class OfflineSim {
           th.next += Math.max(K.TETHER_MIN_TICK_MS, tp.tickMs);
           to.hp = Math.min(to.maxHp, to.hp + th.amount * this._healMul(to));
           c.hp = Math.min(c.maxHp, c.hp + th.amount * (tp.selfPct || 0) * this._healMul(c));
+          if (th.shieldAmt > 0) { to.shield = (to.shield || 0) + th.shieldAmt; to._shieldUntil = Math.max(to._shieldUntil || 0, t + (tp.shieldMs || 1500)); } // Ticket W
         }
         c.slowUntil = Math.max(c.slowUntil || 0, t + 200); c.slowPct = Math.max(c.slowPct || 0, Math.round((tp.casterSlow || 0) * 100));
         if (tp.allyMsPct) this._setExt(to, `tether_${c.id}`, { msPct: tp.allyMsPct }, 250);
@@ -1979,12 +1980,17 @@ export class OfflineSim {
     if (sc.width && sk.width) o.width = sk.width * lerp(sc.width);
     if (sc.radius && sk.radius) o.radius = sk.radius * lerp(sc.radius);
     if (sc.knockback && sk.knockback) o.knockback = { ...sk.knockback, dist: sk.knockback.dist * lerp(sc.knockback) };
+    if (sc.disarm && sk.disarm) o.disarm = { ...sk.disarm, ms: sk.disarm.ms * lerp(sc.disarm) }; // EM E (mirrors Kits.prepare)
+    if (sc.bounce && sk.bounce) { const n = Math.round(lerp(sc.bounce)); o.bounce = n > 0 ? { ...sk.bounce, count: n } : null; } // Viral Q
+    if (sk.hold?.fullMark && f >= sk.hold.fullMark.at) o.mark = sk.hold.fullMark.mark; // Growth E: Tracked at a near-full charge
     return o;
   }
   /** spend.per effects (additive per unit u). Shield per unit is applied after the cast (needs amt()). */
   _spendScale(sk, spend, u) {
     const per = spend.per || {}, o = { ...sk };
     if (per.dmg && sk.dmg) o.dmg = scaleAmt(sk.dmg, 1 + per.dmg * u);
+    if (per.dmg && sk.self?.heal) o.self = { ...sk.self, heal: scaleAmt(sk.self.heal, 1 + per.dmg * u) }; // Closer R: the heal grows with the leads too
+    if (per.buff) { const b = { ...(sk.buff || {}) }; for (const k in per.buff) b[k] = (b[k] || 0) + per.buff[k] * u; o.buff = b; } // Closer W
     if (per.radius && sk.radius) o.radius = sk.radius * (1 + per.radius * u);
     if (per.radius && sk.obj?.kind === 'barrier') o.obj = { ...sk.obj, len: sk.obj.len * (1 + per.radius * u) }; // v6.1: per.radius scales the barrier length
     if (per.range && sk.range) o.range = sk.range * (1 + per.range * u);
@@ -2190,13 +2196,22 @@ export class OfflineSim {
     if (c._droneId) { const old = this.state.units.get(c._droneId); if (old) { old.alive = false; this.state.units.delete(old.id); } }
     const tr = towardRange(sk.range), id = this._addUnit({ x: c.x, y: c.y, team: c.team, kind: 'pet', hp: 1, owner: c.id, spec: { ...CHAMPIONS[c.champ].pet } });
     const u = this.state.units.get(id);
-    u._drone = { tx: tr.x, ty: tr.y, speed: sm.speed, until: t + sm.ms, vision: sm.vision, mark: sm.mark, markAt: 0 };
+    u._drone = { tx: tr.x, ty: tr.y, speed: sm.speed, until: t + sm.ms, vision: sm.vision, mark: sm.mark, aura: sm.aura, markAt: 0 };
     c._droneId = id;
+    if (sm.aura) this.emit('fx', { k: 'summon', sid: c.id, id, kind: sm.kind, x: Math.round(tr.x), y: Math.round(tr.y), ms: sm.ms, r: sm.aura.radius, color: sk.color }); // Clip ring light
   }
   _droneTick(u, dt) {
     const d = u._drone, t = this.t, ow = this.state.champions.get(u.owner);
     if (t >= d.until) { u.alive = false; this.state.units.delete(u.id); if (ow && ow._droneId === u.id) ow._droneId = null; return; }
     this._step(u, { x: d.tx, y: d.ty }, d.speed, dt); // flies in a straight line over walls
+    if (t >= d.markAt && d.aura) { // Clip ring light: allies attack faster, enemy champions are marked
+      d.markAt = t + 500;
+      for (const e of this.state.champions.values()) {
+        if (e.dead || dist(e, u) > d.aura.radius) continue;
+        if (e.team === u.team) this._setExt(e, 'light', { as: d.aura.allyAs }, 700);
+        else if (d.aura.mark) (e._marks ||= {})[d.aura.mark.tag] = { n: 1, until: t + (d.aura.mark.ms || 1000) };
+      }
+    }
     if (t >= d.markAt && d.mark) {
       d.markAt = t + 500;
       for (const e of this.state.champions.values()) {
@@ -2260,7 +2275,7 @@ export class OfflineSim {
     const mapClamp = (x, y) => this.world.clampToMap(x, y);
     const send = (rec, extra) => fx({ k: 'obj', oid: rec.oid, kind: rec.kind, sid: c.id, team: c.team, x: Math.round(rec.x), y: Math.round(rec.y), ...extra, color: sk.color });
     switch (ob.kind) {
-      case 'wall': {
+      case 'wall': case 'guide': { // guide (Wire W): the same segment; the tick slows enemies and hastes allies
         const d = Math.hypot(aimX - c.x, aimY - c.y) || 1, ra = Math.min(d, sk.range);
         let A = mapClamp(c.x + ((aimX - c.x) / d) * ra, c.y + ((aimY - c.y) / d) * ra), B = null;
         if (Number.isFinite(m.x2) && Number.isFinite(m.y2)) {
@@ -2289,7 +2304,7 @@ export class OfflineSim {
       }
       case 'portal': {
         const tr = sk.range ? towardRange(sk.range) : { x: c.x, y: c.y }, p = this.nav.nearestFree(tr.x, tr.y, ob.r);
-        const rec = this._objAdd(c, { ...base, x: p.x, y: p.y, r: ob.r, until: t + (sk.recast?.ms || 6000), gapMs: ob.gapMs, filter: c._stance === 'allies' ? 'allies' : 'open', other: null }, 1);
+        const rec = this._objAdd(c, { ...base, x: p.x, y: p.y, r: ob.r, until: t + (sk.recast?.ms || 6000), gapMs: ob.gapMs, filter: c._stance === 'allies' || ob.alliesOnly ? 'allies' : 'open', other: null }, 1);
         c._portalA = rec;
         send(rec, { r: ob.r, ms: (sk.recast?.ms || 6000) + ob.ms, filter: rec.filter }); // A lives until B is placed (then both live obj.ms)
         break;
@@ -2303,20 +2318,35 @@ export class OfflineSim {
       }
       case 'ticket': this.b3.ticketPlace(ctx); break;
       case 'beacon': {
-        const rec = this._objAdd(c, { ...base, x: c.x, y: c.y, r: ob.r, allyRecallMs: ob.allyRecallMs }, ob.maxActive || 1);
+        const bp = sk.range > 0 ? towardRange(sk.range) : { x: c.x, y: c.y }; // Roadmap Milestone is thrown; Ops / Indie drop it at the caster
+        const rec = this._objAdd(c, { ...base, x: bp.x, y: bp.y, r: ob.r, allyRecallMs: ob.allyRecallMs, hp0: ob.saveHp ? c.hp : 0 }, ob.maxActive || 1);
         send(rec, { r: ob.r, ms: ob.ms });
         break;
       }
       case 'pin': {
         const tr = towardRange(sk.range);
-        const rec = this._objAdd(c, { ...base, x: tr.x, y: tr.y, r: ob.r, pinKind: ob.pin, trigger: ob.trigger, armedAt: t + (ob.armMs || 0), hideAfterMs: ob.hideAfterMs || 0 }, ob.maxActive || 5);
-        const extra = { r: ob.r, ms: ob.ms, pin: ob.pin };
-        if (ob.hideAfterMs > 0) { extra.hidden = ob.hideAfterMs; extra.hiddenAfterMs = ob.hideAfterMs; }
+        const rec = this._objAdd(c, { ...base, x: tr.x, y: tr.y, r: ob.r, pinKind: ob.pin, trigger: ob.trigger, armedAt: t + (ob.armMs || 0), hideAfterMs: ob.hideAfterMs || 0, champOnly: !!ob.champOnly }, ob.maxActive || 5);
+        const extra = { r: ob.r, ms: ob.ms, pin: ob.pin, hidden: ob.hideAfterMs || 0, hiddenAfterMs: ob.hideAfterMs || 0 };
         send(rec, extra);
         break;
       }
       case 'firewall': B1.placeFirewall(this, ctx, base, send); break;
       default: break;
+    }
+  }
+  /** Lex R `exhibits` (mirrors server Objects.exhibits): each enemy inside takes a burst that grows with its Bleed from Lex, plus Bleed. */
+  _exhibits(ctx) {
+    const { c, amt, fx } = ctx, sk = ctx.getSk(), ex = sk.exhibits, base = amt(ex.dmg);
+    for (const o of this._objs.filter((x) => x.owner === c.id && x.kind === 'pin' && x.group === ex.group)) {
+      const r = o.r * (ex.radiusMul || 1);
+      fx({ k: 'pinBoom', oid: o.oid, r: Math.round(r) });
+      for (const e of this._foesOf(o.team, (f) => dist(f, o) <= r + this._radius(f))) {
+        const n = B1.bleedStacks(this, e, c.id);
+        this._damage(e, base * (1 + (ex.perStack || 0) * n), c, false, false, 'physical');
+        if (ex.bleed && this._alive(e)) B1.bleedApply(this, c, e, ex.bleed.stacks);
+        fx({ k: 'hit', id: e.id, color: sk.color });
+      }
+      this._objRemove(o, true);
     }
   }
   _b3Arena(ctx) { this.b3.arena(ctx); }
@@ -2337,14 +2367,16 @@ export class OfflineSim {
     this.emit('fx', { k: 'obj', oid: B.oid, kind: 'portal', sid: c.id, team: c.team, x: Math.round(p.x), y: Math.round(p.y), r: ob.r, ms: ob.ms, pair: A.oid, filter: A.filter, color: sk.color });
   }
   /** Ops E second press: teleport to the own beacon and consume it. */
-  _toBeacon(c, slot) {
-    const b = this._objs.find((o) => o.kind === 'beacon' && o.owner === c.id);
-    if (!b) return;
+  _toBeacon(c, slot, rc, kind = 'beacon') {
+    const b = this._objs.find((o) => o.kind === kind && o.owner === c.id);
+    if (!b) return false;
     const x0 = c.x, y0 = c.y, p = this.nav.nearestFree(b.x, b.y, CHAMP_RADIUS);
+    if (b.hp0 > 0) c.hp = Math.min(c.maxHp, Math.max(c.hp, b.hp0)); // Indie Save Point: back to the stored HP
     c.x = p.x; c.y = p.y; c._order = null; c._nav = null; this._placePet(c);
     this.emit('fx', { k: 'blink', sid: c.id, slot, x0: Math.round(x0), y0: Math.round(y0), x1: Math.round(c.x), y1: Math.round(c.y) });
     this._objRemove(b, false);
     c.action = slot; c.action_seq++;
+    return true;
   }
 
   /** Damage + marks + CC of a placed object's stored spec on `e` (wall crossing, pin trigger, resolve). */
@@ -2366,6 +2398,7 @@ export class OfflineSim {
       const cur = e._marks[sk.mark.tag], n0 = cur && cur.until > t ? cur.n : 0;
       e._marks[sk.mark.tag] = { n: Math.min(sk.mark.max || 1, n0 + 1), until: t + (sk.mark.ms || 5000) };
     }
+    if (sk.bleed && this._alive(e)) B1.bleedApply(this, c, e, sk.bleed.stacks); // Lex Exhibit A
     if (sk.slow) { e.slowUntil = Math.max(e.slowUntil || 0, t + sk.slow.ms); e.slowPct = Math.max(e.slowPct || 0, Math.round(sk.slow.pct * 100)); }
     if (sk.root) { const ms = e.champ ? R.applyHardCcDuration(e, sk.root.ms, t) : sk.root.ms; if (ms > 0) e.rootedUntil = Math.max(e.rootedUntil || 0, t + ms); }
     if (sk.stun) { const ms = e.champ ? R.applyHardCcDuration(e, sk.stun.ms, t) : sk.stun.ms; if (ms > 0) e.stunnedUntil = Math.max(e.stunnedUntil || 0, t + ms); }
@@ -2482,12 +2515,22 @@ export class OfflineSim {
   }
   /** line { range, width, delay }: oriented box from the caster (origin locked at cast); not blocked by units or terrain. */
   _line(ctx) {
-    const { c, t, enemies, hit } = ctx, sk = ctx.getSk(), a = this._aimAngle(c, ctx), o = { x: c.x, y: c.y }, ux = Math.cos(a), uy = Math.sin(a);
-    this._areaFx(ctx, 'line', a, { w: sk.width });
+    const { c, t, enemies, hit, m } = ctx, sk = ctx.getSk();
+    let a = this._aimAngle(c, ctx), o = { x: c.x, y: c.y }, len = sk.range;
+    if (sk.input === 'drag' && Number.isFinite(m.x2) && Number.isFinite(m.y2)) { // Wire R: starts at A (within `reach` of the caster), runs toward B, at most `range` long
+      const ex = m.x2 - ctx.aimX, ey = m.y2 - ctx.aimY, el = Math.hypot(ex, ey), ad = Math.hypot(ctx.aimX - c.x, ctx.aimY - c.y);
+      if (el >= K.DRAG_MIN_PX) {
+        const k = ad > (sk.reach || sk.range) ? (sk.reach || sk.range) / ad : 1;
+        o = this.world.clampToMap(c.x + (ctx.aimX - c.x) * k, c.y + (ctx.aimY - c.y) * k);
+        a = Math.atan2(ey, ex); len = Math.min(sk.range, el);
+      }
+    }
+    const ux = Math.cos(a), uy = Math.sin(a);
+    this._areaFx(ctx, 'line', a, { w: sk.width, x: Math.round(o.x), y: Math.round(o.y), len });
     this._timers.push([t + (sk.delay || 0), () => {
       for (const e of enemies((e) => {
         const px = e.x - o.x, py = e.y - o.y, proj = px * ux + py * uy;
-        return proj >= 0 && proj <= sk.range && Math.abs(-px * uy + py * ux) <= sk.width / 2 + this._radius(e);
+        return proj >= 0 && proj <= len && Math.abs(-px * uy + py * ux) <= sk.width / 2 + this._radius(e);
       })) hit(e, 0, o);
     }]);
   }
@@ -2536,8 +2579,11 @@ export class OfflineSim {
       if (o.unit) { const u = st.units.get(o.oid); if (!u || !u.alive) { this._objRemove(o, false); continue; } }
       const owner = st.champions.get(o.owner);
       switch (o.kind) {
-        case 'wall': {
+        case 'wall': case 'guide': {
           if (!owner) break;
+          if (o.kind === 'guide') st.champions.forEach((a) => { // allied champions on the guide are hasted (hidden buff, no tag)
+            if (!a.dead && a.team === o.team && distToSeg(a.x, a.y, o.x, o.y, o.x2, o.y2) <= o.thick / 2 + CHAMP_RADIUS) this._setExt(a, 'guide', o.ob.allyHaste, o.ob.allyHaste.ms);
+          });
           for (const e of this._foesOf(o.team, (e) => distToSeg(e.x, e.y, o.x, o.y, o.x2, o.y2) <= o.thick / 2 + this._radius(e))) {
             if ((o.hits[e.id] || 0) > t) continue;
             o.hits[e.id] = t + o.rehitMs;
@@ -2551,7 +2597,7 @@ export class OfflineSim {
         }
         case 'portal': {
           if (o.isB || !o.other) break;
-          const allies = owner?._stance === 'allies';
+          const allies = owner?._stance === 'allies' || o.ob?.alliesOnly;
           for (const end of [o, o.other]) {
             const dest = end === o ? o.other : o;
             const mv = (e, navR) => {
@@ -2602,7 +2648,10 @@ export class OfflineSim {
         }
         case 'pin': {
           if (t < o.armedAt) break;
-          if (o.trigger === 'enemy') {
+          if (o.trigger === 'enemy' && (o.champOnly || o.pinKind === 'exhibit')) { // Mod flag / Lex exhibit: the first victim only, pinBoom + boom end (server _tickPin)
+            const first = this._foesOf(o.team, (e) => (!o.champOnly || e.champ) && dist(e, o) <= o.r + this._radius(e) * 0.5)[0];
+            if (first) { this.emit('fx', { k: 'pinBoom', oid: o.oid, r: o.r }); this._objRemove(o, true); if (owner) this._objHit(owner, o.sk, first); }
+          } else if (o.trigger === 'enemy') {
             if (this._foesOf(o.team, (e) => dist(e, o) <= o.r + this._radius(e) * 0.5).length) { this._pinTrigger(o); this._objRemove(o, false); }
           } else {
             const a = [...st.champions.values()].find((x) => !x.dead && x.team === o.team && dist(x, o) <= o.r);
@@ -2736,6 +2785,7 @@ export class OfflineSim {
     c._recast = c._recast || {};
     const rc = sk.recast ? c._recast[slot] : null;
     if (rc && rc.until > t) {
+      if (sk.recast.objFirst && c.rootedUntil <= t && this._toBeacon(c, slot, rc, sk.recast.objFirst)) { c._recast[slot] = null; return; } // Roadmap E: run to the Milestone if it is up
       if (sk.recast.mode === 'back' && c.rootedUntil > t) return; // rooted: keep the window open
       c._recast[slot] = null;
       if (sk.recast.mode === 'back') {
@@ -3062,6 +3112,7 @@ export class OfflineSim {
         const e = this._ent(m.id);
         if (e && e.kind !== 'pet' && this._alive(e) && this._isTargetable(e) && e.team !== c.team && (sk.targets !== 'enemyChamp' || this._champTargetOk(e)) && dist(c, e) <= sk.range + 80) {
           fx({ k: 'tgt', sid: c.id, slot, x0: Math.round(c.x), y0: Math.round(c.y), x1: Math.round(e.x), y1: Math.round(e.y), color: sk.color });
+          if (sk.exhibits) this._exhibits(ctx); // Lex R: burst every live exhibit before the verdict consumes the Bleed
           if (sk.ricochet) { this.b3.ricochet(ctx, e); break; } // Viral R: the chain runs from OfflineBatch3 ticks
           if (sk.shadowAt === 'origin') this._shadowSet(c, c.x, c.y, def.skills.q?.shadow?.ms || 6000); // Zero-Day leaves a shadow where you stood
           if (sk.behindTarget) {
@@ -3224,7 +3275,7 @@ export class OfflineSim {
         if (!ally) { c[key] = 0; c.mana = Math.min(c.maxMana, c.mana + sk.mana); break; }
         if (c._tether) this._tetherEnd(c);
         const tp = sk.tether, tid = `th_${++this._uid}`;
-        c._tether = { tid, to: ally.id, until: t + tp.durationMs, next: t + Math.max(K.TETHER_MIN_TICK_MS, tp.tickMs), spec: sk, amount: amt(tp.heal) };
+        c._tether = { tid, to: ally.id, until: t + tp.durationMs, next: t + Math.max(K.TETHER_MIN_TICK_MS, tp.tickMs), spec: sk, amount: amt(tp.heal), shieldAmt: tp.shield ? amt(tp.shield) : 0 };
         fx({ k: 'tether', tid, sid: c.id, to: ally.id, ms: tp.durationMs, color: sk.color });
         break;
       }

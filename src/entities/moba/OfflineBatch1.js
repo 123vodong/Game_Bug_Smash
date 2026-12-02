@@ -86,9 +86,16 @@ export function lifesteal(sim, src, t, hpLoss) {
   src.hp = Math.min(src.maxHp, src.hp + hpLoss * pct * sim._healMul(src));
 }
 
+/** Closer leads: `kit.res.gainOnHit` units per attack / skill hit on an enemy champion (server Kits.onChampHit). */
+function leadGain(src, t) {
+  const r = kitOf(src).res;
+  if (r?.gainOnHit && t.champ && src._res) src._res[r.key] = Math.min(r.max, (src._res[r.key] || 0) + r.gainOnHit);
+}
+
 // ───────────────────────── basic attacks (Lex bleed, Indie tumble + crunch) ─────────────────────────
 export function onBasic(sim, src, target) {
   const k = kitOf(src), t = sim.t;
+  leadGain(src, target);
   if (k.bleed) bleedApply(sim, src, target, buffStat(sim, src, 'bleedPerHit', 'max') || k.bleed.perHit);
   if (!hurtable(sim, target)) return;
   const tb = src._tumble;
@@ -125,6 +132,7 @@ export function dmgMul(sim, c, sk, e) {
 }
 export function skillHit(sim, ctx, sk, e, wasChampAlive) {
   const { c, t, slot, amt } = ctx;
+  leadGain(c, e);
   if (sk.bleed) bleedApply(sim, c, e, sk.bleed.stacks);
   if (sk.mark?.own && e._marks?.[sk.mark.tag]) { e._marks[sk.mark.tag].src = c.id; emit(sim, { k: 'track', id: e.id, sid: c.id, ms: sk.mark.ms }); }
   if (sk.markAlso && e.champ && sim._alive(e)) (e._marks ||= {})[sk.markAlso.tag] = { n: 1, until: t + (sk.markAlso.ms || 3000) };

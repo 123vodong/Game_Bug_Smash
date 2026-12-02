@@ -20,7 +20,7 @@
 // _addShield, _addBuff, _applyCC) so armor, shields, lifesteal, kill credit
 // and assists stay in one place.
 import { scaledAmount } from '../../../shared/moba/rules.js';
-import { skillDamageType, CC_TUNING } from '../../../shared/moba/champions.js';
+import { skillDamageType, CC_TUNING, KIT_TUNING } from '../../../shared/moba/champions.js';
 import { CHAMP_RADIUS, clampToMap, distToSeg } from '../../../shared/moba/map.js';
 import { clipMove, nearestFree, isBlocked, blinkLanding } from '../../../shared/moba/nav.js';
 import { MAX_FAN_COUNT, MIN_ZONE_TICK_MS } from './tuning.js';
@@ -248,6 +248,7 @@ export class SkillEngine {
    */
   recast(ch, slot, spec, aim, now, rc) {
     const mode = spec.recast && spec.recast.mode;
+    if (spec.recast?.objFirst && this.room.objects.recast(ch, slot, { recast: { mode: 'toObj' } }, aim, now, spec.recast.objFirst)) return true; // Roadmap: run to the Milestone if it is up
     if (mode === 'back') {
       if (now < ch.rootedUntil) return false;
       const x0 = ch.x, y0 = ch.y;
@@ -437,6 +438,7 @@ export class SkillEngine {
       const ms = ch.def.skills.q?.shadow?.ms || 6000;
       this.room.rewind.placeShadow(ch, x0, y0, ms, now);
     }
+    if (spec.exhibits) this.room.objects.exhibits(ch, slot, spec, now); // Lex R: burst every live exhibit before the verdict consumes the Bleed
     this._applyHit(ch, t, spec, this.amount(ch, spec.dmg), now, ch.x, ch.y);
     return true;
   }
@@ -793,15 +795,25 @@ export class SkillEngine {
    * at `delay`; an arc sweeps from the caster's left to right over sweepMs and hits each target when the sweep front reaches it.
    */
   _shape(ch, slot, spec, aim, now) {
-    const { dx, dy } = aimDir(ch, aim.x, aim.y);
+    let { dx, dy } = aimDir(ch, aim.x, aim.y);
     ch.faceX = dx; ch.faceY = dy;
+    let ox = ch.x, oy = ch.y, len = spec.range;
+    if (spec.input === 'drag' && spec.type === 'line' && Number.isFinite(aim.x2) && Number.isFinite(aim.y2)) {
+      // drag line (Wire R): it starts at A (the aim, within `reach` of the caster) and runs toward B, at most `range` long
+      const ex = aim.x2 - aim.x, ey = aim.y2 - aim.y, el = Math.hypot(ex, ey), ad = Math.hypot(aim.x - ch.x, aim.y - ch.y);
+      if (el >= KIT_TUNING.DRAG_MIN_PX) {
+        const k = ad > (spec.reach || spec.range) ? (spec.reach || spec.range) / ad : 1;
+        const a = clampToMap(ch.x + (aim.x - ch.x) * k, ch.y + (aim.y - ch.y) * k, 0);
+        ox = a.x; oy = a.y; dx = ex / el; dy = ey / el; len = Math.min(spec.range, el);
+      }
+    }
     const delay = Math.max(0, spec.delay || 0);
     const sweepMs = spec.type === 'arc' ? Math.max(0, spec.sweepMs || 0) : 0;
     const s = {
-      owner: ch, team: ch.team, slot, shape: spec.type, ox: ch.x, oy: ch.y, dx, dy, spec,
+      owner: ch, team: ch.team, slot, shape: spec.type, ox, oy, dx, dy, len, spec,
       amount: this.amount(ch, spec.dmg), at: now + delay, sweepMs, hit: new Set(),
     };
-    const fx = { k: 'area', shape: spec.type, sid: ch.id, slot, x: round(ch.x), y: round(ch.y), a: round3(Math.atan2(dy, dx)), len: spec.range, delay, color: spec.color, fx: spec.fx };
+    const fx = { k: 'area', shape: spec.type, sid: ch.id, slot, x: round(ox), y: round(oy), a: round3(Math.atan2(dy, dx)), len, delay, color: spec.color, fx: spec.fx };
     if (spec.type === 'line') fx.w = spec.width;
     else fx.ang = round3(((spec.angle || 0) * Math.PI) / 180);
     if (spec.inner > 0) fx.inner = spec.inner;
@@ -816,7 +828,7 @@ export class SkillEngine {
     const sp = s.spec, vx = e.x - s.ox, vy = e.y - s.oy, d = Math.hypot(vx, vy), r = e.radius || 0;
     if (s.shape === 'line') {
       const proj = vx * s.dx + vy * s.dy, perp = Math.abs(vx * s.dy - vy * s.dx);
-      return proj >= 0 && proj <= sp.range && perp <= (sp.width || 0) / 2 + r ? 0 : -1;
+      return proj >= 0 && proj <= s.len && perp <= (sp.width || 0) / 2 + r ? 0 : -1;
     }
     const half = ((sp.angle || 0) * Math.PI) / 360;
     if (s.shape === 'cone') {

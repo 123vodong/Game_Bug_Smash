@@ -19,6 +19,7 @@ export const KIT_FEED = {
   resolve: ['Merge when resolved. Resolving. All of them.'],
   stance: ['{a} switched to {b}.'],
   drone: ['{a} sent a scout. It is filing bugs on your base.'],
+  light: ['{a} switched on the ring light. Everyone looks great and nobody is safe.'],
   // v6.1 CC and states (docs/02_CHAMPIONS_AND_SKILLS.md [v6.1 numbering] section 6)
   charm: ['{a} sent a calendar invite. Nobody can decline.'],
   fear: ['{a} read out the incident report. Everyone left.'],

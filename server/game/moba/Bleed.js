@@ -19,12 +19,8 @@ export class Bleed {
     return !!t && !t.epic && t.etype !== 'struct' && t.utype !== 'obj' && t.utype !== 'pet';
   }
 
-  /** Stacks applied per basic attack (`buff.bleedPerHit` overrides the champion's `kit.bleed.perHit` while active). */
-  perHit(src, now) {
-    let n = src.def.kit.bleed.perHit;
-    for (const b of src.buffs) if (b.until > now && b.stats?.bleedPerHit) n = b.stats.bleedPerHit;
-    return n;
-  }
+  /** Stacks applied per basic attack (`kit.bleed.perHit`). */
+  perHit(src) { return src.def.kit.bleed.perHit; }
 
   apply(src, t, stacks, now) {
     const cfg = src?.def?.kit?.bleed;

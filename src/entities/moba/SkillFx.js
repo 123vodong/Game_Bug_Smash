@@ -1074,7 +1074,7 @@ Object.assign(MUZZLE, {
 // MobaFx.handle() owns the registry (keyed by oid / tid / lid / sid), the per-frame update, the fade and the
 // cleanup. A LIVE builder gets (f, m, e) and sets e.upd(dt) / e.end(boom) / e.rel(); e supplies pooled images
 // (e.img), an additive Graphics (e.gfx), owned objects (e.add) and the fade factor e.vis (0..1).
-const PIN_LOOK = { nit: { c: 0xff9f43, g: '!' }, block: { c: 0xff4757, g: '■' }, suggest: { c: 0x59e08a, g: '✓' } };
+const PIN_LOOK = { nit: { c: 0xff9f43, g: '!' }, block: { c: 0xff4757, g: '■' }, suggest: { c: 0x59e08a, g: '✓' }, exhibit: { c: 0xd4af37, g: 'A', tex: 'window_03' }, flag: { c: 0xe0262c, g: '⚑', tex: 'window_04' } }; // exhibit = Lex W (hidden from enemies), flag = Mod Q (visible to all)
 const segDist = (px, py, ax, ay, bx, by) => {
   const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy || 1, t = clamp(((px - ax) * dx + (py - ay) * dy) / l2, 0, 1);
   return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
@@ -1111,6 +1111,29 @@ const zig = (g, ax, ay, bx, by, n, amp, t) => {
   for (let i = 1; i < n; i++) { const k = i / n, w = Math.sin(i * 1.7 + t) * amp; g.lineTo(ax + (bx - ax) * k + nx * w, ay + (by - ay) * k + ny * w); }
   g.lineTo(bx, by); g.strokePath();
 };
+
+/** Hold-charge ground preview (Growth E circle, EM E lane, Viral Q shot): sizes follow the spec's hold.scale so the preview matches the server. */
+function chargePreview(f, g, st, sk, p, a, fr, col, v, local) {
+  const sc = sk?.hold?.scale || {}, lerp = (r, d) => (Array.isArray(r) ? r[0] + (r[1] - r[0]) * fr : d), dx = Math.cos(a), dy = Math.sin(a);
+  if (st === 'viralCharge') {
+    const R = (sk.radius || 260) * lerp(sc.radius, 1), rng = sk.range || 0, s = f.scene, ptr = s.input?.activePointer;
+    let cx = p.x + dx * rng * 0.6, cy = p.y + dy * rng * 0.6;
+    if (local && ptr) { const w = s.cameras.main.getWorldPoint(ptr.x, ptr.y), d = Math.hypot(w.x - p.x, w.y - p.y) || 1, k = Math.min(1, rng / d); cx = p.x + (w.x - p.x) * k; cy = p.y + (w.y - p.y) * k; }
+    const full = fr >= (sk.hold?.fullMark?.at ?? 2), c2 = full ? 0xffd23f : col;
+    g.fillStyle(c2, (0.1 + 0.12 * fr) * v); g.fillCircle(cx, cy, R);
+    g.lineStyle(3, c2, 0.85 * v); g.strokeCircle(cx, cy, R);
+    if (full) { g.lineStyle(2, 0xffffff, 0.8 * v); g.strokeCircle(cx, cy, R * (0.9 + 0.05 * Math.sin(f.scene.time.now / 70))); } // full charge also marks (tracked)
+  } else if (st === 'reviewCharge' || st === 'hotTakeCharge') {
+    const L = (sk.range || 600) * lerp(sc.range, 1), W = (sk.width || (st === 'reviewCharge' ? 100 : 70)) * lerp(sc.width, 1), hw = W / 2, nx = -dy * hw, ny = dx * hw;
+    const pts = [{ x: p.x + nx, y: p.y + ny }, { x: p.x + dx * L + nx, y: p.y + dy * L + ny }, { x: p.x + dx * L - nx, y: p.y + dy * L - ny }, { x: p.x - nx, y: p.y - ny }];
+    g.fillStyle(col, (0.1 + 0.12 * fr) * v); g.fillPoints(pts, true);
+    g.lineStyle(2, col, 0.7 * v); g.strokePoints(pts, true);
+    if (st === 'hotTakeCharge') { // bounce count preview: small rings past the end of the lane
+      const n = Math.round(lerp(sc.bounce, sk.bounce?.count || 0));
+      for (let i = 0; i < n; i++) { g.lineStyle(2, 0xffffff, 0.7 * v); g.strokeCircle(p.x + dx * (L + 40 + i * 44), p.y + dy * (L + 40 + i * 44), 14 - i * 3); }
+    }
+  }
+}
 
 export const LIVE = {
   // Pixel Q: two glowing posts joined by a flickering line; brightens on every hit, fades over the last 400 ms.
@@ -1233,7 +1256,7 @@ export const LIVE = {
     const kindN = PIN_LOOK[m.pin] ? m.pin : 'nit';
     // nit: orange comment bubble (window_04) + "!" and a flickering arming ring; block: red octagon (circle_05 + star_04) that drops with a shake;
     // suggest: green check bubble (window_01) with a sparkGold glint, bobbing gently.
-    const bubTex = kindN === 'nit' ? 'window_04' : kindN === 'block' ? 'circle_05' : 'window_01';
+    const bubTex = look.tex || (kindN === 'nit' ? 'window_04' : kindN === 'block' ? 'circle_05' : 'window_01');
     if (kindN === 'block') { e.dropT = 0; }
     if (kindN === 'suggest' && !f.low) { const gl2 = loopFb(f, 'sparkGold', x, y - 52, { size: 90, depth: D.fxTop - 2, tint: look.c, a: 0.6 }); if (gl2) e.add(gl2); }
     const hideMs = Number(m.hidden) > 1 ? Number(m.hidden) : (m.hiddenAfterMs > 0 ? m.hiddenAfterMs : (m.hideAfterMs > 0 ? m.hideAfterMs : 0));
@@ -1245,9 +1268,9 @@ export const LIVE = {
     e.upd = () => {
       let vis = e.vis;
       if (enemy && hideMs > 0 && e.t > hideMs) vis *= Math.max(0, 1 - (e.t - hideMs) / 400);
-      const armed = e.t > 400, bob = kindN === 'block' ? 0 : Math.sin(e.t / 300) * (kindN === 'suggest' ? 4 : 2);
-      const drop = kindN === 'block' ? Math.max(0, 1 - e.t / 220) * 160 : 0, shk = kindN === 'block' && e.t > 220 && e.t < 380 ? rnd(-3, 3) : 0;
-      const flick = kindN === 'nit' && !armed ? (Math.sin(e.t / 40) > 0 ? 0.35 : 0.05) : (armed ? 0.3 + 0.12 * Math.sin(e.t / 240) : 0.12);
+      const armed = e.t > (kindN === 'flag' ? 300 : 400), bob = kindN === 'block' || kindN === 'flag' ? 0 : Math.sin(e.t / 300) * (kindN === 'suggest' ? 4 : 2);
+      const dropped = kindN === 'block' || kindN === 'flag', drop = dropped ? Math.max(0, 1 - e.t / 220) * 160 : 0, shk = dropped && e.t > 220 && e.t < 380 ? rnd(-3, 3) : 0;
+      const flick = (kindN === 'nit' || kindN === 'exhibit') && !armed ? (Math.sin(e.t / 40) > 0 ? 0.35 : 0.05) : (armed ? 0.3 + 0.12 * Math.sin(e.t / 240) : 0.12);
       ground.setDisplaySize(r * 2, r * 2).setAlpha(flick * vis);
       bub.setPosition(x + shk, y - 52 + bob - drop).setDisplaySize(48, 48).setAlpha(0.95 * vis);
       star?.setPosition(x + shk, y - 52 - drop).setDisplaySize(34, 34).setRotation(Math.PI / 8).setAlpha(0.8 * vis);
@@ -1290,6 +1313,7 @@ export const LIVE = {
         const s = 150 - 100 * fr;
         ring.setPosition(p.x, p.y - 40).setDisplaySize(s, s).setRotation(e.t / 300).setAlpha((0.4 + 0.5 * fr) * e.vis).setTint(col);
         glow.setPosition(p.x, p.y - 40).setDisplaySize(40 + 60 * fr, 40 + 60 * fr).setAlpha(0.35 * fr * e.vis).setTint(col);
+        if (e.t >= minMs) chargePreview(f, g, st, sk, p, a, fr, col, e.vis, m.sid === f.scene.localId);
       }
     };
     // release (chargeEnd): the bolt's thickness and brightness scale with the charge fraction

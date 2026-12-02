@@ -2756,12 +2756,13 @@ export default class TeamModeScene extends Phaser.Scene {
       _drawDragPreview(g, now) {
         const h = this._held, sk = h.spec, p = this._pred, col = sk.color ?? 0x39c2ff;
         const A = { x: h.ax, y: h.ay }, m = this._mouseWorld || A;
-        const maxLen = (sk.obj && sk.obj.len) || 400, th = (sk.obj && sk.obj.thick) || 36;
+        const maxLen = (sk.obj && sk.obj.len) || (sk.type === 'line' && sk.range) || 400, th = (sk.obj && sk.obj.thick) || (sk.type === 'line' && sk.width) || 36; // wire R: a drag line (range = max length, width = band)
         const dx = m.x - A.x, dy = m.y - A.y, d = Math.hypot(dx, dy);
         const ux = d > 8 ? dx / d : 1, uy = d > 8 ? dy / d : 0, reach = Math.min(d, maxLen);
         const B = { x: A.x + ux * reach, y: A.y + uy * reach }, F = { x: A.x + ux * maxLen, y: A.y + uy * maxLen };
         const pulse = 0.65 + 0.35 * Math.sin(now / 90), nx = -uy, ny = ux, hw = th / 2;
-        if (sk.range) { g.lineStyle(3, col, 0.4); g.strokeCircle(p.x, p.y, sk.range); }
+        const rr = sk.reach || sk.range; // reach = how far from the caster point A may be
+        if (rr) { g.lineStyle(3, col, 0.4); g.strokeCircle(p.x, p.y, rr); }
         // faint full-length ghost so the maximum reach is obvious
         g.lineStyle(2, col, 0.3);
         for (let s = 0; s < maxLen; s += 28) g.lineBetween(A.x + ux * s, A.y + uy * s, A.x + ux * Math.min(s + 14, maxLen), A.y + uy * Math.min(s + 14, maxLen));
@@ -2810,7 +2811,9 @@ export default class TeamModeScene extends Phaser.Scene {
           if (kb) this._knockArrowsInCircle(g, c.x, c.y, sk.radius, sk, col, pa);
           return;
         }
-        if (sk.input === 'drag' && !this._aimTxt.visible && !this._isTouch) { // Viktor-style two-step aim: tell the player how it works
+        if (sk.input === 'hold' && !this._held && !this._aimTxt.visible && !this._isTouch) this._aimTxt.setText(this._kt('kit.holdHint', 'Hold to charge, release to fire (tap = quick cast)')).setPosition(p.x, p.y - 150).setVisible(true);
+        else if (sk.recast && ((this._recastUntil && this._recastUntil[slot]) || 0) > now && !this._aimTxt.visible) this._aimTxt.setText(this._kt('kit.recastHint', 'Press again: recast (free)')).setPosition(p.x, p.y - 150).setVisible(true);
+        else if (sk.input === 'drag' && !this._aimTxt.visible && !this._isTouch) { // Viktor-style two-step aim: tell the player how it works
           this._aimTxt.setText(this._kt('kit.dragHint', 'Press Q at the start point, drag, release to place')).setPosition(p.x, p.y - 150).setVisible(true);
         }
         if (sk.range && !sk.global && sk.type !== 'charge') { g.lineStyle(3, col, 0.55 * a); g.strokeCircle(p.x, p.y, sk.range); } // a map-wide range ring would fill the screen
