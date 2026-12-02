@@ -2020,3 +2020,5 @@ export function castFx(f, kind, style, c) {
 export const hasStyle = (kind, style) => !!TABLES[kind]?.[style];
 /** Style key of a skill spec for one kind (`fx` is a string, or { dash, zone, ... } for multi-part skills). */
 export const styleFor = (sk, kind) => (!sk || !sk.fx ? null : typeof sk.fx === 'string' ? sk.fx : sk.fx[kind] || null);
+/** Private helpers shared with the roster-expansion style files (Batch1Fx.js ...), which register their styles into TABLES. */
+export const FXK = { sp, gl, fb, fbx, N, TABLES, FBX, rec, recAll, colOf, champOf, rnd, ang, TAU, GROUND, G, inDisc, lineSteps, loop, ghost, toRad, teleG, sector, alongAt };

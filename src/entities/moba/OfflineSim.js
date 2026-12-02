@@ -35,6 +35,9 @@ import {
 } from '../../../shared/moba/map.js';
 import { SPELLS, DEFAULT_SPELLS, ROLE_SPELLS, validSpellPair, spellCooldownMs, spellInitialCharges } from '../../../shared/moba/spells.js';
 import { WORLD_5V5 } from './world.js';
+import * as B1 from './OfflineBatch1.js';
+import { B3Sim } from './OfflineBatch3.js';
+import * as B2 from './OfflineBatch2.js';
 
 const BOT_NAMES = ['Ada', 'Linus', 'Grace', 'Ken', 'Barbara', 'Dennis', 'Margaret', 'Guido', 'Bjarne', 'Yuki'];
 const LANE_OF_ROLE = { top: 'top', mid: 'mid', bot: 'bot', support: 'bot', jungle: null };
@@ -50,12 +53,14 @@ const KIT_HANDLERS = {
   place: '_place', rewind: '_rewind', summon: '_summon', reload: '_reloadStart',
   deliver: '_deliver', serve: '_serve', resolve: '_resolve', objcmd: '_objcmd',
   cone: '_cone', line: '_line', arc: '_arc', // v6.1 delivery shapes
+  arena: '_b3Arena', grapple: '_b3Grapple', attach: '_b3Attach', // batch 3 (OfflineBatch3.js)
+  charge: '_b2Charge', flight: '_b2Flight', // batch 2 (OfflineBatch2.js)
 };
 /** v6.1 CC spec key -> unit field (the CC_TYPES key equals the spec key). Handlers run in this order. */
-const CC_FIELD = { airborne: 'airUntil', charm: 'charmUntil', fear: 'fearUntil', taunt: 'tauntUntil', blind: 'blindUntil', disarm: 'disarmUntil', suppress: 'suppressUntil' };
+const CC_FIELD = { airborne: 'airUntil', charm: 'charmUntil', fear: 'fearUntil', taunt: 'tauntUntil', blind: 'blindUntil', disarm: 'disarmUntil', suppress: 'suppressUntil', poly: 'polyUntil' };
 const CC_KEYS = Object.keys(CC_FIELD);
 /** CC_TYPES key -> field that makes the `cc:<tag>` buff tag active. */
-const CC_TAG_FIELD = { ...CC_FIELD, untarget: '_untargetUntil', revive: '_reviveUntil' };
+const CC_TAG_FIELD = { ...CC_FIELD, untarget: '_untargetUntil', revive: '_reviveUntil', ground: 'groundUntil' };
 /** v6.1: skill types whose `self{}` block is applied to the caster at cast start. */
 const SELF_TYPES = new Set(['circle', 'zone', 'cone', 'line', 'arc']);
 /** Smallest signed angle (rad) from a to b, in [-PI, PI]. */
@@ -88,6 +93,7 @@ export class OfflineSim {
     this._traps = [];
     this._objs = [];     // v6 placed objects (fx-only objects + obj units): see _objAdd
     this._objAt = 0;
+    this.b3 = new B3Sim(this);
     this._firstBlood = false;
     this.state = {
       phase: 'lobby', lobbyEndsAt: this.t + lobbyMs, startedAt: 0, winner: '', blueKills: 0, redKills: 0,
@@ -142,6 +148,7 @@ export class OfflineSim {
       else if (m.type === 'stop') { me._order = null; me.targetId = ''; }
       this._cancelRecall(me);
     } else if (type === 'cast') this._cast(me, m);
+    else if (type === 'useObj') this.b3.useObj(me, m);
     else if (type === 'upgrade') this._upgradeSkill(me, m?.slot);
     else if (type === 'active') this._useActiveItem(me);
     else if (type === 'ward') this._placeWard(me, m);
@@ -290,7 +297,7 @@ export class OfflineSim {
     const oldMax = c.maxHp;
     c.maxHp = Math.round(R.statAt(b.hp, g.hp, c.level) + it.hp);
     c.maxMana = Math.round(R.statAt(b.mana, g.mana, c.level) + it.mana);
-    c.ad = Math.round(R.statAt(b.ad, g.ad, c.level) + it.ad);
+    c.ad = Math.round((R.statAt(b.ad, g.ad, c.level) + it.ad + B1.bonusAd(c)) * B1.adMul(this, c)); // batch 1: Growth stacks (flat), adPct buffs
     c.ap = Math.round((b.ap + it.ap) * (1 + it.apPct));
     c.armor = Math.round(R.statAt(b.armor, g.armor, c.level) + it.armor);
     c.mr = Math.round(R.statAt(b.mr || 30, g.mr || 1.2, c.level) + (it.mr || 0));
@@ -307,6 +314,8 @@ export class OfflineSim {
     const asExtra = ((c._prefetchUntil || 0) > this.t ? 0.2 : 0) + asBuff;
     c.as = +(R.statAt(b.as, g.as, c.level) * (1 + it.as + asExtra)).toFixed(3);
     c._haste = it.haste; c._ls = it.lifesteal; c._armorPen = it.armorPen || 0; c._mrPen = it.mrPen || 0; c._manaRegen = it.manaRegen || 0;
+    B2.b2Recalc(this, c, def, b, g, it); // batch 2 stance mods
+    this.b3.recalc(c);
     if (full) { c.hp = c.maxHp; c.mana = c.maxMana; } else if (c.maxHp > oldMax) c.hp += c.maxHp - oldMax;
   }
 
@@ -534,6 +543,8 @@ export class OfflineSim {
     }
     this._tickTraps(now);
     this._tickObjs(now);
+    B1.bleedTick(this, now);
+    B2.b2World(this, now);
     if (now >= this._waveAt) { this._spawnWave(); this._waveAt = now + R.WAVE_EVERY_MS; }
     st.units.forEach((u) => this._unitTick(u, dt));
     st.structures.forEach((s) => this._towerTick(s));
@@ -713,7 +724,7 @@ export class OfflineSim {
       if (d < bud) { bud = d; bu = u; }
     });
     st.champions.forEach((c) => {
-      if (c.dead || c.team !== foe || this._hiddenFrom(c, src.team) || !this._isTargetable(c)) return;
+      if (c.dead || c.team !== foe || this._hiddenFrom(c, src.team) || !this._isTargetable(c, src)) return;
       const d = dist(src, c); if (d < bcd) { bcd = d; bc = c; }
     });
     st.structures.forEach((s) => {
@@ -732,6 +743,7 @@ export class OfflineSim {
       return;
     }
     if (u.kind === 'obj') return; // placed objects are driven by _tickObjs
+    if ((u._carriedUntil || 0) > this.t) return; // carried by a Hard Deadline charge
     if (u.kind === 'pet') { if (u._drone) this._droneTick(u, dt); else this._petTick(u, dt); return; }
     if (u.kind === 'ward') { if (this.t >= (u._expiresAt || 0)) u.alive = false; return; }
     const sp = u._spec;
@@ -778,7 +790,7 @@ export class OfflineSim {
     let t = null;
     // 1. Priority aggro: enemy champion who attacked an allied champion within 2.5s
     for (const c of st.champions.values()) {
-      if (c.dead || c.team === s.team || this._hiddenFrom(c, s.team) || !this._isTargetable(c)) continue;
+      if (c.dead || c.team === s.team || this._hiddenFrom(c, s.team) || !this._isTargetable(c, s)) continue;
       const dx = c.x - s.x, dy = c.y - s.y;
       if (dx * dx + dy * dy > rng2) continue;
       const lh = c._lastChampHit;
@@ -800,7 +812,7 @@ export class OfflineSim {
     if (!t) {
       let bd = rng2;
       for (const c of st.champions.values()) {
-        if (c.dead || c.team === s.team || this._hiddenFrom(c, s.team) || !this._isTargetable(c)) continue;
+        if (c.dead || c.team === s.team || this._hiddenFrom(c, s.team) || !this._isTargetable(c, s)) continue;
         const dx = c.x - s.x, dy = c.y - s.y, d2 = dx * dx + dy * dy;
         if (d2 <= bd) { bd = d2; t = c; }
       }
@@ -852,7 +864,7 @@ export class OfflineSim {
   _champTick(c, dt) {
     const t = this.t;
     this._tickSpellCharges(c, t);
-    if (c.dead) { if (t >= c.respawnAt) this._respawn(c); return; }
+    if (c.dead) { if (c._arena || c._rico || c._attach || c._tkUse || c._tkPull) this.b3.onDeath(c); if (t >= c.respawnAt) this._respawn(c); return; }
     this._kitTick(c, t, dt);
     if (c.dead) return;
     // Tower Heal Relics pickup (own team only, restores 18% HP + 15% Mana, 60s respawn)
@@ -947,12 +959,13 @@ export class OfflineSim {
     const speed = c.ms * (c.slowUntil > t ? 1 - c.slowPct / 100 : 1), rooted = c.rootedUntil > t;
     if (o.type === 'move') { if (!rooted && this._moveAlong(c, o, speed, dt, o)) c._order = null; return; }
     const target = this._ent(o.id);
-    if (!this._alive(target) || (target.team === c.team) || target.kind === 'pet' || this._hiddenFrom(target, c.team) || !this._isTargetable(target)) { c._order = null; c.targetId = ''; return; }
+    if (!this._alive(target) || (target.team === c.team) || target.kind === 'pet' || this._hiddenFrom(target, c.team) || !this._isTargetable(target, c)) { c._order = null; c.targetId = ''; return; }
     if (dist(c, target) > c.range + this._radius(target)) { if (!rooted) this._moveAlong(c, target, speed, dt, o); }
-    else if (t >= c._atkAt && !((c.disarmUntil || 0) > t)) { // disarm: no basic attacks (skills and movement still work)
+    else if (t >= c._atkAt && !((c.disarmUntil || 0) > t) && !((c.polyUntil || 0) > t) && !c._noAtk && !c._attach) { // disarm / flight: no basic attacks (skills and movement still work)
       c._atkAt = t + 1000 / Math.max(0.2, c.as);
       c.action = 'attack'; c.action_seq++;
       this._attack(c, target, c.ad, CHAMPIONS[c.champ].ranged);
+      this.b3.onAttack(c);
     }
   }
 
@@ -1028,7 +1041,12 @@ export class OfflineSim {
         if (this.t - (src._missAt || 0) >= CCT.MISS_TEXT_THROTTLE_MS) { src._missAt = this.t; this.emit('fx', { k: 'miss', id: src.id, x: Math.round(src.x), y: Math.round(src.y) }); }
         return;
       }
-      this._damage(target, raw, src);
+      if (target.champ && B2.b2Hides(this, src, target)) return; // flying champion: minions, monsters, towers and melee cannot hit it
+      const hm = src.champ ? B2.b2Pre(this, src, target) : null; // batch 2: Hot Migration
+      if (src.champ && (src.polyUntil || 0) > this.t) return; // wireframed: no basic attacks
+      this._damage(target, hm ? raw * hm.mul : raw, src);
+      if (src.champ) B1.onBasic(this, src, target); // batch 1: Bleed stacks, Tumble bonus, Crunch Counter
+      if (src.champ) B2.b2Post(this, src, target, raw, hm); // batch 2: empowered slow / pierce, Router bounce
     };
     if (delay > 30) this._timers.push([this.t + delay, go]); else go();
   }
@@ -1070,7 +1088,7 @@ export class OfflineSim {
         if (!hasMinion) dmg *= R.BACKDOOR_DAMAGE_MUL;
       }
     }
-    if (src?.champ && !trueDmg) {
+    if (src?.champ && !trueDmg && !this._noOnHit) {
       const srcP = itemPassives(src.items);
       const roleP = championPassive(CHAMPIONS[src.champ])?.id;
       // Basic-attack & champion-specific passives
@@ -1140,6 +1158,7 @@ export class OfflineSim {
       const tgtP = itemPassives(target.items);
       const tgtRoleP = championPassive(CHAMPIONS[target.champ])?.id;
       if (tgtP.has('fortress')) dmg *= 0.9;
+      if (!trueDmg) dmg *= B1.keepMul(this, target); // dmgReduction buffs (Lex W)
       if (tgtRoleP === 'brick_wall') {
         let nearAlly = false;
         for (const al of this.state.champions.values()) if (al.id !== target.id && al.team === target.team && !al.dead && dist(al, target) <= 450) { nearAlly = true; break; }
@@ -1200,6 +1219,7 @@ export class OfflineSim {
       }
       return dmg;
     }
+    if (target.champ) dmg = B2.b2Absorb(this, target, dmg, trueDmg); // batch 2: Ledger budget absorbs after mitigation and shields
     // v6 link (Hira W): sharePct of every damage instance is redirected, already mitigated, to the partner (never lethal, never re-shared).
     if (target.champ && target._link && !this._sharing && dmg > 0) {
       const lk = target._link, other = this.state.champions.get(lk.a === target.id ? lk.b : lk.a);
@@ -1213,6 +1233,7 @@ export class OfflineSim {
     if (target.champ && (target._reviveUntil || 0) > this.t && dmg >= target.hp) { this._reviveTrigger(target); return 0; } // v6.1 revive guard
     target.hp = Math.max(0, target.hp - dmg);
     if (src?.champ && src._ls && !byPet) src.hp = Math.min(src.maxHp, src.hp + dmg * src._ls * this._healMul(src));
+    if (src?.champ) B1.lifesteal(this, src, target, dmg); // Closer: heals from every damage channel
     if (target.hp <= 0) this._kill(target, src);
     return dmg;
   }
@@ -1232,7 +1253,9 @@ export class OfflineSim {
         const kAugs = killer.augments || [];
         const augGold = kAugs.includes('bug_bounty') ? 45 : 0;
         const totalGold = R.KILL_GOLD + (this._firstBlood ? 0 : R.FIRST_BLOOD_BONUS) + bounty + augGold;
+        B2.b2OnKill(this, killer, target); // batch 2: Recruiter drops CVs on a takedown
         killer.kills++; killer._streak = (killer._streak || 0) + 1;
+        B1.onKill(this, killer);
         killer.gold += totalGold;
         killer.xp += R.KILL_XP_BASE + R.KILL_XP_PER_VICTIM_LEVEL * target.level; this._levelCheck(killer);
         if (killer.team === 'blue') st.blueKills++; else st.redKills++;
@@ -1515,7 +1538,7 @@ export class OfflineSim {
   _cancelRecall(c) { if (c.recallUntil) c.recallUntil = 0; }
 
   _recall(c) {
-    if (c.dead || c.recallUntil || this._ccLocked(c)) return;
+    if (c.dead || c.recallUntil || this._ccLocked(c) || c._flightUntil > this.t) return; // no recall in flight (land first)
     let dur = c.augments?.includes('recall_opt') ? Math.round(R.RECALL_MS * 0.65) : R.RECALL_MS;
     // v6 beacon: a live allied beacon shortens the recall and ends there instead of the fountain.
     const bc = this._objs.find((o) => o.kind === 'beacon' && o.team === c.team && this.t < o.until);
@@ -1554,7 +1577,7 @@ export class OfflineSim {
   /** Knockback `dist` px straight away from (fx, fy), stopped by walls; into a wall → wallStun. */
   _knock(e, fx0, fy0, distPx, wallStunMs) {
     if (!e || isStruct(e) || R.EPICS[e.kind] || e.kind === 'pet' || e.kind === 'obj' || !this._alive(e)) return;
-    if ((e.suppressUntil || 0) > this.t || !this._isTargetable(e)) return; // v6.1: suppressed units are not displaceable; untargetable take no CC
+    if ((e.suppressUntil || 0) > this.t || !this._isTargetable(e) || B2.b2Block(this, e, 'knock')) return; // v6.1: suppressed units are not displaceable; untargetable take no CC; unstoppable ignores it
     const dx = e.x - fx0, dy = e.y - fy0, d = Math.hypot(dx, dy);
     const ux = d > 1 ? dx / d : 1, uy = d > 1 ? dy / d : 0;
     const goal = this.world.clampToMap(e.x + ux * distPx, e.y + uy * distPx);
@@ -1584,13 +1607,16 @@ export class OfflineSim {
     c._mix = []; c._mixAt = 0; c._pkg = null; c._tipMulUntil = 0;
     c._shadow = null; c._echo = null; c._tbox = null; c._tether = null; c._link = null; c._linkOwn = null; c._reload = null; c._hold = null;
     c._hist = []; c._histAt = 0; c._bx = c._bx || {}; c._ext = c._ext || {}; c._extSig = '';
+    B2.b2Init(this, c);
     this._ccClear(c);
+    this.b3.reset(c);
   }
 
   // ───────────────────────── v6.1 CC + states (contract: docs/02_CHAMPIONS_AND_SKILLS.md [v6.1 numbering] section 3) ─────────────────────────
   /** Reset every v6.1 timer (spawn, respawn, death, champion switch). */
   _ccClear(c) {
     for (const f of Object.values(CC_FIELD)) c[f] = 0;
+    c.groundUntil = 0;
     c._ccSrc = {}; c._untargetUntil = 0; c._reviveUntil = 0; c._reviveCfg = null; c._suppressing = null; c._windup = null;
     c._fearDir = null; c._fearFrom = null; c._missAt = 0;
   }
@@ -1602,17 +1628,17 @@ export class OfflineSim {
     return out;
   }
   /** Units that cannot move / act: suppress, airborne, or channelling a suppress. */
-  _ccLocked(c, t = this.t) { return (c.suppressUntil || 0) > t || (c.airUntil || 0) > t || !!c._suppressing; }
+  _ccLocked(c, t = this.t) { return (c.suppressUntil || 0) > t || (c.airUntil || 0) > t || !!c._suppressing || (c._b3Lock || 0) > t; }
   /** Any hard CC (stun, airborne, charm, fear, taunt, suppress) active. */
   _hardCc(c, t = this.t) {
-    return c.stunnedUntil > t || (c.airUntil || 0) > t || (c.charmUntil || 0) > t || (c.fearUntil || 0) > t || (c.tauntUntil || 0) > t || (c.suppressUntil || 0) > t;
+    return c.stunnedUntil > t || (c.airUntil || 0) > t || (c.charmUntil || 0) > t || (c.fearUntil || 0) > t || (c.tauntUntil || 0) > t || (c.suppressUntil || 0) > t || (c.polyUntil || 0) > t;
   }
   /** Skills cannot be cast: stun/airborne/suppress, charm/fear/taunt, suppress channel, global windup. */
-  _noCast(c, t = this.t) { return this._hardCc(c, t) || !!c._suppressing || !!c._windup; }
+  _noCast(c, t = this.t) { return this._hardCc(c, t) || !!c._suppressing || !!c._windup || (c._b3Lock || 0) > t; }
   /** Summoner spells and items: usable under charm / fear / taunt / silence / disarm / blind, never under stun / airborne / suppress. */
   _noSpell(c, t = this.t) { return c.stunnedUntil > t || this._ccLocked(c, t); }
   _orderLocked(c, t = this.t) { return !!c && (this._ccLocked(c, t) || (c.charmUntil || 0) > t || (c.fearUntil || 0) > t || (c.tauntUntil || 0) > t); }
-  _isTargetable(e) { return !(e && e.champ && (e._untargetUntil || 0) > this.t); }
+  _isTargetable(e, att) { return !(e && e.champ && (e._untargetUntil || 0) > this.t) && !(att && B2.b2Hides(this, att, e)); } // att: batch 2 flight hideFrom
 
   /** A CC ended early (cleanse / src_dead / cancel / revive / teleport). */
   _ccBreak(e, key, why) {
@@ -1645,10 +1671,12 @@ export class OfflineSim {
     if (!e.champ && e.kind !== 'dummy') return 0; // minions / camps ignore CC offline (same as stun / slow here)
     const x = Math.round(e.x), y = Math.round(e.y);
     if (e.champ && ((e._stasisUntil || 0) > t || (e._untargetUntil || 0) > t)) return 0; // 2. stasis / untargetable
+    if (B2.b2Block(this, e, key)) return 0; // batch 2: unstoppable (Roadmap charge) ignores the CC
     if ((key === 'charm' || key === 'fear' || key === 'taunt' || key === 'suppress') && !src) return 0;
     if (key === 'suppress' && !src.champ) return 0;
     const block = (why) => { this.emit('fx', { k: 'ccBlock', id: e.id, type: key, why, x, y }); return 0; };
     let ms = spec.ms;
+    if (key === 'poly' && src?.champ === 'wire' && e._marks?.sketch?.until > t) ms += 150; // Sketched: poly +150 ms before DR
     if (ty.hard && e.champ) { // 4./5. immunity window + diminishing returns
       if ((e._ccImmuneUntil || 0) > t) return block('immune');
       const d = R.applyHardCcDuration(e, spec.ms, t);
@@ -1656,8 +1684,8 @@ export class OfflineSim {
       ms = key === 'suppress' ? Math.max(d, spec.ms * CCT.SUPPRESS_MIN_FRAC) : d;
     }
     ms = Math.round(Math.min(CCT.MAX_MS[key], ms));
-    if (key === 'charm' || key === 'fear' || key === 'taunt') { // they replace one another: the latest wins
-      for (const o of ['charm', 'fear', 'taunt']) if (o !== key) e[CC_FIELD[o]] = 0;
+    if (key === 'charm' || key === 'fear' || key === 'taunt' || key === 'poly') { // they replace one another: the latest wins
+      for (const o of ['charm', 'fear', 'taunt', 'poly']) if (o !== key) e[CC_FIELD[o]] = 0;
       e[CC_FIELD[key]] = t + ms;
     } else e[CC_FIELD[key]] = Math.max(e[CC_FIELD[key]] || 0, t + ms);
     (e._ccSrc ||= {})[key] = src ? src.id : '';
@@ -1785,6 +1813,8 @@ export class OfflineSim {
 
   /** Death / champion switch: end every channel and personal object without refunds. */
   _kitDown(c) {
+    B1.down(c);
+    B2.b2Down(this, c);
     this._holdEnd(c);
     if (c._tether) this._tetherEnd(c);
     if (c._link) this._linkEnd(c._link);
@@ -1816,6 +1846,7 @@ export class OfflineSim {
   _kitTick(c, t, dt) {
     const def = CHAMPIONS[c.champ], kit = def.kit || {}, rs = kit.res;
     if (rs && rs.gainPerSec > 0) c._res[rs.key] = Math.min(rs.max, (c._res[rs.key] ?? 0) + rs.gainPerSec * dt);
+    B2.b2Tick(this, c, t, dt);
     if (t >= c._histAt) {
       c._histAt = t + K.HIST_SAMPLE_MS;
       c._hist.push({ t, x: c.x, y: c.y, hp: c.hp });
@@ -1874,6 +1905,8 @@ export class OfflineSim {
     if (c._shadow && t >= c._shadow.until) this._shadowEnd(c);
     if (c._echo && t >= c._echo.until) c._echo = null;
     this._suppressTick(c, t);
+    B1.tick(this, c, t);
+    this.b3.tick(c, t, dt);
     const wu = c._windup; // global shot windup: moveSlow 0.5, no other cast; a hard CC cancels the shot (mana already spent)
     if (wu) {
       if (this._hardCc(c, t) || c._suppressing) c._windup = null;
@@ -1898,6 +1931,9 @@ export class OfflineSim {
     for (const o of this._objs) { if (o.owner !== c.id) continue; if (o.kind === 'turret') nt++; else if (o.kind === 'pin') np++; }
     if (nt) out.push(`kit:turrets:${nt}`);
     if (np) out.push(`kit:pins:${np}`);
+    out.push(...B1.tags(this, c, t)); // batch 1: dashchain growth tumble crunch bleed tracked
+    out.push(...this.b3.tags(c, t));
+    out.push(...B2.b2Tags(this, c)); // batch 2: budget, cv, charge
     return out;
   }
 
@@ -1905,6 +1941,9 @@ export class OfflineSim {
   _kitDeny(c, sk, m) {
     const t = this.t, sp = sk.spend;
     if (sp && Math.floor(c._res?.[sp.res] ?? 0) < sp.min) return 'needRes';
+    const b1 = B1.castDeny(this, c, sk, m); // batch 1: ground zone, needBleed, own-mark dash
+    if (b1) return b1;
+    const dn = B2.b2Deny(c, sk); if (dn) return dn;
     switch (sk.type) {
       case 'shadow': if (sk.shadow?.mode === 'swap' && !(c._shadow && c._shadow.until > t)) return 'noShadow'; break;
       case 'resolve': if (!this._objs.some((o) => o.owner === c.id && o.kind === 'pin' && o.group === sk.resolve.group)) return 'noPins'; break;
@@ -2262,6 +2301,7 @@ export class OfflineSim {
         this._objUnit(c, rec, hp, p);
         break;
       }
+      case 'ticket': this.b3.ticketPlace(ctx); break;
       case 'beacon': {
         const rec = this._objAdd(c, { ...base, x: c.x, y: c.y, r: ob.r, allyRecallMs: ob.allyRecallMs }, ob.maxActive || 1);
         send(rec, { r: ob.r, ms: ob.ms });
@@ -2275,9 +2315,13 @@ export class OfflineSim {
         send(rec, extra);
         break;
       }
+      case 'firewall': B1.placeFirewall(this, ctx, base, send); break;
       default: break;
     }
   }
+  _b3Arena(ctx) { this.b3.arena(ctx); }
+  _b3Grapple(ctx) { this.b3.grapple(ctx); }
+  _b3Attach(ctx) { this.b3.attach(ctx); }
   /** Stack E second press: portal B within obj.range2 of the caster. */
   _portalB(c, sk, slot, rc, m) {
     const A = c._portalA, ob = sk.obj, t = this.t;
@@ -2462,6 +2506,8 @@ export class OfflineSim {
 
   /** Stop a straight move at the edge of a barricade (dashes / knockbacks); only when starting outside it. */
   _clipObjs(x0, y0, x1, y1, r) {
+    const ac = this.b3.clipArena(x0, y0, x1, y1, r); // batch 3: the duel ring stops dashes, blinks, knockbacks and pulls
+    if (ac) { const r2 = this._clipObjs(x0, y0, ac.x, ac.y, r); return { x: r2.x, y: r2.y, hit: true }; }
     const bs = this._objs.filter((o) => o.kind === 'barricade' || o.kind === 'barrier'); // v6.1: barrier = segment version
     const len = Math.hypot(x1 - x0, y1 - y0);
     if (!bs.length || len < 1) return { x: x1, y: y1, hit: false };
@@ -2524,6 +2570,7 @@ export class OfflineSim {
           break;
         }
         case 'barrier': this._barrierPush(o); break;
+        case 'ticket': this.b3.ticketTick(o, t); break;
         case 'barricade': {
           const push = (e, navR) => {
             const dx = e.x - o.x, dy = e.y - o.y, dd = Math.hypot(dx, dy), minD = o.r + navR;
@@ -2672,7 +2719,7 @@ export class OfflineSim {
     const ph = m.ph === 'down' || m.ph === 'up' || m.ph === 'cancel' ? m.ph : '';
     if (ph === 'cancel') { this._holdEnd(c); return; } // free, exempt from every gate
     // v6: the ACTIVE spec for this slot (stance variants fully replace the base spec).
-    let sk = resolveSkill(def, slot, c._stance);
+    let sk = m._spec || resolveSkill(def, slot, c._stance); // _spec: a dashChain step
     if (!sk || c.dead || c.stunnedUntil > t || c._dispUntil > t || (c.silencedUntil || 0) > t) return;
     if (this._noCast(c, t)) return; // v6.1: airborne / suppress / charm / fear / taunt, suppress channel, global windup
     if (slot === 'r' && c.level < R.ULT_UNLOCK_LEVEL) return;
@@ -2684,6 +2731,7 @@ export class OfflineSim {
     // v6 state actions on a second press: Swipe reload (ignores cooldown + mana), Ops tether (free cut, no refund).
     if (sk.type === 'reload' && c._reload) { this._reloadPress(c); return; }
     if (sk.type === 'tether' && c._tether && sk.tether?.recastEnds) { this._tetherEnd(c); return; }
+    if (sk.type === 'attach' && c._attach && sk.attach?.recastEnds) { this.b3.detach(c, 'recast'); return; }
     // v5 recast: the second press is free (no mana / cooldown).
     c._recast = c._recast || {};
     const rc = sk.recast ? c._recast[slot] : null;
@@ -2697,9 +2745,11 @@ export class OfflineSim {
         c.action = slot; c.action_seq++;
         return;
       }
+      if (sk.recast.mode === 'dashChain') { B1.chainStep(this, c, sk, slot, m); return; }
       if (sk.recast.mode === 'again') { this._cast(c, { ...m, _again: true }); return; }
       if (sk.recast.mode === 'place2') { this._portalB(c, sk, slot, rc, m); return; }
       if (sk.recast.mode === 'toObj') { this._toBeacon(c, slot, rc); return; }
+      if (sk.recast.mode === 'grapple') { this.b3.grappleChain(c, m, sk, slot, rc); return; }
     }
     // v6 hold: down = validate only (nothing spent), up = fire scaled by the charge, no ph = quick-cast.
     const hold = sk.input === 'hold' ? sk.hold : null;
@@ -2711,7 +2761,7 @@ export class OfflineSim {
       holdF = clamp01((t - h.t0 - hold.minMs) / Math.max(1, hold.maxMs - hold.minMs));
     } else if (hold && !ph) holdF = hold.quick ?? 0.35;
     const freeCast = !!(m._again || m._echo);
-    if (!freeCast && !(this.noCd && isLocal) && c[key] > t) return;
+    if (!freeCast && !(this.noCd && isLocal) && c[key] > t && !sk.keepCd) return; // keepCd (Arch Land) ignores the running cooldown
     if (!freeCast && !(this.noMana && isLocal) && c.mana < sk.mana) return;
     if (m.id && this._hiddenFrom(this._ent(m.id), c.team)) return; // point-and-click at a hidden enemy
     if (!freeCast && this._kitDeny(c, sk, m)) return; // spend gate, no shadow / pins / turrets / package / ally ...
@@ -2734,7 +2784,7 @@ export class OfflineSim {
       if (spend && spendUnits > 0) c._res[spend.res] -= spendUnits;
       if (sk.recast) c._recast[slot] = { until: t + (sk.recast.ms || 3000), x0: castOx, y0: castOy };
       const cdMs = R.skillCooldownMs(sk.cd, (c._haste || 0) + blueCdr, rank);
-      c[key] = (this.noCd && isLocal) ? 0 : t + cdMs;
+      if (!sk.keepCd) c[key] = (this.noCd && isLocal) ? 0 : t + cdMs;
       // v6 timebox: remember the cooldown length this cast started (W / R excluded by the spec)
       if (c._tbox && c._tbox.until > t && sk.type !== 'timebox' && !(c._tbox.exclude || []).includes(slot)) c._tbox.spent[slot] = cdMs;
       // v6 echo: the next non-excluded cast disarms the echo and queues a free copy
@@ -2813,11 +2863,11 @@ export class OfflineSim {
       if (sk.slow) { e.slowUntil = t + sk.slow.ms; e.slowPct = Math.round(sk.slow.pct * 100); }
       if (srcP.has('frost')) { e.slowUntil = Math.max(e.slowUntil || 0, t + 1500); e.slowPct = Math.max(e.slowPct || 0, 25); }
       if (roleP === 'strict_audit') e._auditUntil = t + 2000;
-      if (sk.root) {
+      if (sk.root && !B2.b2Block(this, e, 'root')) {
         const rms = e.champ ? R.applyHardCcDuration(e, sk.root.ms, t) : sk.root.ms;
         if (rms > 0) e.rootedUntil = Math.max(e.rootedUntil || 0, t + rms);
       }
-      if (sk.stun) {
+      if (sk.stun && !B2.b2Block(this, e, 'stun')) {
         const sms = e.champ ? R.applyHardCcDuration(e, sk.stun.ms, t) : sk.stun.ms;
         if (sms > 0) e.stunnedUntil = Math.max(e.stunnedUntil || 0, t + sms);
       }
@@ -2839,7 +2889,7 @@ export class OfflineSim {
     };
     const hit = (e, extra = 0, from = null, mul = 1, inChain = false, isReturn = false) => {
       if (!this._alive(e)) return;
-      if (e.champ && (e._spellShieldUntil || 0) > this.t) {
+      if (e.champ && (e._spellShieldUntil || 0) > this.t && !((e._unstoppableUntil || 0) > this.t)) { // unstoppable ignores the CC before a spell shield is spent
         e._spellShieldUntil = 0;
         fx({ k: 'hit', id: e.id, color: 0xffffff });
         if (!strikePhase) this._ccApplyAll(c, sk, e, true); // v6.1: ccBlock why 'shield' for every CC of the skill
@@ -2847,8 +2897,11 @@ export class OfflineSim {
       }
       const wasChampAlive = !!e.champ && !e.dead;
       const useTrue = !!(isReturn && sk.returnTrueDmg);
-      this._damage(e, (amt(sk.dmg) + extra) * mul, c, false, useTrue, useTrue ? 'true' : skillDamageType(sk));
+      this._damage(e, (amt(sk.dmg) + extra) * mul * B1.dmgMul(this, c, sk, e), c, false, useTrue, useTrue ? 'true' : skillDamageType(sk));
       effects(e);
+      B1.skillHit(this, ctx, sk, e, wasChampAlive);
+      B2.b2OnSkillHit(this, c, e); // batch 2: CV drop, Kickoff shield
+      if (sk.bounce && !inChain && !isReturn) B2.b2SkillBounce(this, c, e, sk, (amt(sk.dmg) + extra) * mul);
       if (sk.killReset && wasChampAlive && !this._alive(e)) {
         c[key] = 0;
         fx({ k: 'buff', sid: c.id, slot, color: 0xffd23f });
@@ -2862,7 +2915,7 @@ export class OfflineSim {
           if ((c[k2] || 0) > this.t) c[k2] = Math.max(this.t, c[k2] - refMs);
         }
       }
-      fx({ k: 'hit', id: e.id, color: sk.color });
+      fx({ k: 'hit', id: e.id, color: sk.color, ...B2.b2HitAbs(e) });
       if (this._alive(e)) {
         if (sk.pull && e.team !== 'neutral' && !R.EPICS[e.kind]) {
           const pdx = c.x - e.x, pdy = c.y - e.y, pd = Math.hypot(pdx, pdy) || 1;
@@ -2914,8 +2967,9 @@ export class OfflineSim {
           const an = base + (count > 1 ? (i / (count - 1) - 0.5) * spread : 0), ux = Math.cos(an), uy = Math.sin(an);
           fx({ k: 'proj', sid: c.id, slot, x: Math.round(c.x), y: Math.round(c.y), dx: ux, dy: uy, speed: sk.speed, range: sk.range, width: sk.width, color: sk.color, boomerang: !!sk.boomerang });
           const x1 = c.x + ux * sk.range, y1 = c.y + uy * sk.range;
+          const fwD = B1.absorbProjectile(this, c, sk, ux, uy, x1, y1, sk.dmg ? amt(sk.dmg) : 0); // Mod firewall: shots stop at the first enemy wall
           const hits = enemies((e) => !hitSet.has(e.id) && (!sk.champOnly || this._champTargetOk(e)) && distToSeg(e.x, e.y, c.x, c.y, x1, y1) <= sk.width / 2 + this._radius(e))
-            .map((e) => ({ e, d: (e.x - c.x) * ux + (e.y - c.y) * uy })).filter((h) => h.d > 0).sort((a, b) => a.d - b.d);
+            .map((e) => ({ e, d: (e.x - c.x) * ux + (e.y - c.y) * uy })).filter((h) => h.d > 0 && h.d <= fwD).sort((a, b) => a.d - b.d);
           const pierceOut = !!(sk.pierce || sk.boomerang);
           for (const h of pierceOut ? hits : hits.slice(0, 1)) {
             hitSet.add(h.e.id); // one cast = one shared hit set (a fan hits each target once)
@@ -3008,6 +3062,7 @@ export class OfflineSim {
         const e = this._ent(m.id);
         if (e && e.kind !== 'pet' && this._alive(e) && this._isTargetable(e) && e.team !== c.team && (sk.targets !== 'enemyChamp' || this._champTargetOk(e)) && dist(c, e) <= sk.range + 80) {
           fx({ k: 'tgt', sid: c.id, slot, x0: Math.round(c.x), y0: Math.round(c.y), x1: Math.round(e.x), y1: Math.round(e.y), color: sk.color });
+          if (sk.ricochet) { this.b3.ricochet(ctx, e); break; } // Viral R: the chain runs from OfflineBatch3 ticks
           if (sk.shadowAt === 'origin') this._shadowSet(c, c.x, c.y, def.skills.q?.shadow?.ms || 6000); // Zero-Day leaves a shadow where you stood
           if (sk.behindTarget) {
             const x0 = c.x, y0 = c.y, d = dist(c, e) || 1, ux = (e.x - x0) / d, uy = (e.y - y0) / d;
@@ -3063,7 +3118,7 @@ export class OfflineSim {
         c.x = end.x; c.y = end.y; c._order = null; c._nav = null;
         if (sk.invisMs > 0) c._stealthUntil = t + sk.invisMs;
         if (sk.untarget) this._untargetFor(c, sk.untarget.ms); // starts with the move; offline dashes are instant so total = ms
-        fx({ k: 'dash', sid: c.id, slot, x0: Math.round(x0), y0: Math.round(y0), x1: Math.round(c.x), y1: Math.round(c.y), color: sk.color, ...(phased?.crossed ? { phase: 1 } : {}), ...(sk.untarget ? { ghost: 1 } : {}) });
+        fx({ k: 'dash', sid: c.id, slot, x0: Math.round(x0), y0: Math.round(y0), x1: Math.round(c.x), y1: Math.round(c.y), color: sk.color, ...(phased?.crossed ? { phase: 1 } : {}), ...(sk.untarget ? { ghost: 1 } : {}), ...B1.dashFx(sk) });
         if (sk.trail) {
           const tr = sk.trail, tp = { x: (x0 + c.x) / 2, y: (y0 + c.y) / 2 };
           const tick = Math.max(100, tr.tickMs || 500), dur = Math.max(tick, tr.duration || 3000);
@@ -3121,6 +3176,8 @@ export class OfflineSim {
         const group = sk.type === 'self' ? [c] : [...this.state.champions.values()].filter((a) => !a.dead && a.team === c.team && dist(a, c) <= sk.radius);
         for (const a of group) {
           if (sk.heal) a.hp = Math.min(a.maxHp, a.hp + amt(sk.heal));
+          if (sk.cleanse) this._cleanse(a); // batch 3 (Aide R)
+          if (sk.hostSpellShieldMs > 0 && this.b3.hosted(a)) a._spellShieldUntil = Math.max(a._spellShieldUntil || 0, t + sk.hostSpellShieldMs);
           if (sk.shield) { a.shield = Math.round(amt(sk.shield)); a._shieldUntil = t + (sk.duration || 3000); }
           if (sk.buff) this._setBuff(a, slot, sk.buff, sk.duration || 3000);
           if (sk.spellShieldMs > 0) a._spellShieldUntil = Math.max(a._spellShieldUntil || 0, t + sk.spellShieldMs);
@@ -3206,7 +3263,10 @@ export class OfflineSim {
     } };
     if (sk.self && SELF_TYPES.has(sk.type)) this._applySelf(ctx, sk.self); // v6.1: self{} lands at CAST START, before any delay
     if (sk.untarget && sk.type !== 'dash' && sk.type !== 'blink') this._untargetFor(c, sk.untarget.ms); // movement skills start it with the move
-    dispatch();
+    if (!B1.pre(this, ctx, sk)) dispatch();
+    B1.post(this, ctx, sk, m);
+    if (sk.resetOnCast && sk.type !== 'allies' && sk.type !== 'self') for (const sl of sk.resetOnCast) c[`cd${sl.toUpperCase()}`] = 0; // Ticket R resets Raise Ticket
+    B2.b2PostCast(this, ctx, freeCast); // batch 2: budget, CV, Land, Hot Migration, Pattern Reuse
     // v6 post-cast: Brew mix, Model/Swipe shield per spent unit
     if (sk.addMix && def.kit?.mix) {
       c._mix.push(sk.addMix);
@@ -3218,6 +3278,9 @@ export class OfflineSim {
       c._shieldUntil = Math.max(c._shieldUntil || 0, t + (sk.duration || 3000));
     }
   }
+
+  _b2Charge(ctx) { B2.startCharge(this, ctx); }
+  _b2Flight(ctx) { B2.startFlight(this, ctx); }
 
   // ───────────────────────── v3: summoner spells (rough mirror of the server) ─────────────────────────
   /** May a `targets: 'enemyChamp'` skill hit `e`? (Story Mode 2.0 lets it hit bugs and nests.) */
@@ -3235,6 +3298,7 @@ export class OfflineSim {
     if (!sp || c.dead || c.stunnedUntil > t || this._noSpell(c, t) || c[`cd${slot}`] > t) return false;
     if (sp.maxCharges > 1 && (c[`charges${slot}`] || 0) <= 0) return false;
     if (m.id && this._hiddenFrom(this._ent(m.id), c.team)) return false;
+    if (B1.denyFlash(this, c, sp, m)) return false; // grounded: Flash is denied
     if (sp.kind !== 'blink' && sp.kind !== 'heal') this._reveal(c);
     const lvAmt = (spec) => R.scaledAmount(spec, c.level, 0, 0);
     let x0 = c.x, y0 = c.y;

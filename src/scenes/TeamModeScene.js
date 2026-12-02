@@ -51,10 +51,12 @@ import { ITEMS, buyBlocker, recipePlan } from '../../shared/moba/items.js';
 import { ensureMobaTextures, D, teamColor, toArr, approach, setLooks, projectileTex, fmtTime, shakeCam } from '../entities/moba/mobaGfx.js';
 import { MobaMap } from '../entities/moba/MobaMap.js';
 import { ChampionView } from '../entities/moba/ChampionView.js';
+import { batch1Aim, batch1Deny } from '../entities/moba/Batch1Aim.js';
 import { UnitView } from '../entities/moba/UnitView.js';
 import { StructureView } from '../entities/moba/StructureView.js';
 import { MobaFx } from '../entities/moba/MobaFx.js';
 import { castFx, styleFor, VFX_NAMES, loadFb, loadIcons } from '../entities/moba/SkillFx.js';
+import * as B3In from '../entities/moba/Batch3Input.js';
 import { MobaHud } from '../entities/moba/MobaHud.js';
 import { OfflineSim } from '../entities/moba/OfflineSim.js';
 import { FallbackShopPanel, FallbackScoreboard, FallbackEndScreen } from '../entities/moba/Fallbacks.js';
@@ -79,7 +81,7 @@ const WORLD_PHASES = new Set(['playing', 'ended']); // the match world is only s
 const PRED_SNAP_PX = 120;          // reconcile: snap the predicted position when this far off
 const STICK_ORDER_MS = 110;        // joystick / arrow-key move order cadence
 const AUTO_AIM_SELF_PX = 60;       // v4 §3.3: cursor this close to your champion → auto-aim
-const NO_AIM_TYPES = new Set(['stance', 'echo', 'timebox', 'pickup', 'objcmd', 'resolve', 'rewind']); // v6: cast at self, no aim needed
+const NO_AIM_TYPES = new Set(['stance', 'echo', 'timebox', 'pickup', 'objcmd', 'resolve', 'rewind', 'flight']); // v6: cast at self, no aim needed
 const FORCED_CC = new Set(['suppress', 'airborne', 'charm', 'fear', 'taunt']); // v6.1: no casts, no orders, no local walking
 const MOUSE_IDLE_MS = 1000;       // mouse not moved for this long → auto-aim (player request 2026-11-08)
 const CULL_PAD = 260;              // views farther than this outside the camera are hidden + not updated
@@ -803,6 +805,7 @@ export default class TeamModeScene extends Phaser.Scene {
   }
 
   _onFx(m) {
+    B3In.onFx(this, m);
     if (m.sid && m.sid === this.localId && m.k !== 'spell' && m.k !== 'hit' && m.k !== 'knock' && m.k !== 'cc' && m.k !== 'suppress' && m.k !== 'gping') this._castSfx(m.slot);
     // v6.1: the local champion's CC timer rings (HUD status row); every v6.1 kind then reaches fx.handle through the default branch
     if ((m.k === 'cc' || m.k === 'ccBreak') && m.id && m.id === this.localId) this.hud.onCcFx?.(m);
@@ -922,6 +925,7 @@ export default class TeamModeScene extends Phaser.Scene {
         this.fx.hit(p.x, p.y, Number.isFinite(m.color) ? m.color : 0xffffff);
         this.fx.endShotNear(p.x, p.y, m.color);
         v.flash?.();
+        if (m.abs > 0) this.fx.number(p.x, p.y - 58, `-${Math.round(m.abs)}`, 'ally'); // Ledger budget absorbed this much (grey)
         if (this.time.now - this._myCastAt < 1600) this._markMine(m.id);
         break;
       }
@@ -1000,6 +1004,7 @@ export default class TeamModeScene extends Phaser.Scene {
     if (this.shop?.isOpen && !right) return; // left-clicks belong to the open shop
     const wp = this.cameras.main.getWorldPoint(p.x, p.y);
     this._mouseWorld = { x: wp.x, y: wp.y };
+    if (B3In.pointer(this, wp, right)) { this._mouseHeld = false; return; } // Ticket: click / tap the slip to use it
     if (!this._isTouch && !right) {
       // Desktop left-click: inspect any visible entity (ally, enemy, neutral) or clear target info on empty ground.
       const picked = this._pickEntityAt(wp.x, wp.y);
@@ -1108,6 +1113,7 @@ export default class TeamModeScene extends Phaser.Scene {
   /** Minimap drag (HUD): 'down' / 'move' = look at (x, y); 'up' = a locked camera snaps back. */
   _minimapView(x, y, phase) {
     if (!WORLD_PHASES.has(this._phase)) return;
+    if (phase === 'down' && B3In.minimap(this, x, y)) return; // Ticket icon on the minimap
     if (phase === 'up') { this._camPeek = false; return; }
     if (this._camLocked) this._camPeek = true;
     this._camFreeX = x; this._camFreeY = y;
@@ -1556,7 +1562,7 @@ export default class TeamModeScene extends Phaser.Scene {
     // v5 recast: a live recast window makes the second press free (server enforces the real window).
     // v6: a second press that is a state action (reload press, tether cut) is free too.
     const rcLive = (!!sk.recast && ((this._recastUntil && this._recastUntil[slot]) || 0) > this.time.now)
-      || (sk.type === 'reload' && !!kit.reload) || (sk.type === 'tether' && !!kit.tether && !!sk.tether?.recastEnds);
+      || (sk.type === 'reload' && !!kit.reload) || (sk.type === 'tether' && !!kit.tether && !!sk.tether?.recastEnds) || (sk.type === 'attach' && !!kit.attach);
     const left = (me[`cd${slot.toUpperCase()}`] || 0) - srvNow;
     if (!rcLive && left > 0) return this._deny(slot, `${sk.icon} ${sk.name} ready in ${(left / 1000).toFixed(1)}s`);
     if (!rcLive && (me.mana || 0) < sk.mana) return this._deny(slot, '💧 Not enough mana');
@@ -1590,7 +1596,7 @@ export default class TeamModeScene extends Phaser.Scene {
     }
     if (sk.type === 'stance') this._recastUntil = {}; // a stance switch closes every recast window
     let id = aim.id || null;
-    const wantsTarget = sk.type === 'target' || (sk.type === 'dash' && sk.toTarget);
+    const wantsTarget = sk.type === 'target' || (sk.type === 'dash' && sk.toTarget) || sk.type === 'arena' || (sk.type === 'grapple' && sk.grapple?.mode === 'champ');
     if (wantsTarget && !id) {
       // Hovered enemy first (never a pet / structure), then the nearest champion, then a unit.
       const t = this._targetNear(aim.x, aim.y, this._champOnly(sk));
@@ -1635,6 +1641,7 @@ export default class TeamModeScene extends Phaser.Scene {
   }
   /** A minimap tap while a global skill is armed fires it there (mm:1); otherwise it is a move order. */
   _minimapTap(x, y) {
+    if (B3In.minimap(this, x, y)) return;
     const g = this._globalArm;
     if (g && this.time.now < g.until) { this._globalArm = null; this._forcedAim = { x, y }; this._tryCast(g.slot, true); this._forcedAim = null; return; }
     if (this._canAct()) this._moveOrder(x, y, true);
@@ -1642,6 +1649,8 @@ export default class TeamModeScene extends Phaser.Scene {
 
   /** v6 local denial toasts (nothing is sent): resource, shadow, package, pins, turrets, reloading. '' = ok. */
   _kitDenyLocal(me, sk, kit) {
+    const b1 = batch1Deny(this, me, sk, kit, this._pred || me, (k, d) => this._kt(k, d));
+    if (b1) return b1;
     const sp = sk.spend;
     if (sp && Number(kit[sp.res] || 0) < sp.min) return this._kt('kit.needRes', 'Not enough resource');
     if (sk.type === 'shadow' && sk.shadow?.mode === 'swap' && !kit.shadow) return this._kt('kit.noShadow', 'No shadow to swap with');
@@ -1708,8 +1717,16 @@ export default class TeamModeScene extends Phaser.Scene {
   /** Auto-aim: nearest visible enemy champion within range + AUTO_AIM_SLACK, else the nearest
    *  visible enemy unit (never a pet), else straight ahead (stick / last move / facing). */
   _autoAim(sk, pos) {
+    const me1 = this._me(), b1 = me1 && batch1Aim(this, sk, pos, parseKitTags(me1.buffs), me1); // roster batch 1 special aims
+    if (b1) return b1;
     if (sk.type === 'self' || sk.type === 'allies') return { x: pos.x, y: pos.y, id: null };
     if (NO_AIM_TYPES.has(sk.type)) return { x: pos.x, y: pos.y, id: null };
+    if (sk.type === 'charge') { // Roadmap R: nearest enemy champion within range + 150, else facing (like a line)
+      const ct = this._nearestEnemyTo(pos.x, pos.y, (sk.range || 700) + 150, true);
+      if (ct) return { x: ct.x, y: ct.y, id: ct.id };
+      const cv = this.views.champs.get(this.localId), cd = this._stickDir || this._lastMoveDir || { x: cv?.facing || 1, y: 0 };
+      return { x: pos.x + cd.x * 450, y: pos.y + cd.y * 450, id: null };
+    }
     if (sk.targets === 'ally') { // v6: nearest living allied champion in range (never self); link falls back to self, others fail
       const al = this._allyNear(pos.x, pos.y, sk.range, pos);
       if (al) return { x: al.x, y: al.y, id: al.id };
@@ -2796,7 +2813,7 @@ export default class TeamModeScene extends Phaser.Scene {
         if (sk.input === 'drag' && !this._aimTxt.visible && !this._isTouch) { // Viktor-style two-step aim: tell the player how it works
           this._aimTxt.setText(this._kt('kit.dragHint', 'Press Q at the start point, drag, release to place')).setPosition(p.x, p.y - 150).setVisible(true);
         }
-        if (sk.range && !sk.global) { g.lineStyle(3, col, 0.55 * a); g.strokeCircle(p.x, p.y, sk.range); } // a map-wide range ring would fill the screen
+        if (sk.range && !sk.global && sk.type !== 'charge') { g.lineStyle(3, col, 0.55 * a); g.strokeCircle(p.x, p.y, sk.range); } // a map-wide range ring would fill the screen
         const selfArea = sk.type === 'self' || sk.type === 'allies' || ((sk.type === 'circle' || sk.type === 'zone') && !sk.range);
         if (selfArea && sk.radius) {
           g.fillStyle(col, 0.1 * a); g.fillCircle(p.x, p.y, sk.radius);
@@ -2837,12 +2854,12 @@ export default class TeamModeScene extends Phaser.Scene {
             g.lineStyle(3, 0xffffff, 0.8 * a); g.lineBetween(p.x + Math.cos(an) * r0, p.y + Math.sin(an) * r0, p.x + Math.cos(an) * sk.range, p.y + Math.sin(an) * sk.range);
           }
           if (kb && sk.type === 'cone') this._knockArrowsInSector(g, p, base, half, sk, col, a);
-        } else if (sk.type === 'line') {
-          const L = sk.range, hw = (sk.width || 100) / 2, nx = -uy * hw, ny = ux * hw;
+        } else if (sk.type === 'line' || sk.type === 'charge') { // charge: the lane (range x 2 x grabRadius) and nothing else
+          const ch = sk.type === 'charge' ? sk.charge || {} : null, L = ch ? ch.range || sk.range : sk.range, hw = ch ? ch.grabRadius || 75 : (sk.width || 100) / 2, nx = -uy * hw, ny = ux * hw;
           const pts = [{ x: p.x + nx, y: p.y + ny }, { x: p.x + ux * L + nx, y: p.y + uy * L + ny }, { x: p.x + ux * L - nx, y: p.y + uy * L - ny }, { x: p.x - nx, y: p.y - ny }];
           g.fillStyle(col, 0.18 * a); g.fillPoints(pts, true);
           g.lineStyle(2, col, 0.6 * a); g.strokePoints(pts, true);
-        } else if (sk.type === 'place' && sk.obj?.kind === 'barrier') {
+        } else if (sk.type === 'place' && (sk.obj?.kind === 'barrier' || sk.obj?.kind === 'firewall')) {
           // v6.1 barrier: a segment centred on the aim (clamped to range), perpendicular to the cast direction, length obj.len (+ spent orbs)
           const sp = sk.spend, kit = parseKitTags(me.buffs), u = sp ? Math.min(Number(kit[sp.res] || 0), sp.max) : 0;
           const len = sk.obj.len * (1 + ((sp?.per?.radius) || 0) * u), r = Math.min(d, sk.range), cx = p.x + ux * r, cy = p.y + uy * r, hl = len / 2;
@@ -2918,6 +2935,8 @@ export default class TeamModeScene extends Phaser.Scene {
           if (Math.hypot(land.x - tx, land.y - ty) > 6) { // aimed into a wall → lands on the nearest free spot
             g.lineStyle(2, col, 0.35 * a); g.strokeCircle(tx, ty, 20); g.lineBetween(tx, ty, land.x, land.y);
           }
+        } else if ((sk.type === 'grapple' || sk.type === 'arena') && B3In.aim(this, g, sk, p, ux, uy, d, col, a)) {
+          // drawn by Batch3Input (cable ray + landing marker / duel ring)
         } else if (sk.type === 'target') {
           const tv = autoT || this._targetNear(aim.x, aim.y, this._champOnly(sk));
           if (tv) {

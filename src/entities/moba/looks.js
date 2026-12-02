@@ -534,6 +534,175 @@ prop('pager', 12, 18, 0.5, 0.75, (ctx) => {                  // Pager — the be
   rr(ctx, 4, 0.4, 4, 2, 0.6); paint(ctx, '#444444', INK, 0.6);
 });
 
+// ── batch 3 costumes: tracksuit, viral hoodie, cable, camera, lanyard, planner (laptop and phone already exist above) ──
+outfit('tracksuit', (ctx) => {                               // Clip — orange tracksuit with a white stripe
+  torso(ctx, '#ff6b35');
+  line(ctx, 7, 4, 6.6, 34, '#ffffff', 1.2); line(ctx, 19, 4, 19.4, 34, '#ffffff', 1.2);
+  line(ctx, 13, 3, 13, 34, '#c24a1a', 0.9);
+});
+outfit('hoodie-viral', outfitHoodie(0xff4f8b, 0x1b1b3a));
+prop('cable', 14, 26, 0.5, 0.8, (ctx) => {                   // Cabler — a coiled orange cable with a plug
+  ctx.beginPath(); ctx.arc(7, 15, 6, 0, Math.PI * 2); ctx.strokeStyle = '#f2a900'; ctx.lineWidth = 2.6; ctx.stroke();
+  ctx.beginPath(); ctx.arc(7, 15, 3, 0, Math.PI * 2); ctx.strokeStyle = '#c47f00'; ctx.lineWidth = 1.6; ctx.stroke();
+  rr(ctx, 5, 1, 4, 6, 0.8); paint(ctx, '#2b2d42', INK, 0.8);
+  ctx.fillStyle = '#c0c8d0'; ctx.fillRect(5.8, 0.2, 1, 1.6); ctx.fillRect(7.4, 0.2, 1, 1.6);
+});
+prop('camera', 18, 16, 0.5, 0.6, (ctx) => {                  // Clip — a vlogging camera with a red REC light
+  rr(ctx, 1, 4, 16, 10, 2); paint(ctx, '#1b1b1b', INK, 1);
+  dot(ctx, 9, 9, 3.6, '#2d3436', '#9aa7b4', 1); dot(ctx, 9, 9, 1.4, '#39c2ff', null);
+  rr(ctx, 3, 1.6, 5, 3, 0.8); paint(ctx, '#444444', INK, 0.7);
+  dot(ctx, 14.4, 6.2, 1.1, '#ff3b3b', null);
+});
+prop('lanyard', 12, 22, 0.5, 0.2, (ctx) => {                 // Ticket — a lanyard with an ID badge
+  line(ctx, 2, 0.6, 6, 8, '#4fc3f7', 1.4); line(ctx, 10, 0.6, 6, 8, '#4fc3f7', 1.4);
+  rr(ctx, 1.4, 8, 9.2, 12.4, 1.2); paint(ctx, '#ffffff', INK, 1);
+  dot(ctx, 6, 12.2, 2, '#4fc3f7', null); ctx.fillStyle = '#9aa7b4'; ctx.fillRect(3, 16, 6, 1); ctx.fillRect(3, 18, 4, 1);
+});
+prop('planner', 16, 22, 0.5, 0.85, (ctx) => {                // Aide — a lilac planner with a ribbon
+  rr(ctx, 1, 1, 14, 20, 1.6); paint(ctx, '#b39ddb', INK, 1.1);
+  rr(ctx, 3, 3.4, 10, 5, 0.8); paint(ctx, '#ffffff', null);
+  for (let y = 11; y < 19; y += 3) line(ctx, 3.6, y, 12.4, y, '#ede7f6', 0.8);
+  line(ctx, 12, 1, 12, 8.4, '#e84a7f', 1.2);
+});
+
+// ── batch 1 costumes: Lex suit + briefcase, Closer shirt and tie, Growth / Indie / Mod hoodies, Wire glasses + tablet, joystick, banhammer, headphones ──
+outfit('suit', (ctx) => {                                    // Lex — navy suit, gold tie
+  torso(ctx, '#1f3a6b', { sw: 8.4, hw: 7 });
+  poly(ctx, [10, 1.4, 16, 1.4, 14.6, 14, 11.4, 14]); paint(ctx, '#f5f6fa', null);
+  poly(ctx, [9.6, 1.4, 13, 13, 8.4, 10, 7.2, 4]); paint(ctx, '#162b52', INK, 0.8);
+  poly(ctx, [16.4, 1.4, 13, 13, 17.6, 10, 18.8, 4]); paint(ctx, '#162b52', INK, 0.8);
+  poly(ctx, [12.2, 3, 13.8, 3, 14.2, 18, 13, 20, 11.8, 18]); paint(ctx, '#d4af37', INK, 0.6);
+  dot(ctx, 13, 24, 0.8, '#d4af37', null);
+});
+outfit('shirt-closer', (ctx) => {                            // Closer — teal shirt, white collar, striped tie
+  torso(ctx, '#1fb5a8');
+  poly(ctx, [9.4, 1.2, 13, 5.6, 8.6, 6.2]); paint(ctx, '#ffffff', INK, 0.9);
+  poly(ctx, [16.6, 1.2, 13, 5.6, 17.4, 6.2]); paint(ctx, '#ffffff', INK, 0.9);
+  poly(ctx, [12, 5.4, 14, 5.4, 14.6, 26, 13, 28.4, 11.4, 26]); paint(ctx, '#ffffff', INK, 0.6);
+  for (const y of [11, 16, 21]) line(ctx, 11.8, y, 14.2, y - 1.6, '#1fb5a8', 1);
+});
+outfit('hoodie-growth', outfitHoodie(0x5fd35f, 0xff8a1f));
+outfit('hoodie-indie', outfitHoodie(0x9b6bff, 0x7cf7c8));
+outfit('hoodie-mod', outfitHoodie(0x7a8aa0, 0xe04848));
+hat('roundglasses', (ctx) => {                               // Wire — swept hair + round glasses
+  ctx.beginPath(); ctx.moveTo(10, 12); ctx.quadraticCurveTo(10, 4, 20, 4); ctx.quadraticCurveTo(30, 4.4, 30.4, 12); ctx.closePath(); paint(ctx, '#2d3436');
+  for (const x of [16.2, 23.8]) { ell(ctx, x, 20.6, 3.8, 3.8); ctx.fillStyle = 'rgba(200,255,250,0.35)'; ctx.fill(); ctx.strokeStyle = '#35e0c0'; ctx.lineWidth = 1.5; ctx.stroke(); }
+  line(ctx, 20, 20.4, 20, 20.4, '#35e0c0', 1.4);
+});
+hat('headphones', (ctx) => {                                 // Indie — big over-ear headphones
+  ctx.beginPath(); ctx.arc(20, 17, 11.5, Math.PI * 1.05, Math.PI * 1.95); ctx.strokeStyle = '#2a2f38'; ctx.lineWidth = 2.6; ctx.stroke();
+  rr(ctx, 7.4, 14.4, 4.6, 8, 1.8); paint(ctx, '#9b6bff', INK, 1);
+  rr(ctx, 28, 14.4, 4.6, 8, 1.8); paint(ctx, '#9b6bff', INK, 1);
+  dot(ctx, 9.7, 18.4, 1, '#7cf7c8', null);
+});
+prop('briefcase', 22, 18, 0.5, 0.2, (ctx) => {               // Lex — leather briefcase with gold clasps
+  rr(ctx, 7, 0.6, 8, 4, 1.4); paint(ctx, null, '#5a3d2b', 1.3);
+  rr(ctx, 1, 3.6, 20, 13, 2); paint(ctx, '#6f4e37', INK, 1.1);
+  line(ctx, 1.6, 9, 20.4, 9, '#4a3222', 0.9);
+  rr(ctx, 5, 7.6, 3, 2.8, 0.6); paint(ctx, '#d4af37', null); rr(ctx, 14, 7.6, 3, 2.8, 0.6); paint(ctx, '#d4af37', null);
+});
+prop('tablet', 22, 28, 0.5, 0.86, (ctx) => {                 // Wire — a tablet showing wireframe boxes
+  rr(ctx, 1, 1, 20, 26, 2.4); paint(ctx, '#2a2f38', INK, 1.2);
+  rr(ctx, 2.8, 3, 16.4, 21, 1); paint(ctx, '#ffffff', null);
+  ctx.strokeStyle = '#35e0c0'; ctx.lineWidth = 0.9; ctx.strokeRect(4.6, 5, 12.8, 5); ctx.strokeRect(4.6, 12, 5.8, 8); ctx.strokeRect(11.6, 12, 5.8, 8);
+});
+prop('joystick', 14, 24, 0.5, 0.88, (ctx) => {               // Indie — arcade joystick
+  rr(ctx, 1, 14, 12, 8.6, 2); paint(ctx, '#2a2f38', INK, 1.1);
+  rr(ctx, 6, 5, 2, 10, 0.8); paint(ctx, '#c0c8d0', INK, 0.8);
+  dot(ctx, 7, 4, 3.2, '#9b6bff', INK, 1); dot(ctx, 3.4, 18, 1.2, '#7cf7c8', null); dot(ctx, 10.4, 18, 1.2, '#ff5e5e', null);
+});
+prop('hammer', 16, 30, 0.5, 0.88, (ctx) => {                 // Mod — the banhammer
+  rr(ctx, 6.6, 8, 2.8, 21, 1.2); paint(ctx, '#8b5a2b', INK, 1);
+  rr(ctx, 1, 1, 14, 8.6, 1.8); paint(ctx, '#7a8aa0', INK, 1.1);
+  line(ctx, 2.6, 5.4, 13.4, 5.4, '#e04848', 1.4);
+});
+
+// ── batch 2 costumes: Ledger, Roadmap, Recruiter, Arch, Cloudy, Router (see B2_LOOK) ──
+outfit('vest-ledger', (ctx) => {                             // Ledger — white shirt under a green waistcoat, gold buttons
+  torso(ctx, '#e8eef4', { sw: 7.2, hw: 6 });
+  poly(ctx, [6.4, 3.4, 10.6, 1.6, 12, 12, 11.4, 34.5, 6.6, 34.5, 5.4, 13]); paint(ctx, '#2e7d5b', INK, 1);
+  poly(ctx, [19.6, 3.4, 15.4, 1.6, 14, 12, 14.6, 34.5, 19.4, 34.5, 20.6, 13]); paint(ctx, '#2e7d5b', INK, 1);
+  for (const y of [14, 20, 26]) dot(ctx, 13, y, 0.9, '#f4e04d', null);
+});
+outfit('shirt-roadmap', (ctx) => {                           // Roadmap — blue shirt, ID lanyard
+  torso(ctx, '#3f8cff');
+  poly(ctx, [9.4, 1.2, 13, 5.6, 8.6, 6.2]); paint(ctx, '#ffffff', INK, 0.9);
+  poly(ctx, [16.6, 1.2, 13, 5.6, 17.4, 6.2]); paint(ctx, '#ffffff', INK, 0.9);
+  line(ctx, 9.6, 3, 12.4, 17, '#fff1a8', 1.2); line(ctx, 16.4, 3, 13.6, 17, '#fff1a8', 1.2);
+  rr(ctx, 10.8, 17, 4.4, 5.4, 0.8); paint(ctx, '#ffffff', INK, 0.8);
+});
+outfit('suit-recruiter', (ctx) => {                          // Recruiter — charcoal suit, pink tie
+  torso(ctx, '#222b3a');
+  poly(ctx, [9.4, 1.4, 13, 12, 8, 14]); paint(ctx, '#34425a', INK, 0.9);
+  poly(ctx, [16.6, 1.4, 13, 12, 18, 14]); paint(ctx, '#34425a', INK, 0.9);
+  poly(ctx, [12, 3, 14, 3, 14.6, 8, 13, 22, 11.4, 8]); paint(ctx, '#e0447c', INK, 0.8);
+});
+outfit('blazer-arch', (ctx) => {                             // Arch — violet blazer over a light shirt
+  torso(ctx, '#8a6cff');
+  poly(ctx, [9.4, 1.4, 13, 9, 11, 33]); paint(ctx, '#e8e8ff', INK, 0.9);
+  poly(ctx, [16.6, 1.4, 13, 9, 15, 33]); paint(ctx, '#e8e8ff', INK, 0.9);
+  line(ctx, 9.4, 1.4, 12.2, 18, '#6a4fd6', 1.2); line(ctx, 16.6, 1.4, 13.8, 18, '#6a4fd6', 1.2);
+});
+outfit('hoodie-cloudy', outfitHoodie(0x3fc6ff, 0xffffff));    // Cloudy — sky-blue hoodie
+outfit('polo-router', (ctx) => {                             // Router — green polo, lanyard
+  torso(ctx, '#2ee6a6');
+  poly(ctx, [9.4, 1.2, 13, 6, 8.6, 6.6]); paint(ctx, '#1f9c74', INK, 0.9);
+  poly(ctx, [16.6, 1.2, 13, 6, 17.4, 6.6]); paint(ctx, '#1f9c74', INK, 0.9);
+  line(ctx, 9, 4, 12.4, 18, '#1f2937', 1.1); line(ctx, 17, 4, 13.6, 18, '#1f2937', 1.1);
+  rr(ctx, 10.8, 18, 4.4, 5.4, 0.8); paint(ctx, '#ffffff', INK, 0.8);
+});
+hat('eyeshade', (ctx) => {                                   // Ledger — green accountant eyeshade
+  rr(ctx, 10, 9.4, 20, 3.4, 1.4); paint(ctx, '#2e7d5b', INK, 1);
+  ctx.beginPath(); ctx.moveTo(24, 9.6); ctx.quadraticCurveTo(36, 9.4, 38, 13.4); ctx.lineTo(24, 13.4); ctx.closePath(); paint(ctx, '#3fae82', INK, 0.9);
+});
+hat('earpiece', (ctx) => {                                   // Recruiter — sleek hair + bluetooth earpiece
+  ctx.beginPath(); ctx.moveTo(10, 14); ctx.quadraticCurveTo(10, 3, 20, 3.4); ctx.quadraticCurveTo(30, 3, 30, 14); ctx.lineTo(27, 10); ctx.lineTo(13, 10); ctx.closePath(); paint(ctx, '#3a1f2e', INK, 1);
+  rr(ctx, 7.8, 18, 3, 5.4, 1.2); paint(ctx, '#e0447c', INK, 0.8); dot(ctx, 9.3, 18.2, 0.7, '#ffffff', null);
+});
+hat('glasses-arch', (ctx) => {                               // Arch — round architect glasses
+  for (const x of [15.6, 24.4]) { ell(ctx, x, 20.4, 4.4, 4.4); ctx.fillStyle = 'rgba(200,210,255,0.3)'; ctx.fill(); ctx.strokeStyle = '#1a1a2e'; ctx.lineWidth = 1.7; ctx.stroke(); }
+  line(ctx, 19.8, 20.2, 20.2, 20.2, '#1a1a2e', 1.4);
+});
+prop('calculator', 14, 20, 0.5, 0.75, (ctx) => {             // Ledger
+  rr(ctx, 1.4, 1, 11.2, 18, 1.6); paint(ctx, '#2b3a33', INK, 1);
+  rr(ctx, 3, 2.8, 8, 4, 0.6); paint(ctx, '#bfe8cf', null);
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) { ctx.fillStyle = r === 2 && c === 2 ? '#f4e04d' : '#d8dde3'; ctx.fillRect(3 + c * 3, 8.6 + r * 3.2, 2.2, 2.2); }
+});
+prop('stickynotes', 16, 20, 0.5, 0.85, (ctx) => {            // Roadmap — a fan of yellow notes
+  rr(ctx, 3, 3, 11, 13, 0.6); paint(ctx, '#ffe066', INK, 0.9);
+  ctx.save(); ctx.translate(7, 10); ctx.rotate(-0.25); rr(ctx, -5, -6, 11, 13, 0.6); paint(ctx, '#fff1a8', INK, 0.9); ctx.restore();
+  line(ctx, 5.4, 7, 11, 6.4, '#c9a400', 0.8); line(ctx, 5.4, 10, 10, 9.6, '#c9a400', 0.8);
+});
+prop('briefcase-hh', 20, 18, 0.5, 0.6, (ctx) => {            // Recruiter — briefcase
+  rr(ctx, 7, 1, 6, 4, 1); paint(ctx, null, INK, 1.2);
+  rr(ctx, 1, 4, 18, 13, 1.8); paint(ctx, '#222b3a', INK, 1.1);
+  line(ctx, 1.6, 9.6, 18.4, 9.6, '#e0447c', 1); rr(ctx, 8.6, 8.4, 2.8, 2.6, 0.5); paint(ctx, '#f4e04d', INK, 0.6);
+});
+prop('blueprint', 10, 34, 0.5, 0.8, (ctx) => {               // Arch — blueprint tube
+  rr(ctx, 1.4, 1, 7.2, 30, 2.4); paint(ctx, '#2a4d9c', INK, 1);
+  rr(ctx, 0.8, 1, 8.4, 4, 1.2); paint(ctx, '#e8e8ff', INK, 0.8); rr(ctx, 0.8, 27, 8.4, 4, 1.2); paint(ctx, '#e8e8ff', INK, 0.8);
+  line(ctx, 3.4, 9, 6.6, 9, '#bcd0ff', 0.7); line(ctx, 3.4, 13, 6.6, 13, '#bcd0ff', 0.7);
+});
+prop('tablet', 14, 20, 0.5, 0.8, (ctx) => {                  // Cloudy
+  rr(ctx, 1, 1, 12, 18, 1.8); paint(ctx, '#1b2a3a', INK, 1);
+  rr(ctx, 2.4, 2.6, 9.2, 13.6, 0.8); paint(ctx, '#8fdcff', null);
+  ell(ctx, 7, 9, 3.4, 2); paint(ctx, '#ffffff', null);
+});
+prop('patchcable', 14, 24, 0.5, 0.8, (ctx) => {              // Router — a coiled green patch cable with an RJ45 plug
+  ctx.beginPath(); ctx.arc(7, 15, 5.6, 0, Math.PI * 2); ctx.strokeStyle = '#2ee6a6'; ctx.lineWidth = 2.2; ctx.stroke();
+  ctx.beginPath(); ctx.arc(7, 15, 2.8, 0, Math.PI * 2); ctx.strokeStyle = '#1f9c74'; ctx.lineWidth = 1.4; ctx.stroke();
+  rr(ctx, 4.6, 1, 4.8, 6.4, 0.8); paint(ctx, '#d8dde3', INK, 0.8); ctx.fillStyle = '#f4c542'; ctx.fillRect(5.4, 1.6, 0.8, 1.6); ctx.fillRect(7, 1.6, 0.8, 1.6);
+});
+/** Batch 2 costume per champion: wins over `def.look` names so every pick has its own art whatever the data calls them. */
+const B2_LOOK = {
+  ledger: { outfit: 'vest-ledger', hat: 'eyeshade', prop: 'calculator' },
+  roadmap: { outfit: 'shirt-roadmap', hat: null, prop: 'stickynotes' },
+  recruiter: { outfit: 'suit-recruiter', hat: 'earpiece', prop: 'briefcase-hh' },
+  arch: { outfit: 'blazer-arch', hat: 'glasses-arch', prop: 'blueprint' },
+  cloudy: { outfit: 'hoodie-cloudy', hat: 'headset', prop: 'tablet' },
+  router: { outfit: 'polo-router', hat: null, prop: 'patchcable' },
+};
+
 // Rush's scooter (back layer): deck + stem + bars; wheels are separate images so they can spin.
 spec('look-scooter', 52, 50, 0.5, 46 / 50, (ctx) => {
   // container coords: x + 26, y + 46 (feet origin at (26, 46))
@@ -557,17 +726,20 @@ spec('look-wheel', 13, 13, 0.5, 0.5, (ctx) => {
 
 // ── champion → costume pieces ──
 const HAT_KEY = { mask: 'mask', glasses: 'glasses' };
+const B1_OUTFIT = { 'closer:shirt': 'look-outfit-shirt-closer', 'growth:hoodie': 'look-outfit-hoodie-growth', 'indie:hoodie': 'look-outfit-hoodie-indie', 'mod:hoodie': 'look-outfit-hoodie-mod' };
+const B1_HAT = { wire: 'roundglasses' }; // Wire's data says 'glasses' (Model's sorcerer hat); the round pair reads as a designer
 function outfitKey(champId, outfitName) {
-  if (outfitName === 'hoodie') return champId === 'zero' ? 'look-outfit-hoodie-zero' : champId === 'oncall' ? 'look-outfit-hoodie-oncall' : 'look-outfit-hoodie-dev';
+  if (B1_OUTFIT[champId + ':' + outfitName]) return B1_OUTFIT[champId + ':' + outfitName];
+  if (outfitName === 'hoodie') return champId === 'zero' ? 'look-outfit-hoodie-zero' : champId === 'oncall' ? 'look-outfit-hoodie-oncall' : champId === 'viral' ? 'look-outfit-hoodie-viral' : 'look-outfit-hoodie-dev';
   return `look-outfit-${outfitName}`;
 }
 /** The costume keys for a champion (missing textures are simply skipped by the views). */
 export function costumeKeys(champId) {
   const def = CHAMPIONS[champId];
-  const look = def?.look || {};
+  const look = { ...(def?.look || {}), ...(B2_LOOK[champId] || {}) };
   return {
     outfit: look.outfit ? outfitKey(champId, look.outfit) : null,
-    hat: look.hat ? `look-hat-${HAT_KEY[look.hat] || look.hat}` : null,
+    hat: look.hat ? `look-hat-${B1_HAT[champId] || HAT_KEY[look.hat] || look.hat}` : null,
     prop: look.prop ? `look-prop-${look.prop}` : null,
     vehicle: look.vehicle || null,
     backProp: look.prop === 'box',        // delivery box rides on the back, not in the hand

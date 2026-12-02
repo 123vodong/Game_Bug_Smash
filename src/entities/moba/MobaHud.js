@@ -29,6 +29,8 @@ import { MAP_W, MAP_H } from '../../../shared/moba/map.js';
 import { SPELLS, spellCooldownMs } from '../../../shared/moba/spells.js';
 import { t, tText, onLangChange } from '../../core/I18n.js';
 import { FONT, MONO, ME_COLOR, LOOKS, teamColor, teamCss, css, fmtTime, toArr } from './mobaGfx.js';
+import { b2Chips, b2Mechanics } from './Batch2Hud.js';
+import { b3Chips, b3Mechanics, b3Buttons, b3Minimap } from './Batch3Hud.js';
 
 const CC_ICON = 34, CC_ICON_STEP = 42, CC_ICONS_MAX = 4; // v6.1 status row geometry (px)
 const skillIconTexture = (key) => typeof key === 'string' && /^pixel-[qwer]$/.test(key) ? `skill-${key}` : null;
@@ -127,6 +129,8 @@ function kitMechanics(sk, L) {
   if (sk.addMix) L.push(`Adds ${{ S: 'SHOT', M: 'MILK', G: 'SYRUP' }[sk.addMix] || sk.addMix} to your mix`);
   if (sk.resolve) L.push('Detonates every pin you have placed');
   if (sk.objcmd) L.push(`Command for all your turrets: ${sk.objcmd.cmd}`);
+  b2Mechanics(sk, L);
+  b3Mechanics(sk, L);
 }
 
 /** Shared screen-pinned floating tooltip box used by MobaHud and pick scenes. */
@@ -689,6 +693,7 @@ export class MobaHud {
       g.lineStyle(1, 0xffffff, 0.85);
       g.strokeRect(x0 + view.x * k, y0 + view.y * k, view.width * k, view.height * k);
     }
+    b3Minimap(this, g, x0, y0, k);
     if (this._mmAim) { // v6.1 global skill aim dot
       const ax = x0 + this._mmAim.x * k, ay = y0 + this._mmAim.y * k;
       g.lineStyle(2, 0xff5e5e, 1); g.strokeCircle(ax, ay, 6); g.fillStyle(0xff5e5e, 1); g.fillRect(ax - 1.5, ay - 1.5, 3, 3);
@@ -1412,6 +1417,12 @@ export class MobaHud {
       if (kit.pkg !== undefined) { const p = Number(kit.pkg) || 0; chip(`${kt('kit.res.pkg', 'tip')} ${p}%`, 0xffc04d, p / 100, 0xffc04d); }
       if (kit.turrets) chip(`turrets ${kit.turrets}`, 0x00e5ff);
       if (kit.pins) chip(`pins ${kit.pins}`, 0xff7675);
+      if (kit.growth !== undefined) chip(`${kt('kit.res.growth', 'Growth')} +${Number(kit.growth) || 0}`, 0x7ed957); // batch 1: permanent stacks
+      if (kit.dashchain) chip(`${kt('kit.res.dashchain', 'Chain')} ${kit.dashchain}/2`, 0x35e0c0, timed('dashchain', (s) => s.recast?.mode === 'dashChain' && s.recast.ms));
+      if (kit.tumble) chip(kt('kit.res.tumble', 'Tumble ready'), 0xffd23f, timed('tumble', (s) => s.tumble?.empowerMs));
+      if (kit.crunch !== undefined) chip(`${kt('kit.res.crunch', 'Crunch')} ${'●'.repeat(Number(kit.crunch) || 0)}${'○'.repeat(Math.max(0, 2 - (Number(kit.crunch) || 0)))}`, 0x9dffd8);
+      b2Chips(def, kit, buffs, chip);
+      b3Chips(def, kit, ctx.myId, this.s.fx, ctx.now, chip);
       if (kit.shadow) chip('shadow', 0xb084ff, timed('shadow', (s) => s.shadow?.mode === 'place' && s.shadow.ms));
       if (kit.echo) chip('echo armed', 0x91a7ff, timed('echo', (s) => s.echo?.armMs));
       if (kit.tbox) chip('timebox', 0xffe066, timed('tbox', (s) => s.timebox?.ms));
@@ -1486,6 +1497,7 @@ export class MobaHud {
     if (!me) return;
     this._updateKit(me, srvNow, ctx);
     this._updateCc(me, ctx);
+    b3Buttons(this, me, ctx);
     // Bars.
     const maxHp = Math.max(1, me.maxHp || 1), hp = Math.max(0, me.hp || 0), sh = me.shield || 0;
     const p = Math.min(1, hp / maxHp);

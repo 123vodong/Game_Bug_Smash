@@ -26,10 +26,10 @@ import { clipMove, nearestFree, isBlocked, blinkLanding } from '../../../shared/
 import { MAX_FAN_COUNT, MIN_ZONE_TICK_MS } from './tuning.js';
 
 /** Spec keys handled by CC_HANDLERS (classifySkill lists the ones a spec carries). */
-const CC_SPEC_KEYS = ['stun', 'root', 'slow', 'silence', 'airborne', 'charm', 'fear', 'taunt', 'blind', 'disarm', 'suppress'];
-const HARD_SPEC_KEYS = ['stun', 'root', 'airborne', 'charm', 'fear', 'taunt', 'suppress'];
+const CC_SPEC_KEYS = ['stun', 'root', 'slow', 'silence', 'airborne', 'charm', 'fear', 'taunt', 'blind', 'disarm', 'suppress', 'poly'];
+const HARD_SPEC_KEYS = ['stun', 'root', 'airborne', 'charm', 'fear', 'taunt', 'suppress', 'poly'];
 const SHAPE_TYPES = new Set(['cone', 'line', 'arc']);
-const SELF_TYPES = new Set(['circle', 'zone', 'cone', 'line', 'arc']); // types that accept self{} (applied at cast start)
+const SELF_TYPES = new Set(['circle', 'zone', 'cone', 'line', 'arc', 'blink']); // types that accept self{} (applied at cast start)
 const AUTO_TARGET_RADIUS = 170; // point-and-click fallback: enemy nearest to the aim point
 export const MIN_AIM_DIST = 24;      // aim this close to yourself = use facing direction
 
@@ -119,6 +119,30 @@ export function classifySkill(spec) {
     suppress: !!spec.suppress,
     self: !!spec.self,
     barrier: spec.obj?.kind === 'barrier',
+    // batch 1
+    bleed: !!(spec.bleed || spec.trueBleed),
+    needBleed: !!spec.needBleed,
+    dashChain: !!spec.dashChain,
+    ownMark: !!(spec.requires && spec.requires.own),
+    poly: !!spec.poly,
+    ground: !!spec.ground,
+    firewall: spec.obj?.kind === 'firewall',
+    tumble: !!spec.tumble,
+    crunch: !!spec.crunchCount,
+    // batch 2
+    budget: !!spec.budget,
+    charge: spec.type === 'charge',
+    flight: spec.type === 'flight',
+    bounce: !!(spec.bounce || b.bounce),
+    cv: !!(spec.cvDrop || spec.cvCollect),
+    // batch 3
+    arena: spec.type === 'arena',
+    grapple: spec.type === 'grapple',
+    grappleChamp: spec.type === 'grapple' && spec.grapple?.mode === 'champ',
+    ricochet: !!spec.ricochet,
+    attach: spec.type === 'attach',
+    ticket: spec.obj?.kind === 'ticket',
+    cleanse: !!spec.cleanse,
   };
 }
 
@@ -132,8 +156,11 @@ export const TYPE_HANDLERS = {
   line: (e, ch, slot, spec, aim, now) => e._shape(ch, slot, spec, aim, now),
   arc: (e, ch, slot, spec, aim, now) => e._shape(ch, slot, spec, aim, now),
   circle: (e, ch, slot, spec, aim, now) => e._circle(ch, slot, spec, aim, now),
-  target: (e, ch, slot, spec, aim, now) => e._target(ch, slot, spec, aim, now),
-  dash: (e, ch, slot, spec, aim, now) => e._dash(ch, slot, spec, aim, now),
+  target: (e, ch, slot, spec, aim, now) => (spec.ricochet ? e.room.ricochet.cast(ch, slot, spec, aim, now) : e._target(ch, slot, spec, aim, now)),
+  arena: (e, ch, slot, spec, aim, now) => e.room.arena.cast(ch, slot, spec, aim, now),
+  grapple: (e, ch, slot, spec, aim, now) => e.room.grapple.cast(ch, slot, spec, aim, now),
+  attach: (e, ch, slot, spec, aim, now) => e.room.attach.cast(ch, slot, spec, aim, now),
+  dash: (e, ch, slot, spec, aim, now) => (spec.requires?.mark ? e.room.growth.markDash(ch, slot, spec, aim, now) : e._dash(ch, slot, spec, aim, now)),
   blink: (e, ch, slot, spec, aim, now) => e._blink(ch, slot, spec, aim, now),
   self: (e, ch, slot, spec, aim, now) => e._self(ch, slot, spec, now),
   allies: (e, ch, slot, spec, aim, now) => e._allies(ch, slot, spec, now),
@@ -154,6 +181,8 @@ export const TYPE_HANDLERS = {
   reload: (e, ch, slot, spec, aim, now) => e.room.kits.reload(ch, slot, spec, aim, now),
   pickup: (e, ch, slot, spec, aim, now) => e.room.kits.pickup(ch, slot, spec, now),
   serve: (e, ch, slot, spec, aim, now) => e.room.kits.serve(ch, slot, spec, aim, now),
+  charge: (e, ch, slot, spec, aim, now) => e.room.b2.charge.start(ch, slot, spec, aim, now),
+  flight: (e, ch, slot, spec, aim, now) => e.room.b2.flight.start(ch, spec, now),
 };
 
 export class SkillEngine {
@@ -168,12 +197,19 @@ export class SkillEngine {
     this.windups = [];     // v6.1 global shots waiting for their windup { owner, slot, spec, dx, dy, amount, at }
   }
 
-  clear() { this.projectiles.length = 0; this.zones.length = 0; this.areas.length = 0; this.traps.length = 0; this.shapes.length = 0; this.windups.length = 0; }
+  clear() { this.projectiles.length = 0; this.zones.length = 0; this.areas.length = 0; this.traps.length = 0; this.shapes.length = 0; this.windups.length = 0; this.room.roster3?.clear(); }
 
   /** Cast `slot` (spec) for champion record `ch` at aim { x, y, id }. True if it went off. */
   cast(ch, slot, spec, aim, now) {
+    const lent = ch._attach ? this.room.attach.lend(ch) : null; // batch 3: an attached Aide casts from the host's position
+    try { return this._cast(ch, slot, spec, aim, now); } finally { if (lent) this.room.attach.unlend(ch, lent); }
+  }
+
+  _cast(ch, slot, spec, aim, now) {
+    if (spec.budget?.endOverdraft && !this.room.b2.budget.bailout(ch, spec.budget, now)) return false; // batch 2: Bailout only works in Overdraft
     ch._lastCastSlot = slot;
     if (spec && !spec._slot) spec._slot = slot;
+    ch._hohN = 0; // healOnHit `max` counts per cast
     const prevStacks = ch._gradStacks, prevUntil = ch._gradUntil;
     if (ch.champ === 'model') {
       if ((ch._gradUntil || 0) > now) ch._gradStacks = Math.min(3, (ch._gradStacks || 0) + 1);
@@ -183,10 +219,12 @@ export class SkillEngine {
     } else {
       ch._gradMul = 1;
     }
+    const ox = ch.x, oy = ch.y; // batch 2: cvDrop at:'origin'
     const h = TYPE_HANDLERS[spec.type]; // registry: a new skill type = one entry in TYPE_HANDLERS
     if (spec.self && SELF_TYPES.has(spec.type)) this._self(ch, slot, { color: spec.color, ...spec.self }, now); // v6.1: caster gets shield / buff at CAST START
     const ok = h ? !!h(this, ch, slot, spec, aim, now) : false;
     if (ok && spec.untarget) this.room.cc.onCastUntarget(ch, spec, now); // v6.1: untargetable window
+    if (ok) this.room.b2?.onCast(ch, slot, spec, now, ox, oy); // batch 2: budget gain, CV drop / collect
     if (!ok) {
       ch._gradStacks = prevStacks;
       ch._gradUntil = prevUntil;
@@ -219,6 +257,8 @@ export class SkillEngine {
       return true;
     }
     if (mode === 'again') return this.cast(ch, slot, { ...spec, recast: null }, aim, now);
+    if (mode === 'dashChain') return this.room.chain.step(ch, slot, spec, aim, now);
+    if (mode === 'grapple') return this.room.grapple.recast(ch, slot, spec, aim, now);
     if (mode === 'place2' || mode === 'toObj') return this.room.objects.recast(ch, slot, spec, aim, now);
     return false;
   }
@@ -365,17 +405,22 @@ export class SkillEngine {
     const ms = Math.max(0, spec.duration || 0);
     const tickMs = Math.max(MIN_ZONE_TICK_MS, spec.tickMs || 500);
     const r = spec.radius || 0;
+    const dl = Math.max(0, spec.delay || 0); // batch 1: a zone may telegraph before its first tick
     this.areas.push({
-      owner: ch, team: ch.team, slot, x, y, r, inner: spec.inner || 0, spec, tickMs, nextAt: now, until: now + ms,
+      owner: ch, team: ch.team, slot, x, y, r, inner: spec.inner || 0, spec, tickMs, nextAt: now + dl, until: now + dl + ms,
       amount: spec.dmg ? this.amount(ch, spec.dmg) : 0, heal: spec.heal ? this.amount(ch, spec.heal) : 0,
     });
-    this.room._fx({ k: 'zone', sid: ch.id, slot, x: round(x), y: round(y), r, ms, tickMs, color: spec.color });
+    this.room._fx({ k: 'zone', sid: ch.id, slot, x: round(x), y: round(y), r, ms, tickMs, color: spec.color, ...(dl > 0 ? { delay: dl } : {}), ...(spec.ground ? { ground: 1 } : {}) });
     return true;
   }
 
   _target(ch, slot, spec, aim, now) {
     const t = this.room._skillTarget(ch, aim, spec.targets === 'enemyChamp', spec.range);
     if (!t) return false;
+    if (spec.needBleed && !this.room.bleed.stacksOn(t, ch.id, now)) { // batch 1: Lex R needs his own Bleed on the target
+      this.room._fx({ k: 'deny', id: ch.id, slot, x: round(ch.x), y: round(ch.y), why: 'kit.needBleed' });
+      return false;
+    }
     const x0 = ch.x, y0 = ch.y;
     const d = Math.hypot(t.x - x0, t.y - y0) || 1;
     const ux = (t.x - x0) / d, uy = (t.y - y0) / d;
@@ -421,6 +466,7 @@ export class SkillEngine {
       if (bc.hit) clip = bc;
     }
     end = spec.behindTarget ? blinkLanding(x0, y0, end.x, end.y, CHAMP_RADIUS) : { x: clip.x, y: clip.y };
+    if (ph && this.room.arena) { const ac = this.room.arena.clip(x0, y0, end.x, end.y, CHAMP_RADIUS); if (ac.hit) end = { x: ac.x, y: ac.y }; } // batch 3: a phase dash still stops at the duel ring
     const hits = [];
     const hitR = spec.hitRadius || 0;
     if (target) {
@@ -440,10 +486,14 @@ export class SkillEngine {
     this.room._teleport(ch, end.x, end.y);
     ch.faceX = dx; ch.faceY = dy;
     if (spec.invisMs > 0) ch._stealthUntil = now + spec.invisMs;
+    if (spec.buff) this.room._addBuff(ch, slot, spec.buff, now + (spec.duration || 0)); // batch 2: a dash that also buffs (Cloudy E, Router E)
     this.room._fx({
       k: 'dash', sid: ch.id, slot, x0: round(x0), y0: round(y0), x1: round(ch.x), y1: round(ch.y), color: spec.color,
       ...(ph && ph.crossed ? { phase: 1 } : {}), ...(spec.untarget ? { ghost: 1 } : {}),
+      ...(spec.tumble ? { tumble: 1 } : {}), ...(spec.dashChain || spec._chainStep ? { step: spec._chainStep || 1 } : {}),
     });
+    if (spec.tumble) this.room.crunch.tumble(ch, slot, spec, now);
+    if (spec.dashChain) this.room.chain.start(ch, slot, spec, now);
     if (spec.trail) {
       const tz = { ...spec.trail, type: 'zone', color: spec.trail.color || spec.color, _slot: slot };
       this._spawnArea(ch, slot, tz, (x0 + ch.x) / 2, (y0 + ch.y) / 2, now);
@@ -520,6 +570,7 @@ export class SkillEngine {
     if (spec.buff) this.room._addBuff(ch, slot, spec.buff, until);
     if (spec.spellShieldMs > 0) ch._spellShieldUntil = Math.max(ch._spellShieldUntil || 0, now + spec.spellShieldMs);
     if (spec.invisMs > 0) ch._stealthUntil = now + spec.invisMs;
+    if (spec.killRefund) this.room.chain.arm(ch, slot, spec, now); // batch 1: a kill during this buff refunds a slot
     if (spec.reviveGuard) this.room.cc.grantRevive(ch, spec.reviveGuard, now, spec.color);
     if (spec.stasis && spec.stasis.ms > 0) {
       ch._stasisUntil = now + spec.stasis.ms;
@@ -538,9 +589,11 @@ export class SkillEngine {
     for (const a of this.room.champs.values()) {
       if (a.team !== ch.team || a.dead) continue;
       if (Math.hypot(a.x - ch.x, a.y - ch.y) > r) continue;
+      if (spec.cleanse) this.room.cc.cleanse(a, now); // batch 3: Aide R
       if (heal) this.room._heal(a, heal);
       if (shield) this.room._addShield(a, shield, until);
       if (spec.buff) this.room._addBuff(a, slot, spec.buff, until);
+      this.room.attach?.allyGrant(ch, a, spec, now, !!(heal || shield)); // batch 3: host spell shield, Inbox Zero
       if (spec.spellShieldMs > 0) a._spellShieldUntil = Math.max(a._spellShieldUntil || 0, now + spec.spellShieldMs);
       if (spec.reviveGuard) this.room.cc.grantRevive(a, spec.reviveGuard, now, spec.color); // v6.1: once per ally
     }
@@ -573,17 +626,35 @@ export class SkillEngine {
     }
     if (spec.suppress && spec.suppress.strikeAtEnd && !spec._strike) { this._startSuppress(caster, t, spec, amount, now); return; } // 3.4: dmg/execute/detonate wait for the strike
     let dmg = amount * (caster._overloadCast ? 1.28 : 1);
+    if (spec.vsUnitsMul && t.etype === 'unit' && !t.epic) dmg *= spec.vsUnitsMul; // batch 1: Growth Q vs bugs
+    const sketched = caster.champ === 'wire' && t._marks?.sketch?.until > now;    // batch 1: Wire passive Low-Fi First
+    if (sketched) dmg *= 1.12;
     const wasChampAlive = t.etype === 'champ' && this.room._isAlive(t);
     const augs = caster.augments || [];
     if (spec.execute && t.maxHp > 0) dmg += (spec.execute.missingHpPct || 0) * Math.max(0, t.maxHp - t.hp);
     const useTrue = !!(spec._returnLeg && spec.returnTrueDmg);
+    const bleedN = spec.trueBleed ? this.room.bleed.consume(caster, t, now) : 0; // batch 1: the stacks are cashed in by this hit
     if (dmg > 0) this.room._dealDamage(caster, t, dmg, { kind: 'skill', dmgType: useTrue ? 'true' : skillDamageType(spec), trueDmg: useTrue });
+    if (bleedN > 0 && this.room._isAlive(t)) {
+      const tb = spec.trueBleed;
+      const extra = bleedN * (this.amount(caster, tb.perStack, slot) + (tb.missingHpPctPerStack || 0) * Math.max(0, t.maxHp - t.hp));
+      this.room._dealDamage(caster, t, extra, { kind: 'skill', trueDmg: true });
+      this.room._fx({ k: 'verdict', sid: caster.id, tid: t.id, n: bleedN, x: round(t.x), y: round(t.y), kill: !this.room._isAlive(t) });
+      this.room.kits?.feed('verdict', { a: caster.def?.name || caster.name, b: t.name });
+    }
     if (spec.killReset && wasChampAlive && !this.room._isAlive(t) && caster.cd) {
       caster.cd[slot] = 0;
       this.room._fx({ k: 'buff', sid: caster.id, slot, color: 0xffd23f });
     }
-    if (t.etype === 'champ' && spec.healOnHit && this.room._isAlive(caster)) {
-      this.room._heal(caster, this.amount(caster, spec.healOnHit, slot));
+    if (spec.killRefund && !this.room._isAlive(t) && caster.cd) { // any kill by this cast (Growth Q refunds on bugs too)
+      const rs = spec.killRefund.slot || slot;
+      caster.cd[rs] = now + Math.max(0, (caster.cd[rs] || 0) - now) * (1 - spec.killRefund.pct);
+      this.room._fx({ k: 'buff', sid: caster.id, slot: rs, color: 0xffd23f });
+    }
+    if (spec.stackOnKill && !this.room._isAlive(t)) this.room.growth.onKill(caster, t, spec, now);
+    const hoh = spec.healOnHit;
+    if (hoh && this.room._isAlive(caster) && (t.etype === 'champ' || (hoh.units && t.etype === 'unit')) && (!hoh.max || (caster._hohN = (caster._hohN || 0) + 1) <= hoh.max)) {
+      this.room._heal(caster, this.amount(caster, hoh, slot));
     }
     if (t.etype === 'champ' && spec.cdRefundOnHit && caster.cd) {
       const refMs = spec.cdRefundOnHit.ms || 1000;
@@ -598,11 +669,12 @@ export class SkillEngine {
           this.room._dealDamage(caster, t, dmg * (spec.detonate.pctPerStack || 0.2) * mk.n, { kind: 'skill', trueDmg: true });
         }
       }
-      if (spec.mark && this.room._isAlive(t)) {
+      for (const mk of [spec.mark, spec.markAlso]) { // markAlso: a second mark from the same hit (Growth W: tracked + spotted)
+        if (!mk || !this.room._isAlive(t)) continue;
         t._marks = t._marks || {};
-        const cur = t._marks[spec.mark.tag];
+        const cur = t._marks[mk.tag];
         const n = cur && cur.until > now ? cur.n : 0;
-        t._marks[spec.mark.tag] = { n: Math.min(spec.mark.max || 1, n + 1), until: now + (spec.mark.ms || 5000) };
+        t._marks[mk.tag] = { n: Math.min(mk.max || 1, n + 1), until: now + (mk.ms || 5000), src: caster.id }; // src = mark owner
       }
       // v6: the Glitch / Vulnerable / Spotted legacy specials are now data (mark + detonate on the specs).
       if (caster.champ === 'pixel' && slot === 'q' && augs.includes('evo_pixel_split')) { // kept: splits the laser-wall hit
@@ -619,8 +691,9 @@ export class SkillEngine {
         t._auditUntil = now + 2500;
       }
     }
+    if (spec.bleed && this.room._isAlive(t)) this.room.bleed.apply(caster, t, spec.bleed.stacks, now);
     if (this.room._isAlive(t)) {
-      this.room._applyCC(t, spec, now, caster);
+      this.room._applyCC(t, sketched && spec.poly ? { ...spec, poly: { ...spec.poly, ms: spec.poly.ms + 150 } } : spec, now, caster); // Sketched: poly +150 ms before DR
       if (spec.pull && t.team !== 'neutral' && !t.epic) {
         const pdx = caster.x - t.x, pdy = caster.y - t.y, pd = Math.hypot(pdx, pdy) || 1;
         const pdist = Math.max(0, pd - (t.radius + CHAMP_RADIUS + 36));
@@ -640,6 +713,7 @@ export class SkillEngine {
         this.room._knockback(t, kx / kd, ky / kd, spec.knockback.dist, spec.wallStun ? spec.wallStun.ms : 0, now);
       }
     }
+    this.room.b2?.onSkillHit(caster, t, now); // batch 2: CV drops (Recruiter), Kickoff Meeting (Roadmap)
     if (!quiet || t.etype === 'champ') this.room._fx({ k: 'hit', id: t.id, casterId: caster.id, slot, color: spec.color });
     // Chain lightning bounce to nearby distinct enemies
     if (spec.chain && !isChainHop && amount > 0) {
@@ -776,6 +850,7 @@ export class SkillEngine {
   /** One tick of a persistent zone: damage + slow enemies, heal allied champions. */
   _tickArea(a, now) {
     const sp = a.spec;
+    if (sp.ground) this.room.ground.tickZone(a, now);
     if (a.amount > 0 || sp.slow || sp.root || sp.stun || sp.knockback) this._resolveZone(a, now, true);
     if (a.heal > 0) {
       for (const c of this.room.champs.values()) {
@@ -862,14 +937,19 @@ export class SkillEngine {
       const step = Math.min(p.left, p.speed * dt);
       const x1 = p.x + p.dx * step, y1 = p.y + p.dy * step;
       let done = false;
+      const fw = this.room.firewall.sweep(p, x1, y1); // batch 1: swept test against enemy firewalls
       const along = this._alongSegment(p.team, p.x, p.y, x1, y1, p.half, p.champOnly);
       for (const h of along) {
+        if (fw && h.t > fw.t) break; // the wall is hit first
         if (p.hit.has(h.e.id)) { if (!p.pierce) { done = true; break; } continue; }
         p.hit.add(h.e.id);
         const legSpec = p.returning && p.spec.returnTrueDmg ? { ...p.spec, _returnLeg: true } : p.spec;
         this._applyHit(p.owner, h.e, legSpec, p.amount, now, h.e.x - p.dx * 100, h.e.y - p.dy * 100, p.dx, p.dy);
+        if (p.spec.bounce) this.room.b2.bounce.onSkillHit(p.owner, h.e, p.spec, p.amount, now); // batch 2: Router Q
+        if (p.spec.crunchCount && !p.hit.crunched) { p.hit.crunched = true; this.room.crunch.count(p.owner, h.e, now); } // once per cast
         if (!p.pierce) { done = true; break; }
       }
+      if (fw && !done) { this.room.firewall.absorb(p, fw.ob, now); done = true; }
       p.x = x1; p.y = y1; p.left -= step;
       if (!done && p.left <= 0.5 && !p.returning && p.spec.boomerang && this.room._isAlive(p.owner)) {
         p.returning = true;
