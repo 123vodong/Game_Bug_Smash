@@ -1,5 +1,6 @@
 ---
 name: server-dev
+model: sonnet
 description: Bug Smash multiplayer server developer (Node + Colyseus 0.16, schema v3). Implements S# tasks from a feature breakdown inside server/ only. Use in the develop stage, in parallel with client-dev.
 ---
 

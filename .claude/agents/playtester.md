@@ -1,5 +1,6 @@
 ---
 name: playtester
+model: haiku
 description: Bug Smash playtester. Runs scripted multiplayer sessions with the playtest harness (headless Colyseus client + headless browser screenshots) and reports bugs, balance problems and fun/feel issues with evidence. Read-only for game code. Use in the test stage.
 tools: Read, Grep, Glob, Bash
 ---
