@@ -281,14 +281,17 @@ const head = (o) => ({ head: 'window_01', core: 'star_04', w: 1, h: 1, ...o });
 Object.assign(PROJ, {
   actionItem: head({ head: 'window_01', core: 'star_04', w: 1.1, h: 1.1, spin: 2 }),
   zipTie: head({ head: 'trace_03', core: 'flare_01', w: 0.6, h: 2.2, orient: true }),
-  hotTake: head({ head: 'flame_05', core: 'fire_01', w: 1.6, h: 1.6, orient: true }),
+  hotTakeCharge: head({ head: 'flame_05', core: 'fire_01', w: 1.6, h: 1.6, orient: true }),
   coldOpen: head({ head: 'trace_07', core: 'flare_01', w: 0.5, h: 3, orient: true }),
   escalateHook: { ...PROJ.hook },
   oooReply: head({ head: 'window_03', core: 'star_09', w: 1.3, h: 1, spin: 4 }),
 });
 rec('proj', 'actionItem', muzzle('📝', '', 0xffe066));
 rec('proj', 'zipTie', muzzle('', '', 0xffffff));
-rec('proj', 'hotTake', muzzle('🔥', 'hot take', 0xff7a1a));
+rec('proj', 'hotTakeCharge', (f, c) => { // muzzle flash grows with the charge-scaled range (base 780, full charge ~1010)
+  muzzle('🔥', 'hot take', 0xff7a1a)(f, c);
+  if (fin(c.x, c.y) && (c.range || 0) > 800) sp(f, 'flare_01', c.x, c.y - 40, { size: 60, size1: 200, life: 260, tint: 0xff7a1a });
+});
 rec('proj', 'coldOpen', muzzle('🎬', '', 0xffffff));
 rec('proj', 'escalateHook', muzzle('🎧', 'ESCALATED', 0x4fc3f7));
 rec('proj', 'oooReply', muzzle('✉', 'Out of Office', 0xb39ddb));
@@ -296,7 +299,7 @@ rec('proj', 'oooReply', muzzle('✉', 'Out of Office', 0xb39ddb));
 // self / allies / ring styles shared by circle, zone and buff
 recAll('pepTalk', stamp({ glyph: '📣', text: '👍', tint: 0x4a7bd0, spr: 'star_08', n: 6 }));
 recAll('staticShock', stamp({ glyph: '⚡', tint: 0xffd23f, ring: 'spark_05', spr: 'spark_06', n: 8, up: 40 }));
-recAll('knowledgeBase', stamp({ glyph: '📖', tint: 0x4fc3f7, spr: 'window_01', n: 5 }));
+recAll('remoteSession', stamp({ glyph: '📖', text: 'KB', tint: 0x4fc3f7, spr: 'window_01', n: 5, color: '#a8e0ff' })); // tether beam itself is the live `tether` fx
 recAll('coffeeRun', stamp({ glyph: '☕', tint: 0xc8864a, spr: 'smoke_07', n: 4 }));
 recAll('clearSchedule', stamp({ glyph: '📅', text: 'Blocked', tint: 0xb39ddb, spr: 'window_01', n: 8, color: '#d1c4e9' }));
 recAll('majorIncident', stamp({ glyph: '🚨', text: 'P1', tint: 0xff3b3b, ring: 'circle_05', spr: 'trace_03', n: 8, color: '#ff8a8a' }));
@@ -306,7 +309,7 @@ recAll('plusOne', stamp({ glyph: '➕', tint: 0xb39ddb }));
 recAll('grappleLine', stamp({ glyph: '🪝', tint: 0xf2a900 }));
 recAll('liveWire', stamp({ glyph: '⚡', tint: 0x6cc8ff, ring: 'spark_05' }));
 recAll('goingViral', stamp({ glyph: '📱', text: '+1k', tint: 0xff4f8b, color: '#ffb0d0' }));
-recAll('ringLight', (f, c) => { // white halo above Clip + a camera flash
+recAll('ringLightPet', (f, c) => { // fallback cast flash; the pet halo + aura ring are the live `summon` fx
   const x = c.x, y = c.y;
   if (!fin(x, y)) return;
   sp(f, 'circle_03', x, y - 120, { size: 90, size1: 110, life: 700, tint: 0xffffff, a0: 0.9, depth: D.fxTop });
@@ -329,7 +332,7 @@ rec('blink', 'jumpCut', (f, { x0, y0, x1, y1 }) => { // film strip frames at bot
 rec('tgt', 'hashtag', (f, { x1, y1 }) => { gl(f, '#', x1, y1 - 100, { size: 40, bold: true, color: '#ff4f8b', life: 1200, s0: 0.4, s1: 1.2, dy: -8 }); sp(f, 'circle_03', x1, y1, { size: 30, size1: 110, life: 380, tint: 0xff4f8b, depth: GROUND }); });
 rec('tgt', 'goingViral', (f, { x0, y0, x1, y1 }) => { if (fin(x0, y0, x1, y1)) { gl(f, '🔔', x0, y0 - 60, { size: 26, life: 300, dx: x1 - x0, dy: y1 - y0, ease: 'Linear' }); gl(f, '+1k', x1, y1 - 100, { size: 18, bold: true, color: '#ffffff', stroke: '#ff4f8b', life: 800, delay: 300, dy: -30 }); } });
 rec('tgt', 'liveWire', (f, { x1, y1 }) => { sp(f, 'spark_05', x1, y1 - 40, { size: 220, life: 300, tint: 0x6cc8ff, rot: 0.5 }); sp(f, 'star_09', x1, y1 - 40, { size: 30, size1: 180, life: 340, tint: 0x6cc8ff }); });
-rec('area', 'perfReview', (f, { x, y, a, len, w }) => { // clipboard slams down, red N/A stamp
+rec('area', 'reviewCharge', (f, { x, y, a, len, w }) => { // clipboard slams down at the charge-scaled len / w, red N/A stamp
   if (!fin(x, y, a, len)) return;
   const ex = x + Math.cos(a) * len * 0.6, ey = y + Math.sin(a) * len * 0.6;
   sp(f, 'window_01', ex, ey, { size: Math.min(220, w || 110) * 1.4, size1: Math.min(220, w || 110), life: 260, delay: 250, tint: 0xffffff, a0: 0.8, depth: GROUND });

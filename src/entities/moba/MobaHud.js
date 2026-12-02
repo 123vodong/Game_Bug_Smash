@@ -95,8 +95,12 @@ function kitMechanics(sk, L) {
     L.push(`Hold ${sec(hd.minMs)} to ${sec(hd.maxMs)} to charge (you move ${Math.round((hd.moveSlow || 0) * 100)}% slower), release to fire. Tap = quick cast at ${Math.round((hd.quick || 0) * 100)}% charge.`);
     const sc = Object.entries(hd.scale || {}).map(([k, v]) => `${k} ${pctMul(v)}`).join(', ');
     if (sc) L.push(`Charge scales: ${sc}`);
+    if (hd.fullMark) L.push(`Full charge (${Math.round(hd.fullMark.at * 100)}%+) also marks enemies hit${hd.fullMark.mark?.tag ? ` (${hd.fullMark.mark.tag})` : ''}`);
   }
-  if (sk.input === 'drag') L.push('Drag: press at the first point, release at the second.');
+  if (sk.input === 'drag') L.push(sk.reach ? `Drag: press up to ${sk.reach}px away, release up to ${sk.range}px along the line.` : 'Drag: press at the first point, release at the second.');
+  if (sk.recast?.objFirst) L.push(`Press again: teleport to your ${sk.recast.objFirst} if it is still up, else back to where you cast`);
+  else if (sk.recast?.mode === 'toObj') L.push('Press again: return to the placed point and restore HP to what it was when placed');
+  else if (sk.recast?.mode === 'back') L.push('Press again: jump back to where you cast');
   if (sk.targets === 'ally') L.push('Targets an ally (hover one, or the nearest is chosen).');
   const sp = sk.spend;
   if (sp) {
@@ -109,7 +113,10 @@ function kitMechanics(sk, L) {
     if (ob.kind === 'wall') L.push(`Wall length up to ${ob.len}px, hits every ${sec(ob.rehitMs)}`);
     if (ob.kind === 'portal') L.push(`Second press within ${sec(sk.recast?.ms)} places the exit; ${sec(ob.gapMs)} between uses`);
     if (ob.kind === 'turret') L.push(`Fires every ${sec(ob.atkMs)} (range ${ob.range}); heat +${ob.heat?.perShot} per shot, explodes at ${ob.heat?.max}`);
-    if (ob.kind === 'beacon') L.push(`Allies recall to it in ${sec(ob.allyRecallMs)}`);
+    if (ob.kind === 'beacon' && !ob.noRecall) L.push(`Allies recall to it in ${sec(ob.allyRecallMs)}`);
+    if (ob.kind === 'guide') L.push(`Lane up to ${ob.len}px: enemies crossing are slowed, allies gain +${Math.round((ob.allyHaste?.msPct || 0) * 100)}% speed`);
+    if (ob.champOnly) L.push('Only enemy champions trigger it');
+    if (ob.alliesOnly) L.push('Only allies can use it');
     if (ob.trigger) L.push(`Triggers on the first ${ob.trigger === 'ally' ? 'ally' : 'enemy'} that enters`);
   }
   if (sk.rewind) L.push(`Rewinds ${sk.rewind.allies ? `you and allies within ${sk.rewind.radius}px` : 'you'} by ${sec(sk.rewind.lookbackMs)}${sk.rewind.hp ? ' (position and HP)' : ' (position)'}${sk.rewind.cleanse ? ', cleanses' : ''}`);
@@ -119,7 +126,8 @@ function kitMechanics(sk, L) {
   if (sk.shadow) L.push(sk.shadow.mode === 'swap' ? 'Swaps places with your shadow' : `Places a shadow clone for ${sec(sk.shadow.ms)}`);
   if (sk.alsoAtShadow) L.push('Also strikes around your shadow');
   if (sk.shadowAt === 'origin') L.push('Leaves a shadow where you stood');
-  if (sk.summon) L.push(`Sends a drone for ${sec(sk.summon.ms)} (vision ${sk.summon.vision}px, marks ${sk.summon.mark?.tag})`);
+  if (sk.summon?.aura) L.push(`Sends a ring light for ${sec(sk.summon.ms)}: allies within ${sk.summon.aura.radius}px gain +${Math.round((sk.summon.aura.allyAs || 0) * 100)}% attack speed, enemies there are marked ${sk.summon.aura.mark?.tag || ''}`);
+  else if (sk.summon) L.push(`Sends a drone for ${sec(sk.summon.ms)} (vision ${sk.summon.vision}px, marks ${sk.summon.mark?.tag})`);
   if (sk.echo) L.push(`Stores your next ${['q', 'w', 'e', 'r'].filter((x) => !(sk.echo.exclude || []).includes(x)).join('/').toUpperCase()}: a copy fires ${sec(sk.echo.delayMs)} later at ${Math.round(sk.echo.mulPct * 100)}% power`);
   if (sk.timebox) L.push(`${sec(sk.timebox.ms)} timebox: ${Math.round(sk.timebox.refundPct * 100)}% of the cooldown of skills cast inside is refunded`);
   if (sk.reload) L.push(`Reload ${sec(sk.reload.ms)}. Press again in the gold window for an instant reload; a miss jams (+${sec(sk.reload.jamMs)})`);
@@ -128,6 +136,9 @@ function kitMechanics(sk, L) {
   if (sk.serve) L.push('Outcome depends on your mix; fewer ingredients = weaker serve');
   if (sk.addMix) L.push(`Adds ${{ S: 'SHOT', M: 'MILK', G: 'SYRUP' }[sk.addMix] || sk.addMix} to your mix`);
   if (sk.resolve) L.push('Detonates every pin you have placed');
+  if (sk.exhibits) L.push(`Also detonates your exhibits (x${sk.exhibits.radiusMul} radius): +${Math.round((sk.exhibits.perStack || 0) * 100)}% damage per Bleed stack`);
+  if (sk.spend?.per?.buff) L.push(`Each unit also gives ${Object.entries(sk.spend.per.buff).map(([k, v]) => `${k} +${v}`).join(', ')}`);
+  if (sk.reviveGuard) L.push(`Allies in range are guarded for ${sec(sk.reviveGuard.ms)}: a lethal hit revives them at ${Math.round(sk.reviveGuard.hpPct * 100)}% HP`);
   if (sk.objcmd) L.push(`Command for all your turrets: ${sk.objcmd.cmd}`);
   b2Mechanics(sk, L);
   b3Mechanics(sk, L);
@@ -1407,7 +1418,7 @@ export class MobaHud {
       const rs = def.kit?.res;
       if (rs && kit[rs.key] !== undefined) {
         const v = Math.max(0, Math.min(rs.max, Number(kit[rs.key]) || 0));
-        chip(`${kt(`kit.res.${rs.key}`, rs.key)} ${'●'.repeat(v)}${'○'.repeat(rs.max - v)}`, rs.key === 'orbs' ? 0x6cffd6 : 0xff8ac8);
+        chip(`${kt(`kit.res.${rs.key}`, rs.key)} ${'●'.repeat(v)}${'○'.repeat(rs.max - v)}`, rs.key === 'orbs' ? 0x6cffd6 : rs.key === 'leads' ? 0xffd23f : 0xff8ac8);
       }
       if (def.kit?.mix) {
         const mx = def.kit.mix.max, L = kit.mix || '', slots = [];

@@ -1,5 +1,6 @@
 ---
 name: client-dev
+model: sonnet
 description: Bug Smash Phaser client developer (Phaser 3.70 via CDN, plain ES modules, no build step). Implements C# tasks from a feature breakdown inside src/ only. Use in the develop stage, in parallel with server-dev.
 ---
 

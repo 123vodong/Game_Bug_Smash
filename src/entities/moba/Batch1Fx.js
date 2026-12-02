@@ -4,7 +4,7 @@
 import { FXK, PROJ, CCFX, LIVE } from './SkillFx.js';
 import { D, clamp } from './mobaGfx.js';
 
-const { sp, gl, fb, fbx, N, TABLES, FBX, colOf, rnd, ang, TAU, GROUND, G, lineSteps, sector, teleG, toRad, alongAt } = FXK;
+const { sp, gl, fb, fbx, N, TABLES, FBX, colOf, champOf, rnd, ang, TAU, GROUND, G, lineSteps, sector, teleG, toRad, alongAt } = FXK;
 
 /** Register one style for several fx kinds; fn gets normalised {x,y,x0,y0,x1,y1,r,delay,ms,a,len,...}. */
 function reg(name, kinds, fn, layer) {
@@ -27,11 +27,11 @@ reg('crossExam', ['area', 'circle', 'buff'], (f, c) => {
   for (let i = 0; i < N(f, 4); i++) { const t = a + (i / 3 - 0.5) * w, [px, py] = alongAt(c.x, c.y, t, len * 0.4); sp(f, 'window_03', px, py, { size: 30, size1: 20, dx: Math.cos(t) * len * 0.5, dy: Math.sin(t) * len * 0.5 - 20, spin: rnd(-4, 4), life: 520, delay: d + 120 + i * 40, tint: 0xffffff }); }
   for (let i = 0; i < N(f, 5); i++) { const [px, py] = alongAt(c.x, c.y, a + rnd(-w / 2, w / 2), len * rnd(0.5, 0.95)); sp(f, 'circle_05', px, py, { size: 12, size1: 8, dy: 40, life: 520, delay: d + 200, tint: 0xd01f2a, add: false, a0: 0.9 }); }
 });
-reg('objection', SELF, (f, c) => {
+reg('exhibitPin', SELF, (f, c) => { // fallback look for Exhibit A: an evidence sheet is stamped onto the floor
   const { x, y } = ptOf(c);
-  sp(f, 'window_04', x, y - 110, { size: 120, size1: 50, life: 260, tint: 0xffe08a, ease: 'Quad.easeIn' });
-  sp(f, 'circle_02', x, y, { size: 40, size1: 190, spin: Math.PI, life: 600, delay: 220, tint: 0xd4af37, depth: GROUND });
-  FXK.fbx(f, 'ringGold', x, y, { size: 260, life: 600, delay: 240, depth: G });
+  sp(f, 'window_03', x, y - 90, { size: 60, size1: 40, dy: 90, life: 260, tint: 0xffffff, ease: 'Quad.easeIn' });
+  sp(f, 'circle_02', x, y, { size: 30, size1: 150, spin: Math.PI, life: 600, delay: 240, tint: 0xd4af37, depth: GROUND });
+  gl(f, 'A', x, y - 110, { size: 26, bold: true, color: '#ffe08a', dy: -20, life: 700, delay: 240 });
 });
 reg('subpoena', ['dash', 'tgt'], (f, c) => {
   const { x0, y0, x1, y1 } = c, a = ang(x0, y0, x1, y1), len = Math.hypot(x1 - x0, y1 - y0);
@@ -44,6 +44,7 @@ reg('closingArg', ['tgt', 'circle', 'buff'], (f, c) => {
   sp(f, 'magic_03', x, y - 40, { size: 260, size1: 70, spin: 1, life: 300, tint: 0xff5a5a, ease: 'Quad.easeIn' });
   sp(f, 'window_04', x, y - 70, { size: 130, size1: 60, life: 260, delay: 280, tint: 0xffe08a });
   fbx(f, 'vfBlood', x, y - 40, { size: 220, life: 650, delay: 300 }); fbx(f, 'bloodSlash', x, y - 40, { size: 220, life: 450, delay: 300 });
+  for (let i = 0; i < N(f, 5); i++) sp(f, 'window_03', x + rnd(-40, 40), y - 150, { size: 26, size1: 16, dx: rnd(-90, 90), dy: 130 + rnd(0, 40), spin: rnd(-5, 5), life: 520, delay: 300 + i * 30, tint: 0xfff0b0 }); // exhibit pages rain down
 });
 
 // ───────────────────────── Closer ─────────────────────────
@@ -54,9 +55,10 @@ reg('lungeChain', ['dash'], (f, c) => {
   else { FXK.fbx(f, 'impactAir', x1, y1 - 20, { size: 240, life: 500 }); for (let i = 0; i < N(f, 4); i++) sp(f, 'star_04', x1, y1 - 40, { size: 20, size1: 40, dx: rnd(-80, 80), dy: rnd(-90, -20), spin: rnd(-6, 6), life: 600, tint: 0xffe066 }); }
   gl(f, String(step), x0, y0 - 100, { size: 26, bold: true, color: '#35e0c0', dy: -30, life: 600 });
 });
-reg('quotaRush', SELF, (f, c) => {
+reg('leadSpend', SELF, (f, c) => { // leads are cashed in: coins fly up, the buff ghost trails off
   const { x, y } = ptOf(c);
-  for (let i = 0; i < N(f, 8); i++) sp(f, 'star_06', x + rnd(-30, 30), y - 20, { size: 18, size1: 30, dy: -rnd(70, 150), spin: rnd(-4, 4), life: 700, delay: i * 50, tint: 0xffd23f });
+  for (let i = 0; i < N(f, 8); i++) gl(f, '$', x + rnd(-30, 30), y - 30, { size: 20, bold: true, color: '#ffd23f', dy: -rnd(70, 150), life: 700, delay: i * 50 });
+  sp(f, 'circle_03', x, y, { size: 40, size1: 170, life: 460, tint: 0xffa43a, depth: GROUND });
   const gh = FXK.ghost(f, x, y, 0xff9a3a, 0.5); if (gh) f.scene.tweens.add({ targets: gh, alpha: 0, x: x - 40, duration: 500, onComplete: () => gh.destroy() });
 });
 reg('counteroffer', SELF, (f, c) => {
@@ -64,11 +66,13 @@ reg('counteroffer', SELF, (f, c) => {
   for (let i = 0; i < N(f, 8); i++) { const t = (i / 8) * TAU; sp(f, 'window_01', x, y - 20, { size: 20, size1: 30, dx: Math.cos(t) * r * 0.9, dy: Math.sin(t) * r * 0.9, spin: 3, life: 480, delay: d, tint: 0xffffff }); }
   FXK.fb(f, 'ringOrange', x, y, { size: r * 2.3, life: 500, delay: d, depth: G });
 });
-reg('hardClose', SELF, (f, c) => {
-  const { x, y } = ptOf(c);
-  sp(f, 'window_04', x, y - 40, { size: 40, size1: 170, spin: 1.2, life: 700, tint: 0xffd23f });
-  fbx(f, 'vfAnima', x, y - 50, { size: 260, life: 900, tint: 0xffd23f });
-  for (let i = 0; i < N(f, 6); i++) { const t = (i / 6) * TAU; sp(f, 'smoke_10', x + Math.cos(t) * 90, y - 40 + Math.sin(t) * 50, { size: 40, size1: 20, dx: -Math.cos(t) * 90, dy: -Math.sin(t) * 50, life: 600, delay: i * 40, tint: 0xd01f2a }); }
+reg('seasonClose', SELF, (f, c) => { // c.r is the lead-scaled radius: the quota ring slams out to it
+  const { x, y } = ptOf(c), r = c.r || 300, d = c.delay || 0;
+  FXK.fb(f, 'ringGold', x, y, { size: r * 2.3, life: 700, delay: d, depth: G });
+  sp(f, 'window_04', x, y - 40, { size: 40, size1: r * 0.6, spin: 1.2, life: 700, delay: d, tint: 0xffd23f });
+  fbx(f, 'vfAnima', x, y - 50, { size: r * 0.9, life: 900, delay: d, tint: 0xffd23f });
+  for (let i = 0; i < N(f, 6); i++) { const t = (i / 6) * TAU; sp(f, 'smoke_10', x + Math.cos(t) * r * 0.3, y - 40 + Math.sin(t) * r * 0.2, { size: 40, size1: 20, dx: Math.cos(t) * r * 0.6, dy: Math.sin(t) * r * 0.4, life: 600, delay: d + i * 30, tint: 0xd01f2a }); }
+  gl(f, 'CLOSED', x, y - 110, { size: 22, bold: true, color: '#ffd23f', dy: -30, life: 900, delay: d });
 });
 
 // ───────────────────────── Growth ─────────────────────────
@@ -78,10 +82,11 @@ reg('growthHack', ['tgt', 'circle', 'buff'], (f, c) => {
   gl(f, '+1', x, y - 70, { size: 22, bold: true, color: '#7ed957', dy: -50, life: 800 });
   sp(f, 'symbol_01', x + 20, y - 60, { size: 30, size1: 60, dy: -40, life: 600, tint: 0xffa43a });
 });
-reg('viralBurst', SELF, (f, c) => {
+reg('viralCharge', SELF, (f, c) => { // c.r is the charge-scaled radius
   const { x, y } = ptOf(c), r = c.r || 260;
   FXK.fb(f, 'ringGreen', x, y, { size: r * 2.3, life: 500, depth: G }); fbx(f, 'vfPuffStars', x, y - 20, { size: r * 1.4, life: 650, tint: 0x7ed957 });
   sp(f, 'circle_03', x, y, { size: r * 0.4, size1: r * 2, life: 420, tint: 0xffa43a, depth: GROUND });
+  if (r >= 330) gl(f, '🔥', x, y - 80, { size: 30, life: 700, dy: -30 }); // a big charge reads as "went viral"
 });
 reg('hockeyStick', ['dash'], (f, c) => {
   const { x0, y0, x1, y1 } = c, a = ang(x0, y0, x1, y1), len = Math.hypot(x1 - x0, y1 - y0);
@@ -96,7 +101,7 @@ PROJ.trackTag = { head: 'muzzle_02', core: 'star_04', w: 1.4, h: 2.2, orient: tr
 // ───────────────────────── Wire ─────────────────────────
 PROJ.sketchLine = { head: 'trace_03', core: 'flare_01', w: 0.6, h: 3, orient: true };
 TABLES.proj.sketchLine = (f, { x, y, dx, dy }) => { sp(f, 'flare_01', x + dx * 30, y + dy * 30 - 40, { size: 70, life: 260, tint: 0xbff4ff }); };
-reg('autoLayout', SELF, (f, c) => {
+reg('guideLine', SELF, (f, c) => { // fallback: a smart-guide grid flashes at the cast point (the lane itself is the live `guide` object)
   const { x, y } = ptOf(c);
   const g = f.scene.add.graphics().setDepth(GROUND + 0.2).setBlendMode(1);
   g.lineStyle(2, 0x35c8ff, 0.8);
@@ -110,15 +115,19 @@ reg('loFiFilter', ['circle', 'zone', 'buff'], (f, c) => {
   for (let i = -2; i <= 2; i++) sp(f, 'trace_03', x + i * r * 0.35, y, { size: r * 1.6, sx: 0.04, life: d, a0: 0.5, tint: 0xffffff, depth: GROUND });
   sp(f, 'smoke_10', x, y - 40, { size: 60, size1: 180, life: 500, delay: d, tint: 0xcfe9ee, add: false, a0: 0.6 });
 });
-reg('finalMockup', ['circle', 'zone', 'buff'], (f, c) => {
-  const { x, y } = ptOf(c), r = c.r || 300, d = Math.max(c.delay || 0, 500), s = r * 0.9;
+reg('artboardDrop', ['area'], (f, c) => { // an artboard frame (point A to B) is drawn corner by corner, then slams down
+  const { x, y, a, len, w } = c, d = Math.max(c.delay || 0, 500);
+  if (![x, y, a, len].every(Number.isFinite)) return;
+  const ww = w || 300, nx = -Math.sin(a) * ww / 2, ny = Math.cos(a) * ww / 2, [ex, ey] = alongAt(x, y, a, len);
+  const P = [[x + nx, y + ny], [ex + nx, ey + ny], [ex - nx, ey - ny], [x - nx, y - ny], [x + nx, y + ny]];
   const g = f.scene.add.graphics().setDepth(GROUND + 0.3).setBlendMode(1);
-  const P = [[-s, -s], [s, -s], [s, s], [-s, s], [-s, -s]];
   g.lineStyle(4, 0x35e0c0, 0.95);
-  P.slice(1).forEach((p, i) => f.scene.time.delayedCall((d * i) / 4, () => { if (g.scene) g.lineBetween(x + P[i][0], y + P[i][1], x + p[0], y + p[1]); }));
+  P.slice(1).forEach((p, i) => f.scene.time.delayedCall((d * i) / 4, () => { if (g.scene) g.lineBetween(P[i][0], P[i][1], p[0], p[1]); }));
+  P.slice(0, 4).forEach((p) => g.strokeRect(p[0] - 6, p[1] - 6, 12, 12)); // corner handles
   f.scene.tweens.add({ targets: g, alpha: 0, delay: d, duration: 400, onComplete: () => g.destroy() });
-  sp(f, 'window_04', x, y - 20, { size: 40, size1: r * 1.4, life: 400, delay: d, tint: 0xffffff });
-  fbx(f, 'vfConstellation', x, y - 20, { size: r * 1.8, life: 800, delay: d, tint: 0x35e0c0 });
+  const n = Math.min(N(f, 5), Math.ceil(len / 140));
+  for (let i = 0; i < n; i++) { const [px, py] = alongAt(x, y, a, (len * (i + 0.5)) / n); sp(f, 'window_04', px, py, { size: ww * 0.3, size1: ww * 0.9, life: 400, delay: d + i * 40, tint: 0xffffff }); }
+  fbx(f, 'vfConstellation', (x + ex) / 2, (y + ey) / 2 - 20, { size: Math.max(len, ww) * 1.1, life: 800, delay: d, tint: 0x35e0c0 });
 });
 
 // ───────────────────────── Indie ─────────────────────────
@@ -130,9 +139,14 @@ reg('tumble', ['dash'], (f, c) => {
 });
 PROJ.crashReport = { head: 'window_04', core: 'scratch_01', w: 1.1, h: 1.1, orient: true, spin: 6 };
 TABLES.proj.crashReport = (f, { x, y }) => { sp(f, 'scratch_01', x, y - 40, { size: 90, size1: 50, life: 240, tint: 0xff4d4d }); };
-reg('crunchTime', SELF, (f, c) => {
+reg('savePoint', ['circle', 'zone', 'buff', 'blink'], (f, c) => { // floppy-disk save at the cast, load flash at both ends of the return
+  if (c.x0 !== undefined) {
+    for (const [x, y] of [[c.x0, c.y0], [c.x1, c.y1]]) { sp(f, 'circle_03', x, y, { size: 40, size1: 150, life: 420, tint: 0x9dffd8, depth: GROUND }); gl(f, '💾', x, y - 70, { size: 24, life: 600, dy: -16 }); }
+    return;
+  }
   const { x, y } = ptOf(c);
   FXK.fb(f, 'ringGreen', x, y, { size: 220, life: 500, depth: G });
+  gl(f, '💾', x, y - 80, { size: 28, life: 800, dy: -24 });
   for (let i = 0; i < N(f, 6); i++) sp(f, 'spark_05', x + rnd(-30, 30), y - rnd(10, 80), { size: 40, size1: 20, life: 360, delay: i * 50, tint: 0x9dffd8 });
 });
 reg('goldMaster', SELF, (f, c) => {
@@ -142,7 +156,7 @@ reg('goldMaster', SELF, (f, c) => {
 });
 
 // ───────────────────────── Mod ─────────────────────────
-reg('flagPost', ['tgt', 'circle', 'buff'], (f, c) => {
+reg('flagPin', ['tgt', 'circle', 'buff'], (f, c) => { // the pin is the live pin object; this is the trigger flourish
   const { x, y } = ptOf(c);
   sp(f, 'trace_03', x, y - 40, { size: 120, sx: 0.08, rot: 0, dy: 30, life: 300, tint: 0xd01f2a, ease: 'Quad.easeIn' });
   sp(f, 'window_04', x + 16, y - 100, { size: 50, size1: 70, life: 500, delay: 200, tint: 0xff5a5a });
@@ -183,6 +197,68 @@ LIVE.firewall = function firewall(f, m, e) {
     for (let i = 0; i < cracks; i++) { const t = (i + 0.5) / 5, px = A.x + (B.x - A.x) * t, py = A.y + (B.y - A.y) * t; g.lineBetween(px - nx * hw, py - ny * hw, px + nx * hw * 0.3 + 6, py + ny * hw * 0.3 + 6); g.lineBetween(px + nx * hw * 0.3 + 6, py + ny * hw * 0.3 + 6, px + nx * hw + 10, py + ny * hw - 4); }
   };
   e.end = (boom) => { if (boom) { const mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2; sp(f, 'star_08', mx, my, { size: len * 0.3, size1: len * 0.9, life: 340, tint: col }); } };
+};
+
+// ───────────────────────── guide object (Wire W): a smart-guide lane with chevrons flowing along it ─────────────────────────
+LIVE.guide = function guide(f, m, e) {
+  e.kind = 'guide'; e.fade = 300;
+  const A = { x: m.x, y: m.y }, B = { x: Number.isFinite(m.x2) ? m.x2 : m.x + 200, y: Number.isFinite(m.y2) ? m.y2 : m.y };
+  const a = ang(A.x, A.y, B.x, B.y), len = Math.hypot(B.x - A.x, B.y - A.y) || 1, th = clamp(m.thick || 40, 12, 90), col = colOf(m.color, 0x35c8ff);
+  const ux = Math.cos(a), uy = Math.sin(a), nx = -uy, ny = ux, hw = th / 2, g = e.gfx(D.ground + 0.6, true);
+  const nCh = clamp(Math.round(len / 70), 3, 12);
+  let acc = 0;
+  e.upd = (dt) => {
+    const v = e.vis, ph = (e.t / 700) % 1;
+    g.clear();
+    g.fillStyle(col, 0.14 * v); g.fillPoints([{ x: A.x + nx * hw, y: A.y + ny * hw }, { x: B.x + nx * hw, y: B.y + ny * hw }, { x: B.x - nx * hw, y: B.y - ny * hw }, { x: A.x - nx * hw, y: A.y - ny * hw }], true);
+    g.lineStyle(2, col, 0.85 * v); g.lineBetween(A.x + nx * hw, A.y + ny * hw, B.x + nx * hw, B.y + ny * hw); g.lineBetween(A.x - nx * hw, A.y - ny * hw, B.x - nx * hw, B.y - ny * hw);
+    g.lineStyle(1, 0xffffff, 0.5 * v); g.lineBetween(A.x, A.y, B.x, B.y); // the guide hairline
+    for (let i = 0; i < nCh; i++) { // chevrons point along A to B (the haste direction)
+      const t = ((i + ph) / nCh) % 1, cx = A.x + ux * len * t, cy = A.y + uy * len * t, k = hw * 0.5;
+      g.lineStyle(3, 0xffffff, 0.7 * v * Math.sin(t * Math.PI));
+      g.lineBetween(cx - ux * k + nx * k, cy - uy * k + ny * k, cx, cy); g.lineBetween(cx - ux * k - nx * k, cy - uy * k - ny * k, cx, cy);
+    }
+    g.fillStyle(col, 0.9 * v); g.fillCircle(A.x, A.y, 6); g.fillCircle(B.x, B.y, 6);
+    acc += dt;
+    if (acc > (f.low ? 0.3 : 0.12) && f.onScreen(A.x, A.y, len)) { // haste trail behind allies standing in the lane
+      acc = 0;
+      for (const c of f.scene.views?.champs?.values?.() || []) {
+        if (c.dead || c.team !== m.team) continue;
+        const t = clamp(((c.x - A.x) * ux + (c.y - A.y) * uy) / len, 0, 1);
+        if (Math.hypot(c.x - (A.x + ux * len * t), c.y - (A.y + uy * len * t)) < hw + 20) sp(f, 'trace_06', c.x - ux * 20, c.y - 20, { size: 80, sx: 0.08, rot: a, life: 260, tint: 0xffffff, a0: 0.7 });
+      }
+    }
+  };
+  e.end = () => { sp(f, 'circle_03', A.x, A.y, { size: 20, size1: 90, life: 300, tint: col }); sp(f, 'circle_03', B.x, B.y, { size: 20, size1: 90, life: 300, tint: col }); };
+};
+
+// ───────────────────────── beacon looks: Roadmap Milestone flag, Indie Save Point pad (other owners keep the gold pillar) ─────────────────────────
+const beacon0 = LIVE.beacon;
+LIVE.beacon = function beacon(f, m, e) {
+  const who = champOf(f, m.sid);
+  if (who !== 'roadmap' && who !== 'indie') return beacon0(f, m, e);
+  e.kind = 'beacon'; e.fade = 300;
+  const x = m.x, y = m.y, r = clamp(m.r || 60, 30, 200), flag = who === 'roadmap', col = flag ? 0x3f8cff : 0x59e08a;
+  const ring = e.img('circle_03', col, true, D.ground + 0.5), g = e.gfx(D.fx, false);
+  ring.setPosition(x, y);
+  const txt = flag ? null : e.add(f.scene.add.text(x, y - 40, '💾', { fontFamily: 'Arial, sans-serif', fontSize: '30px' }).setOrigin(0.5).setDepth(D.fxTop));
+  e.upd = () => {
+    const v = e.vis, p = 0.5 + 0.5 * Math.sin(e.t / 260), raise = clamp(e.t / 300, 0, 1);
+    ring.setDisplaySize(r * (2 + 0.3 * p), r * (2 + 0.3 * p)).setAlpha((0.35 + 0.25 * p) * v);
+    g.clear();
+    if (flag) { // pole + waving pennant, raised on placement
+      const top = y - 120 * raise, w = Math.sin(e.t / 160) * 5;
+      g.lineStyle(4, 0xe8e8e8, v); g.lineBetween(x, y, x, top);
+      g.fillStyle(col, 0.95 * v); g.fillTriangle(x, top, x + 52 + w, top + 14 + w * 0.4, x, top + 30);
+      g.fillStyle(0xffffff, 0.9 * v); g.fillCircle(x, top, 4);
+    } else { // glowing save pad with a rising pulse ring
+      const k = (e.t % 1000) / 1000;
+      g.lineStyle(3, col, (1 - k) * 0.8 * v); g.strokeCircle(x, y, r * (0.4 + k));
+      g.lineStyle(2, 0xffffff, 0.6 * v); g.strokeCircle(x, y, r * 0.5);
+      txt.setPosition(x, y - 40 - 4 * p).setAlpha(v);
+    }
+  };
+  e.end = () => { if (e.t < e.ms - 400) { sp(f, 'star_09', x, y - 30, { size: 40, size1: 220, life: 380, tint: col }); sp(f, 'circle_03', x, y, { size: 40, size1: r * 3, life: 480, tint: col, depth: GROUND }); } };
 };
 
 // ───────────────────────── cc poly / ground ─────────────────────────
@@ -244,6 +320,23 @@ const B1 = {
   objHit(f, m) {
     const key = f.alias.get(m.oid), e = key && f.live.get(key);
     if (e?.hit) e.hit(m.pct, m.x, m.y);
+  },
+  summon(f, m) { // Clip W: the Ring Light pet flies to the target point; a lit aura ring follows the pet for its lifetime
+    if (!m.id || !Number.isFinite(m.x) || !Number.isFinite(m.y)) return;
+    const e = f._mkLive(`summon:${m.id}`, m, m.ms > 0 ? m.ms : 6000, false);
+    e.fade = 300;
+    const col = colOf(m.color, 0xfff1a8), R = clamp(m.r || 400, 100, 600), g = e.gfx(D.ground + 0.45, true);
+    const halo = e.img('circle_05', 0xffffff, true, D.fxTop), glow = e.img('light_02', col, true, D.fx);
+    sp(f, 'star_09', m.x, m.y - 50, { size: 20, size1: 130, life: 260, delay: 300, tint: 0xffffff }); // camera flash on arrival
+    e.upd = () => {
+      const p = f.posOf(m.id) || { x: m.x, y: m.y - 40 }, v = e.vis, pu = 0.5 + 0.5 * Math.sin(e.t / 220);
+      g.clear();
+      g.fillStyle(col, 0.05 * v); g.fillCircle(p.x, p.y + 40, R);
+      g.lineStyle(2, col, (0.25 + 0.15 * pu) * v); g.strokeCircle(p.x, p.y + 40, R);
+      halo.setPosition(p.x, p.y - 30).setDisplaySize(56 + 6 * pu, 56 + 6 * pu).setRotation(e.t / 500).setAlpha(0.9 * v);
+      glow.setPosition(p.x, p.y - 30).setDisplaySize(120 + 30 * pu, 120 + 30 * pu).setAlpha(0.5 * v);
+    };
+    e.end = () => { const p = f.posOf(m.id) || { x: m.x, y: m.y - 40 }; sp(f, 'circle_03', p.x, p.y + 40, { size: R, size1: R * 1.2, life: 300, tint: col, a0: 0.5, depth: GROUND }); };
   },
   deny(f, m) {
     const p = f.posOf(m.id) || (Number.isFinite(m.x) ? { x: m.x, y: m.y } : null);

@@ -25,6 +25,7 @@ const PLACE = {
   turret: (o, ch, slot, spec, aim, now) => o._unitObj(ch, slot, spec, aim, now, 'turret'),
   beacon: (o, ch, slot, spec, aim, now) => o._beacon(ch, slot, spec, aim, now),
   pin: (o, ch, slot, spec, aim, now) => o._pin(ch, slot, spec, aim, now),
+  guide: (o, ch, slot, spec, aim, now) => o._wall(ch, slot, spec, aim, now, 'guide'), // batch 4 (Wire W): a wall that hastes allies and slows enemies
   barrier: (o, ch, slot, spec, aim, now) => o._barrier(ch, slot, spec, aim, now),
   ticket: (o, ch, slot, spec, aim, now) => o.room.ticket.place(ch, slot, spec, aim, now), // batch 3 (Ticket E)
   firewall: (o, ch, slot, spec, aim, now) => o.room.firewall.place(ch, slot, spec, aim, now), // batch 1 (Mod W)
@@ -40,6 +41,7 @@ function segPoint(px, py, x0, y0, x1, y1) {
 }
 const TICK = {
   wall: (o, ob, now) => o._tickWall(ob, now),
+  guide: (o, ob, now) => o._tickGuide(ob, now),
   portal: (o, ob, now) => o._tickPortal(ob, now),
   pin: (o, ob, now) => o._tickPin(ob, now),
   turret: (o, ob, now, dt) => o._tickTurret(ob, now, dt),
@@ -166,7 +168,7 @@ export class Objects {
     return h ? h(this, ch, slot, spec, aim, now) : false;
   }
 
-  _wall(ch, slot, spec, aim, now) {
+  _wall(ch, slot, spec, aim, now, kind = 'wall') {
     const o = spec.obj, room = this.room;
     // A: the first point, within spec.range of the caster
     let a = clampToMap(Number.isFinite(aim.x) ? aim.x : ch.x, Number.isFinite(aim.y) ? aim.y : ch.y, 0);
@@ -194,12 +196,12 @@ export class Objects {
     }
     const A = clampToMap(ax, ay, 0), B = clampToMap(bx, by, 0);
     this._makeRoom(ch, slot, o, now);
-    const ob = this._base(ch, slot, 'wall', spec, A.x, A.y, now);
+    const ob = this._base(ch, slot, kind, spec, A.x, A.y, now);
     ob.x2 = B.x; ob.y2 = B.y; ob.thick = o.thick;
     ob.amount = spec.dmg ? room.skills.amount(ch, spec.dmg, slot) : 0;
     ob.rehit = new Map();
     this._register(ob);
-    room._fx({ k: 'obj', oid: ob.oid, kind: 'wall', sid: ch.id, team: ch.team, x: round(A.x), y: round(A.y), x2: round(B.x), y2: round(B.y), thick: o.thick, ms: o.ms, color: spec.color });
+    room._fx({ k: 'obj', oid: ob.oid, kind, sid: ch.id, team: ch.team, x: round(A.x), y: round(A.y), x2: round(B.x), y2: round(B.y), thick: o.thick, ms: o.ms, color: spec.color });
     return true;
   }
 
@@ -236,12 +238,12 @@ export class Objects {
     return true;
   }
 
-  _portalFilter(ch) { return ch._stance === 'allies' ? 'allies' : 'open'; }
+  _portalFilter(ch, ob) { return ch._stance === 'allies' || ob?.obj.alliesOnly ? 'allies' : 'open'; }
 
   _portalFx(ob, ms) {
     this.room._fx({
       k: 'obj', oid: ob.oid, kind: 'portal', sid: ob.ownerId, team: ob.team, x: round(ob.x), y: round(ob.y), r: ob.r, ms,
-      ...(ob.pair ? { pair: ob.pair } : {}), filter: this._portalFilter(ob.owner), color: ob.color,
+      ...(ob.pair ? { pair: ob.pair } : {}), filter: this._portalFilter(ob.owner, ob), color: ob.color,
     });
   }
 
@@ -293,6 +295,7 @@ export class Objects {
     this._makeRoom(ch, slot, o, now);
     const c = this._center(ch, spec, aim, 0);
     const ob = this._base(ch, slot, 'beacon', spec, c.x, c.y, now);
+    if (o.saveHp) ob.hp0 = ch.hp; // Indie Save Point: the HP to restore on the recast
     this._register(ob);
     this.room._fx({ k: 'obj', oid: ob.oid, kind: 'beacon', sid: ch.id, team: ch.team, x: round(c.x), y: round(c.y), r: o.r, ms: o.ms, color: spec.color });
     this.room.kits.feed('beacon', { a: ch.name });
@@ -317,7 +320,7 @@ export class Objects {
   }
 
   // ───────────────────────── recasts (portal B, beacon teleport) ─────────────────────────
-  recast(ch, slot, spec, aim, now) {
+  recast(ch, slot, spec, aim, now, kind = 'beacon') {
     const mode = spec.recast.mode, room = this.room;
     if (mode === 'place2') {
       let A = null;
@@ -339,12 +342,13 @@ export class Objects {
     }
     if (mode === 'toObj') {
       let bc = null;
-      for (const ob of this.list.values()) if (ob.ownerId === ch.id && ob.kind === 'beacon') { bc = ob; break; }
+      for (const ob of this.list.values()) if (ob.ownerId === ch.id && ob.kind === kind) { bc = ob; break; }
       if (!bc || now < ch.rootedUntil) return false;
       const x0 = ch.x, y0 = ch.y;
       const p = nearestFree(bc.x, bc.y, CHAMP_RADIUS);
       room._teleport(ch, p.x, p.y);
       room._cancelRecall(ch);
+      if (bc.hp0 > 0) ch.hp = Math.min(ch.maxHp, Math.max(ch.hp, bc.hp0));
       room._fx({ k: 'blink', sid: ch.id, slot, x0: round(x0), y0: round(y0), x1: round(ch.x), y1: round(ch.y) });
       this._remove(bc, false);
       return true;
@@ -355,13 +359,13 @@ export class Objects {
   /** Allied beacon a recalling champion of `team` would arrive at (the newest live one), or null. */
   beaconFor(team) {
     let best = null;
-    for (const ob of this.list.values()) if (ob.kind === 'beacon' && ob.team === team && (!best || ob.born > best.born)) best = ob;
+    for (const ob of this.list.values()) if (ob.kind === 'beacon' && !ob.obj.noRecall && ob.team === team && (!best || ob.born > best.born)) best = ob;
     return best;
   }
 
   onStance(ch) {
     for (const ob of this.list.values()) {
-      if (ob.ownerId === ch.id && ob.kind === 'portal') this.room._fx({ k: 'objUpd', oid: ob.oid, filter: this._portalFilter(ch) });
+      if (ob.ownerId === ch.id && ob.kind === 'portal') this.room._fx({ k: 'objUpd', oid: ob.oid, filter: this._portalFilter(ch, ob) });
     }
   }
 
@@ -434,6 +438,25 @@ export class Objects {
     }
     room.kits.feed('resolve');
     return true;
+  }
+
+  /** Lex R (`exhibits`): detonate every live exhibit of the caster. Each enemy inside takes a burst that grows with its Bleed from Lex, plus Bleed. */
+  exhibits(ch, slot, spec, now) {
+    const ex = spec.exhibits, room = this.room;
+    const burst = { color: spec.color, _slot: slot, dmg: ex.dmg, ...(ex.bleed ? { bleed: ex.bleed } : {}) };
+    const base = room.skills.amount(ch, ex.dmg, slot);
+    let n = 0;
+    for (const p of [...this.list.values()]) {
+      if (p.kind !== 'pin' || p.ownerId !== ch.id || p.group !== ex.group) continue;
+      const r = p.r * (ex.radiusMul || 1);
+      room._fx({ k: 'pinBoom', oid: p.oid, r: round(r) });
+      for (const e of [...this._enemiesIn(p.team, p.x, p.y, r)]) {
+        room.skills._applyHit(ch, e, burst, base * (1 + (ex.perStack || 0) * room.bleed.stacksOn(e, ch.id, now)), now, p.x, p.y);
+      }
+      this._remove(p, true);
+      n++;
+    }
+    return n;
   }
 
   _allyPin(p, now, r = p.r) {
@@ -583,12 +606,22 @@ export class Objects {
     if (w.rehit.size > 64) for (const [k, t] of w.rehit) if (t <= now) w.rehit.delete(k);
   }
 
+  /** Wire guide: enemies crossing it take the spec's slow (the wall tick, no damage); allied champions crossing it are hasted. */
+  _tickGuide(w, now) {
+    this._tickWall(w, now);
+    const h = w.obj.allyHaste, half = w.thick / 2;
+    for (const c of this.room.champs.values()) {
+      if (c.dead || c.team !== w.team || distToSeg(c.x, c.y, w.x, w.y, w.x2, w.y2) > half + (c.radius || CHAMP_RADIUS)) continue;
+      this.room._addBuff(c, 'guide', { msPct: h.msPct }, now + h.ms, true);
+    }
+  }
+
   _tickPortal(p, now) {
     if (!p.pair) return;
     const q = this.list.get(p.pair);
     if (!q) { this._remove(p, false); return; }
     const room = this.room;
-    const alliesOnly = p.owner._stance === 'allies';
+    const alliesOnly = p.owner._stance === 'allies' || p.obj.alliesOnly;
     const R = p.r + KIT_TUNING.PORTAL_ENTER_PAD;
     const gap = p.obj.gapMs || 1500;
     const go = (e) => {
@@ -626,7 +659,8 @@ export class Objects {
       }
       return;
     }
-    const victims = this._enemiesIn(p.team, p.x, p.y, p.r);
+    let victims = this._enemiesIn(p.team, p.x, p.y, p.r);
+    if (p.obj.champOnly) victims = victims.filter((e) => e.etype === 'champ');
     if (!victims.length) return;
     const first = victims[0];
     room._fx({ k: 'pinBoom', oid: p.oid, r: p.r });

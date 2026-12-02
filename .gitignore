@@ -16,3 +16,6 @@ server/.data/
 
 # Local game preview tool and captured screenshots
 preview/
+
+# Orchestrator workflow board data
+.claude/workflow/

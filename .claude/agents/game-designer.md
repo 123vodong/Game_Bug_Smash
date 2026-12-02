@@ -1,5 +1,6 @@
 ---
 name: game-designer
+model: opus
 description: Bug Smash game designer. Turns a feature idea into a short design note + a task breakdown with a frozen client/server contract, so server-dev and client-dev can build in parallel. Use at the start of the pipeline (design → tasks), and after a feature lands to update the design docs.
 tools: Read, Grep, Glob, Write, Edit
 ---

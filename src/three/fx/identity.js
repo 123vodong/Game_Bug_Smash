@@ -115,7 +115,7 @@ export const SKILL_IDENTITY = Object.freeze({
   }),
   lex: Object.freeze({
     q: p(0xd4af37, 0x1f3a6b, 'CHEVRON', 'slash', 'cross-exam paper'),
-    w: p(0xffe08a, 0xd4af37, 'HEX', 'gavel', 'objection gavel'),
+    w: p(0xffe08a, 0xd4af37, 'PLUS', 'tag', 'exhibit pin'),
     e: p(0xc9a227, 0xffffff, 'STREAK', 'serve', 'subpoena scroll'),
     r: p(0xff5a5a, 0xffffff, 'RAYS', 'verdict', 'closing argument'),
   }),
@@ -133,14 +133,14 @@ export const SKILL_IDENTITY = Object.freeze({
   }),
   wire: Object.freeze({
     q: p(0x35e0c0, 0xffffff, 'BITS', 'frame', 'sketch line'),
-    w: p(0x7ef0dc, 0xffffff, 'HEX', 'grid', 'layout guides'),
+    w: p(0x7ef0dc, 0xffffff, 'STREAK', 'line', 'snap guide'),
     e: p(0x35e0c0, 0x1b1b3a, 'HEX', 'frame', 'lo-fi filter'),
-    r: p(0x2ad0b0, 0xffffff, 'RING', 'frame', 'final mockup'),
+    r: p(0x2ad0b0, 0xffffff, 'STREAK', 'frame', 'artboard drop'),
   }),
   indie: Object.freeze({
     q: p(0x9b6bff, 0xffffff, 'CHEVRON', 'tumble', 'tumble roll'),
     w: p(0xff5a5a, 0xffffff, 'SHARD', 'crash', 'crash report'),
-    e: p(0x7cf7c8, 0x9b6bff, 'RING', 'pulse', 'coffee crunch'),
+    e: p(0x7cf7c8, 0x9b6bff, 'RING', 'pulse', 'save beacon'),
     r: p(0xffd23f, 0x9b6bff, 'RAYS', 'launch', 'gold master'),
   }),
   mod: Object.freeze({
@@ -157,7 +157,7 @@ export const SKILL_IDENTITY = Object.freeze({
   }),
   roadmap: Object.freeze({
     q: p(0xfff1a8, 0x3f8cff, 'HEX', 'note', 'sticky note'),
-    w: p(0x3f8cff, 0xffffff, 'HEX', 'guard', 'stakeholder shield'),
+    w: p(0x3f8cff, 0xffffff, 'PLUS', 'tag', 'milestone flag'),
     e: p(0x6fa8ff, 0xffffff, 'CHEVRON', 'lunge', 'pivot'),
     r: p(0xff5252, 0xffffff, 'CHEVRON', 'deadline', 'hard deadline'),
   }),
@@ -182,7 +182,7 @@ export const SKILL_IDENTITY = Object.freeze({
   router: Object.freeze({
     q: p(0x2ee6a6, 0xffffff, 'CHEVRON', 'packet', 'ping burst'),
     w: p(0x7fffd4, 0x2ee6a6, 'RING', 'radar', 'port scan'),
-    e: p(0x2ee6a6, 0xffffff, 'CHEVRON', 'lunge', 'reroute'),
+    e: p(0x2ee6a6, 0xffffff, 'RING', 'portal', 'gateway'),
     r: p(0x2ee6a6, 0xffffff, 'RING', 'radar', 'broadcast storm'),
   }),
   em: Object.freeze({
@@ -211,7 +211,7 @@ export const SKILL_IDENTITY = Object.freeze({
   }),
   ticket: Object.freeze({
     q: p(0x4fc3f7, 0xffffff, 'STREAK', 'hook', 'escalate hook'),
-    w: p(0xb2ebf2, 0x4fc3f7, 'PLUS', 'guard', 'knowledge base'),
+    w: p(0xb2ebf2, 0x4fc3f7, 'PLUS', 'tether', 'knowledge base'),
     e: p(0xffd23f, 0xffffff, 'PLUS', 'note', 'ticket slip'),
     r: p(0xff3b3b, 0xffffff, 'RING', 'incident', 'major incident'),
   }),

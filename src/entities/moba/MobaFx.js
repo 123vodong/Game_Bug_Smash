@@ -736,7 +736,7 @@ export class MobaFx {
   }
 
   _obj(m) {
-    if (!['wall', 'portal', 'beacon', 'pin', 'barrier', 'firewall', 'ticket'].includes(m.kind) || !LIVE[m.kind]) return; // barricade / turret are units
+    if (!['wall', 'portal', 'beacon', 'pin', 'barrier', 'firewall', 'ticket', 'guide'].includes(m.kind) || !LIVE[m.kind]) return; // barricade / turret are units
     if (![m.x, m.y].every(Number.isFinite) || !m.oid) return;
     const prev = this.alias.get(m.oid) || (m.pair && this.alias.get(m.pair)) || null;
     const old = prev && this.live.get(prev);

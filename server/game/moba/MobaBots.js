@@ -873,17 +873,17 @@ export class MobaBots {
         if (rdy('r') && t.d <= 450 && n >= 3 && (hpPct(t.e) < 0.6 || n >= 5)) return this._cast(b, 'r', t.e.x, t.e.y, t.e.id);
         if (rdy('q') && t.d <= 330) return this._cast(b, 'q', t.e.x, t.e.y);
         if (rdy('e') && n < 3) return this._cast(b, 'e', t.e.x, t.e.y, t.e.id);
-        if (rdy('w') && ctx.hp < 0.7 && near(300)) return this._cast(b, 'w', ch.x, ch.y);
         return false;
       }
       case 'closer': {
         const t = near(500);
         if (ch._chain) return !!t && now - ch._chain.last >= 180 && this._cast(b, 'q', t.e.x, t.e.y); // steps 2 and 3 as soon as gapMs allows
         if (!t) return false;
-        if (rdy('r') && (this._enemiesNear(ch, ch.x, ch.y, 450) >= 2 || (t.d <= 450 && ctx.hp < 0.7))) return this._cast(b, 'r', ch.x, ch.y);
+        const leads = room.kits.units(ch, 'leads'); // R and W spend every lead: wait for a few
+        if (rdy('r') && leads >= 2 && (this._enemiesNear(ch, ch.x, ch.y, 450) >= 2 || (t.d <= 450 && ctx.hp < 0.7))) return this._cast(b, 'r', ch.x, ch.y);
         if (rdy('e') && t.d <= 250) return this._cast(b, 'e', ch.x, ch.y);
         if (rdy('q') && t.d <= 360 && ctx.hp > 0.4) return this._cast(b, 'q', t.e.x, t.e.y);
-        if (rdy('w')) return this._cast(b, 'w', ch.x, ch.y);
+        if (rdy('w') && leads >= 3) return this._cast(b, 'w', ch.x, ch.y);
         return false;
       }
       case 'growth': {
@@ -914,10 +914,9 @@ export class MobaBots {
         const t = near(850);
         if (!t) return false;
         const slowed = (e) => now < e.slowUntil || now < e.rootedUntil;
-        if (rdy('r') && (hpPct(t.e) < 0.5 || this._enemiesNear(ch, t.e.x, t.e.y, 300) >= 2)) return at('r', t.e, 700);
+        if (rdy('r') && t.d <= 650 && (hpPct(t.e) < 0.5 || this._enemiesNear(ch, t.e.x, t.e.y, 300) >= 2)) return at('r', t.e, 700);
         if (rdy('e') && t.d <= 650 && (t.d < 400 || slowed(t.e))) return this._cast(b, 'e', t.e.x, t.e.y);
         if (rdy('q') && t.d <= 800) return at('q', t.e, (t.d / 1800) * 1000);
-        if (rdy('w') && ctx.hp < 0.6 && near(500)) return this._cast(b, 'w', ch.x, ch.y);
         return false;
       }
       case 'indie': {
@@ -927,7 +926,6 @@ export class MobaBots {
         if (rdy('q') && t.d <= 330) { const [x, y] = this._awayFrom(ch, t.e, 300); return this._cast(b, 'q', x, y); } // kite away from the nearest enemy
         if (rdy('q') && hpPct(t.e) < 0.4 && t.d > 330 && t.d <= 450 + ch.range) return this._cast(b, 'q', t.e.x, t.e.y);
         if (rdy('w') && t.d <= 800) return at('w', t.e, (t.d / 1900) * 1000);
-        if (rdy('e') && now - b.hurtAt < 900) return this._cast(b, 'e', ch.x, ch.y);
         return false;
       }
       case 'mod': {

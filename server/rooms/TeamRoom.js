@@ -3115,6 +3115,7 @@ export class TeamRoom extends Room {
       src.hp = Math.min(src.maxHp, src.hp + dealt * src.lifesteal * this._healMul(src, now));
     }
     if (src?.etype === 'champ' && src.def?.kit?.lifesteal) this.chain.lifesteal(src, t, hp0 - Math.max(0, t.hp), now); // batch 1: Closer, every damage channel
+    if ((kind === 'atk' || kind === 'skill') && src?.etype === 'champ' && src.def?.kit?.res?.gainOnHit) this.kits.onChampHit(src, t); // Closer leads
     if (kind === 'atk' && t.hp > 0 && src?.etype === 'champ' && src.def?.kit?.bleed) this.bleed.apply(src, t, this.bleed.perHit(src, now), now);
     if ((kind === 'atk' || kind === 'skill') && t.hp > 0 && src?.etype === 'champ' && src.def?.kit?.onHit) this.roster3.onHit(src, t, kind, now); // batch 3: Cabler, Viral, Ticket passives
     if (kind === 'atk' && src?.etype === 'champ' && src.def?.kit?.bounce) this.b2.bounce.onAttack(src, t, raw, now); // batch 2: Router's attack bounces

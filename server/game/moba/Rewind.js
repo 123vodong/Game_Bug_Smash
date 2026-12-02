@@ -115,14 +115,15 @@ export class Rewind {
       || dist(ch, to) > t.spec.breakRange) { this.endTether(ch); return; }
     if (now >= t.refreshAt) {
       t.refreshAt = now + 150;
-      room._applyCC(ch, { slow: { pct: t.spec.casterSlow || 0, ms: 200 } }, now);
+      if (t.spec.casterSlow) room._applyCC(ch, { slow: { pct: t.spec.casterSlow, ms: 200 } }, now);
       if (t.spec.allyMsPct) room._addBuff(to, 'tether', { msPct: t.spec.allyMsPct }, now + 300, true);
     }
     if (now >= t.nextAt) {
       t.nextAt += Math.max(KIT_TUNING.TETHER_MIN_TICK_MS, t.spec.tickMs);
       const amt = room.skills.amount(ch, t.spec.heal, t.slot);
       room._heal(to, amt);
-      room._heal(ch, amt * (t.spec.selfPct || 0));
+      if (t.spec.selfPct) room._heal(ch, amt * t.spec.selfPct);
+      if (t.spec.shield) room._addShield(to, room.skills.amount(ch, t.spec.shield, t.slot), now + (t.spec.shieldMs || 1500)); // Ticket W: heal + shield
     }
   }
 
@@ -251,7 +252,7 @@ export class Rewind {
     const u = {
       id, etype: 'unit', utype: 'pet', drone: true, team: ch.team, kind: 'pet', campId: '', owner: ch.champ, ownerId: ch.id, s,
       x: ch.x, y: ch.y, radius: 16, faceX: dx, faceY: dy, maxHp: 1, hp: 1, alive: true, armor: 0,
-      tx: tgt.x, ty: tgt.y, speed: sm.speed, until: now + sm.ms, sightRadius: sm.vision, mark: sm.mark, markAt: 0, lastAt: now,
+      tx: tgt.x, ty: tgt.y, speed: sm.speed, until: now + sm.ms, sightRadius: sm.vision, mark: sm.mark, aura: sm.aura, markAt: 0, lastAt: now,
       hitSeq: 0, removeAt: 0, stunnedUntil: 0, rootedUntil: 0, slowUntil: 0, slowPct: 0, nav: null, knock: null,
     };
     s.team = ch.team; s.kind = 'pet'; s.campId = ''; s.owner = ch.champ;
@@ -259,7 +260,8 @@ export class Rewind {
     room._syncUnit(u);
     room.state.units.set(id, s);
     ch._drone = id;
-    room.kits.feed('drone', { a: ch.name });
+    if (sm.aura) room._fx({ k: 'summon', sid: ch.id, id, kind: sm.kind, x: round(tgt.x), y: round(tgt.y), ms: sm.ms, r: sm.aura.radius, color: spec.color }); // new fx: Clip ring light aura
+    room.kits.feed(sm.kind === 'light' ? 'light' : 'drone', { a: ch.name });
     return true;
   }
 
@@ -283,6 +285,15 @@ export class Rewind {
       u.lastAt = now;
       const dx = u.tx - u.x, dy = u.ty - u.y, d = Math.hypot(dx, dy);
       if (d > 1) { const st = Math.min(d, u.speed * dt); u.x += (dx / d) * st; u.y += (dy / d) * st; }
+      if (now >= u.markAt && u.aura) { // Clip's ring light: allied champions near it attack faster, enemy champions near it are marked
+        u.markAt = now + 500;
+        const au = u.aura;
+        for (const e of room.champs.values()) {
+          if (e.dead || dist(e, u) > au.radius) continue;
+          if (e.team === u.team) room._addBuff(e, 'light', { as: au.allyAs }, now + 700, true);
+          else if (au.mark) { e._marks = e._marks || {}; e._marks[au.mark.tag] = { n: 1, until: now + (au.mark.ms || 1000) }; }
+        }
+      }
       if (now >= u.markAt && u.mark) {
         u.markAt = now + 500;
         for (const e of room.champs.values()) {
