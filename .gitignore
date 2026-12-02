@@ -19,3 +19,4 @@ preview/
 
 # Orchestrator workflow board data
 .claude/workflow/
+.claude/settings.local.json
