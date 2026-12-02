@@ -16,6 +16,7 @@ import { AudioManager } from '../../core/AudioManager.js';
 import { clearMatch } from '../../core/Identity.js';
 import { t, onLangChange } from '../../core/I18n.js';
 import { createShop } from './shop.js';
+import { createChampSelect } from './champselect.js';
 import { createScoreboard } from './scoreboard.js';
 import { createAugments } from './augments.js';
 import { createEndScreen } from './endscreen.js';
@@ -143,24 +144,50 @@ export function createHud({ source, project, mode, opts = {} }) {
 
   // ---- Waiting / Lobby phase overlay (online lobby / select / loading) ----
   const lobbyEl = el(root, 'div', 'bsx-lobby bsh-pop'); lobbyEl.hidden = true;
-  let lobbySig = '';
+  let lobbySig = '', cs = null, csCtx = null;
+  const leaveMatch = () => {
+    clearMatch();
+    if (typeof hooksOut.onExit === 'function') hooksOut.onExit();
+    else location.href = location.pathname + '?scene=menu&renderer=3d';
+  };
+  // Champion select + loading screen (same draft rules as the 2D TeamSelectScene). Returns true while it owns the screen.
+  function updateSelect(st, phase, srvNow) {
+    const on = !!st && (phase === 'select' || phase === 'loading');
+    if (!on) { if (cs) { cs.destroy(); cs = null; } return false; }
+    csCtx = { st, srvNow };
+    if (!cs) {
+      const mine = st.champions && st.champions.get ? st.champions.get(source.localId) : null;
+      cs = createChampSelect({
+        myId: source.localId,
+        spells: mine && mine.spellD && mine.spellF ? [mine.spellD, mine.spellF] : undefined,
+        snap: () => {
+          const rows = [];
+          csCtx.st.champions.forEach((c, id) => rows.push({ id, team: c.team, champ: c.champ, locked: !!c.locked, name: c.name, isBot: !!c.isBot, spellD: c.spellD, spellF: c.spellF }));
+          return { phase: csCtx.st.phase, selectEndsAt: Number(csCtx.st.selectEndsAt) || 0, loadingEndsAt: Number(csCtx.st.loadingEndsAt) || 0, now: csCtx.srvNow, rows };
+        },
+        onPick: (champ) => { try { source.send('pick', { champ }); } catch (_) { /* closed */ } },
+        onLock: () => { try { source.send('lock', {}); } catch (_) { /* closed */ } },
+        onSpells: (d, f) => { try { source.send('spells', { d, f }); } catch (_) { /* closed */ } },
+        onLeave: leaveMatch,
+      });
+    }
+    cs.update();
+    return true;
+  }
   lobbyEl.addEventListener('click', (e) => {
     const t = e.target.closest('[data-la]'); if (!t) return;
     AudioManager.uiClick?.();
     if (t.dataset.la === 'start') { try { source.send('startNow', {}); } catch (_) { /* closed */ } }
-    else if (t.dataset.la === 'leave') {
-      clearMatch();
-      if (typeof hooksOut.onExit === 'function') hooksOut.onExit();
-      else location.href = location.pathname + '?scene=menu&renderer=3d';
-    }
+    else if (t.dataset.la === 'leave') leaveMatch();
   });
   function updateLobby(st, phase, srvNow) {
-    const show = phase === 'lobby' || phase === 'select' || phase === 'loading';
+    if (updateSelect(st, phase, srvNow)) { setHidden(lobbyEl, true); lobbySig = ''; return; }
+    const show = phase === 'lobby';
     setHidden(lobbyEl, !show);
     if (!show || !st) { lobbySig = ''; return; }
     const rows = [];
     if (st.champions && st.champions.forEach) st.champions.forEach((c, id) => rows.push({ id, c }));
-    const leftMs = st.phaseEndsAt ? Math.max(0, st.phaseEndsAt - srvNow) : 0;
+    const leftMs = st.lobbyEndsAt ? Math.max(0, st.lobbyEndsAt - srvNow) : 0;
     const sec = Math.ceil(leftMs / 1000);
     const sig = `${phase}|${sec}|${rows.map((r) => `${r.id}:${r.c.champ}:${r.c.team}:${r.c.ready ? 1 : 0}`).join(',')}`;
     if (sig === lobbySig) return; lobbySig = sig;
@@ -457,7 +484,7 @@ export function createHud({ source, project, mode, opts = {} }) {
     update, toast: feeds.toast, tip: feeds.tip, setStatus: feeds.setStatus, setTarget: target.set, setMinimapAim: mm.setAim,
     dispose() {
       if (disposed) return; disposed = true; offs.forEach((o) => { try { o(); } catch (_) { /* ignore */ } });
-      tooltip.hide(); lobbyEl.remove();
+      tooltip.hide(); lobbyEl.remove(); if (cs) { cs.destroy(); cs = null; }
       nameplates.dispose(); removeEventListener('resize', fit); extras.dispose(); shop.dispose(); sbd.dispose(); augs.dispose(); endScr.dispose(); tooltip.dispose(); feeds.dispose(); mm.dispose(); target.dispose(); root.remove();
     },
   };

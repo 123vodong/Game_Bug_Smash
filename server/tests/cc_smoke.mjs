@@ -30,6 +30,8 @@ const room = {
   _skillTarget: (ch, aim) => room.champs.get(aim.id) || null,
   mover: { calls: 0, move(e, gx, gy, speed, dt) { this.calls++; const d = Math.hypot(gx - e.x, gy - e.y) || 1; const s = Math.min(d, speed * dt / 1000); e.x += ((gx - e.x) / d) * s; e.y += ((gy - e.y) / d) * s; return false; } },
   _applyCC: TeamRoom.prototype._applyCC, // the REAL table-driven pipeline (CC_HANDLERS -> Cc.apply)
+  firewall: { sweep: () => null }, // batch 1 hook: no firewall in this fake room
+  b2: new Proxy({}, { get: (_, k) => (k === 'ccGate' ? () => false : () => {}) }), // batch 2 hooks are no-ops in this fake room
   _tryChampAttack: TeamRoom.prototype._tryChampAttack,
   _buffTags: TeamRoom.prototype._buffTags,
 };

@@ -73,6 +73,20 @@
 //   type 'summon' (drone) · 'echo' · 'timebox' · 'reload' · 'pickup' · 'deliver' · 'serve' · 'resolve' · 'objcmd'.
 //   addMix 'S'|'M'|'G' · resetOnCast:[slots] · tipMul · bot hint ('skip'|'escape'|'peel'|'opener'|'self').
 //   Champion-level `kit`: { res:{key,max,start,gainPerSec,show} | stance:{names,default,botPref} | mix | pkg }.
+//
+// ── Roster batch 2 (docs/superpowers/specs/2026-12-01-new-champions-batch2-design.md section 2) ──
+//   kit.stance.forced        no stance skill: the engine switches the form (Ledger budget, Arch flight).
+//   kit.stance.mods[name]    constant modifiers while the form is active: range (ABSOLUTE px), as (additive fraction), adPct, msPct,
+//                            armorPct, mrPct (fractions), noAttack (no basic attacks), hideFrom (attacker classes that cannot target).
+//   kit.budget               { max (amount spec), regenDelayMs, regenPctPerSec, overdraftMs, restorePct, forms:{ok,broke}, hpFloor }.
+//   kit.cv                   { r, ms, max, deny, heal (amount), cdrMs:{q,w,e,r}, capMs, capWindowMs, onSkillHit, onTakedown }.
+//   kit.bounce               { count, range, mul:[...], fromChampion, fromMinion, excludeStructures }; also `bounce` on a projectile
+//                            spec (bounce on first hit) and `buff.bounce` (override while the buff lasts).
+//   spec keys                budget { gainPct | endOverdraft, restorePct, hpCostPct, nonLethal } · cvDrop { n, at } · cvCollect { radius }
+//                            · keepCd (a free second press that leaves the cooldown alone, e.g. Arch Land).
+//   type 'charge' + charge   { windupMs, range, speed, grabRadius, maxCarry, maxCarryNonChampion, landRadius, emptyRefundPct, unstoppable };
+//                            top-level dmg / airborne are the ARRIVAL effects.   type 'flight' + flight { ms, downOnStun, hideFrom }.
+//   A dash may also carry buff + duration (applied on arrival).
 
 /** Engine constants for the v6 primitives (shared by server + OfflineSim; never hard-code these in logic). */
 export const KIT_TUNING = {
@@ -87,6 +101,22 @@ export const KIT_TUNING = {
   RES_TAG_STEP: 1,           // resources are synced as integers in the buffs tag (heat is never synced per champion)
   PORTAL_ENTER_PAD: 14,      // px added to a portal's radius when testing entry
   DRONE_MAX_ACTIVE: 1,
+  FIREWALL_FLAT_DMG: 40,     // batch 1: integrity cost of an absorbed projectile that carries no damage
+  FIREWALL_HIT_FX_MS: 100,   // batch 1: `objHit` throttle per firewall
+  SWEEP_STEP_PX: 10,         // batch 1: projectile vs firewall sample step (swept test, no tunnelling)
+  // @@NEW_KIT_TUNING_B1_END (insert batch 1 entries ABOVE this line)
+  MELEE_MAX_RANGE: 200,      // batch 2: an attacker with base range <= this counts as 'melee' for flight hideFrom
+  MAX_CV_PER_CHAMP: 6,       // batch 2: live CV pickups per Recruiter (fx-only objects, own cap)
+  BOUNCE_FX_PER_SEC: 12,     // batch 2: `hop` fx cap per champion per second
+  // @@NEW_KIT_TUNING_B2_END (insert batch 2 entries ABOVE this line)
+  ARENA_PUSH_PX: 40,         // batch 3: overshoot past the duel ring edge that still counts as a clamp (more = a teleport)
+  GRAPPLE_STEP_PX: 20,       // batch 3: anchor raycast and landing sampling step
+  GRAPPLE_REACH_PATH_PX: 3000, // batch 3: a landing must be reachable on the nav graph within this walking length
+  GRAPPLE_NO_ANCHOR_PX: 450, // batch 3: no hook anchors this close to an Epic pit
+  TICKET_USE_RATE_PER_S: 5,  // batch 3: `useObj` messages accepted per second per client
+  ATTACH_TICK_MS: 500,       // batch 3: floor of the Aide attach heal cadence
+  STEP_MIN_GAP_MS: 150,      // batch 3: floor of the gap between two Clip attack hops
+  // @@NEW_KIT_TUNING_B3_END (insert batch 3 entries ABOVE this line)
 };
 
 // ── v6.1 (2026-11-27) — full contract in docs/02_CHAMPIONS_AND_SKILLS.md [v6.1 numbering] ──
@@ -100,8 +130,10 @@ export const KIT_TUNING = {
 
 /** v6.1 CC constants (ms). Server, OfflineSim, HUD and VFX read these; never hard-code them. */
 export const CC_TUNING = {
-  MAX_MS: { airborne: 1200, charm: 1500, fear: 1500, taunt: 1500, blind: 3000, disarm: 2500, suppress: 2000, untarget: 800 },
-  SUPPRESS_MIN_FRAC: 0.6,    // chain-CC diminishing never shortens a suppress below this fraction of its base ms
+  MAX_MS: { airborne: 1200, charm: 1500, fear: 1500, taunt: 1500, blind: 3000, disarm: 2500, suppress: 2000, untarget: 800, poly: 1500 },
+  POLY_SLOW_PCT: 0.35,       // batch 1: a polymorphed unit still walks at 1 - this of its speed
+  GROUND_LINGER_MS: 350,     // batch 1: default `ground` linger after leaving the zone
+  SUPPRESS_MIN_FRAC: 0.6,   // chain-CC diminishing never shortens a suppress below this fraction of its base ms
   CHARM_STOP_PX: 95,         // a charmed unit stops walking this close to the source
   FEAR_MS_MUL: 0.85,         // fleeing speed multiplier
   FEAR_JITTER_DEG: 25,       // flee direction noise, re-rolled every FEAR_REROLL_MS
@@ -121,9 +153,11 @@ export const CC_TUNING = {
 export const CC_TYPES = {
   suppress: { tag: 'suppress', icon: '🔒', label: 'Suppressed', hard: true,  cleanse: false, prio: 0, typMs: 1000, color: 0xff3b8a },
   airborne: { tag: 'air',      icon: '🎈', label: 'Airborne',   hard: true,  cleanse: false, prio: 1, typMs: 800,  color: 0xffe066 },
+  poly:     { tag: 'poly',     icon: '📐', label: 'Wireframed', hard: true,  cleanse: true,  prio: 2, typMs: 900,  color: 0x35e0c0 },
   charm:    { tag: 'charm',    icon: '💘', label: 'Charmed',    hard: true,  cleanse: true,  prio: 3, typMs: 1100, color: 0xff7eb6 },
   fear:     { tag: 'fear',     icon: '😱', label: 'Feared',     hard: true,  cleanse: true,  prio: 4, typMs: 800,  color: 0x9b6bff },
   taunt:    { tag: 'taunt',    icon: '🤬', label: 'Taunted',    hard: true,  cleanse: true,  prio: 5, typMs: 1000, color: 0xff5252 },
+  ground:   { tag: 'ground',   icon: '⚓', label: 'Grounded',   hard: false, cleanse: false, prio: 7, typMs: 500,  color: 0x9aa7b8 },
   disarm:   { tag: 'disarm',   icon: '🚫', label: 'Disarmed',   hard: false, cleanse: true,  prio: 8, typMs: 1800, color: 0xffa94d },
   blind:    { tag: 'blind',    icon: '🕶️', label: 'Blinded',    hard: false, cleanse: true,  prio: 9, typMs: 1000, color: 0x444466 },
   untarget: { tag: 'untarget', icon: '👻', label: 'Untargetable', hard: false, cleanse: false, prio: 10, typMs: 600, color: 0xbfd4ff },
@@ -689,6 +723,571 @@ export const CHAMPIONS = {
     build: ['red_pen', 'sneakers', 'gauntlet', 'kanban', 'rgb_keyboard', 'standing_desk'],
     lines: { pick: 'Acknowledged.', kill: 'Incident resolved.', death: 'Escalating to the next on-call...' },
   },
+
+  // ── Roster expansion, batch 1 (docs/superpowers/specs/2026-12-01-new-champions-batch1-design.md) ──
+  lex: {
+    id: 'lex', name: 'Lex', title: 'the Lawyer', role: 'Juggernaut', lane: 'top',
+    emoji: '⚖️', color: 0x1f3a6b, difficulty: 2, ranged: false,
+    blurb: 'Bills by the hour. Collects by the stack.',
+    look: { outfit: 'suit', hat: 'none', prop: 'briefcase', palette: [0x1f3a6b, 0xd4af37] },
+    kit: { bleed: { max: 5, ms: 4000, tickMs: 500, perHit: 1, tick: { base: 1.5, perLevel: 0.45, ad: 0.025 } } },
+    base:   { hp: 640, mana: 260, ad: 64, ap: 0, armor: 33, mr: 32, as: 0.65, range: 125, ms: 335 },
+    growth: { hp: 105, mana: 28,  ad: 4,  armor: 4.4, mr: 1.6, as: 0.01 },
+    skills: {
+      q: { name: 'Cross-Examination', icon: '📜', type: 'cone', mana: 30, cd: 7, color: 0xd4af37,
+           range: 330, angle: 100, delay: 150, dmg: { base: 55, perLevel: 12, ad: 0.7 }, bleed: { stacks: 2 },
+           desc: 'Slashes a wide cone with paperwork. Each enemy hit gains 2 stacks of Bleed.' },
+      w: { name: 'Objection!', icon: '🔨', type: 'self', mana: 40, cd: 12, color: 0xffe08a,
+           shield: { base: 80, perLevel: 12, hp: 0.08 }, buff: { dmgReduction: 0.2, bleedPerHit: 2 }, duration: 3000,
+           desc: 'Slams the gavel: a shield and 20% less damage for 3s, and your attacks apply 2 Bleed stacks.' },
+      e: { name: 'Subpoena', icon: '📨', type: 'dash', mana: 40, cd: 11, color: 0xc9a227,
+           range: 520, toTarget: true, targets: 'enemy', hitRadius: 70, stopAtFirst: true, dmg: { base: 45, perLevel: 10, ad: 0.5 },
+           bleed: { stacks: 1 }, slow: { pct: 0.35, ms: 1500 },
+           desc: 'Serves a subpoena: dashes onto an enemy, damaging and slowing it and adding a Bleed stack.' },
+      r: { name: 'Closing Argument', icon: '👨‍⚖️', type: 'target', mana: 80, cd: 75, color: 0xff5a5a,
+           range: 450, targets: 'enemyChamp', needBleed: true, dmg: { base: 80, perLevel: 14, ad: 0.5 },
+           trueBleed: { perStack: { base: 18, perLevel: 5, ad: 0.15 }, missingHpPctPerStack: 0.03 }, consumeBleed: true, killRefund: { pct: 0.5 },
+           desc: 'Needs a Bleeding champion. Cashes in every stack as true damage plus a share of missing health. A kill refunds half the cooldown.' },
+    },
+    build: ['mouse', 'sneakers', 'gauntlet', 'kanban', 'standing_desk', 'armor_shredder'],
+    lines: { pick: 'I will see you in court.', kill: 'Case closed.', death: 'Objection overruled.' },
+  },
+
+  closer: {
+    id: 'closer', name: 'Closer', title: 'the Sales Rep', role: 'Skirmisher', lane: 'top',
+    emoji: '🤝', color: 0x1fb5a8, difficulty: 3, ranged: false,
+    blurb: 'Never takes no for an answer. Takes your health instead.',
+    look: { outfit: 'shirt', hat: 'none', prop: 'lanyard', palette: [0x1fb5a8, 0xffffff] },
+    kit: { lifesteal: { pct: 0.10, unitPct: 0.03, cap: 0.30 } },
+    base:   { hp: 600, mana: 300, ad: 64, ap: 0, armor: 30, mr: 32, as: 0.68, range: 125, ms: 350 },
+    growth: { hp: 98,  mana: 34,  ad: 4.2, armor: 4.2, mr: 1.6, as: 0.014 },
+    skills: {
+      q: { name: 'Pitch, Follow-up, Close', icon: '🏃', type: 'dash', mana: 35, cd: 9, color: 0x1fb5a8,
+           range: 280, hitRadius: 90, stopAtFirst: true, dmg: { base: 15, perLevel: 4, ad: 0.25 },
+           recast: { ms: 2500, mode: 'dashChain' },
+           dashChain: {
+             gapMs: 180,
+             steps: [
+               { range: 280, hitRadius: 90, stopAtFirst: true, dmg: { base: 15, perLevel: 4, ad: 0.25 } },
+               { range: 280, hitRadius: 90, stopAtFirst: true, dmg: { base: 15, perLevel: 4, ad: 0.25 } },
+               { range: 340, hitRadius: 110, stopAtFirst: true, dmg: { base: 35, perLevel: 8, ad: 0.45 }, airborne: { ms: 650 } },
+             ],
+           },
+           desc: 'Press Q up to three times within 2.5s: lunge, lunge again, then a closing slam that knocks the target into the air. Later presses auto-aim at the nearest enemy champion.' },
+      w: { name: 'Quota Pressure', icon: '📈', type: 'self', mana: 30, cd: 14, color: 0xffa94d,
+           buff: { msPct: 0.3, lifestealPct: 0.05 }, duration: 3000,
+           desc: 'Pushes the quota: +30% move speed and +5% lifesteal for 3s.' },
+      e: { name: 'Counteroffer', icon: '📄', type: 'circle', mana: 40, cd: 10, color: 0xff9f43,
+           range: 0, radius: 250, delay: 200, dmg: { base: 50, perLevel: 12, ad: 0.6 }, slow: { pct: 0.25, ms: 1500 },
+           self: { duration: 3000, shield: { base: 50, perLevel: 9, hp: 0.04 } },
+           desc: 'Slaps a counteroffer on the table: you gain a shield, then enemies around you are damaged and slowed.' },
+      r: { name: 'Quota Season', icon: '💼', type: 'self', mana: 60, cd: 80, color: 0xffd23f,
+           buff: { adPct: 0.2, msPct: 0.15, lifestealPct: 0.15 }, duration: 6000, killRefund: { pct: 1, slot: 'q' },
+           desc: 'Quota season: +20% attack damage, +15% move speed and +15% lifesteal for 6s. A champion kill resets Q.' },
+    },
+    build: ['mouse', 'sneakers', 'gauntlet', 'kanban', 'standing_desk', 'armor_shredder'],
+    lines: { pick: "Let's circle back.", kill: 'Deal closed.', death: 'Fine, a discount then.' },
+  },
+
+  growth: {
+    id: 'growth', name: 'Growth', title: 'the Growth Hacker', role: 'Jungler', lane: 'jungle',
+    emoji: '📊', color: 0x5fd35f, difficulty: 3, ranged: false,
+    blurb: 'Everything is a funnel. Including you.',
+    look: { outfit: 'hoodie', hat: 'none', prop: 'laptop', palette: [0x5fd35f, 0xff8a1f] },
+    kit: { stacks: { key: 'growth', max: 50, perStack: { ad: 0.6 }, keepOnDeath: true } },
+    base:   { hp: 605, mana: 320, ad: 62, ap: 0, armor: 28, mr: 32, as: 0.68, range: 125, ms: 350 },
+    growth: { hp: 98,  mana: 36,  ad: 4,  armor: 4, mr: 1.6, as: 0.012 },
+    skills: {
+      q: { name: 'Growth Loop', icon: '🔁', type: 'target', mana: 35, cd: 5, color: 0x5fd35f,
+           range: 575, targets: 'enemy', dmg: { base: 60, perLevel: 13, ad: 0.65 }, vsUnitsMul: 1.35,
+           stackOnKill: { minion: 1, small: 1, medium: 2, big: 3, epic: 0 }, killRefund: { pct: 0.5, slot: 'q' },
+           desc: 'Hits any enemy. Killing a bug or camp with it grants permanent Growth (+0.6 attack damage each, kept on death) and refunds half its cooldown.' },
+      w: { name: 'Track & Tag', icon: '🏷️', type: 'projectile', mana: 40, cd: 11, color: 0xff8a1f,
+           range: 800, speed: 1800, width: 70, dmg: { base: 45, perLevel: 10, ad: 0.4 },
+           mark: { tag: 'tracked', ms: 6000, max: 1, own: true }, markAlso: { tag: 'spotted', ms: 3000, max: 1 },
+           desc: 'Tags the first champion hit as Tracked for 6s (visible to them) and spots them for 3s. Hockey Stick needs your own Tracked mark.' },
+      e: { name: 'Viral Burst', icon: '💥', type: 'circle', mana: 45, cd: 8, color: 0x7ee07e,
+           range: 0, radius: 260, delay: 0, dmg: { base: 55, perLevel: 12, ad: 0.55 },
+           healOnHit: { base: 20, perLevel: 5, ad: 0.2, units: true, max: 3 },
+           desc: 'Bursts around you. Heals you for each of up to 3 targets hit, bugs included.' },
+      r: { name: 'Hockey Stick', icon: '🚀', type: 'dash', mana: 90, cd: 85, color: 0xffb347,
+           range: 1400, speed: 2200, toTarget: true, targets: 'enemyChamp', requires: { mark: 'tracked', own: true },
+           hitRadius: 70, stopAtFirst: true, phase: { maxWall: 200 }, dmg: { base: 140, perLevel: 24, ad: 0.8 },
+           shield: { base: 100, perLevel: 12, hp: 0.05 }, duration: 3000,
+           desc: 'Needs an enemy champion you Tracked: rockets onto it, dealing damage and gaining a shield. Consumes Tracked.' },
+    },
+    build: ['red_pen', 'sneakers', 'gauntlet', 'kanban', 'rgb_keyboard', 'standing_desk'],
+    lines: { pick: 'Up and to the right.', kill: 'Conversion!', death: 'Churned.' },
+  },
+
+  wire: {
+    id: 'wire', name: 'Wire', title: 'the UX Designer', role: 'Mage', lane: 'mid',
+    emoji: '✏️', color: 0x35e0c0, difficulty: 2, ranged: true,
+    blurb: 'Makes it look good, then makes you look like a placeholder.',
+    look: { outfit: 'turtleneck', hat: 'glasses', prop: 'tablet', palette: [0x35e0c0, 0xffffff] },
+    base:   { hp: 515, mana: 430, ad: 46, ap: 0, armor: 20, mr: 30, as: 0.63, range: 470, ms: 330 },
+    growth: { hp: 86,  mana: 43,  ad: 2.9, armor: 3.4, mr: 1.2, as: 0.01 },
+    skills: {
+      q: { name: 'Sketch', icon: '✏️', type: 'projectile', mana: 50, cd: 6, color: 0x35e0c0,
+           range: 850, speed: 1800, width: 70, dmg: { base: 60, perLevel: 13, ap: 0.55 },
+           mark: { tag: 'sketch', ms: 4000, max: 1 }, slow: { pct: 0.25, ms: 1000 },
+           desc: 'Draws a line of ink: damages and slows the first enemy hit and Sketches champions for 4s.' },
+      w: { name: 'Auto Layout', icon: '📐', type: 'self', mana: 50, cd: 12, color: 0x7ef0dc,
+           shield: { base: 60, perLevel: 10, ap: 0.4 }, buff: { msPct: 0.2 }, duration: 2000,
+           desc: 'Snaps everything into place: a shield and +20% move speed for 2s.' },
+      e: { name: 'Lo-Fi Filter', icon: '🔲', type: 'circle', mana: 75, cd: 15, color: 0x35e0c0,
+           range: 700, radius: 160, delay: 450, dmg: { base: 55, perLevel: 12, ap: 0.45 }, poly: { ms: 900 },
+           desc: 'After 0.45s, enemies inside collapse to a wireframe for 0.9s: no skills, no attacks, slowed movement.' },
+      r: { name: 'Final Mockup', icon: '🖼️', type: 'circle', mana: 120, cd: 80, color: 0x2ad0b0,
+           range: 850, radius: 300, delay: 700, dmg: { base: 200, perLevel: 28, ap: 0.85 }, poly: { ms: 1300 },
+           desc: 'After 0.7s, a huge artboard lands: heavy damage and a 1.3s wireframe on every enemy inside.' },
+    },
+    build: ['tech_book', 'sneakers', 'headphones', 'frost_cache', 'stackoverflow', 'freeze_frame'],
+    lines: { pick: 'Can we align this?', kill: 'Pixel-perfect.', death: 'Missing asset.' },
+  },
+
+  indie: {
+    id: 'indie', name: 'Indie', title: 'the Game Developer', role: 'Marksman', lane: 'bot',
+    emoji: '🎮', color: 0x9b6bff, difficulty: 2, ranged: true,
+    blurb: 'Ships in early access. Crits in beta.',
+    look: { outfit: 'hoodie', hat: 'headphones', prop: 'joystick', palette: [0x9b6bff, 0x7cf7c8] },
+    kit: { crunch: { every: 3, pctMaxHp: 0.06, min: { base: 20, perLevel: 3 }, unitPct: 0.3, capMonster: 150, capEpic: 100, idleResetMs: 3000, qCdRefundMs: 1000 } },
+    base:   { hp: 550, mana: 300, ad: 60, ap: 0, armor: 23, mr: 30, as: 0.67, range: 500, ms: 330 },
+    growth: { hp: 90,  mana: 36,  ad: 3.5, armor: 3.5, mr: 1.2, as: 0.022 },
+    skills: {
+      q: { name: 'Tumble', icon: '🌀', type: 'dash', mana: 30, cd: 5, color: 0x9b6bff,
+           range: 300, tumble: { empowerMs: 3000, bonus: { base: 25, perLevel: 6, ad: 0.45 }, resetAttack: true },
+           desc: 'Rolls away. Your next attack within 3s deals bonus damage and fires instantly.' },
+      w: { name: 'Crash Report', icon: '🪟', type: 'projectile', mana: 45, cd: 8, color: 0xff5a5a,
+           range: 900, speed: 1900, width: 80, pierce: true, dmg: { base: 50, perLevel: 11, ad: 0.6 }, crunchCount: true,
+           desc: 'Throws a piercing error dialog. Hitting with it counts as one basic attack for Crunch Counter.' },
+      e: { name: 'Coffee Crunch', icon: '☕', type: 'self', mana: 40, cd: 14, color: 0x7cf7c8,
+           shield: { base: 60, perLevel: 11, ad: 0.3 }, buff: { as: 0.35, msPct: 0.15 }, duration: 3000,
+           desc: 'Crunch time: a shield, +35% attack speed and +15% move speed for 3s.' },
+      r: { name: 'Gold Master', icon: '🏆', type: 'self', mana: 80, cd: 70, color: 0xffd23f,
+           buff: { as: 0.25, crunchEvery: 2 }, duration: 7000, resetOnCast: ['q'],
+           desc: 'Goes gold: +25% attack speed and Crunch Counter triggers every 2nd attack for 7s. Resets Tumble.' },
+    },
+    build: ['mouse', 'jetpack', 'crit_compiler', 'grievous_linter', 'ultrawide', 'armor_shredder'],
+    lines: { pick: 'Playtest time.', kill: 'Achievement unlocked.', death: 'Game over, insert coin.' },
+  },
+
+  mod: {
+    id: 'mod', name: 'Mod', title: 'the Community Moderator', role: 'Warden', lane: 'support',
+    emoji: '🔨', color: 0x7a8aa0, difficulty: 2, ranged: true,
+    blurb: 'Closes threads. Opens a very large cooldown.',
+    look: { outfit: 'hoodie', hat: 'headset', prop: 'hammer', palette: [0x7a8aa0, 0xe04848] },
+    base:   { hp: 545, mana: 410, ad: 45, ap: 0, armor: 24, mr: 30, as: 0.62, range: 460, ms: 330 },
+    growth: { hp: 88,  mana: 44,  ad: 2.6, armor: 3.5, mr: 1.2, as: 0.01 },
+    skills: {
+      q: { name: 'Flag Post', icon: '🚩', type: 'target', mana: 45, cd: 7, color: 0xe04848,
+           range: 650, targets: 'enemyChamp', dmg: { base: 60, perLevel: 13, ap: 0.55 }, mark: { tag: 'spotted', ms: 3000, max: 1 },
+           desc: 'Flags an enemy champion: damage and Spotted for 3s.' },
+      w: { name: 'Rules of Engagement', icon: '🧱', type: 'place', mana: 60, cd: 14, color: 0x9fb4d0,
+           range: 450, obj: { kind: 'firewall', len: 420, thick: 28, ms: 3500, orient: 'perp', maxActive: 1, integrity: { base: 220, perLevel: 45, ap: 0.8 } },
+           desc: 'Raises a firewall across the aim for 3.5s. It absorbs enemy projectiles until it breaks; each one shaves 1s off this cooldown (max 3s).' },
+      e: { name: 'Mute', icon: '🔇', type: 'target', mana: 55, cd: 13, color: 0x8892a6,
+           range: 600, targets: 'enemyChamp', dmg: { base: 40, perLevel: 9, ap: 0.4 }, silence: { ms: 1100 },
+           desc: 'Mutes an enemy champion for 1.1s: no skills.' },
+      r: { name: 'Community Guidelines', icon: '🚫', type: 'zone', mana: 100, cd: 75, color: 0xe04848,
+           range: 700, radius: 360, delay: 300, duration: 4500, tickMs: 250, ground: { lingerMs: 350 },
+           desc: 'After 0.3s, a no-fly zone for 4.5s: enemies inside cannot dash, blink, swap or Flash.' },
+    },
+    build: ['power_bank', 'sneakers', 'rubber_duck', 'team_lunch', 'headphones', 'stackoverflow'],
+    lines: { pick: 'Please read the rules.', kill: 'Banned.', death: 'Appeal denied.' },
+  },
+
+  // @@NEW_CHAMPIONS_B1_END (insert batch 1 entries ABOVE this line)
+  // ── Roster expansion, batch 2 (docs/superpowers/specs/2026-12-01-new-champions-batch2-design.md) ──
+  ledger: {
+    id: 'ledger', name: 'Ledger', title: 'the Accountant', role: 'Juggernaut', lane: 'top',
+    emoji: '🧾', color: 0x2e7d5b, difficulty: 2, ranged: false,
+    blurb: 'Every hit is an expense. Every kill is a write-off. Nobody has ever audited him and lived.',
+    look: { outfit: 'vest', hat: 'visor', prop: 'calculator', palette: [0x2e7d5b, 0xf4e04d] },
+    kit: {
+      stance: { names: ['solvent', 'overdraft'], default: 'solvent', forced: true, affectsSkills: true,
+                mods: { solvent: {}, overdraft: { msPct: 0.2, as: 0.3, adPct: 0.1, armorPct: -0.3, mrPct: -0.3 } } },
+      budget: { max: { base: 70, perLevel: 16, hp: 0.05 }, regenDelayMs: 5000, regenPctPerSec: 0.06, overdraftMs: 6000, restorePct: 0.35,
+                forms: { ok: 'solvent', broke: 'overdraft' }, hpFloor: 1 },
+    },
+    base:   { hp: 640, mana: 280, ad: 60, ap: 0, armor: 36, mr: 34, as: 0.64, range: 125, ms: 335 },
+    growth: { hp: 104, mana: 30,  ad: 3.8, armor: 4.6, mr: 2, as: 0.01 },
+    skills: {
+      q: { name: 'Audit Trail', icon: '🧾', type: 'line', mana: 35, cd: 7, color: 0x2e7d5b,
+           range: 480, width: 130, delay: 250, dmg: { base: 60, perLevel: 13, ad: 0.6, hp: 0.03 }, slow: { pct: 0.3, ms: 1500 },
+           stances: {
+             overdraft: { name: 'Write-Off', icon: '🖍️', type: 'dash', mana: 30, cd: 6, color: 0xff5a3c, fx: 'writeOffDash',
+                          range: 380, hitRadius: 85, dmg: { base: 55, perLevel: 12, ad: 0.75 },
+                          desc: 'Overdraft: dashes forward writing off everything in the path.' },
+           },
+           desc: 'Solvent: prints a 480 px audit line that damages and slows (30%) everything in it.' },
+      w: { name: 'Quarterly Close', icon: '📒', type: 'self', mana: 40, cd: 14, color: 0xf4e04d,
+           duration: 2000, budget: { gainPct: 0.3 }, buff: { dmgReduction: 0.2 }, bot: 'skip',
+           stances: {
+             overdraft: { name: 'Bailout', icon: '🆘', type: 'self', mana: 0, cd: 20, color: 0xff5a3c, fx: 'bailout',
+                          budget: { endOverdraft: true, restorePct: 0.5, hpCostPct: 0.12, nonLethal: true }, bot: 'skip',
+                          desc: 'Overdraft only: ends Overdraft, refills the budget to 50% and costs 12% max HP (never lethal).' },
+           },
+           desc: 'Solvent: adds 30% of your budget and cuts damage taken by 20% for 2s.' },
+      e: { name: 'Compound Interest', icon: '📈', type: 'zone', mana: 45, cd: 12, color: 0x7ed957,
+           range: 0, radius: 250, duration: 3000, tickMs: 500, dmg: { base: 18, perLevel: 4, ad: 0.2, hp: 0.015 }, slow: { pct: 0.3, ms: 700 },
+           desc: 'Opens an interest zone around you for 3s: enemies inside are damaged every tick and slowed.' },
+      r: { name: 'Foreclosure', icon: '🔗', type: 'target', mana: 100, cd: 72, color: 0xf4e04d,
+           range: 420, targets: 'enemyChamp', dmg: { base: 150, perLevel: 22, ad: 0.7, hp: 0.06 }, budget: { gainPct: 0.3 },
+           disarm: { ms: 1800 }, slow: { pct: 0.3, ms: 1500 }, bot: 'skip',
+           stances: {
+             overdraft: { name: 'Liquidation', icon: '🏷️', type: 'circle', mana: 100, cd: 72, color: 0xff5a3c, fx: 'liquidate',
+                          range: 0, radius: 340, delay: 200, dmg: { base: 180, perLevel: 24, ad: 0.8 },
+                          healOnHit: { base: 40, perLevel: 8, hp: 0.03 }, knockback: { dist: 220 },
+                          desc: 'Overdraft: a clearance sale blasts everyone nearby away and heals you for each champion hit.' },
+           },
+           desc: 'Solvent: forecloses on an enemy champion: heavy damage, disarm (1.8s), slow and +30% budget.' },
+    },
+    build: ['mouse', 'sneakers', 'gauntlet', 'kanban', 'standing_desk', 'server_rack'],
+    lines: { pick: "Let's reconcile the accounts.", kill: 'Written off.', death: 'Over budget... again.' },
+  },
+
+  roadmap: {
+    id: 'roadmap', name: 'Roadmap', title: 'the Product Manager', role: 'Vanguard', lane: 'top',
+    emoji: '🗺️', color: 0x3f8cff, difficulty: 2, ranged: false,
+    blurb: 'Moves fast and breaks timelines. Has never once shipped on the original date.',
+    look: { outfit: 'shirt', hat: 'lanyard', prop: 'stickynotes', palette: [0x3f8cff, 0xfff1a8] },
+    base:   { hp: 630, mana: 300, ad: 62, ap: 0, armor: 34, mr: 33, as: 0.65, range: 125, ms: 340 },
+    growth: { hp: 105, mana: 32,  ad: 3.8, armor: 4.4, mr: 1.8, as: 0.01 },
+    skills: {
+      q: { name: 'Sticky Note', icon: '🗒️', type: 'projectile', mana: 40, cd: 7, color: 0xfff1a8,
+           range: 620, speed: 1600, width: 70, dmg: { base: 60, perLevel: 13, ad: 0.6, hp: 0.03 }, slow: { pct: 0.4, ms: 1500 },
+           desc: 'Throws a sticky note: damages and slows the first enemy hit by 40%.' },
+      w: { name: 'Stakeholder Shield', icon: '🛡️', type: 'self', mana: 45, cd: 13, color: 0x3f8cff,
+           duration: 2500, shield: { base: 80, perLevel: 16, hp: 0.08 }, buff: { msPct: 0.2, dmgReduction: 0.2 },
+           desc: 'Aligns the stakeholders: a shield, +20% move speed and 20% less damage for 2.5s.' },
+      e: { name: 'Pivot', icon: '↩️', type: 'dash', mana: 45, cd: 11, color: 0x6fa8ff,
+           range: 420, hitRadius: 90, dmg: { base: 55, perLevel: 12, ad: 0.6 }, recast: { ms: 3000, mode: 'back' },
+           desc: 'Dashes forward hitting enemies in the path. Press E again within 3s to pivot back to where you started, free.' },
+      r: { name: 'Hard Deadline', icon: '📅', type: 'charge', mana: 100, cd: 80, color: 0xff5252,
+           range: 760, targets: 'enemyChamp', dmg: { base: 170, perLevel: 26, ad: 0.6, hp: 0.06 }, airborne: { ms: 900 },
+           charge: { windupMs: 300, range: 760, speed: 1500, grabRadius: 75, maxCarry: 4, maxCarryNonChampion: 2, landRadius: 230, emptyRefundPct: 0.5, unstoppable: true },
+           bot: 'skip',
+           desc: 'After a 0.3s windup rushes forward unstoppable, carrying up to 4 enemies, then slams them down: damage and a 0.9s knock-up. Empty rush refunds half the cooldown.' },
+    },
+    build: ['mouse', 'sneakers', 'gauntlet', 'kanban', 'standing_desk', 'server_rack'],
+    lines: { pick: 'Aligned on the plan.', kill: 'Deprioritized.', death: 'That was out of scope.' },
+  },
+
+  recruiter: {
+    id: 'recruiter', name: 'Recruiter', title: 'the Headhunter', role: 'Assassin', lane: 'jungle',
+    emoji: '🧲', color: 0xe0447c, difficulty: 3, ranged: false,
+    blurb: 'Your skills are a great fit for her pipeline. Her pipeline is your health bar.',
+    look: { outfit: 'suit', hat: 'earpiece', prop: 'briefcase', palette: [0xe0447c, 0x222b3a] },
+    kit: { cv: { r: 50, ms: 12000, max: 6, deny: true, heal: { base: 20, perLevel: 3.5, ad: 0.08 },
+                 cdrMs: { q: 700, w: 700, e: 700, r: 350 }, capMs: 4000, capWindowMs: 6000,
+                 onSkillHit: { perVictim: 1, victimGapMs: 2000, atVictim: true }, onTakedown: 2 } },
+    base:   { hp: 575, mana: 300, ad: 65, ap: 0, armor: 27, mr: 32, as: 0.67, range: 125, ms: 350 },
+    growth: { hp: 94, mana: 34,  ad: 4.1, armor: 4, mr: 1.6, as: 0.012 },
+    skills: {
+      q: { name: 'Cold Call', icon: '📞', type: 'projectile', mana: 30, cd: 6, color: 0xe0447c,
+           range: 720, speed: 1900, width: 56, dmg: { base: 55, perLevel: 12, ad: 0.65 },
+           desc: 'Rings the first enemy hit for damage. A champion hit leaves a CV on the ground.' },
+      w: { name: 'Non-Compete Clause', icon: '📄', type: 'circle', mana: 45, cd: 12, color: 0xff7eb6,
+           range: 500, radius: 170, delay: 500, dmg: { base: 50, perLevel: 11, ad: 0.45 }, root: { ms: 1000 },
+           desc: 'After 0.5s a contract binds everyone in the circle: damage and a 1s root.' },
+      e: { name: 'Poach', icon: '💼', type: 'dash', mana: 40, cd: 9, color: 0xff9ec7,
+           range: 480, toTarget: true, targets: 'enemy', hitRadius: 65, stopAtFirst: true, dmg: { base: 65, perLevel: 14, ad: 0.8 },
+           cvDrop: { n: 2, at: 'origin' },
+           desc: 'Poaches an enemy: dashes onto it for damage and drops 2 CVs where you jumped from.' },
+      r: { name: 'Headhunted', icon: '🎯', type: 'target', mana: 90, cd: 68, color: 0xe0447c,
+           range: 480, targets: 'enemyChamp', dmg: { base: 130, perLevel: 22, ad: 0.9 }, execute: { missingHpPct: 0.4 },
+           killRefund: { pct: 1, slot: 'e' }, cvCollect: { radius: 900 },
+           desc: 'Headhunts an enemy champion: damage plus 40% of its missing HP. A kill resets Poach. Instantly collects every CV within 900 px.' },
+    },
+    build: ['red_pen', 'sneakers', 'gauntlet', 'armor_shredder', 'crit_compiler', 'git_revert'],
+    lines: { pick: 'I have an exciting opportunity for you.', kill: 'Position filled.', death: 'You were never on the shortlist.' },
+  },
+
+  arch: {
+    id: 'arch', name: 'Arch', title: 'the Software Architect', role: 'Artillery', lane: 'mid',
+    emoji: '📐', color: 0x8a6cff, difficulty: 3, ranged: true,
+    blurb: 'Draws the system on a whiteboard. Then drops it on you from the cloud.',
+    look: { outfit: 'blazer', hat: 'glasses', prop: 'blueprint', palette: [0x8a6cff, 0xe8e8ff] },
+    kit: { stance: { names: ['base', 'flight'], default: 'base', forced: true, affectsSkills: true,
+                     mods: { flight: { msPct: -0.3, noAttack: true, hideFrom: ['minion', 'monster', 'tower', 'melee'] } } } },
+    base:   { hp: 510, mana: 440, ad: 47, ap: 0, armor: 20, mr: 30, as: 0.63, range: 520, ms: 330 },
+    growth: { hp: 84, mana: 44,  ad: 2.9, armor: 3.3, mr: 1.2, as: 0.01 },
+    skills: {
+      q: { name: 'Monolith Drop', icon: '🧱', type: 'circle', mana: 55, cd: 7, color: 0x8a6cff,
+           range: 720, radius: 170, delay: 650, dmg: { base: 65, perLevel: 15, ap: 0.6 },
+           stances: {
+             flight: { name: 'Bombard', icon: '💣', type: 'circle', mana: 30, cd: 2.2, color: 0xc6b8ff, fx: 'bombard',
+                       range: 650, radius: 160, delay: 400, dmg: { base: 45, perLevel: 10, ap: 0.4 },
+                       desc: 'Flight: rapid small drops from above.' },
+           },
+           desc: 'Drops a monolith after 0.65s: heavy magic damage in the circle.' },
+      w: { name: 'Event Bus', icon: '🚌', type: 'projectile', mana: 50, cd: 9, color: 0xb7a3ff,
+           range: 760, speed: 1500, width: 90, pierce: true, dmg: { base: 55, perLevel: 12, ap: 0.5 }, knockback: { dist: 140 },
+           stances: {
+             flight: { name: 'Carpet Run', icon: '🛩️', type: 'line', mana: 40, cd: 6, color: 0xc6b8ff, fx: 'carpetRun',
+                       range: 700, width: 140, delay: 350, dmg: { base: 50, perLevel: 11, ap: 0.35 },
+                       desc: 'Flight: a row of blasts marches down a lane.' },
+           },
+           desc: 'Sends a piercing bus down the lane: damage and a short shove.' },
+      e: { name: 'Circuit Breaker', icon: '⚡', type: 'self', mana: 40, cd: 12, color: 0xe8e8ff,
+           duration: 1500, shield: { base: 60, perLevel: 12, ap: 0.3 }, buff: { msPct: 0.3 },
+           stances: {
+             flight: { name: 'Server Crash', icon: '💥', type: 'circle', mana: 50, cd: 8, color: 0xc6b8ff, fx: 'serverCrash',
+                       range: 600, radius: 150, delay: 650, dmg: { base: 60, perLevel: 13, ap: 0.45 }, stun: { ms: 700 },
+                       desc: 'Flight: after 0.65s the servers crash: damage and a 0.7s stun.' },
+           },
+           desc: 'Trips the breaker: a shield and +30% move speed for 1.5s.' },
+      r: { name: 'Cloud Migration', icon: '☁️', type: 'flight', mana: 100, cd: 85, color: 0x8a6cff,
+           flight: { ms: 5000, downOnStun: true, hideFrom: ['minion', 'monster', 'tower', 'melee'] }, bot: 'skip',
+           stances: {
+             flight: { name: 'Land', icon: '🛬', type: 'circle', mana: 0, cd: 0, keepCd: true, color: 0xff9a3c, fx: 'landSlam',
+                       range: 0, radius: 300, delay: 0, dmg: { base: 80, perLevel: 14, ap: 0.4 }, slow: { pct: 0.5, ms: 1500 }, bot: 'skip',
+                       desc: 'Flight: touch down with a shockwave: damage and a 50% slow. Free; the Cloud Migration cooldown is unaffected.' },
+           },
+           desc: 'Migrates to the cloud for 5s: slower, cannot basic attack, and melee units, minions and towers cannot touch you. Q, W and E become aerial bombardments. Hard CC brings you down.' },
+    },
+    build: ['tech_book', 'sneakers', 'headphones', 'stackoverflow', 'rubber_duck', 'firewall'],
+    lines: { pick: 'It is a pretty simple diagram.', kill: 'Decoupled.', death: 'Technical debt wins.' },
+  },
+
+  cloudy: {
+    id: 'cloudy', name: 'Cloudy', title: 'the Cloud Engineer', role: 'Marksman', lane: 'bot',
+    emoji: '☁️', color: 0x3fc6ff, difficulty: 2, ranged: true,
+    blurb: 'Spins up a new weapon every ten seconds and sends you the invoice.',
+    look: { outfit: 'hoodie', hat: 'headset', prop: 'tablet', palette: [0x3fc6ff, 0xffffff] },
+    kit: { stance: { names: ['edge', 'core'], default: 'edge', affectsSkills: true,
+                     mods: { edge: { range: 400, as: 0.25 }, core: { range: 600, as: -0.2, adPct: 0.15 } },
+                     botPref: { near: 'edge', far: 'core', dist: 450 } } },
+    base:   { hp: 548, mana: 300, ad: 59, ap: 0, armor: 22, mr: 30, as: 0.66, range: 400, ms: 330 },
+    growth: { hp: 88, mana: 36,  ad: 3.5, armor: 3.4, mr: 1.2, as: 0.024 },
+    skills: {
+      q: { name: 'Autoscale Burst', icon: '🌩️', type: 'cone', mana: 25, cd: 4, color: 0x3fc6ff,
+           range: 330, angle: 70, delay: 100, dmg: { base: 52, perLevel: 11, ad: 0.65 },
+           stances: {
+             core: { name: 'Cold Storage', icon: '🧊', type: 'projectile', mana: 35, cd: 6, color: 0x2a5bd7, fx: 'coldStorage',
+                     range: 900, speed: 2000, width: 60, dmg: { base: 70, perLevel: 15, ad: 0.8 },
+                     desc: 'Core: a long-range frost bolt.' },
+           },
+           desc: 'Edge: a short, fast burst of bolts in a narrow cone.' },
+      w: { name: 'Switch Region', icon: '🔄', type: 'stance', mana: 0, cd: 4, color: 0xbfe6ff,
+           cycle: ['edge', 'core'], duration: 1000, buff: { msPct: 0.1 }, bot: 'skip',
+           desc: 'Switches between Edge (rapid, short range) and Core (slow, long range). The next attack is empowered.' },
+      e: { name: 'Spot Instance', icon: '🦘', type: 'dash', mana: 35, cd: 11, color: 0xbfe6ff,
+           range: 320, duration: 1500, buff: { msPct: 0.2 },
+           desc: 'Hops in the aimed direction and gains +20% move speed for 1.5s.' },
+      r: { name: 'Load Spike', icon: '📶', type: 'self', mana: 80, cd: 60, color: 0x3fc6ff,
+           duration: 5000, buff: { as: 0.35, msPct: 0.15 },
+           stances: {
+             core: { name: 'Orbital Strike', icon: '🛰️', type: 'line', mana: 100, cd: 70, color: 0x2a5bd7, fx: 'orbital',
+                     range: 1000, width: 140, delay: 650, dmg: { base: 170, perLevel: 24, ad: 0.85 }, disarm: { ms: 1200 },
+                     desc: 'Core: an orbital beam after 0.65s: heavy damage and a 1.2s disarm.' },
+           },
+           desc: 'Edge: +35% attack speed and +15% move speed for 5s.' },
+    },
+    build: ['caffeine', 'jetpack', 'rgb_keyboard', 'gauntlet', 'ultrawide', 'standing_desk'],
+    lines: { pick: 'Scaling up.', kill: 'Terminated instance.', death: 'Quota exceeded.' },
+  },
+
+  router: {
+    id: 'router', name: 'Router', title: 'the Network Engineer', role: 'Marksman', lane: 'bot',
+    emoji: '🛜', color: 0x2ee6a6, difficulty: 2, ranged: true,
+    blurb: 'Every packet has a route. Yours leads straight to the respawn screen.',
+    look: { outfit: 'polo', hat: 'lanyard', prop: 'cable', palette: [0x2ee6a6, 0x1f2937] },
+    kit: { bounce: { count: 2, range: 350, mul: [0.55, 0.35], fromChampion: 'champions-first', fromMinion: 'minions-only', excludeStructures: true } },
+    base:   { hp: 550, mana: 300, ad: 58, ap: 0, armor: 22, mr: 30, as: 0.66, range: 500, ms: 330 },
+    growth: { hp: 87, mana: 34,  ad: 3.3, armor: 3.4, mr: 1.2, as: 0.022 },
+    skills: {
+      q: { name: 'Ping Burst', icon: '📡', type: 'projectile', mana: 35, cd: 6, color: 0x2ee6a6,
+           range: 700, speed: 1900, width: 56, dmg: { base: 55, perLevel: 12, ad: 0.65 }, bounce: { count: 2, range: 400, mul: [0.6, 0.4] },
+           desc: 'Fires a packet that bounces to up to 2 more targets (60% and 40% damage).' },
+      w: { name: 'Port Scan', icon: '🔍', type: 'circle', mana: 45, cd: 10, color: 0x7fffd4,
+           range: 600, radius: 220, delay: 400, dmg: { base: 40, perLevel: 9, ad: 0.4 }, blind: { ms: 1000 },
+           mark: { tag: 'scanned', ms: 3000, max: 1 },
+           desc: 'Scans an area: damage, 1s blind and a Scanned mark that attracts your bounces for 3s.' },
+      e: { name: 'Reroute', icon: '🔀', type: 'dash', mana: 35, cd: 11, color: 0x2ee6a6,
+           range: 340, duration: 2000, buff: { msPct: 0.2 },
+           desc: 'Reroutes in the aimed direction and gains +20% move speed for 2s.' },
+      r: { name: 'Broadcast Storm', icon: '📶', type: 'self', mana: 100, cd: 70, color: 0x2ee6a6,
+           duration: 5000, buff: { as: 0.25, bounce: { count: 4, range: 450, mul: [0.6, 0.5, 0.4, 0.3] } }, bot: 'skip',
+           desc: 'For 5s your attacks bounce 4 times and you attack 25% faster.' },
+    },
+    build: ['mouse', 'jetpack', 'rgb_keyboard', 'gauntlet', 'ultrawide', 'standing_desk'],
+    lines: { pick: 'Pinging the backbone.', kill: 'Packet delivered.', death: 'Request timed out.' },
+  },
+
+  // @@NEW_CHAMPIONS_B2_END (insert batch 2 entries ABOVE this line)
+  // ── Roster expansion, batch 3 (docs/superpowers/specs/2026-12-01-new-champions-batch3-design.md) ──
+  em: {
+    id: 'em', name: 'EM', title: 'the Engineering Manager', role: 'Warden', lane: 'top',
+    emoji: '🧑‍💼', color: 0x4a7bd0, difficulty: 2, ranged: false,
+    blurb: 'Has a meeting about this. Everyone is invited, but only one person stays.',
+    look: { outfit: 'blazer', hat: 'none', prop: 'laptop', palette: [0x4a7bd0, 0xe8e8e8] },
+    kit: { aura: { radius: 600, armor: { base: 8, perLevel: 0.6 }, mr: { base: 8, perLevel: 0.6 } } },
+    base:   { hp: 640, mana: 290, ad: 62, ap: 0, armor: 35, mr: 33, as: 0.65, range: 125, ms: 340 },
+    growth: { hp: 106, mana: 30,  ad: 3.9, armor: 4.5, mr: 1.8, as: 0.01 },
+    skills: {
+      q: { name: 'Action Item', icon: '📝', type: 'projectile', mana: 45, cd: 7, color: 0xf5d442,
+           range: 760, speed: 1700, width: 80, dmg: { base: 60, perLevel: 13, ad: 0.7 }, mark: { tag: 'actionitem', ms: 6000, max: 1 },
+           desc: 'Assigns an action item: damages the first enemy hit and marks them for 6s.' },
+      w: { name: 'Pep Talk', icon: '📣', type: 'allies', mana: 50, cd: 13, color: 0x6fa8ff,
+           radius: 400, duration: 2500, shield: { base: 60, perLevel: 11, hp: 0.05 }, buff: { msPct: 0.1 },
+           desc: 'Gives nearby allies, you included, a shield and 10% move speed for 2.5s.' },
+      e: { name: 'Performance Review', icon: '📋', type: 'line', mana: 45, cd: 11, color: 0xe8e8e8,
+           range: 520, width: 110, delay: 250, dmg: { base: 55, perLevel: 12, ad: 0.55 }, disarm: { ms: 1600 },
+           detonate: { tag: 'actionitem', pctPerStack: 0.35 },
+           desc: 'Slams a review down a line: damage and disarm for 1.6s. Enemies marked with an action item take +35% true damage.' },
+      r: { name: 'Mandatory 1-on-1', icon: '🪟', type: 'arena', mana: 100, cd: 80, color: 0x4a7bd0,
+           range: 520, targets: 'enemyChamp',
+           arena: { r: 340, thick: 40, delay: 400, ms: 4500, pulse: { tickMs: 1000, dmg: { base: 30, perLevel: 7, ad: 0.25 } },
+                    selfBuff: { adPct: 0.3, armor: 40, mr: 40, msPct: 0.1 }, breakHpPct: 0.15, whiffCdPct: 0.5 },
+           desc: 'Calls a 1-on-1. A ring forms around you and your target: nobody else gets in, nobody gets out. You gain +30% AD and +40 armor and MR while it lasts.' },
+    },
+    build: ['chair', 'sneakers', 'standing_desk', 'power_bank', 'server_rack', 'guardian_backup'],
+    lines: { pick: "Let's take this offline.", kill: 'Aligned on next steps.', death: "I'm still in back-to-backs." },
+  },
+
+  cabler: {
+    id: 'cabler', name: 'Cabler', title: 'the Cable Technician', role: 'Skirmisher', lane: 'jungle',
+    emoji: '🔌', color: 0xf2a900, difficulty: 3, ranged: false,
+    blurb: 'There is always a shorter route. It usually goes through the wall.',
+    look: { outfit: 'vest', hat: 'hardhat', prop: 'cable', palette: [0xf2a900, 0x2b2d42] },
+    kit: { onHit: { cable: { moveMs: { pct: 0.2, ms: 2000 }, atk: { ms: 3000, dmg: { base: 30, perLevel: 6, ad: 0.4 } } } } },
+    base:   { hp: 605, mana: 300, ad: 64, ap: 0, armor: 28, mr: 32, as: 0.68, range: 125, ms: 350 },
+    growth: { hp: 97,  mana: 34,  ad: 4.1, armor: 4, mr: 1.6, as: 0.012 },
+    skills: {
+      q: { name: 'Grapple Shot', icon: '🪝', type: 'grapple', mana: 30, cd: 14, color: 0xf2a900,
+           range: 650, dmg: { base: 40, perLevel: 9, ad: 0.5 }, recast: { ms: 3000, mode: 'grapple' }, bot: 'skip',
+           grapple: { mode: 'anchor', range: 650, hookSpeed: 2400, swingSpeed: 1500, overshoot: 220, crossMax: 380, hitRadius: 60,
+                      chain: { max: 3, windowMs: 3000, swingMul: 1.1, manaMul: 0.5 }, missMana: 1, missCdMs: 2000 },
+           desc: 'Fires a hook at the first wall in line and swings across it (up to 380 px of terrain). Press again within 3s for up to 3 swings. Damages enemies on the path.' },
+      w: { name: 'Zip Tie', icon: '🔗', type: 'projectile', mana: 45, cd: 10, color: 0xffffff,
+           range: 700, speed: 1900, width: 70, dmg: { base: 50, perLevel: 11, ad: 0.55 }, root: { ms: 900 },
+           desc: 'Throws a zip tie that roots the first enemy hit for 0.9s.' },
+      e: { name: 'Static Shock', icon: '⚡', type: 'circle', mana: 40, cd: 8, color: 0xffe14d,
+           range: 0, radius: 260, delay: 250, dmg: { base: 55, perLevel: 12, ad: 0.5 }, slow: { pct: 0.4, ms: 1500 },
+           self: { shield: { base: 40, perLevel: 8 }, duration: 2500 },
+           desc: 'Discharges around you after 0.25s: damage and a 40% slow. You gain a small shield.' },
+      r: { name: 'Live Wire', icon: '🔌', type: 'grapple', mana: 90, cd: 70, color: 0x4fc3f7,
+           range: 750, targets: 'enemyChamp', dmg: { base: 130, perLevel: 20, ad: 0.8 }, stun: { ms: 900 },
+           grapple: { mode: 'champ', range: 750, hookSpeed: 2600, swingSpeed: 2200, crossMax: 380, hitRadius: 70 },
+           desc: 'Hooks an enemy champion and reels yourself in, even across thin walls. Damages and stuns on arrival.' },
+    },
+    build: ['red_pen', 'sneakers', 'gauntlet', 'kanban', 'rgb_keyboard', 'standing_desk'],
+    lines: { pick: 'Who plugged this in?', kill: 'Properly terminated.', death: 'Tripped over my own cable.' },
+  },
+
+  viral: {
+    id: 'viral', name: 'Viral', title: 'the Social Media Manager', role: 'Mage', lane: 'mid',
+    emoji: '📱', color: 0xff4f8b, difficulty: 2, ranged: true,
+    blurb: 'Every take is a hot take. Every hot take has a boost budget.',
+    look: { outfit: 'hoodie', hat: 'headset', prop: 'phone', palette: [0xff4f8b, 0x1b1b3a] },
+    kit: { onHit: { algo: { ms: 3000, gapMs: 3000, dmg: { base: 20, perLevel: 5, ap: 0.25 } } } },
+    base:   { hp: 515, mana: 430, ad: 46, ap: 0, armor: 20, mr: 30, as: 0.64, range: 460, ms: 330 },
+    growth: { hp: 86,  mana: 42,  ad: 3,  armor: 3.4, mr: 1.2, as: 0.01 },
+    skills: {
+      q: { name: 'Hot Take', icon: '🔥', type: 'projectile', mana: 50, cd: 6, color: 0xff7a45,
+           range: 780, speed: 1650, width: 70, dmg: { base: 60, perLevel: 13, ap: 0.55 }, slow: { pct: 0.25, ms: 1000 },
+           desc: 'Posts a hot take: damages and slows the first enemy hit.' },
+      w: { name: 'Hashtag', icon: '#️⃣', type: 'target', mana: 40, cd: 9, color: 0xff4f8b,
+           range: 700, targets: 'enemyChamp', dmg: { base: 45, perLevel: 10, ap: 0.4 }, mark: { tag: 'trending', ms: 6000, max: 1 },
+           desc: 'Tags an enemy champion: damage and a Trending mark for 6s. Going Viral goes for Trending champions first.' },
+      e: { name: 'Clickbait', icon: '🎣', type: 'cone', mana: 50, cd: 13, color: 0xff9ecb,
+           range: 560, angle: 70, delay: 200, dmg: { base: 40, perLevel: 9, ap: 0.35 }, charm: { ms: 900 },
+           desc: 'A thumbnail nobody can resist: damages and charms enemies in the cone for 0.9s.' },
+      r: { name: 'Going Viral', icon: '📈', type: 'target', mana: 100, cd: 75, color: 0xff4f8b,
+           range: 700, targets: 'enemyChamp', dmg: { base: 40, perLevel: 7, ap: 0.3 }, detonate: { tag: 'trending', pctPerStack: 0.2 },
+           ricochet: { hops: 5, range: 520, hopMs: 260, firstDelayMs: 150, ramp: 0.12, rehitMax: 2, maxMs: 2200, postSlow: { pct: 0.3, ms: 1200 } },
+           desc: 'Posts the take that ends careers. It jumps between enemy champions up to 5 times, hitting harder with every share. You are offline (untargetable) until it stops.' },
+    },
+    build: ['tech_book', 'sneakers', 'headphones', 'cloud_credits', 'stackoverflow', 'freeze_frame'],
+    lines: { pick: 'Link in bio.', kill: 'Ratio.', death: 'I got cancelled.' },
+  },
+
+  clip: {
+    id: 'clip', name: 'Clip', title: 'the Content Creator', role: 'Marksman', lane: 'bot',
+    emoji: '🎬', color: 0xff6b35, difficulty: 3, ranged: true,
+    blurb: 'Never stops moving, never stops filming, never stops asking for a like.',
+    look: { outfit: 'tracksuit', hat: 'headband', prop: 'camera', palette: [0xff6b35, 0x1b1b1b] },
+    kit: { atkStep: { px: 50, ms: 110, needMoveMs: 250, minGapMs: 150 } },
+    base:   { hp: 545, mana: 300, ad: 56, ap: 0, armor: 22, mr: 30, as: 0.67, range: 500, ms: 330 },
+    growth: { hp: 90,  mana: 36,  ad: 3.6, armor: 3.5, mr: 1.2, as: 0.024 },
+    skills: {
+      q: { name: 'Cold Open', icon: '🎬', type: 'projectile', mana: 40, cd: 6, color: 0xffd23f,
+           range: 700, speed: 1900, width: 60, dmg: { base: 55, perLevel: 11, ad: 0.85 },
+           desc: 'Claps the clapperboard: a fast bolt that damages the first enemy hit.' },
+      w: { name: 'Ring Light', icon: '💡', type: 'self', mana: 35, cd: 12, color: 0xffffff,
+           duration: 3000, buff: { as: 0.35, hopMul: 1.6 },
+           desc: 'Switches on the ring light: +35% attack speed and longer attack hops for 3s.' },
+      e: { name: 'Jump Cut', icon: '🎞️', type: 'blink', mana: 45, cd: 14, color: 0xff6b35,
+           range: 340, self: { buff: { as: 0.2 }, duration: 2000 },
+           desc: 'Cuts to the next scene: blinks toward the aim and gains +20% attack speed for 2s.' },
+      r: { name: 'Go Live', icon: '🔴', type: 'self', mana: 80, cd: 75, color: 0xff2d2d,
+           duration: 5000, buff: { as: 0.6, adPct: 0.15, msPct: 0.12, hopMul: 2.0 }, kitTag: 'live',
+           desc: 'Goes live for 5s: +60% attack speed, +15% AD, +12% move speed and double-length attack hops.' },
+    },
+    build: ['rgb_keyboard', 'sneakers', 'red_pen', 'smartwatch', 'kanban', 'standing_desk'],
+    lines: { pick: 'Smash that like button.', kill: 'Clipped.', death: 'The stream just crashed.' },
+  },
+
+  ticket: {
+    id: 'ticket', name: 'Ticket', title: 'the IT Helpdesk', role: 'Catcher', lane: 'support',
+    emoji: '🎧', color: 0x4fc3f7, difficulty: 3, ranged: true,
+    blurb: 'Your problem is now their problem. Priority: whatever the queue says.',
+    look: { outfit: 'polo', hat: 'headset', prop: 'lanyard', palette: [0x4fc3f7, 0x2d3436] },
+    kit: { onHit: { sla: { tag: 'open', slot: 'q', cdMs: 500, gapMs: 2000 } } },
+    base:   { hp: 545, mana: 410, ad: 45, ap: 0, armor: 24, mr: 30, as: 0.62, range: 460, ms: 330 },
+    growth: { hp: 89,  mana: 44,  ad: 2.7, armor: 3.5, mr: 1.2, as: 0.01 },
+    skills: {
+      q: { name: 'Escalate', icon: '📞', type: 'projectile', mana: 55, cd: 12, color: 0x4fc3f7,
+           range: 900, speed: 1750, width: 70, dmg: { base: 60, perLevel: 12, ap: 0.55 }, pull: true, pullDist: 520,
+           silence: { ms: 700 }, mark: { tag: 'open', ms: 4000, max: 1 },
+           desc: 'Escalates the first enemy hit toward you (not all the way): damage, a 0.7s silence and an Open ticket. Your attacks on an Open champion shave 0.5s off this cooldown.' },
+      w: { name: 'Knowledge Base', icon: '📚', type: 'allies', mana: 50, cd: 13, color: 0xb2ebf2,
+           radius: 450, duration: 2500, shield: { base: 50, perLevel: 9, ap: 0.35 }, buff: { msPct: 0.12 },
+           desc: 'Shares the answer: a shield and 12% move speed for nearby allies, you included.' },
+      e: { name: 'Raise Ticket', icon: '🎫', type: 'place', mana: 40, cd: 18, color: 0xffd23f, range: 0, bot: 'skip',
+           obj: { kind: 'ticket', r: 70, ms: 9000, maxActive: 1, armMs: 300, useRange: 1500, windupMs: 700, pullSpeed: 2200, maxUses: 1,
+                  closeBy: 'enemy', arriveShield: { base: 50, perLevel: 8 }, arriveShieldMs: 3000 },
+           desc: 'Opens a ticket right here. Any ally can click it from up to 1500 px away to be pulled back to this exact spot after a 0.7s wind-up. Enemies can close it by stepping on it.' },
+      r: { name: 'Major Incident', icon: '🚨', type: 'circle', mana: 100, cd: 80, color: 0xff3b3b,
+           range: 800, radius: 330, inner: 110, delay: 650, dmg: { base: 130, perLevel: 18, ap: 0.6 }, root: { ms: 1000 }, resetOnCast: ['e'],
+           desc: 'Declares a P1: after 0.65s a ring of chained cables damages and roots enemies in it (the centre is safe). Resets Raise Ticket.' },
+    },
+    build: ['power_bank', 'sneakers', 'rubber_duck', 'team_lunch', 'cloud_credits', 'vpn_hoodie'],
+    lines: { pick: 'Have you tried turning it off and on again?', kill: 'Ticket closed. Resolved.', death: "Marked as won't fix." },
+  },
+
+  aide: {
+    id: 'aide', name: 'Aide', title: 'the Executive Assistant', role: 'Enchanter', lane: 'support',
+    emoji: '🗂️', color: 0xb39ddb, difficulty: 3, ranged: true,
+    blurb: 'Keeps your calendar clear and your enemies on hold.',
+    look: { outfit: 'blazer', hat: 'bun', prop: 'planner', palette: [0xb39ddb, 0x37474f] },
+    kit: { inbox: { msPct: 0.1, ms: 2000 } },
+    base:   { hp: 540, mana: 430, ad: 44, ap: 0, armor: 22, mr: 30, as: 0.62, range: 470, ms: 330 },
+    growth: { hp: 88,  mana: 44,  ad: 2.6, armor: 3.4, mr: 1.2, as: 0.01 },
+    skills: {
+      q: { name: 'Out of Office Reply', icon: '✉️', type: 'projectile', mana: 40, cd: 7, color: 0xd1c4e9,
+           range: 800, speed: 1600, width: 70, dmg: { base: 50, perLevel: 10, ap: 0.45 }, blind: { ms: 1200 },
+           desc: 'Sends an auto-reply: damages the first enemy hit and blinds them for 1.2s (their attacks miss).' },
+      w: { name: 'Coffee Run', icon: '☕', type: 'allies', mana: 55, cd: 9, color: 0xa1887f,
+           radius: 500, duration: 2000, heal: { base: 50, perLevel: 10, ap: 0.4 }, buff: { msPct: 0.15 },
+           desc: 'Brings coffee: heals nearby allies, you included, and grants 15% move speed for 2s.' },
+      e: { name: 'Plus One', icon: '🧳', type: 'attach', mana: 60, cd: 16, color: 0xb39ddb,
+           range: 700, targets: 'ally',
+           attach: { ms: 3500, offset: 70, heal: { base: 14, perLevel: 3, ap: 0.12 }, tickMs: 500, allyMsPct: 0.2,
+                     recastEnds: true, ejectOnHardCc: true, castFromHost: true, lockMs: 3000 },
+           desc: 'Rides along with an ally for 3.5s: you are untargetable, they heal every 0.5s and move 20% faster. Your skills still cast from them. Press again to step off.' },
+      r: { name: 'Clear Your Schedule', icon: '📅', type: 'allies', mana: 100, cd: 85, color: 0xe1bee7,
+           radius: 650, duration: 2500, heal: { base: 90, perLevel: 14, ap: 0.5 }, shield: { base: 80, perLevel: 12, ap: 0.35 },
+           buff: { msPct: 0.25 }, cleanse: true, hostSpellShieldMs: 1500,
+           desc: 'Clears everyone\'s schedule: heals, shields and speeds up allies in range, and removes their stuns, roots, slows and silences. An attached host also blocks the next spell.' },
+    },
+    build: ['power_bank', 'sneakers', 'team_lunch', 'headphones', 'firewall', 'midnight_oil'],
+    lines: { pick: "I've moved your meeting.", kill: 'Your calendar is clear.', death: 'I was on mute.' },
+  },
+
+  // @@NEW_CHAMPIONS_B3_END (insert batch 3 entries ABOVE this line)
 };
 
 /**
@@ -717,6 +1316,27 @@ export const SKILL_FX = {
   lint:     { q: 'pinNit', w: 'pinBlock', e: 'pinSuggest', r: 'resolveBurst' },
   barista:  { q: 'espressoSpray', w: 'milkSteam', e: 'syrup', r: 'serve' },
   oncall:   { q: 'pingHop', w: 'pageWave', e: 'postmortem', r: 'rollback' },
+  lex:      { q: 'crossExam', w: 'objection', e: 'subpoena', r: 'closingArg' },
+  closer:   { q: 'lungeChain', w: 'quotaRush', e: 'counteroffer', r: 'hardClose' },
+  growth:   { q: 'growthHack', w: 'trackTag', e: 'viralBurst', r: 'hockeyStick' },
+  wire:     { q: 'sketchLine', w: 'autoLayout', e: 'loFiFilter', r: 'finalMockup' },
+  indie:    { q: 'tumble', w: 'crashReport', e: 'crunchTime', r: 'goldMaster' },
+  mod:      { q: 'flagPost', w: 'ruleWall', e: 'muteHammer', r: 'noFlyZone' },
+  // @@NEW_SKILL_FX_B1_END (insert batch 1 entries ABOVE this line)
+  ledger:   { q: 'auditLine', w: 'ledgerClose', e: 'interestAura', r: 'foreclose' },
+  roadmap:  { q: 'stickyNote', w: 'stakeholder', e: 'pivotBack', r: 'deadlineRush' },
+  recruiter: { q: 'coldCall', w: 'nonCompete', e: 'poach', r: 'headhunted' },
+  arch:     { q: 'monolith', w: 'eventBus', e: 'breaker', r: 'cloudMigrate' },
+  cloudy:   { q: 'autoscale', w: 'regionSwitch', e: 'spotHop', r: 'loadSpike' },
+  router:   { q: 'pingBurst', w: 'portScan', e: 'reroute', r: 'broadcast' },
+  // @@NEW_SKILL_FX_B2_END (insert batch 2 entries ABOVE this line)
+  em:       { q: 'actionItem', w: 'pepTalk', e: 'perfReview', r: 'oneOnOneRing' },
+  cabler:   { q: 'grappleLine', w: 'zipTie', e: 'staticShock', r: 'liveWire' },
+  viral:    { q: 'hotTake', w: 'hashtag', e: 'clickbait', r: 'goingViral' },
+  clip:     { q: 'coldOpen', w: 'ringLight', e: 'jumpCut', r: 'goLive' },
+  ticket:   { q: 'escalateHook', w: 'knowledgeBase', e: 'raiseTicket', r: 'majorIncident' },
+  aide:     { q: 'oooReply', w: 'coffeeRun', e: 'plusOne', r: 'clearSchedule' },
+  // @@NEW_SKILL_FX_B3_END (insert batch 3 entries ABOVE this line)
 };
 for (const [id, slots] of Object.entries(SKILL_FX)) {
   for (const [slot, fx] of Object.entries(slots)) CHAMPIONS[id].skills[slot].fx = fx;
@@ -728,17 +1348,17 @@ export const CHAMPION_IDS = Object.keys(CHAMPIONS);
 export const ROLE_ORDER = ['top', 'jungle', 'mid', 'bot', 'support'];
 /** Champions bots may pick for each role — v2: a RANDOM available one (variety), else any free champion. */
 export const ROLE_PICKS = {
-  top: ['stack', 'guard', 'dev', 'oncall'],
-  jungle: ['zero', 'courier', 'sprint', 'dev', 'oncall'],
-  mid: ['pixel', 'model', 'cleaner', 'lint'],
-  bot: ['tester', 'appdev', 'cache', 'pixel'],
-  support: ['ops', 'embedded', 'hr', 'guard', 'model', 'barista'],
+  top: ['stack', 'guard', 'dev', 'oncall', 'lex', 'closer', 'ledger', 'roadmap', 'em'],
+  jungle: ['zero', 'courier', 'sprint', 'dev', 'oncall', 'growth', 'recruiter', 'cabler'],
+  mid: ['pixel', 'model', 'cleaner', 'lint', 'wire', 'arch', 'viral'],
+  bot: ['tester', 'appdev', 'cache', 'pixel', 'indie', 'cloudy', 'router', 'clip'],
+  support: ['ops', 'embedded', 'hr', 'guard', 'model', 'barista', 'mod', 'ticket', 'aide'],
 };
 
 /** v6: spec types whose cast never auto-aims at an enemy (self / ally / world-point / mode skills). */
 const NO_ENEMY_AIM_TYPES = new Set([
   'blink', 'self', 'allies', 'swap', 'place', 'rewind', 'tether', 'link', 'stance', 'shadow', 'summon',
-  'echo', 'timebox', 'reload', 'pickup', 'deliver', 'serve', 'resolve', 'objcmd',
+  'echo', 'timebox', 'reload', 'pickup', 'deliver', 'serve', 'resolve', 'objcmd', 'flight',
 ]);
 
 /** v4 auto-aim policy (shared by client + server): does a no-direction cast of this skill aim at an
@@ -749,6 +1369,7 @@ export function autoAimsAtEnemy(spec) {
   if (!spec || NO_ENEMY_AIM_TYPES.has(spec.type) || spec.targets === 'ally') return false;
   if (spec.at === 'pet' || spec.at === 'shadow' || !(spec.range > 0)) return false;
   if (spec.type === 'dash' && !spec.toTarget) return false;
+  if (spec.type === 'grapple' && spec.grapple?.mode === 'anchor') return false; // the hook goes where you aim, not at a champion
   return true;
 }
 /** Auto-aim search radius: point-and-click (target / toTarget) skills only look within castable
@@ -818,6 +1439,27 @@ export const CHAMPION_PASSIVES = {
   lint:     { id: 'strict_audit',   name: 'Strict Audit',    desc: 'Skills apply a 2s mark reducing enemy armor by 15%.' },
   barista:  { id: 'caffeine_brew',  name: 'Espresso Shot',   desc: 'Every 2nd skill cast brews a shot that restores 6% max HP to you and the nearest ally.' },
   oncall:   { id: 'pager_alert',    name: 'Incident Response',desc: 'Deal +25% bonus damage to jungle monsters/epics and gain +15% MS toward low-HP enemies.' },
+  lex:      { id: 'billable_hours', name: 'Billable Hours',  desc: 'Basic attacks apply a Bleed stack (max 5, 4s). Each stack ticks physical damage every 0.5s.' },
+  closer:   { id: 'commission',      name: 'Commission',      desc: 'Heals for 10% of all damage dealt to champions and 3% vs minions and monsters (lifesteal capped at 30%).' },
+  growth:   { id: 'compounding_growth', name: 'Compounding Growth', desc: 'Q kills of bugs and camps grant permanent Growth: +0.6 attack damage each (max 50), kept on death.' },
+  wire:     { id: 'low_fi_first',    name: 'Low-Fi First',    desc: 'Champions hit by Q are Sketched for 4s: your skills deal +12% to them and your wireframe lasts 0.15s longer.' },
+  indie:    { id: 'crunch_counter',  name: 'Crunch Counter',  desc: 'Every 3rd basic attack deals true damage equal to 6% of the target max HP (capped on monsters).' },
+  mod:      { id: 'rules_are_rules', name: 'Rules Are Rules', desc: 'Every enemy projectile absorbed by your Firewall refunds 1s of W cooldown (max 3s per wall).', onAbsorb: { refundSlot: 'w', ms: 1000, capMs: 3000 } },
+  // @@NEW_PASSIVES_B1_END (insert batch 1 entries ABOVE this line)
+  ledger:   { id: 'balance_sheet',  name: 'Balance Sheet',   desc: 'A budget bar absorbs physical and magic damage before HP. Break it and you enter Overdraft for 6s: faster, but squishier.' },
+  roadmap:  { id: 'kickoff',        name: 'Kickoff Meeting', desc: 'The first skill that hits each enemy champion (once per 8s, up to 3 champions) shields you for 6% max HP for 3s.' },
+  recruiter: { id: 'talent_pipeline', name: 'Talent Pipeline', desc: 'Champions you hit and takedowns drop CVs. Collect them to heal and cut your cooldowns. Enemies can step on them to destroy them.' },
+  arch:     { id: 'pattern_reuse',  name: 'Pattern Reuse',   desc: 'Casting a skill reduces the cooldown of each other non-ultimate skill by 0.4s.' },
+  cloudy:   { id: 'hot_migration',  name: 'Hot Migration',   desc: 'Switching form empowers your next attack within 3s: +40% damage. Edge also slows 20% for 1s; Core pierces to a second target for 50%.' },
+  router:   { id: 'packet_routing', name: 'Packet Routing',  desc: 'Basic attacks bounce to two more targets for 55% and 35% damage. Champions are preferred; minion chains stay on minions.' },
+  // @@NEW_PASSIVES_B2_END (insert batch 2 entries ABOVE this line)
+  em:       { id: 'servant_leadership', name: 'Servant Leadership', desc: 'Allied champions within 600 px gain +8 +0.6/lv armor and magic resist.' },
+  cabler:   { id: 'cable_management',  name: 'Cable Management',   desc: 'After a swing lands: +20% move speed for 2s and your next attack within 3s deals bonus damage.' },
+  viral:    { id: 'algorithm_boost',   name: 'Algorithm Boost',    desc: 'After a skill damages an enemy champion, your next attack within 3s deals bonus magic damage (once per 3s).' },
+  clip:     { id: 'smash_cut',         name: 'Smash Cut',          desc: 'Every basic attack made while moving hops you 50 px in your movement direction.' },
+  ticket:   { id: 'sla_timer',         name: 'SLA Timer',          desc: 'Enemies hit by Escalate stay Open for 4s. Attacking an Open champion lowers Escalate cooldown by 0.5s (once per 2s).' },
+  aide:     { id: 'inbox_zero',        name: 'Inbox Zero',         desc: 'Heals and shields you give an ally also grant that ally +10% move speed for 2s.' },
+  // @@NEW_PASSIVES_B3_END (insert batch 3 entries ABOVE this line)
 };
 
 export function championPassive(def) {

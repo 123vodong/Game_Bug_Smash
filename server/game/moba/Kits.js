@@ -41,6 +41,10 @@ export class Kits {
     ch._reload = null; ch._hold = null; ch._tipMulUntil = 0; ch._tipMul = 1;
     ch._shadow = null; ch._tether = null; ch._link = null; ch._hist = [];
     ch._tpUntil = 0;
+    ch._bleed = null; // a respawned champion carries no bleed
+    ch._chain = null; ch._tumble = null; ch._crunch = 0; ch._krf = null; // batch 1: chain window, tumble, crunch counter, killRefund buff
+    this.room.b2?.reset(ch); // batch 2: budget, charge, flight, CV pickups
+    this.room.roster3?.reset(ch); // batch 3: ring, swing, chain, attach, ticket wind-up (before cc.reset clears the untarget hold)
     this.room.cc?.reset(ch); // v6.1: untarget, revive guard, suppress channel and every CC timer
   }
 
@@ -159,8 +163,20 @@ export class Kits {
     if (spec.buff) this.room._addBuff(ch, slot, spec.buff, until);
     this.room._fx({ k: 'stance', sid: ch.id, name: ch._stance });
     this.room.objects?.onStance(ch);
+    this.room._recalc(ch, now); // batch 2: stance mods (range, as, ms ...) apply at once
+    this.room.b2?.onStance(ch, now);
     if (ch.def.kit?.stance?.affectsSkills) this.feed(`stance:${ch.id}`, { a: ch.name, b: ch._stance });
     return true;
+  }
+
+  /** Batch 2 forced forms (Ledger, Arch): same side effects as a stance skill, driven by the engine. */
+  setStance(ch, name, now) {
+    if (ch._stance === name) return;
+    ch._stance = name;
+    ch._recast = {};
+    this.room._fx({ k: 'stance', sid: ch.id, name });
+    this.room.objects?.onStance(ch);
+    this.room._recalc(ch, now);
   }
 
   /** `type:'echo'` (4.8). */
@@ -371,6 +387,18 @@ export class Kits {
     if (ch._reload) add('kit:reload:1');
     if (ch._ntur > 0) add(`kit:turrets:${ch._ntur}`);
     if (ch._npin > 0) add(`kit:pins:${ch._npin}`);
+    const bleeding = this.room.bleed?.maxStacks(ch, now);
+    if (bleeding > 0) add(`kit:bleed:${bleeding}`);
+    // batch 1, contract order: dashchain, growth, tracked, tumble, crunch
+    if (ch._chain && ch._chain.until > now) add(`kit:dashchain:${ch._chain.step}`);
+    if (kit?.stacks) add(`kit:growth:${this.room.growth.stacks(ch)}`);
+    const trk = this.room.growth?.trackedBy(ch, now);
+    if (trk) add(`kit:tracked:${trk}`);
+    if (ch._tumble && ch._tumble.until > now) add('kit:tumble:1');
+    if (kit?.crunch) add(`kit:crunch:${Math.min(2, ch._crunch || 0)}`);
+    const b2 = this.room.b2?.tags(ch, now); // batch 2: kit:budget, kit:cv, kit:charge
+    if (b2) out = out ? `${out},${b2}` : b2;
+    for (const t of this.room.roster3?.tags(ch, now) || []) add(t); // batch 3: arena, grapple, ricochet, live, ticket, attach, hosted
     return out;
   }
 }

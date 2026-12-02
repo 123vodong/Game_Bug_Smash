@@ -1,12 +1,13 @@
 // Story Mode 2.0 menu entry + free pick check (2026-11-25): the real client in headless Chrome/Edge.
 //   GAME_URL=http://localhost:2650/ node tools/playtest/story2_pick_check.mjs <outDir>
-// Menu STORY card → champion pick (18 cards, mouse + keys, summoner spells) → START → the floor with
+// Menu STORY card → champion pick (every champion, mouse + keys, summoner spells) → START → the floor with
 // that champion; the pick is remembered; FLOOR CLEARED records the clear and CHAMPION goes back to the
 // pick; picking Ops swaps floor 1's Ops NPC for a stand-in; then EVERY champion plays the floor and
 // casts Q W E R at a bug pack (champion-only skills must hit bugs too). Prints PASS / FAIL lines.
 import { chromium } from 'playwright-core';
 import fs from 'fs';
 import path from 'path';
+import { CHAMPION_IDS } from '../../shared/moba/champions.js';
 
 const outDir = process.argv[2] || 'out/story2_pick';
 fs.mkdirSync(outDir, { recursive: true });
@@ -62,7 +63,7 @@ await A.waitForTimeout(800);
 
 // ── the pick ──
 const pick0 = await json(A, `({ n: ${P}._cards.length, sel: ${P}._sel, spells: ${P}._spells, floor: ${P}._floor.id, ids: ${P}._cards.map((c) => c.id) })`);
-check('pick: all 18 champions, no locks', pick0.n === 18 && new Set(pick0.ids).size === 18, `${pick0.n} cards`);
+check(`pick: all ${CHAMPION_IDS.length} champions, no locks`, pick0.n === CHAMPION_IDS.length && new Set(pick0.ids).size === CHAMPION_IDS.length, `${pick0.n} cards`);
 check('pick: default = Patch (dev) on a fresh save, floor 1', pick0.sel === 'dev' && pick0.floor === 'f1', JSON.stringify({ sel: pick0.sel, floor: pick0.floor }));
 await shot(A, '02_pick');
 // mouse: click the Pager card
@@ -167,7 +168,7 @@ for (const id of ids) {
 const dmgSlots = (row) => Object.entries(row.casts || {}).filter(([, v]) => v.hits > 0).map(([k]) => k.toUpperCase()).join('') || '-';
 console.log('\n  champion    cast (on cooldown)   hit a bug');
 for (const row of rows) console.log(`  ${row.id.padEnd(10)}  ${row.ok ? Object.entries(row.casts).map(([k, v]) => (v.cd ? k.toUpperCase() : '·')).join('') : 'NO START'}                 ${row.ok ? dmgSlots(row) : ''}`);
-check('every champion: the floor starts (18/18)', rows.filter((r) => r.ok).length === 18, rows.filter((r) => !r.ok).map((r) => r.id).join(', '));
+check(`every champion: the floor starts (${CHAMPION_IDS.length}/${CHAMPION_IDS.length})`, rows.filter((r) => r.ok).length === CHAMPION_IDS.length, rows.filter((r) => !r.ok).map((r) => r.id).join(', '));
 check('every champion: Q W E R all cast on a story floor', rows.every((r) => r.ok && ['q', 'w', 'e', 'r'].every((s) => r.casts[s].cd)), rows.filter((r) => r.ok && !['q', 'w', 'e', 'r'].every((s) => r.casts[s].cd)).map((r) => r.id).join(', '));
 const champOnlyUlts = { zero: 'r', dev: 'r', oncall: 'r', tester: 'r' };
 const coc = Object.entries(champOnlyUlts).map(([id, s]) => ({ id, hits: rows.find((r) => r.id === id)?.casts?.[s]?.hits || 0 }));

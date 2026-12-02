@@ -26,8 +26,10 @@ const PLACE = {
   beacon: (o, ch, slot, spec, aim, now) => o._beacon(ch, slot, spec, aim, now),
   pin: (o, ch, slot, spec, aim, now) => o._pin(ch, slot, spec, aim, now),
   barrier: (o, ch, slot, spec, aim, now) => o._barrier(ch, slot, spec, aim, now),
+  ticket: (o, ch, slot, spec, aim, now) => o.room.ticket.place(ch, slot, spec, aim, now), // batch 3 (Ticket E)
+  firewall: (o, ch, slot, spec, aim, now) => o.room.firewall.place(ch, slot, spec, aim, now), // batch 1 (Mod W)
 };
-const SOLID = new Set(['barricade', 'barrier']); // kinds that block movement (counted in _nBar)
+const SOLID = new Set(['barricade', 'barrier', 'arena']); // kinds that block movement (counted in _nBar)
 const SOLID_FIT = 0.8;                            // a unit's radius counts this much against solid objects
 const CLIP_STEP = 8;                              // ponytail: barrier clip samples the path every 8 px; fine for dashes <= ~1000 px
 /** Closest point of segment (x0,y0)-(x1,y1) to (px,py). */
@@ -41,6 +43,8 @@ const TICK = {
   portal: (o, ob, now) => o._tickPortal(ob, now),
   pin: (o, ob, now) => o._tickPin(ob, now),
   turret: (o, ob, now, dt) => o._tickTurret(ob, now, dt),
+  arena: (o, ob, now) => o.room.arena.tickObj(ob, now),   // batch 3 (EM R)
+  ticket: (o, ob, now) => o.room.ticket.tickObj(ob, now), // batch 3 (Ticket E)
 };
 /** Objcmd registry: cmd name -> handler(objects, ch, slot, spec, turrets, now). */
 const CMD = {
@@ -124,6 +128,7 @@ export class Objects {
     if (ob.kind === 'turret') ob.owner._ntur = Math.max(0, (ob.owner._ntur || 0) - 1);
     if (ob.kind === 'pin') ob.owner._npin = Math.max(0, (ob.owner._npin || 0) - 1);
     if (SOLID.has(ob.kind)) this._nBar = Math.max(0, this._nBar - 1);
+    ob.onEnd?.(ob); // batch 3: ring and ticket cleanup
     if (ob.unit) {
       const u = ob.unit;
       u.alive = false; u.hp = 0;
@@ -445,6 +450,7 @@ export class Objects {
   pushOut(e) {
     for (const ob of this.list.values()) {
       if (ob.kind === 'barrier') { this._pushOutSeg(e, ob); continue; }
+      if (ob.kind === 'arena') { this.room.arena.constrain(e, ob); continue; }
       if (ob.kind !== 'barricade') continue;
       const min = ob.r + (e.radius || CHAMP_RADIUS) * 0.8;
       let dx = e.x - ob.x, dy = e.y - ob.y;
@@ -510,6 +516,11 @@ export class Objects {
           const t = i / n;
           if (distToSeg(x0 + dx * t, y0 + dy * t, ob.x, ob.y, ob.x2, ob.y2) < half) { if (t < bestT) bestT = (i - 1) / n; break; }
         }
+        continue;
+      }
+      if (ob.kind === 'arena') { // batch 3: the duel ring stops movement from its own side
+        const t = this.room.arena.clipSeg(ob, x0, y0, x1, y1, r);
+        if (t !== null && t < bestT) bestT = t;
         continue;
       }
       if (ob.kind !== 'barricade') continue;

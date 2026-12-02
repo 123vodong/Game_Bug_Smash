@@ -55,13 +55,21 @@ import {
   FOUNTAIN, STRUCTURES, STRUCTURE_RADIUS, unlockedBy, CAMPS as CAMP_SPOTS, EPIC_SPOTS,
   CHAMP_RADIUS, MINION_RADIUS, clampToMap,
 } from '../../shared/moba/map.js';
-import { CHAMPIONS, CHAMPION_IDS, ROLE_ORDER, ROLE_PICKS, isChampionId, autoAimsAtEnemy, autoAimReach, championPassive, resolveSkill, KIT_TUNING } from '../../shared/moba/champions.js';
+import { CHAMPIONS, CHAMPION_IDS, ROLE_ORDER, ROLE_PICKS, isChampionId, autoAimsAtEnemy, autoAimReach, championPassive, resolveSkill, KIT_TUNING, CC_TUNING } from '../../shared/moba/champions.js';
 import { ITEMS, isItemId, itemStats, itemPassives, ownedActiveItem, buyBlocker, recipePlan, applyBuy } from '../../shared/moba/items.js';
 import { AUGMENTS, AUGMENT_LEVELS, rollAugmentChoices, rollSingleAugment } from '../../shared/moba/augments.js';
 import { SPELLS, DEFAULT_SPELLS, ROLE_SPELLS, isSpellId, validSpellPair, spellCooldownMs, spellInitialCharges } from '../../shared/moba/spells.js';
 import { TeamState, TeamChamp, TeamUnit, TeamStructure, TeamScore } from '../game/moba/schema.js';
 import { SkillEngine, MIN_AIM_DIST } from '../game/moba/SkillEngine.js';
 import { Kits } from '../game/moba/Kits.js';
+import { Bleed } from '../game/moba/Bleed.js';
+import { Roster3 } from '../game/moba/Roster3.js';
+import { Batch2 } from '../game/moba/Batch2.js';
+import { Chain } from '../game/moba/Chain.js';
+import { Growth } from '../game/moba/Growth.js';
+import { Crunch } from '../game/moba/Crunch.js';
+import { Firewall } from '../game/moba/Firewall.js';
+import { Ground } from '../game/moba/Ground.js';
 import { Objects } from '../game/moba/Objects.js';
 import { Cc } from '../game/moba/Cc.js';
 import { Rewind } from '../game/moba/Rewind.js';
@@ -128,7 +136,7 @@ function cleanText(raw, max) {
 }
 
 // v4 auto-aim (§3.3): skill types whose aim falls back to the nearest visible enemy.
-const AUTO_AIM_SKILLS = new Set(['projectile', 'circle', 'zone', 'dash', 'target', 'cone', 'line', 'arc']);
+const AUTO_AIM_SKILLS = new Set(['projectile', 'circle', 'zone', 'dash', 'target', 'cone', 'line', 'arc', 'charge']);
 const VIEW_TEAMS = ['blue', 'red'];
 
 /**
@@ -167,6 +175,7 @@ const CC_HANDLERS = {
   blind: (room, t, s, now, src) => room.cc.apply(t, 'blind', s, now, src),
   disarm: (room, t, s, now, src) => room.cc.apply(t, 'disarm', s, now, src),
   suppress: (room, t, s, now, src) => room.cc.apply(t, 'suppress', s, now, src),
+  poly: (room, t, s, now, src) => room.cc.apply(t, 'poly', s, now, src), // batch 1 (Wire)
 };
 const CC_KEYS = Object.keys(CC_HANDLERS);
 
@@ -252,9 +261,13 @@ export class TeamRoom extends Room {
     this._buildStructures();             // before the bots: they precompute lane towers
     this.skills = new SkillEngine(this);
     this.kits = new Kits(this);        // v6 kit systems: resources, stances, mix, echo, timebox, reload, package, tags
+    this.bleed = new Bleed(this);      // batch 1: stacking Bleed (Lex)
+    this.b2 = new Batch2(this);        // batch 2: budget, charge, CV pickups, flight, bounce (Ledger, Roadmap, Recruiter, Arch, Cloudy, Router)
+    this.chain = new Chain(this); this.growth = new Growth(this); this.crunch = new Crunch(this); this.firewall = new Firewall(this); this.ground = new Ground(this); // batch 1: Closer, Growth, Indie, Mod
     this.cc = new Cc(this);            // v6.1 CC + states: airborne, charm, fear, taunt, blind, disarm, suppress, untarget, revive
     this.objects = new Objects(this);  // v6 placed objects: wall, portal, barricade, turret, beacon, pin, barrier
     this.rewind = new Rewind(this);    // v6 history, rewind, tether, link, shadow, drone, deliver
+    this.roster3 = new Roster3(this);  // batch 3: arena, grapple, ricochet, atkStep, ticket, attach (+ room.arena etc.)
     this.bots = new MobaBots(this);
 
     // ── Client intent → shared handlers (bots call the same _do* methods) ──
@@ -279,6 +292,7 @@ export class TeamRoom extends Room {
     this.onMessage('upgrade', (client, msg) => this._doUpgrade(client.sessionId, msg));
     this.onMessage('active', (client) => this._doUseActive(client.sessionId));
     this.onMessage('ward', (client, msg) => this._doWard(client.sessionId, msg));
+    this.onMessage('useObj', (client, msg) => this.ticket.use(client.sessionId, msg)); // batch 3: an ally clicks a Ticket object
     // Answered ONCE per Client object (each reply carries the chat history). EP-03: a reconnect
     // is a new Client (userData is copied over), so it is keyed by the object, not userData.
     this.onMessage('hello', (client) => {
@@ -870,7 +884,7 @@ export class TeamRoom extends Room {
     ch._grievousUntil = 0; ch._auditUntil = 0; ch._tankStacks = 0; ch._tankUntil = 0; ch._lifelineCd = 0;
     ch.augments = []; ch.augmentOffer = null; ch._augNextIdx = 0; ch._augVer = (ch._augVer || 0) + 1;
     ch.skillPoints = 0; ch.ranks = { q: 1, w: 1, e: 1, r: 0 };
-    ch._activeCd = 0; ch._stasisUntil = 0; ch._stealthUntil = 0; ch._wardCd = 0;
+    ch._activeCd = 0; ch._stasisUntil = 0; ch._stealthUntil = 0; ch._wardCd = 0; ch._stk = {}; // _stk: Growth stacks survive death, not a new match
     this.kits.reset(ch); // v6 kit state (stance, resources, mix, package, shadow ...)
     ch._ntur = 0; ch._npin = 0; ch._drone = ''; ch._recallBeacon = '';
     if (ch.isBot) this._autoSpendSkills(ch);
@@ -1181,15 +1195,26 @@ export class TeamRoom extends Room {
     if (this.cc.cantCast(ch, now)) return false; // silenced / charmed / feared / taunted / global windup: no skills
     const spec = resolveSkill(ch.def, slot, ch._stance); // v6: the stance's spec fully replaces the base one
     if (!spec) return false;
-    if (ch._reload?.lock && slot !== ch._reload.slot) return false; // reloading: Q W R are locked
-    // v6 second presses that are free state actions (no cooldown, mana or rate use)
+    if (ch._reload?.lock && slot !== ch._reload.slot) return false; // reloading: Q W R are locked    // v6 second presses that are free state actions (no cooldown, mana or rate use)
     if (spec.type === 'reload' && ch._reload) {
       if (!this.kits.reloadPress(ch, now)) return false;
       ch.lastCastAt = now; ch.action = slot; ch.actionSeq++;
       return true;
     }
+    if (spec.type === 'attach' && ch._attach && spec.attach?.recastEnds) { // batch 3: second press steps off the host (free)
+      this.attach.end(ch, 'recast', now);
+      ch.lastCastAt = now; ch.action = slot; ch.actionSeq++;
+      return true;
+    }
     if (spec.type === 'tether' && ch._tether && spec.tether?.recastEnds) {
       this.rewind.endTether(ch);
+      ch.lastCastAt = now; ch.action = slot; ch.actionSeq++;
+      return true;
+    }
+    if (spec.keepCd && ch._flightUntil > now) { // batch 2: Arch Land, the free second press of Cloud Migration (cooldown unaffected)
+      const lx = clampToMap(Number.isFinite(msg.x) ? msg.x : ch.x, Number.isFinite(msg.y) ? msg.y : ch.y, 0);
+      if (!this.skills.cast(ch, slot, spec, { x: lx.x, y: lx.y, id: '' }, now)) return false;
+      this.b2.flight.end(ch, 'land', now);
       ch.lastCastAt = now; ch.action = slot; ch.actionSeq++;
       return true;
     }
@@ -1244,6 +1269,7 @@ export class TeamRoom extends Room {
     let spec = spec0;
     if (now < ch.cd[slot]) return false;
     if (!(ch.mana >= spec.mana)) return false;
+    if (this.ground.denyCast(ch, slot, spec0, now)) return false; // batch 1: Mod R zone forbids dash / blink / swap casts (recast presses, e.g. a chain, still finish)
     const prep = this.kits.prepare(ch, spec0, o); // hold scale + spend gate (null = not enough of the resource)
     if (!prep) return false;
     spec = prep.spec;
@@ -1297,16 +1323,17 @@ export class TeamRoom extends Room {
       ch.cd.r = Math.max(now, now + Math.round(Math.max(0, (ch.cd.r || 0) - now) * 0.65));
     }
     if (slot === 'r' && augs.includes('evo_volt_overdrive')) ch._servoOverdriveUntil = now + 4000;
-    const selfSh = spec.self && spec.self.shield; // v6.1: self{ shield } on an area skill counts as a shield for passives and augments
+    const selfSh = (spec.self && spec.self.shield) || (spec.budget && spec.budget.gainPct); // v6.1: self{ shield } on an area skill counts as a shield for passives and augments; batch 2: so does a budget gain
     const selfHl = spec.self && spec.self.heal;
-    if ((spec.heal || spec.shield || selfSh || selfHl || spec.tether || spec.link || spec.type === 'allies') && augs.includes('shared_resources')) this._heal(ch, 40);
-    if ((spec.heal || selfHl || spec.tether || spec.link || spec.type === 'allies') && augs.includes('evo_ops_field')) {
+    if ((spec.heal || spec.shield || selfSh || selfHl || spec.tether || spec.link || spec.attach || spec.type === 'allies') && augs.includes('shared_resources')) this._heal(ch, 40);
+    if ((spec.heal || selfHl || spec.tether || spec.link || spec.attach || spec.type === 'allies') && augs.includes('evo_ops_field')) {
       for (const al of this.champs.values()) {
         if (al.team === ch.team && !al.dead && dist(al, ch) <= 450) this._heal(al, 70);
       }
     }
     const roleP = championPassive(ch.def)?.id;
     if (roleP === 'swipe_combo') ch._swipeReady = true;
+    if (roleP === 'pattern_reuse') for (const s of ['q', 'w', 'e']) if (s !== slot && ch.cd[s] > now) ch.cd[s] = Math.max(now, ch.cd[s] - 400); // batch 2: Arch
     if (roleP === 'syntax_surge') this._addBuff(ch, 'passive_ms', { msPct: 0.12 }, now + 1500, true);
     if (roleP === 'caffeine_brew' && ch._castCount % 2 === 0) {
       this._heal(ch, ch.maxHp * 0.06);
@@ -1319,7 +1346,7 @@ export class TeamRoom extends Room {
       }
       if (nearAl) this._heal(nearAl, nearAl.maxHp * 0.06);
     }
-    if (roleP === 'uptime_pulse' && (spec.heal || spec.shield || selfSh || selfHl || spec.tether || spec.link || spec.type === 'allies')) {
+    if (roleP === 'uptime_pulse' && (spec.heal || spec.shield || selfSh || selfHl || spec.tether || spec.link || spec.attach || spec.type === 'allies')) {
       ch.cd.r = Math.max(now, (ch.cd.r || 0) - 2000);
       this._addBuff(ch, 'passive_ms', { msPct: 0.15 }, now + 1500, true);
     }
@@ -1386,7 +1413,7 @@ export class TeamRoom extends Room {
     const ch = this.champs.get(sid);
     if (!ch || ch.dead || ch.recallUntil > 0) return false;
     const now = Date.now();
-    if (now - ch.lastRecallAt < RECALL_RATE_MS || this.cc.stunLike(ch, now) || ch.knock) return false;
+    if (now - ch.lastRecallAt < RECALL_RATE_MS || this.cc.stunLike(ch, now) || ch.knock || now < (ch.polyUntil || 0) || ch._flightUntil > now || this.roster3.locked(ch)) return false; // batch 2: no recall in flight
     ch.lastRecallAt = now;
     let recallMs = (ch.augments || []).includes('recall_opt') ? 2600 : RECALL_MS;
     const bc = this.objects.beaconFor(ch.team); // v6: a live allied beacon shortens the recall and is where it ends
@@ -1563,11 +1590,12 @@ export class TeamRoom extends Room {
     const now = Date.now();
     this._tickSpellCharges(ch, now);
     if (now - ch.lastSpellAt < CAST_RATE_MS) return false;
-    if (this.cc.stunLike(ch, now) || ch.knock) return false; // summoner spells stay usable under charm / fear / taunt / silence
+    if (this.cc.stunLike(ch, now) || ch.knock || ch._rico) return false; // summoner spells stay usable under charm / fear / taunt / silence (not during Viral's chain)
     if (now < ch.spellCd[slot]) return false;
     const spellId = ch.spells[slot];
     if (!isSpellId(spellId)) return false;
     const sp = SPELLS[spellId];
+    if (this.ground.denySpell(ch, slot, sp.kind, now)) return false; // batch 1: Flash is a blink
     if (sp.maxCharges > 1 && (ch.spellCharges?.[slot] || 0) <= 0) return false;
     const hasAim = Number.isFinite(msg.x) && Number.isFinite(msg.y);
     const aim = clampToMap(hasAim ? msg.x : ch.x, hasAim ? msg.y : ch.y, 0);
@@ -1919,9 +1947,13 @@ export class TeamRoom extends Room {
       if (st.phase === 'playing') this._tickShots(now);
       if (st.phase === 'playing') this.cc.tick(now);          // v6.1: Zero suppress channels
       if (st.phase === 'playing') this.skills.tick(dt, now);
+      if (st.phase === 'playing') this.bleed.tick(now);
+      if (st.phase === 'playing') this.b2.tick(now, dt);
+      if (st.phase === 'playing') this.chain.tick(now);
       if (st.phase === 'playing') this.kits.tick(now, dt);   // v6: resources, echo, timebox, reload, package, holds
       if (st.phase === 'playing') this.rewind.tick(now);     // v6: history, tether, link, shadow, drone
       if (st.phase === 'playing') this.objects.tick(now);    // v6: wall, portal, barricade, turret, pin
+      if (st.phase === 'playing') this.roster3.tick(now, dt); // batch 3: ring formation, swings, bounce, hop, ticket, attach
       if (st.phase === 'playing') this._tickFountains(dt, now);
     }
     if (st.phase !== 'playing') this._atkBatch.length = 0;
@@ -2049,7 +2081,7 @@ export class TeamRoom extends Room {
 
     const x0 = ch.x, y0 = ch.y;
     // v6.1 priority: suppress > airborne > stun (all stunLike) > charm | fear | taunt (forced) > root > normal.
-    if (ch.recallUntil === 0 && !ch.knock && !this.cc.stunLike(ch, now) && !this.cc.forced(ch, dt, now)) this._champAct(ch, dt, now);
+    if (ch.recallUntil === 0 && !ch.knock && !ch._charge && !this.roster3.locked(ch) && !this.cc.stunLike(ch, now) && !this.cc.forced(ch, dt, now)) this._champAct(ch, dt, now); // batch 2: _charge = locked in place
     const k = dt > 0 ? 1000 / dt : 0;
     ch.vx = (ch.x - x0) * k;
     ch.vy = (ch.y - y0) * k;
@@ -2092,7 +2124,7 @@ export class TeamRoom extends Room {
       if (d < bestD && this._inAttackRange(ch, u)) { best = u; bestD = d; }
     }
     for (const c of this.champs.values()) {
-      if (c.dead || c.team === ch.team || !this.canSee(ch.team, c, now) || (c._untargetUntil || 0) > now) continue;
+      if (c.dead || c.team === ch.team || !this.canSee(ch.team, c, now) || (c._untargetUntil || 0) > now || this.b2.flight.hides(ch, c, now)) continue;
       const d = dist(ch, c);
       if (d < bestD && this._inAttackRange(ch, c)) { best = c; bestD = d; }
     }
@@ -2106,7 +2138,7 @@ export class TeamRoom extends Room {
 
   _tryChampAttack(ch, t, now) {
     if (now < ch.atkReadyAt) return;
-    if (now < (ch.disarmUntil || 0)) return; // v6.1 disarm: no basic attacks
+    if (now < (ch.disarmUntil || 0) || now < (ch.polyUntil || 0) || ch._noAttack) return; // v6.1 disarm / batch 1 poly / batch 2 flight: no basic attacks
     if (now < (ch.tauntUntil || 0) && ch._ccSrc?.taunt !== t.id) return; // taunted: only the source may be hit
     ch.atkReadyAt = now + 1000 / Math.max(0.1, ch.as);
     ch.revealUntil = now + BUSH_REVEAL_MS; // v4: attacking reveals you
@@ -2121,6 +2153,7 @@ export class TeamRoom extends Room {
     if (now < (ch.blindUntil || 0)) this.cc.missFx(ch, now); // v6.1 blind: the swing plays, deals 0 and applies no on-hit
     else if (ranged) this._queueShot(ch, t, ch.ad, now, { kind: 'atk' });
     else this._dealDamage(ch, t, ch.ad, { kind: 'atk' });
+    if (ch.def.kit?.atkStep) this.step.onAttack(ch, now); // batch 3: Clip hops along its movement direction
   }
 
   _respawn(ch, now) {
@@ -2164,6 +2197,9 @@ export class TeamRoom extends Room {
       petPct += s.petPct || 0;
       if (s.dmgReduction) keep *= 1 - Math.min(0.9, s.dmgReduction);
     }
+    const sm = ch.def.kit?.stance?.mods?.[ch._stance]; // batch 2: constant stance modifiers (range, as, ms, ad, armor, mr, noAttack)
+    if (sm) { asPct += sm.as || 0; msPct += sm.msPct || 0; adPct += sm.adPct || 0; }
+    ch._noAttack = !!sm?.noAttack;
     ch.petPct = Math.max(0, Math.min(3, petPct));
     const maxHp = statAt(b.hp, g.hp, lv) + (it.hp || 0);
     const maxMana = statAt(b.mana, g.mana, lv) + (it.mana || 0);
@@ -2173,13 +2209,14 @@ export class TeamRoom extends Room {
     ch.maxMana = maxMana;
     ch.hp = Math.min(ch.hp, maxHp);
     ch.mana = Math.min(ch.mana, maxMana);
-    ch.ad = (statAt(b.ad, g.ad, lv) + (it.ad || 0)) * (1 + adPct);
+    ch.ad = (statAt(b.ad, g.ad, lv) + (it.ad || 0) + this.growth.bonusAd(ch)) * (1 + adPct); // batch 1: Growth stacks are flat bonus AD
     ch.ap = (statAt(b.ap || 0, g.ap, lv) + (it.ap || 0)) * (1 + apPct);
     const roleP = championPassive(ch.def)?.id;
     const tankArmor = (roleP === 'failover' && (ch._tankUntil || 0) > now) ? (ch._tankStacks || 0) * 3 : 0;
     const furyLs = (roleP === 'hotfix_fury' && maxHp > 0 && ch.hp / maxHp < 0.5) ? 0.12 : 0;
     ch.armor = statAt(b.armor, g.armor, lv) + (it.armor || 0) + armorAdd + tankArmor;
-    ch.mr = statAt(b.mr || 30, g.mr || 1.2, lv) + (it.mr || 0);
+    ch.mr = statAt(b.mr || 30, g.mr || 1.2, lv) + (it.mr || 0) + this.roster3.buffMr(ch, now); // batch 3: `mr` buff stat (EM R, EM aura)
+    if (sm) { ch.armor *= 1 + (sm.armorPct || 0); ch.mr *= 1 + (sm.mrPct || 0); }
     ch._armorPen = it.armorPen || 0;
     ch._mrPen = it.mrPen || 0;
     ch._manaRegen = it.manaRegen || 0;
@@ -2187,9 +2224,10 @@ export class TeamRoom extends Room {
     if (_rAugs.includes('ghost_protocol') && (now - (ch._lastCombatAt || 0) >= 5000)) msPct += 0.15;
     if ((ch._prefetchUntil || 0) > now) asPct += 0.2;
     const slow = now < ch.slowUntil ? ch.slowPct : 0;
-    ch.ms = Math.max(MIN_MOVE_SPEED, (b.ms + (it.ms || 0)) * (1 + msPct) * (1 - slow));
+    const poly = now < (ch.polyUntil || 0) ? 1 - CC_TUNING.POLY_SLOW_PCT : 1; // batch 1: a wireframed champion walks slower
+    ch.ms = Math.max(MIN_MOVE_SPEED, (b.ms + (it.ms || 0)) * (1 + msPct) * (1 - slow) * poly);
     ch.as = Math.min(MAX_ATTACK_SPEED, statAt(b.as, g.as, lv) * (1 + asPct));
-    ch.range = b.range;
+    ch.range = sm?.range ?? b.range; // batch 2: a stance's absolute attack range replaces base.range (the synced range, bots and checks read ch.range)
     ch.haste = Math.min(MAX_HASTE_PCT, it.haste || 0);
     ch.lifesteal = (it.lifesteal || 0) + furyLs;
     ch.dmgTakenMul = keep;
@@ -2316,7 +2354,7 @@ export class TeamRoom extends Room {
     if (t.team === m.team || t.team === 'neutral') return false;
     if (t.etype === 'struct') return !t.invulnerable;
     if ((t._untargetUntil || 0) > Date.now()) return false; // v6.1 untargetable
-    return true;
+    return !this.b2.flight.hides(m, t); // batch 2: a flying Arch cannot be targeted by minions
   }
 
   /** Nearest enemy in aggro range — minion › champion › (vulnerable) structure. */
@@ -2329,7 +2367,7 @@ export class TeamRoom extends Room {
     }
     if (best) return best;
     for (const c of this.champs.values()) {
-      if (c.dead || c.team === m.team || !this.canSee(m.team, c, now) || (c._untargetUntil || 0) > now) continue;
+      if (c.dead || c.team === m.team || !this.canSee(m.team, c, now) || (c._untargetUntil || 0) > now || this.b2.flight.hides(m, c, now)) continue;
       const d = dist(m, c);
       if (d <= bestD) { best = c; bestD = d; }
     }
@@ -2458,7 +2496,7 @@ export class TeamRoom extends Room {
     if (!mo.target || now < mo.stunnedUntil) return;
     const home = { x: mo.homeX, y: mo.homeY };
     let t = this.champs.get(mo.target);
-    if (!t || t.dead || dist(t, home) > mo.leash + 250) {
+    if (!t || t.dead || dist(t, home) > mo.leash + 250 || this.b2.flight.hides(mo, t, now)) {
       t = this._campNextTarget(mo, now);
       if (!t) { this._resetCamp(mo.campId); return; }
       mo.target = t.id;
@@ -2491,7 +2529,7 @@ export class TeamRoom extends Room {
     let best = null, bestAt = 0;
     for (const [cid, at] of camp.attackers) {
       const c = this.champs.get(cid);
-      if (!c || c.dead || now - at > 8000) continue;
+      if (!c || c.dead || now - at > 8000 || this.b2.flight.hides(mo, c, now)) continue;
       if (Math.hypot(c.x - mo.homeX, c.y - mo.homeY) > mo.leash + 200) continue;
       if (at > bestAt) { best = c; bestAt = at; }
     }
@@ -2583,7 +2621,7 @@ export class TeamRoom extends Room {
   _towerTarget(tw, now, range = TOWER.range) {
     let best = null, bestD = Infinity;
     for (const c of this.champs.values()) {
-      if (c.dead || c.team === tw.team || now - c.aggroAt > TOWER_AGGRO_MS || !this.canSee(tw.team, c, now) || (c._untargetUntil || 0) > now) continue;
+      if (c.dead || c.team === tw.team || now - c.aggroAt > TOWER_AGGRO_MS || !this.canSee(tw.team, c, now) || (c._untargetUntil || 0) > now || this.b2.flight.hides(tw, c, now)) continue;
       const d = dist(tw, c);
       if (d > range + c.radius || d >= bestD) continue;
       const v = this.champs.get(c.aggroVictim);
@@ -2592,7 +2630,7 @@ export class TeamRoom extends Room {
     }
     if (best) return best;
     const cur = tw.target ? this._ent(tw.target) : null;
-    if (cur && this._isAlive(cur) && cur.team !== tw.team && cur.team !== 'neutral' && dist(tw, cur) <= range + cur.radius && this.canSee(tw.team, cur, now) && !((cur._untargetUntil || 0) > now)) return cur;
+    if (cur && this._isAlive(cur) && cur.team !== tw.team && cur.team !== 'neutral' && dist(tw, cur) <= range + cur.radius && this.canSee(tw.team, cur, now) && !((cur._untargetUntil || 0) > now) && !this.b2.flight.hides(tw, cur, now)) return cur;
     for (const u of this._unitsNear(tw.x, tw.y, range + 60)) {
       if (!u.alive || u.utype !== 'minion' || u.team === tw.team || !this.canSee(tw.team, u, now)) continue;
       const d = dist(tw, u);
@@ -2600,7 +2638,7 @@ export class TeamRoom extends Room {
     }
     if (best) return best;
     for (const c of this.champs.values()) {
-      if (c.dead || c.team === tw.team || !this.canSee(tw.team, c, now) || (c._untargetUntil || 0) > now) continue;
+      if (c.dead || c.team === tw.team || !this.canSee(tw.team, c, now) || (c._untargetUntil || 0) > now || this.b2.flight.hides(tw, c, now)) continue;
       const d = dist(tw, c);
       if (d <= range + c.radius && d < bestD) { best = c; bestD = d; }
     }
@@ -2705,7 +2743,7 @@ export class TeamRoom extends Room {
 
   /** Champion `ch` may auto-attack `t` (enemy or neutral, not invulnerable / resetting). */
   _canAttack(ch, t) {
-    if (t.team === ch.team || t.utype === 'pet') return false; // pets are untargetable
+    if (t.team === ch.team || t.utype === 'pet' || this.b2.flight.hides(ch, t)) return false; // pets are untargetable; a flying Arch cannot be attacked by melee champions
     if (t.etype === 'struct' && t.invulnerable) return false;
     if (t.etype === 'unit' && t.resetting) return false;
     if ((t._untargetUntil || 0) > Date.now()) return false; // v6.1 untargetable
@@ -2732,6 +2770,7 @@ export class TeamRoom extends Room {
     if (!this._isAlive(t) || t.etype === 'struct' || t.epic || t.utype === 'pet' || t.utype === 'obj' || t.resetting) return false;
     if (!(distPx > 0) || !Number.isFinite(ux) || !Number.isFinite(uy)) return false;
     if ((t.suppressUntil || 0) > now) return false; // v6.1: a suppressed champion cannot be displaced
+    if (this.b2.charge.unstoppable(t, now)) return false; // batch 2: knockbacks and pulls do nothing to a charging Roadmap
     const r = t.radius || 0;
     const want = clampToMap(t.x + ux * distPx, t.y + uy * distPx, Math.max(30, r));
     let c = clipMove(t.x, t.y, want.x, want.y, r);
@@ -2932,6 +2971,7 @@ export class TeamRoom extends Room {
         if (roleP === 'zero_day' && (now - (src._lastCombatAt || 0) > 4500)) dmg *= 1.3;
         if (roleP === 'servo_emp' && src._atkCount % 4 === 0 && t.etype !== 'struct') dmg += 40;
         if (roleP === 'swipe_combo' && src._swipeReady) { src._swipeReady = false; dmg *= 1.28; }
+        if (roleP === 'hot_migration' && src._hotUntil > now) dmg *= this.b2.hotAttack(src, t, raw, now); // batch 2: Cloudy's empowered attack
         if (roleP === 'slipstream' && (now - (src._lastCombatAt || 0) > 3500)) {
           dmg *= 1.25;
           if (t.etype === 'champ') this._applyCC(t, { slow: { pct: 0.15, ms: 1200 } }, now);
@@ -3029,6 +3069,7 @@ export class TeamRoom extends Room {
     }
     if (!(dmg > 0)) return 0;
     const dealt = dmg;
+    const hp0 = t.hp; // batch 1: lifesteal counts HP actually removed (shield absorption excluded)
 
     if (t.etype === 'champ') {
       // Shields soak first (soonest-expiring first); CORS Bypass deals 1.5x to shields.
@@ -3043,6 +3084,7 @@ export class TeamRoom extends Room {
         }
         t.shields = t.shields.filter((sh) => sh.amt > 0.5);
       }
+      if (t.def?.kit?.budget) dmg = this.b2.budget.absorb(t, dmg, now, !trueDmg); // batch 2: Ledger's budget soaks physical and magic damage after shields, before HP
       if (this.rewind.links.size) dmg = this.rewind.shareDamage(t, dmg, now); // v6 Buddy System: share, never lethal
       t.hp -= dmg;
       t.lastDamagedAt = now;
@@ -3072,6 +3114,10 @@ export class TeamRoom extends Room {
     if (src && src.etype === 'champ' && src.lifesteal > 0 && !src.dead && (kind === 'atk' || kind === 'skill')) {
       src.hp = Math.min(src.maxHp, src.hp + dealt * src.lifesteal * this._healMul(src, now));
     }
+    if (src?.etype === 'champ' && src.def?.kit?.lifesteal) this.chain.lifesteal(src, t, hp0 - Math.max(0, t.hp), now); // batch 1: Closer, every damage channel
+    if (kind === 'atk' && t.hp > 0 && src?.etype === 'champ' && src.def?.kit?.bleed) this.bleed.apply(src, t, this.bleed.perHit(src, now), now);
+    if ((kind === 'atk' || kind === 'skill') && t.hp > 0 && src?.etype === 'champ' && src.def?.kit?.onHit) this.roster3.onHit(src, t, kind, now); // batch 3: Cabler, Viral, Ticket passives
+    if (kind === 'atk' && src?.etype === 'champ' && src.def?.kit?.bounce) this.b2.bounce.onAttack(src, t, raw, now); // batch 2: Router's attack bounces
     if (t.hp <= 0) {
       if (t.etype === 'champ' && this.cc.tryRevive(t, now)) return dealt; // v6.1 revive guard: a lethal hit reboots the ally once
       t.hp = 0;
@@ -3079,6 +3125,7 @@ export class TeamRoom extends Room {
       else if (t.etype === 'unit') this._onUnitDeath(t, src, now);
       else this._onStructDeath(t, src, now);
     }
+    if (kind === 'atk' && t.hp > 0 && src?.etype === 'champ' && (src.def?.kit?.crunch || src._tumble)) this.crunch.onAttack(src, t, now); // batch 1: Indie
     return dealt;
   }
 
@@ -3117,8 +3164,12 @@ export class TeamRoom extends Room {
     if ((t._untargetUntil || 0) > now) return; // v6.1: untargetable units take no CC
     for (let i = 0; i < CC_KEYS.length; i++) { // table-driven: a new CC type = one CC_HANDLERS entry + its key in CC_KEYS
       const k = CC_KEYS[i];
-      if (spec[k]) CC_HANDLERS[k](this, t, spec[k], now, src);
+      if (spec[k]) {
+        if (t.etype === 'champ' && this.b2.ccGate(t, k, now)) continue; // batch 2: an unstoppable charge ignores CC (runs before spell shield)
+        CC_HANDLERS[k](this, t, spec[k], now, src);
+      }
     }
+    if (t._flightUntil > 0) this.b2.afterCc(t, now); // batch 2: a hard CC brings a flyer down
   }
 
   _cancelRecall(ch) {
@@ -3338,6 +3389,7 @@ export class TeamRoom extends Room {
     v.actionSeq++;
 
     const killer = this._resolveKiller(v, src, now);
+    if (killer) this.chain.onKill(killer, v, now); // batch 1: Closer R refunds Q on a kill
     const assisters = [];
     for (const [id, at] of v.damagers) {
       if (now - at > ASSIST_WINDOW_MS) continue;
@@ -3394,6 +3446,7 @@ export class TeamRoom extends Room {
       const key = v.lastHitKind && EXECUTE_LINES[v.lastHitKind] ? v.lastHitKind : 'other';
       this._feed({ text: `☠️ ${fill(pick(EXECUTE_LINES[key]), { b: v.name })}`, color: '#8890a0', b: v.id });
     }
+    this.b2.onTakedown(v, killer, assisters, now); // batch 2: a Recruiter among them drops CVs at the death point
     this.bots.onChampDeath(v, killer);
   }
 
@@ -3810,7 +3863,8 @@ export class TeamRoom extends Room {
   _fx(entry) {
     if (this._echoing) entry.echo = true; // v6: fx of a Cache echo copy render ghosted
     if (this.state.phase !== 'playing') { this.broadcast('fx', entry); return; }
-    if (entry.k === 'trapEnd' || entry.k === 'gping') { // gping: the global-shot warning goes to BOTH teams
+    if (entry.k === 'trapEnd' || entry.k === 'gping' || entry.k === 'rush' || entry.k === 'flight' || entry.kind === 'cv') { // gping / rush / flight / CV pickups: BOTH teams
+      // (the global-shot warning, Roadmap's charge lane, Arch's flight toggle and the deniable CVs are public information)
       for (const team of VIEW_TEAMS) this._sendTeam(team, 'fx', entry);
       this._sendTeam('all', 'fx', entry);
       return;

@@ -17,6 +17,9 @@ import { FONT, BAR, ME_COLOR, D, depthAt, teamColor, teamCss, relation, approach
 const OVERLAY_DEPTH = D.numbers - 1;
 import { ensureMobaLooks, costumeLayout, costumeKeys, lookMeta, SCOOTER_LIFT } from './looks.js';
 import { loopFb } from './SkillFx.js';
+import { Batch2View } from './Batch2View.js';
+import { Batch3View } from './Batch3View.js';
+import { applyB1, frameB1 } from './Batch1View.js';
 
 export const POSE_KEYS = {
   idle: 'stick-idle', run: 'stick-run', run2: 'stick-run2', smash: 'stick-smash', kick: 'stick-kick',
@@ -32,7 +35,7 @@ const FADE_MS = 200;
 const CC_TINT = { suppress: 0x8a8a99, charm: 0xffb0d6, fear: 0xb79cff }; // v6.1 body tints (grey = desaturated)
 const CC_ALPHA = { untarget: 0.3, ghost: 0.35 };
 // v6 kit visuals (docs/02_CHAMPIONS_AND_SKILLS.md [v6 numbering] 3.2): stance body tint, orbiting data orbs, carried box, drink cup.
-const STANCE_TINT = { hotfix: 0xffb0d0, feature: 0xb8f5a0, bucket: 0xb0dcff }; // main / mop = default look
+const STANCE_TINT = { hotfix: 0xffb0d0, feature: 0xb8f5a0, bucket: 0xb0dcff, overdraft: 0xff8a8a, edge: 0x7fe8ff, core: 0x6a8cff }; // main / mop = default look
 const MIX_COLOR = { S: 0x5a3a22, M: 0xf5e6d3, G: 0xffb347 };
 
 /** Map the server's free-form `action` string onto one of the stickman poses (null = none). */
@@ -143,6 +146,8 @@ export class ChampionView {
     this.ov = scene.add.container(ch.x, ch.y, over).setDepth(OVERLAY_DEPTH);
     this._setPose('idle');
     this._buildKit(scene, c);
+    this._b2 = new Batch2View(this, scene);
+    this._b3 = new Batch3View(this, scene);
     if (this.dead) { c.setVisible(false); this.ov.setVisible(false); }
   }
 
@@ -182,7 +187,9 @@ export class ChampionView {
   _applyKit(tags) {
     const k = parseKitTags(this._buffs);
     this._kit = k;
-    const st = this.def.kit?.stance?.affectsSkills ? (STANCE_TINT[k.stance] ?? null) : null;
+    const st = this.def.kit?.stance?.affectsSkills || this.def.kit?.stance?.forced ? (STANCE_TINT[k.stance] ?? null) : null;
+    this._b2?.apply(k);
+    this._b3?.apply(k);
     if (st !== this._stanceTint) {
       this._stanceTint = st;
       this._applyTint();
@@ -236,8 +243,9 @@ export class ChampionView {
   }
 
   /** World point projectiles / sparks aim at (chest). */
-  aimPoint() { return { x: this.x, y: this.y - 46 }; }
+  aimPoint() { return { x: this.x, y: this.y - 46 - (this._b2?.lift || 0) }; }
   hitTest(wx, wy) {
+    if (this._kit.attach) return false; // an attached Aide is not selectable
     const dx = wx - this.x, dy = wy - this.y;
     return Math.abs(dx) <= 36 && dy >= -104 && dy <= 16;
   }
@@ -298,6 +306,7 @@ export class ChampionView {
     const icons = (this.slowed ? '🐌' : '') + (this._coffee ? '☕' : '') + (this._silenced ? '🔇' : '');
     if (icons !== this.status.text) this.status.setText(icons);
     this.targetId = ch.targetId || '';
+    this._b3?.sync();
   }
 
   /** Round 2: crowded fights — shrink a non-focused nameplate (1 = normal). */
@@ -342,7 +351,7 @@ export class ChampionView {
       bob = (!this.moving && !acting) ? Math.sin((now + this._phase) / 480) * 1.6 : 0;
       this._lean = 0;
     }
-    const lift = (this._vehicle ? -SCOOTER_LIFT : 0) - this._airY;
+    const lift = (this._vehicle ? -SCOOTER_LIFT : 0) - this._airY - (this._b2?.lift || 0);
     const rot = this._lean * this.facing;
     this.sprite.y = bob + lift;
     this.sprite.rotation = rot;
@@ -368,13 +377,16 @@ export class ChampionView {
     }
     this._drawRecall(srvNow);
     this._kitMotion(now);
+    this._b2?.frame(dt, now);
+    this._b3?.frame(now);
     this._ccFrame(dt, now);
+    frameB1(this, now);
     this.c.setPosition(this.x + this._shakeX, this.y);
     if (this._plateDy !== this.plateDy) {
       const d = this.plateDy - this._plateDy;
       this._plateDy = Math.abs(d) < 0.5 ? this.plateDy : this._plateDy + d * approach(dt, 14);
     }
-    this.ov.setPosition(this.x, this.y + this._plateDy);
+    this.ov.setPosition(this.x, this.y + this._plateDy - (this._b2?.lift || 0));
     const dep = depthAt(this.y);
     if (Math.abs(dep - this.c.depth) > 0.01) this.c.setDepth(dep);
   }
@@ -614,6 +626,7 @@ export class ChampionView {
     this._stealth = tags.includes('stealth');
     this._bodyA = -1; // body alpha (stealth / untargetable / ghost dash) is re-applied in update()
     this._applyCc(parseCcTags(str));
+    applyB1(this, this._kit, this._ccList);
     let color = null;
     for (const t of BUFF_PRIORITY) {
       if (!tags.includes(t)) continue;

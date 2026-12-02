@@ -13,6 +13,7 @@ import { CHAMPIONS, parseKitTags } from '../../../shared/moba/champions.js'; // 
 import { getSkillIdentity } from './identity.js';
 import { createTurretBurst } from './turret-burst.js';
 import { createSkillPresentation } from './skill-presentation.js';
+import { createStatusFx } from './statusfx.js'; // roster-expansion event kinds (bleed, firewall, duel ring, grapple, ...)
 
 const S = 0.01; // mirrors world scale used by Renderer.js
 const rnd = (a = 1, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));
@@ -27,6 +28,24 @@ const FLAIR = {
   embedded: { c2: 0xfff35c, g: 0, v: 1.8, up: 1, sz: 0.6, head: SH.RAYS }, dev: { c2: 0x39ff9a, g: 2.5, v: 0.9, up: 1.6, sz: 0.8, head: SH.CHEVRON }, appdev: { c2: 0xffffff, g: 0, v: 1.2, up: 0.6, sz: 1.2, head: SH.RING },
   sprint: { c2: 0xfff2a8, g: -1, v: 1.2, up: 1, sz: 1, head: SH.RAYS }, cache: { c2: 0xc5d0ff, g: 0, v: 1.3, up: 0.4, sz: 0.7, head: SH.CHEVRON }, hr: { c2: 0xfff0e0, g: -2, v: 0.9, up: 1, sz: 1.1, head: SH.PLUS },
   lint: { c2: 0xffe0e0, g: -2, v: 1, up: 1, sz: 0.9, head: SH.PLUS }, barista: { c2: 0x5a3418, g: -9, v: 0.9, up: 0.9, sz: 1.3, head: SH.BLOT }, oncall: { c2: 0xffffff, g: 0, v: 1.4, up: 0.7, sz: 1, head: SH.RING },
+  lex: { c2: 0xffe08a, g: -2, v: 1, up: 1, sz: 1, head: SH.CHEVRON },
+  closer: { c2: 0xffd23f, g: -1, v: 1.2, up: 1, sz: 1, head: SH.CHEVRON },
+  growth: { c2: 0x7ee07e, g: 2, v: 1, up: 1.6, sz: 0.9, head: SH.CHEVRON },
+  wire: { c2: 0xffffff, g: 0, v: 1, up: 1, sz: 0.9, head: SH.HEX },
+  indie: { c2: 0x7cf7c8, g: 0, v: 1.2, up: 1, sz: 0.8, head: SH.RING },
+  mod: { c2: 0xffffff, g: -3, v: 0.9, up: 0.8, sz: 1.1, head: SH.HEX },
+  ledger: { c2: 0xf4e04d, g: -4, v: 0.9, up: 0.8, sz: 1.2, head: SH.PLUS },
+  roadmap: { c2: 0xfff1a8, g: -2, v: 1, up: 0.9, sz: 1.1, head: SH.HEX },
+  recruiter: { c2: 0xff9ec7, g: 1, v: 1.1, up: 1.2, sz: 0.9, head: SH.RING },
+  arch: { c2: 0xe8e8ff, g: -3, v: 0.9, up: 0.8, sz: 1.3, head: SH.HEX },
+  cloudy: { c2: 0xffffff, g: 0, v: 1.2, up: 0.6, sz: 0.9, head: SH.CHEVRON },
+  router: { c2: 0x7fffd4, g: 0, v: 1.4, up: 0.5, sz: 0.8, head: SH.CHEVRON },
+  em: { c2: 0xe8e8e8, g: -2, v: 1, up: 0.9, sz: 1, head: SH.HEX },
+  cabler: { c2: 0xffe14d, g: 0, v: 1.2, up: 1, sz: 0.9, head: SH.STREAK },
+  viral: { c2: 0xff9ecb, g: 1.5, v: 1.1, up: 1.3, sz: 1, head: SH.RING },
+  clip: { c2: 0xffd23f, g: 0, v: 1.3, up: 0.8, sz: 0.8, head: SH.STREAK },
+  ticket: { c2: 0xb2ebf2, g: -1, v: 1, up: 1, sz: 1, head: SH.PLUS },
+  aide: { c2: 0xe1bee7, g: -1, v: 1, up: 1.2, sz: 1, head: SH.PLUS },
 };
 const FL0 = { c2: 0xffffff, g: -3, v: 1, up: 1, sz: 1, head: SH.STREAK };
 // Distinct programmer-themed auto-attack styles for all 18 champions (ranged bolts + melee swings + impact flipbooks)
@@ -52,6 +71,24 @@ const ATK_STYLE = {
   dev:      { swing: 'laptop',  hitFb: 'vfSmallHit',  hitCol: null,     hitSh: SH_BITS,    hitSz: 1.2  },
   sprint:   { swing: 'jab',     hitFb: 'sparkGold',   hitCol: 0xffd23f, hitSh: SH.RAYS,    hitSz: 1.2  },
   oncall:   { swing: 'sonar',   hitFb: 'burstBlood',  hitCol: 0xff5252, hitSh: SH.RING,    hitSz: 1.25 },
+  wire: { head: SH.HEX, speed: 1700, size: 0.24, tLen: 2.4, tW: 0.8, spin: 4, mz: SH.HEX, hitFb: 'ringBlue', hitCol: 0x35e0c0, hitSh: SH.HEX, hitSz: 1.2 },
+  indie: { head: SH.RING, speed: 1750, size: 0.23, tLen: 2.3, tW: 0.75, spin: 6, mz: SH.RING, hitFb: 'vfSmallHit', hitCol: 0x9b6bff, hitSh: SH.RING, hitSz: 1.2 },
+  mod: { head: SH.HEX, speed: 1500, size: 0.25, tLen: 2.1, tW: 0.9, spin: 3, mz: SH.HEX, hitFb: 'impactGold', hitCol: 0xe04848, hitSh: SH.HEX, hitSz: 1.2 },
+  arch: { head: SH.HEX, speed: 1550, size: 0.26, tLen: 2.2, tW: 0.9, spin: 3, mz: SH.HEX, hitFb: 'ringPurple', hitCol: 0x8a6cff, hitSh: SH.HEX, hitSz: 1.2 },
+  cloudy: { head: SH.CHEVRON, speed: 1900, size: 0.22, tLen: 2.9, tW: 0.65, spin: 0, mz: SH.CHEVRON, hitFb: 'ringBlue', hitCol: 0x3fc6ff, hitSh: SH.CHEVRON, hitSz: 1.2 },
+  router: { head: SH.CHEVRON, speed: 2000, size: 0.21, tLen: 3.1, tW: 0.6, spin: 0, mz: SH.CHEVRON, hitFb: 'ringBlue', hitCol: 0x2ee6a6, hitSh: SH.CHEVRON, hitSz: 1.2 },
+  viral: { head: SH.RING, speed: 1650, size: 0.24, tLen: 2.3, tW: 0.8, spin: 5, mz: SH.RING, hitFb: 'burstOrange', hitCol: 0xff4f8b, hitSh: SH.RING, hitSz: 1.2 },
+  clip: { head: SH.STREAK, speed: 2100, size: 0.2, tLen: 3.6, tW: 0.55, spin: 0, mz: SH.RING, hitFb: 'sparkGold', hitCol: 0xff6b35, hitSh: SH.PLUS, hitSz: 1.2 },
+  ticket: { head: SH.PLUS, speed: 1600, size: 0.25, tLen: 2.4, tW: 0.8, spin: 4, mz: SH.PLUS, hitFb: 'ringBlue', hitCol: 0x4fc3f7, hitSh: SH.PLUS, hitSz: 1.2 },
+  aide: { head: SH.PLUS, speed: 1550, size: 0.24, tLen: 2.3, tW: 0.8, spin: 4, mz: SH.PLUS, hitFb: 'impactGold', hitCol: 0xb39ddb, hitSh: SH.PLUS, hitSz: 1.2 },
+  lex: { swing: 'slam', hitFb: 'impactGold', hitCol: 0xd4af37, hitSh: SH.HEX, hitSz: 1.2 },
+  closer: { swing: 'jab', hitFb: 'sparkGold', hitCol: 0x1fb5a8, hitSh: SH.RAYS, hitSz: 1.2 },
+  growth: { swing: 'chevron', hitFb: 'impactLeaf', hitCol: 0x5fd35f, hitSh: SH.CHEVRON, hitSz: 1.2 },
+  ledger: { swing: 'slam', hitFb: 'impactLeaf', hitCol: 0x2e7d5b, hitSh: SH.HEX, hitSz: 1.2 },
+  roadmap: { swing: 'cleave', hitFb: 'impactGold', hitCol: 0x3f8cff, hitSh: SH.CHEVRON, hitSz: 1.2 },
+  recruiter: { swing: 'xcut', hitFb: 'bloodSlash', hitCol: 0xe0447c, hitSh: SH.STREAK, hitSz: 1.2 },
+  em: { swing: 'cleave', hitFb: 'impactGold', hitCol: 0x4a7bd0, hitSh: SH.HEX, hitSz: 1.2 },
+  cabler: { swing: 'jab', hitFb: 'vfSmallHit', hitCol: 0xf2a900, hitSh: SH.RAYS, hitSz: 1.2 },
 };
 const QUIET = new Set(['chargeEnd', 'shadowEnd', 'objHeat', 'linkShare', 'ccBlock', 'ccBreak', 'pkg', 'tetherEnd', 'linkEnd', 'objEnd', 'pinBoom']);
 const STANCE_COL = { main: 0x5c7cfa, hotfix: 0xff4f8b, feature: 0x39ff9a, mop: 0x39c2ff, bucket: 0xffd23f };
@@ -94,6 +131,7 @@ export function createFx({ THREE, scene, source, camera, mode, quality }) {
   };
   const mix = (a, b) => (rnd() < 0.5 ? a : b);
   const kit = createKit({ sh, parts, SH, S, rnd, mix, lite, pos });
+  const statusFx = createStatusFx({ pos, kit });
   const spr = createSprites({ THREE, scene, S, lite, ent, pos, source });
   const objects = createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPIONS, addShake, flair: (sid) => flairOf(sid).c2 });
   const styleOf = (m) => { if (!m || !m.sid || !m.slot) return null; const c = ent(m.sid); return (c && c.champ && resolveSkill(c.champ, m.slot)) || null; };
@@ -221,6 +259,7 @@ export function createFx({ THREE, scene, source, camera, mode, quality }) {
   function onFx(m) {
     if (disposed || !m || typeof m !== 'object') return;
     presentation?.event(m);
+    if (statusFx.handle(m)) return;
     if (m.k === 'circle' && m.turretCommand === 'r' && turretBurst.add(m)) {
       if (m.oid) themedTurrets.add(m.oid);
       presentation?.record('embedded', 'r');

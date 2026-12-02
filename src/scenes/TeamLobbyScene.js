@@ -39,7 +39,6 @@ const STATS_URL = (() => {
 })();
 
 const NAME_MAX = 16;
-const COLS = 6;   // 18 champions → 6 × 3
 // Cards grouped by lane (top → jungle → mid → bot → support), then roster order.
 const ORDER = [...CHAMPION_IDS].sort((a, b) => {
   const la = ROLE_ORDER.indexOf(CHAMPIONS[a].lane), lb = ROLE_ORDER.indexOf(CHAMPIONS[b].lane);
@@ -51,6 +50,16 @@ const STICK_POSES = [['stick-idle', 'idle.svg']];   // portraits only need the i
 // ── Layout (1280×720 canvas) ──
 const CHIPS = { x: 24, y: 130, h: 22 };
 const CARD = { x: 24, y: 150, w: 74, h: 112, gap: 5.2 };
+// Fit up to 30 cards into the 480 x 360 px area left of the detail panel: pick the row count with the largest card scale.
+const FIT = (() => {
+  const n = ORDER.length; let best = null;
+  for (let rows = 3; rows <= 5; rows++) {
+    const cols = Math.ceil(n / rows), k = Math.min(1, 482 / (cols * (CARD.w + CARD.gap)), 362 / (rows * (CARD.h + CARD.gap)));
+    if (!best || k > best.k) best = { cols, rows, k };
+  }
+  return best;
+})();
+const COLS = FIT.cols;
 const DETAIL = { x: 510, y: 116, w: 746, h: 476 };
 const NAMEBOX = { x: 24, y: 514, w: 470, h: 78 };
 const HOWTO = { x: 24, y: 606, w: 668, h: 98 };
@@ -475,9 +484,9 @@ export default class TeamLobbyScene extends Phaser.Scene {
     ORDER.forEach((id, i) => {
       const champ = CHAMPIONS[id];
       const col = i % COLS, row = Math.floor(i / COLS);
-      const cx = CARD.x + col * (w + CARD.gap) + w / 2;
-      const cy = CARD.y + row * (h + CARD.gap) + h / 2;
-      const outer = this.add.container(cx, cy).setDepth(5);
+      const cx = CARD.x + col * (w + CARD.gap) * FIT.k + (w * FIT.k) / 2;
+      const cy = CARD.y + row * (h + CARD.gap) * FIT.k + (h * FIT.k) / 2;
+      const outer = this.add.container(cx, cy).setDepth(5).setScale(FIT.k);
       const inner = this.add.container(0, 0);       // lift / hover scale (outer = intro)
       outer.add(inner);
       const ox = -w / 2, oy = -h / 2;

@@ -35,6 +35,7 @@ import { clipMove, segmentClear } from '../../../shared/moba/nav.js';
 import { ITEMS, buyBlocker } from '../../../shared/moba/items.js';
 import { SPELLS } from '../../../shared/moba/spells.js';
 import { classifySkill } from './SkillEngine.js';
+import { b2Casts, cvWalk } from './BotsB2.js';
 import { resolveSkill } from '../../../shared/moba/champions.js';
 import { lanePath, dist, otherTeam, LANE_IDS } from './geo.js';
 import { BOT_TEAM_LINES, BOT_TEAM_REPLIES } from './lines.js';
@@ -287,6 +288,7 @@ export class MobaBots {
   _think(b, ch, now) {
     const room = this.room;
     if (ch.dead) { this._shop(b, ch); return; }
+    if (now < (ch.polyUntil || 0)) { b.lastMode = 'poly'; this._move(b, ch, FOUNTAIN[ch.team].x, FOUNTAIN[ch.team].y); return; } // batch 1: wireframed, no casts or attacks: walk home slowly
     const inBase = room.inFountain(ch);
     if (inBase) this._shop(b, ch);
 
@@ -298,6 +300,7 @@ export class MobaBots {
     }
     const ctx = this._sense(ch, now);
     this._kitCasts(b, ch, ctx, now); // v6 kit systems (stances, objects, rewinds, reload, serve ...)
+    if (this._batch1Casts(b, ch, ctx, now)) return; // batch 1 champion rules
     this._supportCasts(b, ch, ctx, now);
     this._spellUtility(b, ch, ctx, now);
 
@@ -330,6 +333,7 @@ export class MobaBots {
       return;
     }
     if (foe) { b.lastMode = 'fight'; this._engage(b, ch, foe, ctx, now); return; }
+    if (cvWalk(this, b, ch, ctx)) { b.lastMode = 'cv'; return; } // batch 2: Recruiter walks over her CVs
 
     b.lastMode = 'objective';
     if (this._objective(b, ch, ctx, now)) return;
@@ -396,6 +400,7 @@ export class MobaBots {
   _ready(ch, slot, now) {
     const spec = resolveSkill(ch.def, slot, ch._stance);
     if (!spec || spec.bot === 'skip' || now < ch.cd[slot] || ch.mana < spec.mana) return false;
+    if (this.room.ground.active(ch, now) && this.room.ground.blocks(spec)) return false; // batch 1: never cast a denied skill into a ground zone
     if (slot === 'r' && ch.level < ULT_UNLOCK_LEVEL) return false;
     if (ch._reload?.lock) return false;
     if (spec.spend && ch._res) { // v6: cast only with enough of the resource; Model keeps its ult for a full orb stack
@@ -505,6 +510,11 @@ export class MobaBots {
   _tryOffensive(b, ch, slot, spec, cls, foe, d, ctx, now) {
     const isR = slot === 'r';
     const foeHp = hpPct(foe);
+    if (cls.ownMark) return false; // batch 1: Growth R is driven by _batch1Casts (needs its own Tracked mark)
+    if (cls.needBleed) { // batch 1: Lex R only on a champion with 3+ stacks and (HP below 60% or 5 stacks)
+      const n = this.room.bleed.stacksOn(foe, ch.id, now);
+      if (n < 3 || !(n >= 5 || foeHp < 0.6)) return false;
+    }
     switch (spec.type) {
       case 'projectile': {
         if (!cls.damage) return false;
@@ -574,8 +584,17 @@ export class MobaBots {
         const p = this._lead(b, ch, foe, spec.delay || 0);
         return this._cast(b, slot, p.x, p.y);
       }
+      case 'arena': { // batch 3 EM R: exactly one enemy champion within 600, it is the target, EM above 50% HP and not under a tower
+        if (d > spec.range || ctx.hp <= 0.5 || this._enemiesNear(ch, ch.x, ch.y, 600) !== 1 || this._enemyTowerAt(ch.x, ch.y, ch.team, 0)) return false;
+        return this._cast(b, slot, foe.x, foe.y);
+      }
+      case 'grapple': { // batch 3 Cabler R (Q is bot:'skip'): a champion below 50% HP or the last enemy of a fight
+        if (!cls.grappleChamp || d > spec.range || (foeHp >= 0.5 && this._enemiesNear(ch, foe.x, foe.y, 800) > 1)) return false;
+        return this._cast(b, slot, foe.x, foe.y);
+      }
       case 'target': {
         if (d > spec.range + foe.radius) return false;
+        if (cls.ricochet && !((this._enemiesNear(ch, foe.x, foe.y, spec.ricochet.range) >= 2 && ctx.hp > 0.35) || foeHp < 0.45)) return false; // batch 3 Viral R
         if (cls.suppress) { // v6.1 Zero R: a low champion that nobody can peel (no other enemy champion within 500 px of it)
           if (foeHp >= 0.6) return false;
           for (const c of this.room.champs.values()) if (c !== foe && !c.dead && c.team !== ch.team && dist(c, foe) <= 500) return false;
@@ -715,6 +734,7 @@ export class MobaBots {
    * phases) and never use `bot:'skip'` slots; stances follow `kit.stance.botPref`.
    */
   _kitCasts(b, ch, ctx, now) {
+    if (b2Casts(this, b, ch, ctx, now)) return; // batch 2: budget, charge, flight, bounce skills
     const room = this.room;
     const kit = ch.def.kit;
     const foe = ctx.enemyChamps[0] || null;
@@ -734,6 +754,12 @@ export class MobaBots {
           return;
         }
       }
+    }
+    if (ch._attach) { // batch 3 Aide: step off (free recast press) once the host has been above 90% HP for 1 s
+      const host = room.champs.get(ch._attach.hostId);
+      if (!host || hpPct(host) <= 0.9) b.hostOkAt = 0;
+      else if (!b.hostOkAt) b.hostOkAt = now;
+      else if (now - b.hostOkAt >= 1000 && this._cast(b, ch._attach.slot, ch.x, ch.y)) b.hostOkAt = 0;
     }
     for (const slot of SLOTS) {
       const k = this._sk(b, slot);
@@ -815,8 +841,114 @@ export class MobaBots {
           }
           break;
         }
+        case 'attach': { // batch 3 Aide E: the lowest-HP ally below 60% within range while an enemy champion is within 900
+          if (!foe || dFoe > 900) break;
+          let best = null;
+          for (const a of ctx.allyChamps) {
+            if (a.d <= spec.range && hpPct(a.e) < 0.6 && !a.e._hosted && !this._enemyTowerAt(a.e.x, a.e.y, ch.team, 0) && (!best || hpPct(a.e) < hpPct(best.e))) best = a;
+          }
+          if (best && this._cast(b, slot, best.e.x, best.e.y, best.e.id)) return;
+          break;
+        }
         default: break; // summon, pickup, deliver, stance toggles w/o botPref: skipped by design
       }
+    }
+  }
+
+  /**
+   * Batch 1 champion rules (docs/superpowers/specs/2026-12-01-new-champions-batch1-design.md section 4). Every cast goes through
+   * _doCast, so ground / poly / needBleed / needMark gates apply to bots exactly as to humans. True when a cast was made.
+   */
+  _batch1Casts(b, ch, ctx, now) {
+    const room = this.room;
+    const rdy = (s) => this._ready(ch, s, now);
+    const near = (r, pred) => ctx.enemyChamps.find((x) => x.d <= r && !this._spareHuman(ch, x.e, now) && (!pred || pred(x.e))) || null;
+    const at = (slot, e, ms = 300) => { const p = this._lead(b, ch, e, ms); return this._cast(b, slot, p.x, p.y); };
+    const spec = (s) => resolveSkill(ch.def, s, ch._stance);
+    switch (ch.champ) {
+      case 'lex': {
+        const t = near(520);
+        if (!t) return false;
+        const n = room.bleed.stacksOn(t.e, ch.id, now);
+        if (rdy('r') && t.d <= 450 && n >= 3 && (hpPct(t.e) < 0.6 || n >= 5)) return this._cast(b, 'r', t.e.x, t.e.y, t.e.id);
+        if (rdy('q') && t.d <= 330) return this._cast(b, 'q', t.e.x, t.e.y);
+        if (rdy('e') && n < 3) return this._cast(b, 'e', t.e.x, t.e.y, t.e.id);
+        if (rdy('w') && ctx.hp < 0.7 && near(300)) return this._cast(b, 'w', ch.x, ch.y);
+        return false;
+      }
+      case 'closer': {
+        const t = near(500);
+        if (ch._chain) return !!t && now - ch._chain.last >= 180 && this._cast(b, 'q', t.e.x, t.e.y); // steps 2 and 3 as soon as gapMs allows
+        if (!t) return false;
+        if (rdy('r') && (this._enemiesNear(ch, ch.x, ch.y, 450) >= 2 || (t.d <= 450 && ctx.hp < 0.7))) return this._cast(b, 'r', ch.x, ch.y);
+        if (rdy('e') && t.d <= 250) return this._cast(b, 'e', ch.x, ch.y);
+        if (rdy('q') && t.d <= 360 && ctx.hp > 0.4) return this._cast(b, 'q', t.e.x, t.e.y);
+        if (rdy('w')) return this._cast(b, 'w', ch.x, ch.y);
+        return false;
+      }
+      case 'growth': {
+        const q = spec('q');
+        if (rdy('q')) { // hold Q for last hits on bugs and camps; a champion only when it is nearly dead
+          const dmg = scaledAmount(q.dmg, ch.level, ch.ad, ch.ap, ch.maxHp) * q.vsUnitsMul;
+          let best = null;
+          for (const { e } of [...ctx.monsters, ...ctx.enemyMinions]) {
+            if (e.resetting || e.epic || dist(ch, e) > q.range + e.radius) continue;
+            if (e.hp <= damageAfterArmor(dmg, e.armor || 0) && (!best || e.hp < best.hp)) best = e;
+          }
+          if (best) return this._cast(b, 'q', best.x, best.y, best.id);
+          const t = near(q.range, (e) => hpPct(e) < 0.3);
+          if (t && !best) return this._cast(b, 'q', t.e.x, t.e.y, t.e.id);
+        }
+        for (const e of room.champs.values()) { // R: a Tracked champion below 55% HP, in reach, no ground on me
+          const m = e._marks?.tracked;
+          if (e.dead || e.team === ch.team || !m || m.until <= now || m.src !== ch.id) continue;
+          if (rdy('r') && hpPct(e) < 0.55 && dist(ch, e) <= spec('r').range && room.canSee(ch.team, e, now)) return this._cast(b, 'r', e.x, e.y, e.id);
+        }
+        const t = near(700);
+        if (t && rdy('w') && rdy('r')) return at('w', t.e, (t.d / 1800) * 1000);
+        const units = [...ctx.monsters, ...ctx.enemyMinions].filter((u) => !u.e.resetting && u.d <= 260).length;
+        if (rdy('e') && (units >= 2 || near(260))) return this._cast(b, 'e', ch.x, ch.y);
+        return false;
+      }
+      case 'wire': {
+        const t = near(850);
+        if (!t) return false;
+        const slowed = (e) => now < e.slowUntil || now < e.rootedUntil;
+        if (rdy('r') && (hpPct(t.e) < 0.5 || this._enemiesNear(ch, t.e.x, t.e.y, 300) >= 2)) return at('r', t.e, 700);
+        if (rdy('e') && t.d <= 650 && (t.d < 400 || slowed(t.e))) return this._cast(b, 'e', t.e.x, t.e.y);
+        if (rdy('q') && t.d <= 800) return at('q', t.e, (t.d / 1800) * 1000);
+        if (rdy('w') && ctx.hp < 0.6 && near(500)) return this._cast(b, 'w', ch.x, ch.y);
+        return false;
+      }
+      case 'indie': {
+        const t = near(900);
+        if (!t) return false;
+        if (rdy('r') && this._enemiesNear(ch, ch.x, ch.y, 600) >= 2) return this._cast(b, 'r', ch.x, ch.y);
+        if (rdy('q') && t.d <= 330) { const [x, y] = this._awayFrom(ch, t.e, 300); return this._cast(b, 'q', x, y); } // kite away from the nearest enemy
+        if (rdy('q') && hpPct(t.e) < 0.4 && t.d > 330 && t.d <= 450 + ch.range) return this._cast(b, 'q', t.e.x, t.e.y);
+        if (rdy('w') && t.d <= 800) return at('w', t.e, (t.d / 1900) * 1000);
+        if (rdy('e') && now - b.hurtAt < 900) return this._cast(b, 'e', ch.x, ch.y);
+        return false;
+      }
+      case 'mod': {
+        const q = near(650);
+        if (q && rdy('q')) return this._cast(b, 'q', q.e.x, q.e.y, q.e.id);
+        const ally = (e, r) => ctx.allyChamps.some((a) => a.d <= r && dist(a.e, e) <= 400);
+        const e2 = near(600, (e) => (e.def.ranged || e.def.role === 'Assassin') && ally(e, 600));
+        if (e2 && rdy('e')) return this._cast(b, 'e', e2.e.x, e2.e.y, e2.e.id);
+        const sh = near(700, (e) => e.def.role === 'Marksman' || e.def.role === 'Mage');
+        if (sh && rdy('w') && ctx.allyChamps.some((a) => a.d < 500)) return this._cast(b, 'w', (ch.x + sh.e.x) / 2, (ch.y + sh.e.y) / 2); // wall at the midpoint
+        if (rdy('r')) {
+          const diver = near(700, (e) => e.def.role === 'Assassin' || e.def.lane === 'jungle');
+          const hurtAlly = diver && ctx.allyChamps.some((a) => hpPct(a.e) < 0.6 && dist(a.e, diver.e) <= 700);
+          if (this._enemiesNear(ch, ch.x, ch.y, 600) >= 2 || hurtAlly) {
+            const f = hurtAlly ? diver.e : ctx.enemyChamps[0].e;
+            return this._cast(b, 'r', f.x, f.y);
+          }
+        }
+        return false;
+      }
+      default: return false;
     }
   }
 

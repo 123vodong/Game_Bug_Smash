@@ -13,6 +13,9 @@
 // skull popups) are created and destroyed.
 import { D, FONT, clamp, LOOKS, shakeCam, calmPrefs } from './mobaGfx.js';
 import { PROJ, LIVE, V6, SUPPRESS, CCFX, castFx, segDist } from './SkillFx.js';
+import { handleB1 } from './Batch1Fx.js';
+import { b2Fx } from './Batch2Fx.js';
+import { handleB3, makeB3State } from './Batch3Fx.js';
 
 const MAX_PARTS = 260, MAX_PARTS_LOW = 110;
 const MAX_NUMS = 44, MAX_NUMS_LOW = 22;
@@ -46,6 +49,7 @@ export class MobaFx {
     this.alias = new Map();      // oid / pair id -> live key (portal pairs share one entity)
     this.objState = new Map();   // turret oid -> { h (heat tenths), ang, kick } read by UnitView
     this.serveStyle = 'servePlain';
+    this.b3 = makeB3State(); // batch 3 (arena / ticket / attach / ricochet / grapple) state read by the HUD and views
     // v6.1: CC bookkeeping. ccInfo `${id}|${type}` -> { sid, until, ms } (read by ChampionView for the charm / taunt line to the source);
     // ccFxAt / missAt throttle apply and MISS visuals; gpings = active global warning lines (the HUD may draw the minimap line from them);
     // ghostUntil = champion id -> scene time until which the body is drawn at 35% alpha (dash / blink `ghost:1`).
@@ -632,7 +636,7 @@ export class MobaFx {
   /** Entry point for every fx kind the scene does not know. Unknown kinds / malformed fields never throw. */
   handle(m) {
     if (!m || typeof m.k !== 'string' || this.scene._shuttingDown) return;
-    try { this._v6(m); } catch (_) { /* a bad fx message must never break the frame */ }
+    try { if (b2Fx(this, m)) return; this._v6(m); } catch (_) { /* a bad fx message must never break the frame */ }
   }
 
   _mkLive(key, m, ms, capped) {
@@ -732,7 +736,7 @@ export class MobaFx {
   }
 
   _obj(m) {
-    if (!['wall', 'portal', 'beacon', 'pin', 'barrier'].includes(m.kind) || !LIVE[m.kind]) return; // barricade / turret are units
+    if (!['wall', 'portal', 'beacon', 'pin', 'barrier', 'firewall', 'ticket'].includes(m.kind) || !LIVE[m.kind]) return; // barricade / turret are units
     if (![m.x, m.y].every(Number.isFinite) || !m.oid) return;
     const prev = this.alias.get(m.oid) || (m.pair && this.alias.get(m.pair)) || null;
     const old = prev && this.live.get(prev);
@@ -837,7 +841,7 @@ export class MobaFx {
         if (e) this._endLive(e.key, false);
         break;
       }
-      default: break; // unknown kind: ignored on purpose
+      default: if (!handleB3(this, m)) handleB1(this, m); break; // roster batch 1 kinds; anything else is ignored on purpose
     }
   }
 

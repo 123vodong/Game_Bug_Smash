@@ -2,13 +2,13 @@
 // independent of the 10-20 Hz HUD update. Dirty-checked writes, transform-only positioning, skipped while the tab is hidden.
 // Champions: level badge, name (+bot/crown tag), segmented HP bar, shield, mana (allies only), status chips, cast bar.
 // Units / structures: thin HP bar; towers + epics get a bigger bar and a name.
-import { CHAMPIONS, parseCcTags, CC_TYPES } from '../../../shared/moba/champions.js';
+import { CHAMPIONS, parseCcTags, parseKitTags, CC_TYPES } from '../../../shared/moba/champions.js';
 import { RECALL_MS } from '../../../shared/moba/rules.js';
 import { hatById } from '../../data/cosmetics.js';
 
 const UNIT_NAMES = { dummy: 'Training Dummy', big: 'Memory Leak', medium: 'Stubborn Bug', small: 'Stray Bug', golden: 'Golden Bug', deadline: 'THE DEADLINE', siege: 'Legacy Code', pet: 'Rubber Duck', ward: 'CCTV' };
 const BUFF_ICONS = { deadline: ['⏰', 'Deadline'], coffee: ['☕', 'Coffee'], ghost: ['👻', 'Ghost'], ignited: ['🔥', 'Ignited'], recall: ['🏠', 'Recall'], spotted: ['🎯', 'Spotted', '#ff4040'], silenced: ['🔇', 'Silenced'] };
-const MAX_CHIPS = 5, MAX_PLATES = 90;
+const MAX_CHIPS = 7, MAX_PLATES = 90;
 const T_PX = 12; // champion-plate world offset above the feet, in world px at scale 1 (tuned from screenshots)
 
 function heatColor(k) {
@@ -119,6 +119,22 @@ export function createNameplates({ source, project, root }) {
         if (k === 'recall' || (k === 'silenced' && ccs.includes('silence'))) continue;
         if (tags.indexOf(k) >= 0) add(BUFF_ICONS[k][0], BUFF_ICONS[k][1], 0, BUFF_ICONS[k][2]);
       }
+      const kt = parseKitTags(tags);
+      if (kt.bleed) add('🩸', `Bleed x${kt.bleed}`, 0, '#ff5a5a');
+      if (kt.tracked) add('🎯', 'Tracked', 0, '#ff8a1f');
+      if (kt.budget && +kt.budget >= 0) add('💰', `Budget ${kt.budget}%`, 0, '#f4e04d');
+      if (kt.growth && +kt.growth > 0) add('🌱', `Growth ${kt.growth}`, 0, '#5fd35f');
+      if (kt.cv && +kt.cv > 0) add('📄', `CV x${kt.cv}`, 0, '#ff7eb6');
+      if (kt.dashchain) add('🔗', `Chain ${kt.dashchain}`, 0, '#1fb5a8');
+      if (kt.crunch && +kt.crunch > 0) add('⚙️', `Crunch ${kt.crunch}/3`, 0, '#9b6bff');
+      if (kt.tumble) add('🌀', 'Tumble ready', 0, '#9b6bff');
+      if (kt.charge) add('💥', 'Unstoppable', 0, '#ff5252');
+      if (kt.ricochet) add('📱', 'Ricochet', 0, '#ff4f8b');
+      if (kt.arena) add('🏢', 'Duel ring', 0, '#4a7bd0');
+      if (kt.attach) add('🗂️', 'Riding a host', 0, '#b39ddb');
+      if (kt.hosted) add('🗂️', 'Hosting Aide', 0, '#b39ddb');
+      if (kt.grapple) add('🪝', `Grapple x${kt.grapple}`, 0, '#f2a900');
+      if (kt.live) add('🔴', 'LIVE', 0, '#ff2d2d');
     }
     if (c.stealthed) add('🌿', 'Hidden', 0);
     if (c.inBush && !c.stealthed) add('🌿', 'In bush', 0);

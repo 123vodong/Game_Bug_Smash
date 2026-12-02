@@ -19,9 +19,10 @@ const C = CC_TUNING;
 export const CC_FIELD = {
   suppress: 'suppressUntil', airborne: 'airUntil', charm: 'charmUntil', fear: 'fearUntil', taunt: 'tauntUntil',
   disarm: 'disarmUntil', blind: 'blindUntil', untarget: '_untargetUntil', revive: '_reviveUntil',
+  poly: 'polyUntil', ground: 'groundUntil', // batch 1
 };
-const FORCED = ['charm', 'fear', 'taunt']; // replace one another (latest wins)
-const CLEAR_ON_REVIVE = ['airborne', 'charm', 'fear', 'taunt', 'disarm', 'blind'];
+const FORCED = ['charm', 'fear', 'taunt', 'poly']; // replace one another (latest wins)
+const CLEAR_ON_REVIVE = ['airborne', 'charm', 'fear', 'taunt', 'poly', 'disarm', 'blind'];
 const UNTARGET_DASH_TRAVEL_MS = 250; // a dash/blink untarget window is travel + ms; the server dash is instant, so travel is this constant
 
 export class Cc {
@@ -38,13 +39,13 @@ export class Cc {
   /** Any hard CC (what cancels a Zero channel). Silence and root alone do not. */
   hardOn(ch, now) {
     return now < ch.stunnedUntil || now < (ch.airUntil || 0) || now < (ch.charmUntil || 0) || now < (ch.fearUntil || 0)
-      || now < (ch.tauntUntil || 0) || now < (ch.suppressUntil || 0) || !!ch.knock;
+      || now < (ch.tauntUntil || 0) || now < (ch.polyUntil || 0) || now < (ch.suppressUntil || 0) || !!ch.knock;
   }
 
   /** Cannot cast skills: stun-like, silence, charm, fear, taunt, or a global shot windup. */
   cantCast(ch, now) {
     return this.stunLike(ch, now) || now < (ch.silencedUntil || 0) || now < (ch.charmUntil || 0) || now < (ch.fearUntil || 0)
-      || now < (ch.tauntUntil || 0) || now < (ch._castLockUntil || 0);
+      || now < (ch.tauntUntil || 0) || now < (ch.polyUntil || 0) || now < (ch._castLockUntil || 0);
   }
 
   untargetable(e, now = Date.now()) { return (e._untargetUntil || 0) > now; }
