@@ -12,6 +12,8 @@ import { SaveManager } from '../../core/SaveManager.js';
 import { t, tText } from '../../core/I18n.js';
 import { HATS, isHatUnlocked } from '../../data/cosmetics.js';
 import { getPid } from '../../core/Identity.js';
+import { LocalDraft } from '../../entities/moba/LocalDraft.js';
+import { createChampSelect } from '../hud/champselect.js';
 import { WORLD_5V5 } from '../../entities/moba/world.js'; // online matches always play on the Open Office: the 3D renderer builds walls/bushes/nav from source.world
 
 const SPELL_KEY = 'bugsmash.team.spells';
@@ -113,11 +115,44 @@ async function runMatch(source, { Renderer, mode = 'team' }, onStop, matchOpts =
   running = handle; return handle;
 }
 
-export async function launchOffline({ champ, name, spells, hat, sandbox = false, lobbyMs = 0, world, practiceGround = false } = {}, deps, onStop, matchOpts = {}) {
+/** Offline champion select vs bots (the 2D LocalDraft rules, same screen as online). Resolves null when the player leaves. */
+function runOfflineDraft({ champ, name, spells, hat }) {
+  return new Promise((resolve) => {
+    const draft = new LocalDraft({ name: name || 'Intern', champ, spells: spells || loadSpells(), hat: hat || '' });
+    let timer = 0, cs = null;
+    const finish = (v) => { clearInterval(timer); if (cs) cs.destroy(); resolve(v); };
+    cs = createChampSelect({
+      myId: 'me', spells: [draft.me.spellD, draft.me.spellF],
+      snap: () => ({ phase: draft.phase, selectEndsAt: draft.selectEndsAt, loadingEndsAt: draft.loadingEndsAt, now: Date.now(), rows: draft.champs }),
+      onPick: (c) => draft.pick(c), onLock: () => draft.lock(), onSpells: (d, f) => draft.spells(d, f), onLeave: () => finish(null),
+    });
+    timer = setInterval(() => {
+      draft.tick(Date.now());
+      if (draft.phase !== 'playing') { cs.update(); return; }
+      const roles = draft.finalRoles();
+      const mapBot = (c, role) => ({ champ: c.champ, name: c.name, spells: [c.spellD, c.spellF], role });
+      finish({
+        champ: isChampionId(draft.me.champ) ? draft.me.champ : champ,
+        spells: [draft.me.spellD, draft.me.spellF],
+        allies: draft.champs.filter((c) => c.team === 'blue' && c.id !== 'me').map((c) => mapBot(c, roles.get(c.id) || c.role)),
+        enemies: draft.champs.filter((c) => c.team === 'red').map((c) => mapBot(c, c.role)),
+      });
+    }, 100);
+    cs.update();
+  });
+}
+
+export async function launchOffline({ champ, name, spells, hat, sandbox = false, lobbyMs = 0, world, practiceGround = false, draft = !sandbox && !practiceGround } = {}, deps, onStop, matchOpts = {}) {
   const { createSimSource } = await import('../core/SimSource.js');
   const useHat = hat !== undefined ? hat : getHat();
+  let allies, enemies;
+  if (draft) {
+    const r = await runOfflineDraft({ champ, name, spells, hat: useHat });
+    if (!r) { if (onStop) onStop(); return null; }
+    ({ champ, spells, allies, enemies } = r);
+  }
   const source = await createSimSource({
-    offline: { champ, name: name || 'Intern', spells, hat: useHat, sandbox, lobbyMs, world, practiceGround }
+    offline: { champ, name: name || 'Intern', spells, hat: useHat, sandbox, lobbyMs, world, practiceGround, allies, enemies }
   });
   return runMatch(source, deps, onStop, matchOpts);
 }
@@ -478,10 +513,6 @@ function showCustom(deps, preset = {}) {
       if (handedOff) return;
       handedOff = true;
       activeRoom = null;
-      const st = room.state;
-      if (st && st.phase === 'select') {
-        try { room.send('pick', { champ }); room.send('lock'); } catch (_) { /* ignore */ }
-      }
       const back = () => showCustom(deps, { champ, name: playerName, hat });
       const source = Room.createNetSource(room, {
         world: WORLD_5V5,
@@ -671,11 +702,11 @@ export async function start({ scene, params, Renderer, Room } = {}) {
     const matchOpts = { onPlayAgain: back };
     const lq = p.get('lobby');
     if (p.get('offline') === '1') {
-      return launchOffline({ champ, name, spells, sandbox: p.get('sandbox') === '1', lobbyMs: lq != null && Number.isFinite(Number(lq)) ? Number(lq) : 0 }, deps, back, matchOpts);
+      return launchOffline({ champ, name, spells, draft: false, sandbox: p.get('sandbox') === '1', lobbyMs: lq != null && Number.isFinite(Number(lq)) ? Number(lq) : 0 }, deps, back, matchOpts);
     }
     try { return await launchOnline({ champ, name, spells }, deps, back, null, matchOpts); } catch (e) {
       console.warn('[three] online join failed, offline fallback', e);
-      return launchOffline({ champ, name, spells }, deps, back, matchOpts);
+      return launchOffline({ champ, name, spells, draft: false }, deps, back, matchOpts);
     }
   }
   showSelect(deps, { champ, name });

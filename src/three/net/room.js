@@ -27,7 +27,7 @@ function client() {
   return new window.Colyseus.Client(teamServerUrl());
 }
 
-export async function joinTeam({ champ, name, hat = '', spells = null, autoLock = true } = {}) {
+export async function joinTeam({ champ, name, hat = '', spells = null, autoLock = false } = {}) {
   const room = await client().joinOrCreate('team', { name, champ, autoLock, hat, pid: getPid() });
   if (Array.isArray(spells) && spells.length === 2) { try { room.send('spells', { d: spells[0], f: spells[1] }); } catch (_) { /* closed */ } }
   return room;

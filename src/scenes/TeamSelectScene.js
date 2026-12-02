@@ -23,6 +23,7 @@ import {
   TEAM_INFO, TEAM_SIZE, SELECT_MS, SELECT_BOT_PICK_MS, SELECT_ALL_LOCKED_MS, LOADING_MS, PICK_RATE_MS,
 } from '../../shared/moba/rules.js';
 import { ensureMobaLooks, drawChampionPortrait } from '../entities/moba/looks.js';
+import { LocalDraft, OFFLINE_SELECT_MS } from '../entities/moba/LocalDraft.js';
 import { showSkillTipPanel } from '../entities/moba/MobaHud.js';
 import { hatEmoji } from '../entities/moba/mobaGfx.js';
 import { SaveManager } from '../core/SaveManager.js';
@@ -41,19 +42,27 @@ const ORDER = [...CHAMPION_IDS].sort((a, b) => {
   return (la - lb) || (CHAMPION_IDS.indexOf(a) - CHAMPION_IDS.indexOf(b));
 });
 const FILTERS = ['all', ...ROLE_ORDER];
-const COLS = 9;   // 2026-11-25: 18 champions = 2 rows of 9
 const SEND_GAP_MS = PICK_RATE_MS + 30;     // stay above the server's rate limit
 const OPTIMISTIC_MS = 900;                 // show our own hover before the server echoes it
 
 // ── Layout (1280×720) ──
 const SLOT = { w: 244, h: 88, step: 95, y: 84, lx: 14, rx: 1280 - 14 - 244 };
 const GRID = { x: 272, y: 106, w: 76, h: 106, gap: 6 };   // 9 × 76 + 8 × 6 = 732 (DET is 736 wide)
+// Fit up to 30 champions into the 736 x 230 px area above DET: pick the row count with the largest card scale.
+const FIT = (() => {
+  const n = ORDER.length; let best = null;
+  for (let rows = 2; rows <= 4; rows++) {
+    const cols = Math.ceil(n / rows), k = Math.min(1, 736 / (cols * (GRID.w + GRID.gap)), 230 / (rows * (GRID.h + GRID.gap)));
+    if (!best || k > best.k) best = { cols, rows, k };
+  }
+  return best;
+})();
+const COLS = FIT.cols;
 const CHIPS = { x: 272, y: 88 };
 const DET = { x: 272, y: 340, w: 736, h: 262 };
 const SPELLBAR = { x: 272, y: 612, w: 488, h: 96 };
 const LOCKBTN = { x: 888, y: 660, w: 236, h: 84 };
 const PICKER = { x: 272, y: 446, w: 488, h: 158 };
-const BOT_NAMES = ['Intern Ivy', 'QA Quinn', 'Sr. Sam', 'PM Pat', 'DevOps Dee', 'Scrum Sid', 'CTO Cleo', 'Temp Tom', 'Archie Tect'];
 const TIPS = [
   'Alt+Tab (Flash) crosses walls — save it to escape a gank.',
   'Junglers: take kill -9 (Smite) to secure the Golden Bug and THE DEADLINE.',
@@ -63,126 +72,7 @@ const TIPS = [
   'Press C in the match to see every number of your champion.',
 ];
 
-const rand = (a, b) => a + Math.random() * (b - a);
-const OFFLINE_SELECT_MS = Math.min(SELECT_MS, 20000);  // EP-21: offline pick timer (you vs bots — no need for 30 s)
-const OFFLINE_BOT_PICK_MAX_MS = 3000;                   // EP-21: offline bots lock within 3 s
 const fmtSec = (ms) => `0:${String(Math.max(0, Math.floor(ms / 1000))).padStart(2, '0')}`;
-
-// ═════════════════════════ offline draft (practice) ═════════════════════════
-/** Same shape as the server state the scene reads: phase, selectEndsAt, loadingEndsAt, champs[]. */
-class LocalDraft {
-  constructor({ name, champ, spells, hat = '' }) {
-    const now = Date.now();
-    this.phase = 'select';
-    this.selectEndsAt = now + OFFLINE_SELECT_MS;
-    this.loadingEndsAt = 0;
-    this._allLocked = false;
-    const myRole = CHAMPIONS[champ]?.lane || 'mid';
-    const names = [...BOT_NAMES].sort(() => Math.random() - 0.5);
-    this.champs = [];
-    this.me = {
-      id: 'me', team: 'blue', champ: isChampionId(champ) ? champ : '', locked: false,
-      spellD: spells[0], spellF: spells[1], name, isBot: false, role: myRole, hat,
-    };
-    this.champs.push(this.me);
-    // Ally roles are decided when each bot picks (from YOUR current pick), see _assignRole.
-    for (let i = 0; i < TEAM_SIZE - 1; i++) this._addBot(`b${i}`, 'blue', null, names.pop(), now);
-    ROLE_ORDER.forEach((role, i) => this._addBot(`r${i}`, 'red', role, names.pop(), now));
-  }
-
-  _addBot(id, team, role, name, now) {
-    // EP-21: offline practice drafts fast — bots lock within OFFLINE_BOT_PICK_MAX_MS.
-    const lo = Math.min(SELECT_BOT_PICK_MS[0], OFFLINE_BOT_PICK_MAX_MS - 500), hi = Math.min(SELECT_BOT_PICK_MS[1], OFFLINE_BOT_PICK_MAX_MS);
-    const lockAt = now + rand(lo, hi);
-    const [d, f] = ROLE_SPELLS[role] || DEFAULT_SPELLS;   // ally bots: reset in _assignRole
-    this.champs.push({
-      id, team, role, name: name || 'Bot', isBot: true, champ: '', locked: false, spellD: d, spellF: f,
-      hoverAt: Math.max(now + 400, lockAt - rand(500, 1500)), lockAt,
-    });
-  }
-
-  /** Champion hovered/locked by a teammate of `who` (enemy duplicates are allowed). */
-  takenByTeammate(who, champ) {
-    return this.champs.some((c) => c !== who && c.team === who.team && c.champ === champ);
-  }
-
-  /** Ally bot role = a lane not used by your CURRENT pick nor by allies that already chose. */
-  _assignRole(b) {
-    if (b.role) return;
-    const used = new Set(this.champs.filter((c) => c !== b && c.team === b.team && c.role && (c.isBot ? c.champ : true))
-      .map((c) => (c === this.me ? (CHAMPIONS[c.champ]?.lane || c.role) : c.role)));
-    const free = ROLE_ORDER.filter((r) => !used.has(r));
-    b.role = free[Math.floor(Math.random() * free.length)] || ROLE_ORDER[Math.floor(Math.random() * ROLE_ORDER.length)];
-    const [d, f] = ROLE_SPELLS[b.role] || DEFAULT_SPELLS;
-    b.spellD = d; b.spellF = f;
-  }
-
-  /** Final roles for the handoff: your champion's lane + one distinct lane per ally. */
-  finalRoles() {
-    const myLane = CHAMPIONS[this.me.champ]?.lane || this.me.role;
-    const used = new Set([myLane]);
-    const out = new Map();
-    const allies = this.champs.filter((c) => c.team === 'blue' && c !== this.me);
-    for (const c of allies) {           // keep a bot's own lane when still free
-      const lane = CHAMPIONS[c.champ]?.lane;
-      const want = !used.has(c.role) ? c.role : (lane && !used.has(lane) ? lane : null);
-      if (want) { out.set(c.id, want); used.add(want); }
-    }
-    for (const c of allies) {
-      if (out.has(c.id)) continue;
-      const r = ROLE_ORDER.find((x) => !used.has(x)) || c.role || 'mid';
-      out.set(c.id, r); used.add(r);
-    }
-    return out;
-  }
-
-  _botChoice(b) {
-    this._assignRole(b);
-    const free = (id) => !this.takenByTeammate(b, id);
-    const pool = (ROLE_PICKS[b.role] || []).filter(free);
-    if (pool.length) return pool[Math.floor(Math.random() * pool.length)];
-    const any = CHAMPION_IDS.filter(free);
-    return any[Math.floor(Math.random() * any.length)] || CHAMPION_IDS[0];
-  }
-
-  tick(now) {
-    if (this.phase === 'select') {
-      for (const b of this.champs) {
-        if (!b.isBot || b.locked) continue;
-        if (!b.champ && now >= b.hoverAt) b.champ = this._botChoice(b);
-        if (now >= b.lockAt) {
-          if (!b.champ || this.takenByTeammate(b, b.champ)) b.champ = this._botChoice(b);
-          b.locked = true;
-        }
-      }
-      if (!this._allLocked && this.champs.every((c) => c.locked)) {
-        this._allLocked = true;
-        this.selectEndsAt = Math.min(this.selectEndsAt, now + SELECT_ALL_LOCKED_MS);
-      }
-      if (now >= this.selectEndsAt) {
-        for (const c of this.champs) {
-          if (c.locked) continue;
-          if (!c.champ || this.takenByTeammate(c, c.champ)) c.champ = this._botChoice(c);
-          c.locked = true;
-        }
-        this.phase = 'loading';
-        this.loadingEndsAt = now + LOADING_MS;
-      }
-    } else if (this.phase === 'loading' && now >= this.loadingEndsAt) {
-      this.phase = 'playing';
-    }
-  }
-
-  pick(champ) {
-    const me = this.me;
-    if (this.phase !== 'select' || me.locked || !isChampionId(champ) || this.takenByTeammate(me, champ)) return;
-    me.champ = champ;
-  }
-
-  lock() { if (this.phase === 'select' && this.me.champ && !this.me.locked) this.me.locked = true; }
-
-  spells(d, f) { if (validSpellPair(d, f)) { this.me.spellD = d; this.me.spellF = f; } }
-}
 
 // ═════════════════════════ scene ═════════════════════════
 export default class TeamSelectScene extends Phaser.Scene {
@@ -540,9 +430,9 @@ export default class TeamSelectScene extends Phaser.Scene {
     for (const card of this._cards) {
       const i = vis.indexOf(card.id);
       if (i < 0) { card.c.setVisible(false); continue; }
-      const x = GRID.x + (i % COLS) * (w + gap) + w / 2;
-      const y = GRID.y + Math.floor(i / COLS) * (h + gap) + h / 2;
-      card.c.setVisible(true);
+      const k = FIT.k, x = GRID.x + (i % COLS) * (w + gap) * k + (w * k) / 2;
+      const y = GRID.y + Math.floor(i / COLS) * (h + gap) * k + (h * k) / 2;
+      card.c.setVisible(true).setScale(k);
       if (animate) {
         card.c.setAlpha(0); card.c.setPosition(x, y + 10);
         this.tweens.add({ targets: card.c, alpha: 1, y, duration: 160, delay: i * 18 });
@@ -572,7 +462,7 @@ export default class TeamSelectScene extends Phaser.Scene {
     card.badge.setVisible(lit);
     card.badge.setText(st === 'locked' ? 'LOCKED' : 'YOU');
     card.badge.setBackgroundColor(st === 'locked' ? '#39ff14' : '#ffd23f');
-    card.c.setScale(card.hover && (st === '' || st === 'mine') ? 1.04 : 1);
+    card.c.setScale(FIT.k * (card.hover && (st === '' || st === 'mine') ? 1.04 : 1));
   }
 
   _clickCard(card) {
