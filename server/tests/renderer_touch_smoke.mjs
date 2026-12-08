@@ -448,6 +448,17 @@ try {
       assert.ok(/forceContextLoss\s*\(/.test(txt), `${rel} must call forceContextLoss() on teardown`);
       assert.ok(/\.dispose\s*\(/.test(txt), `${rel} must dispose WebGLRenderer`);
     }
+
+    // 5c. Round 22: Zero raw emojis in tips.js & Progress.js + live Lobby telemetry & Story copy gate
+    for (const rel of ['src/data/tips.js', 'src/core/Progress.js']) {
+      const txt = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      assert.equal(fullStackEmojiRe.test(txt), false, `${rel} must contain zero raw Unicode emojis`);
+      fullStackEmojiRe.lastIndex = 0;
+    }
+    const menuSrc = fs.readFileSync(path.join(ROOT, 'src/three/menu/menu.js'), 'utf8');
+    assert.equal(/Floors\s*2/.test(menuSrc), false, 'src/three/menu/menu.js must not contain stale "Floors 2" copy');
+    assert.ok(menuSrc.includes('getTrophies'), 'src/three/menu/menu.js must surface SaveManager.getTrophies()');
+    assert.ok(menuSrc.includes('bsm-daily-done'), 'src/three/menu/menu.js must toggle bsm-daily-done on 3/3 daily completion');
   }
 } finally {
   Date.now = REAL_DATE_NOW;

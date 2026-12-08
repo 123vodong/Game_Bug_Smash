@@ -4,7 +4,7 @@
 //   campaign {levelIndex}   personal {}   team {rejoin?}   practice {offline,sandbox,champ,name}
 //   story {}   lobby {}   custom {joinCode, name}
 // The menu fades out, calls navigate(), then tears itself down (stop()). If navigate throws, the menu comes back.
-// Keys: ENTER play · L levels · S story · M mute. Ignored while a panel is open or an input has focus.
+// Keys: ENTER play · S story · L levels · C career · P practice · M mute. Ignored while a panel is open or an input has focus.
 import { SaveManager } from '../../core/SaveManager.js';
 import { AudioManager } from '../../core/AudioManager.js';
 import { TOTAL_LEVELS } from '../../data/levels.js';
@@ -119,14 +119,16 @@ export async function startMenu({ params = new URLSearchParams(location.search),
   const mpCap = L(h('span', { class: 'cap' }), 'main.multiplayer');
   const frame = h('div', { class: 'bsm-frame' }, mpCap, personal, team, practice);
   const settings = btn('', '#00d9c2', MENU_ICONS.settings, 'main.settings', () => panel(() => openSettings({ onClose: after, onBackdrop: setBackdrop })));
-  const career = btn('', '#ffd23f', MENU_ICONS.career, 'main.career', () => panel(() => openCareer({ onClose: after })));
+  const careerBadge = h('span', { class: 'bsm-career-badge', style: 'display:none', 'aria-hidden': 'true' });
+  const career = btn('', '#ffd23f', MENU_ICONS.career, 'main.career', () => panel(() => openCareer({ onClose: after })), careerBadge);
   const levels = btn('', '#00d9c2', MENU_ICONS.levels, 'main.levels', () => panel(() => openLevels({ onClose: after, onPlay: (i) => go('campaign', { levelIndex: i }) })));
   const ranks = h('button', { class: 'bsm-btn', style: '--c:#ffd23f', onclick: () => { AudioManager.uiClick?.(); panel(() => openLeaderboard({ onClose: after })); } }, svgSpan(MENU_ICONS.ranks, 'ic'), h('span', null, 'RANKS'));
   const subRow = h('div', { class: 'bsm-row' }, settings, career, levels, ranks);
   const main = h('div', { class: 'bsm-main' }, term, title, tagline, playBtn, frame, onlineEl, subRow);
 
   // cards
-  const storyCard = buildStory();
+  const storyTitle = L(h('h3', null), 'main.story');
+  const storyCard = h('button', { class: 'bsm-card bsm-story-card', onclick: () => { AudioManager.uiClick?.(); go('story'); } });
   const dailyCard = h('button', { class: 'bsm-card', onclick: () => { AudioManager.uiClick?.(); panel(() => openCareer({ tab: 'today', onClose: after })); } });
   const tipP = h('p', null);
   const tipTitle = L(h('span', { class: 'ttl' }), 'main.devTip');
@@ -156,23 +158,36 @@ export async function startMenu({ params = new URLSearchParams(location.search),
   document.body.append(root);
 
   // ---------------------------------------------------------------- data views
-  function buildStory() {
+  function renderStory() {
     const save = SaveManager.getStory2(), floor = nextStoryFloor(save.floors), tc = SaveManager.getTeamChamp();
     const champ = isChampionId(save.champ) ? save.champ : (isChampionId(tc) ? tc : STORY_DEFAULT_CHAMP);
+    const totalFloors = STORY_FLOORS.length;
     const cleared = STORY_FLOORS.filter((f) => save.floors[f.id]?.clears > 0).length, rec = save.floors[floor.id];
-    const ttl = L(h('h3', null), 'main.story');
+    const left = Math.max(0, totalFloors - cleared);
     const face = h('div', { class: 'face' });
     face.innerHTML = champCrestSvg(champ, 44);
-    return h('button', { class: 'bsm-card bsm-story-card', onclick: () => { AudioManager.uiClick?.(); go('story'); } }, newTag(), ttl,
+    const statusLine = cleared >= totalFloors
+      ? `Campaign complete (${cleared}/${totalFloors} floors)${rec?.bestMs ? ` · Best ${fmtRunTime(rec.bestMs)}` : ''}. Replay any floor with all 36 heroes.`
+      : (rec?.clears > 0
+        ? `Best ${fmtRunTime(rec.bestMs)} on Floor ${floor.n} · ${left} ${left === 1 ? 'floor' : 'floors'} left to ship Aurora.`
+        : (cleared > 0
+          ? `Floor ${floor.n} ready (${left} ${left === 1 ? 'floor' : 'floors'} left). Climb to the Rooftop Finale.`
+          : 'Climb all 5 office floors by midnight. Smash bug nests, recruit coworkers.'));
+    storyCard.replaceChildren(
+      newTag(),
+      storyTitle,
       h('div', { class: 'who' }, face,
         h('div', null, h('div', { class: 'fl' }, `FLOOR ${floor.n}`), h('div', { class: 'fs' }, `${floor.name} · ${floor.clock}`), h('div', null, floor.sub))),
-      h('div', { class: 'pips' }, STORY_FLOORS.map((f) => h('i', { class: save.floors[f.id]?.clears > 0 ? 'd' : f.id === floor.id ? 'n' : '' })), h('span', { style: 'color:#ffcf8a;font-size:11px;margin-left:4px' }, `${cleared}/${STORY_FLOORS.length} floors`)),
-      h('div', { style: 'color:#e6dccb' }, rec?.clears > 0 ? `Best ${fmtRunTime(rec.bestMs)} on this floor. Floors 2-5 are on the way.` : 'Climb the office tower by midnight. Smash bug nests, recruit coworkers.'),
-      h('span', { class: 'go' }, svgSpan(MENU_ICONS.play, 'bsm-svg'), h('span', null, 'PLAY STORY')));
+      h('div', { class: 'pips' }, STORY_FLOORS.map((f) => h('i', { class: save.floors[f.id]?.clears > 0 ? 'd' : f.id === floor.id ? 'n' : '' })), h('span', { style: 'color:#ffcf8a;font-size:11px;margin-left:4px' }, `${cleared}/${totalFloors} floors`)),
+      h('div', { style: 'color:#e6dccb' }, statusLine),
+      h('span', { class: 'go' }, svgSpan(MENU_ICONS.play, 'bsm-svg'), h('span', null, 'PLAY STORY')),
+    );
   }
 
   function renderDaily() {
     const day = dayKey(), ms = Progress.today(), doneN = ms.filter((m) => m.done).length, streak = SaveManager.getLiveStreak(day);
+    const allDone = ms.length > 0 && doneN >= ms.length;
+    dailyCard.classList.toggle('bsm-daily-done', allDone);
     dailyCard.replaceChildren(dailyTitle,
       ...ms.map((m) => h('div', { class: 'bsm-m' + (m.done ? ' done' : '') },
         svgSpan(m.done ? MENU_ICONS.check : MENU_ICONS.circle, 'ck'),
@@ -183,28 +198,52 @@ export async function startMenu({ params = new URLSearchParams(location.search),
         h('span', { class: 'bsm-streak', style: `color:${streak > 0 ? '#ffb347' : '#5a7a90'}` },
           streak > 0 ? svgSpan(MENU_ICONS.flame, 'bsm-svg') : null,
           h('span', null, streak > 0 ? `${streak}-day streak` : 'finish all 3 to start a streak')),
-        h('span', { style: 'color:#00cfff' }, `${doneN}/${ms.length}`)));
+        h('span', { class: 'bsm-daily-stat' },
+          allDone ? h('span', { class: 'bsm-daily-clear' }, 'ALL CLEAR') : null,
+          h('span', { style: `color:${allDone ? '#7ed957' : '#00cfff'}` }, `${doneN}/${ms.length}`))));
   }
 
   const nameText = () => { const n = SaveManager.getPlayerName(); return n ? `name: ${n} (edit)` : 'name: (click to set)'; };
-  function careerText() {
+  function readTrophies() {
+    try {
+      const tr = SaveManager.getTrophies?.();
+      if (tr && typeof tr === 'object') return { unlocked: tr.unlocked | 0, total: Math.max(1, tr.total | 0 || 8) };
+    } catch (_) { /* ignore */ }
+    return { unlocked: 0, total: 8 };
+  }
+  function careerText(tr) {
     const c = SaveManager.getCareer(), hats = HATS.filter((x) => x.unlock && isHatUnlocked(x, c)).length, total = HATS.length - 1;
-    const played = c.bugs > 0 || c.sessions > 0 || c.teamGames > 0 || c.teamPractice > 0 || c.campaignLevels > 0;
-    if (!played) return `career: ${total} hats to unlock across every mode`;
+    const huntWave = c.huntBestWave | 0, bestCombo = c.bestCombo | 0;
+    const played = c.bugs > 0 || c.sessions > 0 || c.teamGames > 0 || c.teamPractice > 0 || c.campaignLevels > 0 || huntWave > 0 || bestCombo > 0 || tr.unlocked > 0;
+    if (!played) return `career · trophies 0/${tr.total} · ${total} hats to unlock across every mode`;
     const p = [];
     if (c.bugs || c.sessions) p.push(`${c.bugs} bugs`);
     if (c.teamGames) p.push(`siege ${c.teamWins}W/${c.teamGames}`);
+    if (huntWave > 0) p.push(`wave ${huntWave}`);
+    if (bestCombo > 1) p.push(`${bestCombo}x combo`);
+    p.push(`trophies ${tr.unlocked}/${tr.total}`);
     p.push(`hats ${hats}/${total}`);
     return `career · ${p.join(' · ')}`;
   }
   function renderBits() {
     const c = SaveManager.getCareer();
-    nameBtn.textContent = nameText(); careerLine.textContent = careerText();
+    const tr = readTrophies();
+    nameBtn.textContent = nameText();
+    careerLine.textContent = careerText(tr);
+    if (tr.unlocked > 0) {
+      careerBadge.textContent = `${tr.unlocked}/${tr.total}`;
+      careerBadge.style.display = '';
+      careerBadge.classList.toggle('all', tr.unlocked >= tr.total);
+    } else {
+      careerBadge.style.display = 'none';
+      careerBadge.classList.remove('all');
+    }
     keysEl.replaceChildren(
       document.createTextNode(`levels ${Math.min(c.campaignLevels, TOTAL_LEVELS)}/${TOTAL_LEVELS} `),
       h('span', { class: 'bsm-star-ct' }, svgSpan(MENU_ICONS.star, 'bsm-svg'), document.createTextNode(String(c.campaignStars))),
-      document.createTextNode('   [S] story  [L] levels  [M] mute  [ENTER] play'),
+      document.createTextNode('   [S] story  [L] levels  [C] career  [P] practice  [M] mute  [ENTER] play'),
     );
+    renderStory();
     renderDaily();
   }
   const after = () => { if (!dead) renderBits(); };
@@ -315,6 +354,8 @@ export async function startMenu({ params = new URLSearchParams(location.search),
     if (k === 'enter' && !(tg && tg.tagName === 'BUTTON')) { e.preventDefault(); playGame(); }
     else if (k === 'm') toggleMute();
     else if (k === 'l') panel(() => openLevels({ onClose: after, onPlay: (i) => go('campaign', { levelIndex: i }) }));
+    else if (k === 'c') panel(() => openCareer({ onClose: after }));
+    else if (k === 'p') practiceGo();
     else if (k === 's') go('story');
   };
   window.addEventListener('keydown', onKey);
