@@ -128,6 +128,8 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
 
   const mods = { world: null, units: null, fx: null, hud: null, input: null, cam: null };
   let disposed = false, hudAcc = 0, camBox = null, quality = null;
+  let modulesReady = false, lastWarmupKey = '', warmupInFlight = false, pendingWarmupSettings = null;
+  const preloadedMatchChamps = new Set();
   let bloomUserEnabled = true;
   let bloomPulseExtra = 0;
   let bloomPulseRate = 4.0;
@@ -408,10 +410,100 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     if (mods.fx && mods.fx.setQuality) mods.fx.setQuality(s);
     if (mods.hud && mods.hud.setQuality) mods.hud.setQuality(s);
     resize();
+    if (modulesReady && note !== 'modules' && !disposed) {
+      warmupShaders(s);
+    }
     if (note === 'auto-reduced') {
       toast(`Low FPS: quality reduced (depth ${s.depthPass ? 'on' : 'off'}, impact ${s.impactMode}, shadow ${s.shadow}, pixel ratio ${s.pr})`);
     }
   };
+
+  function syncMatchPreloads(st) {
+    if (disposed || !modulesReady || !st) return null;
+    let missing = null;
+    const collect = (c) => {
+      if (!c || !c.champ || preloadedMatchChamps.has(c.champ)) return;
+      preloadedMatchChamps.add(c.champ);
+      if (!missing) missing = [];
+      missing.push(c.champ);
+    };
+    if (st.champions && st.champions.forEach) st.champions.forEach(collect);
+    if (st.scores && st.scores.forEach) st.scores.forEach(collect);
+    if (!missing) return null;
+    const tasks = [];
+    if (mods.units && typeof mods.units.preloadChampions === 'function') {
+      tasks.push(mods.units.preloadChampions(missing));
+    }
+    if (mods.fx && typeof mods.fx.preloadSkills === 'function') {
+      tasks.push(mods.fx.preloadSkills(missing));
+    }
+    return tasks.length ? Promise.all(tasks) : null;
+  }
+
+  async function warmupShaders(s) {
+    if (disposed || !modulesReady || !camBox || !camBox.camera) return;
+    const cfg = s || (quality && quality.settings) || {};
+    const isLight = !!(cfg.lite || cfg.lodMode === 'low' || IS_MOBILE);
+    const key = `${isLight ? 'L' : 'H'}:${pipeline.iblEnabled ? 1 : 0}:${pipeline.depthEnabled ? 1 : 0}:${gl.shadowMap.enabled ? 1 : 0}`;
+    if (key === lastWarmupKey) return;
+    if (warmupInFlight) {
+      pendingWarmupSettings = cfg;
+      return;
+    }
+    warmupInFlight = true;
+    const prevTarget = typeof gl.getRenderTarget === 'function' ? gl.getRenderTarget() : null;
+    try {
+      // Ensure default render target so depth-sampling VFX shaders never risk a WebGL2 feedback loop.
+      if (prevTarget) gl.setRenderTarget(null);
+      if (!depthShared.tDepth.value) depthShared.tDepth.value = dummyDepthTex;
+
+      // 1. Warm opaqueGroup materials (terrain, structures, champions) on med/high desktop.
+      if (!isLight) {
+        let p = null;
+        if (typeof gl.compileAsync === 'function') {
+          p = gl.compileAsync(opaqueGroup, camBox.camera, scene);
+        } else if (typeof gl.compile === 'function') {
+          gl.compile(opaqueGroup, camBox.camera, scene);
+        }
+        if (p && typeof p.then === 'function') {
+          let timer = null;
+          try {
+            await Promise.race([
+              p.catch(() => {}),
+              new Promise((resolve) => { timer = setTimeout(resolve, 900); }),
+            ]);
+          } finally {
+            if (timer !== null) clearTimeout(timer);
+          }
+        }
+      }
+      if (disposed) return;
+
+      // 2. Warm pooled VFX shaders in vfxRootGroup (ultra-light subset on low/mobile).
+      if (mods.fx && typeof mods.fx.warmup === 'function') {
+        await mods.fx.warmup(gl, camBox.camera, {
+          scene,
+          vfxRootGroup,
+          light: isLight,
+          force: lastWarmupKey !== '',
+          timeoutMs: isLight ? 350 : 1200,
+        });
+      }
+      if (!disposed) lastWarmupKey = key;
+    } catch (e) {
+      console.warn('[Renderer] shader warmup skipped', e);
+    } finally {
+      if (!disposed && prevTarget) {
+        try { gl.setRenderTarget(prevTarget); } catch (_) { /* ignore */ }
+      }
+      warmupInFlight = false;
+      const next = pendingWarmupSettings;
+      pendingWarmupSettings = null;
+      if (next && !disposed) {
+        warmupShaders(next);
+      }
+    }
+  }
 
   quality = new Quality({
     level: opts.quality || qualityFromUrl(),
@@ -498,6 +590,14 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     mods.cam = camBox;
     wire();
     applyQuality(quality.settings, 'modules');
+    modulesReady = true;
+    const initPreload = syncMatchPreloads(source && typeof source.state === 'function' ? source.state() : null);
+    if (initPreload) {
+      await initPreload.catch(() => {});
+    }
+    if (!disposed) {
+      await warmupShaders(quality.settings);
+    }
   })();
   // Glue between modules (kept here so the modules stay independent of each other).
   const offs = [];
@@ -820,6 +920,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       const effectiveDtS = pausedForScreenshot ? 0 : dtS;
       if (!pausedForScreenshot) clock.t += dt;
       const state = source.state();
+      syncMatchPreloads(state);
       checkPhaseEndSfx(state);
       call(mods.input, 'update', dtS);
       camBox.update(dtS, reducedMotion ? 0 : ((mods.fx && mods.fx.shakeAmt) || 0));
@@ -901,6 +1002,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     setDoor(id, state) { call(mods.world, 'setDoor', id, state); },
     dispose() {
       if (disposed) return; disposed = true;
+      modulesReady = false; pendingWarmupSettings = null; preloadedMatchChamps.clear();
       prevDead.clear(); prevAlive.clear();
       canvas.style.filter = ''; deadFilter = false;
       if (typeof document !== 'undefined' && document.body) {

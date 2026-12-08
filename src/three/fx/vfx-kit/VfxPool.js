@@ -1349,7 +1349,147 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
     return _statsOut;
   }
 
+  let disposed = false;
+  let warmedUp = false;
+
+  /**
+   * Pre-compiles pooled custom VFX shaders so the first cast avoids shader-compile frame hitches.
+   * Temporarily marks inactive representative meshes visible off-clip with zero opacity during
+   * compile() / compileAsync() and restores exact original flags synchronously before yielding
+   * so zero visual flash can appear on screen.
+   */
+  async function warmup(gl, camera, wOpts = {}) {
+    if (disposed || !gl) return false;
+    const cam = camera || cameraRef;
+    if (!cam) return false;
+    const force = !!(wOpts && wOpts.force);
+    if (warmedUp && !force) return true;
+
+    const lightMode = (wOpts && wOpts.light !== undefined)
+      ? !!wOpts.light
+      : ((wOpts && wOpts.lite !== undefined) ? !!wOpts.lite : isLowMode);
+    let targetScene = (wOpts && wOpts.scene) || null;
+    if (!targetScene) {
+      let cur = poolGroup;
+      while (cur && cur.parent) cur = cur.parent;
+      targetScene = cur || poolGroup;
+    }
+    const compileTarget = (wOpts && wOpts.root) || poolGroup;
+    const timeoutMs = Number.isFinite(wOpts && wOpts.timeoutMs)
+      ? Math.max(50, wOpts.timeoutMs)
+      : (lightMode ? 350 : 1200);
+
+    // Stage one inactive representative mesh per distinct pooled shader family.
+    const saved = [];
+    const stageMesh = (mesh, moveOffClip = true) => {
+      if (!mesh) return;
+      const u = mesh.material && mesh.material.uniforms;
+      const hasOpacity = !!(u && u.uOpacity);
+      const hasIntensity = !!(u && u.uIntensity);
+      saved.push({
+        mesh,
+        visible: mesh.visible,
+        moved: moveOffClip,
+        px: mesh.position.x,
+        py: mesh.position.y,
+        pz: mesh.position.z,
+        hasOpacity,
+        opacity: hasOpacity ? u.uOpacity.value : 1,
+        hasIntensity,
+        intensity: hasIntensity ? u.uIntensity.value : 1,
+      });
+      mesh.visible = true;
+      if (moveOffClip) mesh.position.set(0, -1000, 0);
+      if (hasOpacity) u.uOpacity.value = 0;
+      if (hasIntensity) u.uIntensity.value = 0;
+    };
+
+    for (let k = 0; k < meshKinds.length; k += 1) {
+      const list = meshPools[meshKinds[k]];
+      if (!list || !list.length) continue;
+      for (let i = 0; i < list.length; i += 1) {
+        if (!list[i].inUse) {
+          stageMesh(list[i].mesh, true);
+          break;
+        }
+      }
+    }
+    if (!lightMode) {
+      for (let i = 0; i < lightningPool.length; i += 1) {
+        if (!lightningPool[i].inUse) {
+          stageMesh(lightningPool[i].strip.mesh, true);
+          break;
+        }
+      }
+      for (let i = 0; i < trailPool.length; i += 1) {
+        if (!trailPool[i].inUse) {
+          stageMesh(trailPool[i].trail.mesh, true);
+          break;
+        }
+      }
+      for (let i = 0; i < bankList.length; i += 1) {
+        if (bankList[i].activeCount === 0) {
+          stageMesh(bankList[i].mesh, false);
+        }
+      }
+    }
+
+    const prevPoolVis = poolGroup.visible;
+    const prevTargetVis = compileTarget.visible;
+    poolGroup.visible = true;
+    compileTarget.visible = true;
+
+    let compilePromise = null;
+    let ok = false;
+    try {
+      if (typeof gl.compileAsync === 'function') {
+        compilePromise = gl.compileAsync(compileTarget, cam, targetScene);
+        ok = true;
+      } else if (typeof gl.compile === 'function') {
+        gl.compile(compileTarget, cam, targetScene);
+        ok = true;
+      }
+    } catch (err) {
+      console.warn('[VfxPool] shader warmup skipped:', err);
+      ok = false;
+    } finally {
+      // Restore exact original state synchronously (r160 compileAsync runs compile() before returning).
+      for (let i = 0; i < saved.length; i += 1) {
+        const s = saved[i];
+        s.mesh.visible = s.visible;
+        if (s.moved) s.mesh.position.set(s.px, s.py, s.pz);
+        const u = s.mesh.material && s.mesh.material.uniforms;
+        if (s.hasOpacity && u && u.uOpacity) u.uOpacity.value = s.opacity;
+        if (s.hasIntensity && u && u.uIntensity) u.uIntensity.value = s.intensity;
+      }
+      poolGroup.visible = prevPoolVis;
+      compileTarget.visible = prevTargetVis;
+    }
+
+    if (compilePromise && typeof compilePromise.then === 'function') {
+      let timer = null;
+      try {
+        await Promise.race([
+          compilePromise.catch((err) => {
+            console.warn('[VfxPool] async shader warmup failed:', err);
+            ok = false;
+          }),
+          new Promise((resolve) => {
+            timer = setTimeout(resolve, timeoutMs);
+          }),
+        ]);
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+      }
+    }
+
+    if (ok && !disposed) warmedUp = true;
+    return ok;
+  }
+
   function dispose() {
+    disposed = true;
+    warmedUp = false;
     clear();
     for (let i = 0; i < allMeshSlots.length; i += 1) {
       allMeshSlots[i].mat.dispose();
@@ -1384,6 +1524,7 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
     setQuality,
     seed,
     clear,
+    warmup,
     stats,
     dispose,
   };

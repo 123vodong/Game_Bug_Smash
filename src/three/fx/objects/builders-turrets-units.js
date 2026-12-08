@@ -13,9 +13,65 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const fin = Number.isFinite;
 
-export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = false }) {
+function createLocalCache(THREE) {
+  const matByKey = new Map();
+  const geos = new Set();
+  const mats = new Set();
+  const texs = new Set();
+  return {
+    mat: (k, fn) => {
+      let m = matByKey.get(k);
+      if (!m) { m = fn(); matByKey.set(k, m); if (m) mats.add(m); }
+      return m;
+    },
+    trackGeo: (g) => { if (g) geos.add(g); return g; },
+    trackMat: (m) => { if (m) mats.add(m); return m; },
+    trackTex: (t) => { if (t) texs.add(t); return t; },
+    createScratchPrimitives() {
+      const map = new Map();
+      const get = (k, make) => {
+        let g = map.get(k);
+        if (!g) {
+          const raw = make();
+          g = raw.index ? raw.toNonIndexed() : raw;
+          if (g !== raw) raw.dispose();
+          if (!g.attributes.normal) g.computeVertexNormals();
+          map.set(k, g);
+        }
+        return g;
+      };
+      const r = (v) => Math.round(v * 10000);
+      return {
+        box: (w, h, d) => get(`b:${r(w)},${r(h)},${r(d)}`, () => new THREE.BoxGeometry(w, h, d)),
+        cyl: (rt, rb, h, seg = 8, openEnded = false) =>
+          get(`c:${r(rt)},${r(rb)},${r(h)},${seg},${openEnded ? 1 : 0}`, () => new THREE.CylinderGeometry(rt, rb, h, seg, 1, openEnded)),
+        cone: (rad, h, seg = 8, openEnded = false) =>
+          get(`n:${r(rad)},${r(h)},${seg},${openEnded ? 1 : 0}`, () => new THREE.ConeGeometry(rad, h, seg, 1, openEnded)),
+        oct: (rad, detail = 0) => get(`o:${r(rad)},${detail}`, () => new THREE.OctahedronGeometry(rad, detail)),
+        torus: (R, tube, rSeg = 6, tSeg = 16, arc = Math.PI * 2) =>
+          get(`t:${r(R)},${r(tube)},${rSeg},${tSeg},${r(arc)}`, () => new THREE.TorusGeometry(R, tube, rSeg, tSeg, arc)),
+        sphere: (rad, ws = 8, hs = 6) => get(`s:${r(rad)},${ws},${hs}`, () => new THREE.SphereGeometry(rad, ws, hs)),
+        dispose() { for (const g of map.values()) g.dispose(); map.clear(); },
+      };
+    },
+    dispose() {
+      for (const g of geos) g.dispose();
+      for (const m of mats) m.dispose();
+      for (const t of texs) t.dispose();
+      geos.clear();
+      mats.clear();
+      texs.clear();
+      matByKey.clear();
+    },
+  };
+}
+
+export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = false, cache = null }) {
   let lite = Boolean(isLite);
   let disposed = false;
+
+  const ownCache = !cache;
+  const resCache = cache || createLocalCache(THREE);
 
   // Scratch colors & constants (zero per-frame heap allocations)
   const _cA = new THREE.Color();
@@ -32,27 +88,44 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
   const _colStrobeOk = new THREE.Color(0xffa41b);
   const _colStrobeDmg = new THREE.Color(0xff3818);
 
-  // Lifecycle tracking for clean disposal & lite-mode swapping
-  const allGeos = [];
-  const allTexs = [];
-  const allMats = [];
+  // Lifecycle tracking for clean disposal & lazy lite-mode swapping
   const allGroups = [];
-  const swappable = []; // { mesh, std, lam, syncDynamic }
+  const swappable = []; // { mesh, pair, syncDynamic }
   const liteHidden = []; // meshes hidden when lite === true
 
-  const trackGeo = (g) => { allGeos.push(g); return g; };
-  const trackTex = (t) => { if (t) allTexs.push(t); return t; };
-  const trackMat = (m) => { allMats.push(m); return m; };
+  const trackGeo = (g) => resCache.trackGeo(g);
+  const trackTex = (t) => resCache.trackTex(t);
+  const trackMat = (m) => resCache.trackMat(m);
 
-  function makeMatPair(stdOpts, lamOpts) {
-    const std = trackMat(new THREE.MeshStandardMaterial(stdOpts));
-    const lam = trackMat(new THREE.MeshLambertMaterial(lamOpts));
-    return { std, lam };
+  function createLamMat(lamOpts, lamKey) {
+    if (lamKey) return resCache.mat(lamKey, () => new THREE.MeshLambertMaterial(lamOpts));
+    return trackMat(new THREE.MeshLambertMaterial(lamOpts));
+  }
+
+  // Lazy material pair: allocates only the active quality mode up front and builds
+  // the counterpart on demand if setLite() toggles, halving live material allocations.
+  function makeMatPair(stdOpts, lamOpts, lamKey = null) {
+    return {
+      stdOpts,
+      lamOpts,
+      lamKey,
+      std: lite ? null : trackMat(new THREE.MeshStandardMaterial(stdOpts)),
+      lam: lite ? createLamMat(lamOpts, lamKey) : null,
+    };
+  }
+
+  function ensurePairMat(pair, useLite) {
+    if (useLite) {
+      if (!pair.lam) pair.lam = createLamMat(pair.lamOpts, pair.lamKey);
+      return pair.lam;
+    }
+    if (!pair.std) pair.std = trackMat(new THREE.MeshStandardMaterial(pair.stdOpts));
+    return pair.std;
   }
 
   function bindSwappable(mesh, pair, syncDynamic = false) {
-    mesh.material = lite ? pair.lam : pair.std;
-    swappable.push({ mesh, std: pair.std, lam: pair.lam, syncDynamic });
+    mesh.material = ensurePairMat(pair, lite);
+    swappable.push({ mesh, pair, syncDynamic });
     return mesh;
   }
 
@@ -139,8 +212,11 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
     return trackGeo(merged);
   }
 
+  // Init-time scratch primitive cache shared across sculpted archetypes, disposed after merging.
+  const prim = resCache.createScratchPrimitives();
+
   function pBox(w, h, d, x, y, z, hex, rx = 0, ry = 0, rz = 0) {
-    const g = new THREE.BoxGeometry(w, h, d);
+    const g = prim.box(w, h, d).clone();
     if (rx) g.rotateX(rx);
     if (rz) g.rotateZ(rz);
     if (ry) g.rotateY(ry);
@@ -149,7 +225,7 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
   }
 
   function pCyl(rt, rb, h, seg, x, y, z, hex, rx = 0, ry = 0, rz = 0, openEnded = false) {
-    const g = new THREE.CylinderGeometry(rt, rb, h, seg, 1, openEnded);
+    const g = prim.cyl(rt, rb, h, seg, openEnded).clone();
     if (rx) g.rotateX(rx);
     if (rz) g.rotateZ(rz);
     if (ry) g.rotateY(ry);
@@ -158,7 +234,7 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
   }
 
   function pCone(r, h, seg, x, y, z, hex, rx = 0, ry = 0, rz = 0, openEnded = false) {
-    const g = new THREE.ConeGeometry(r, h, seg, 1, openEnded);
+    const g = prim.cone(r, h, seg, openEnded).clone();
     if (rx) g.rotateX(rx);
     if (rz) g.rotateZ(rz);
     if (ry) g.rotateY(ry);
@@ -167,7 +243,7 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
   }
 
   function pTorus(R, tube, rSeg, tSeg, x, y, z, hex, rx = 0, ry = 0, rz = 0) {
-    const g = new THREE.TorusGeometry(R, tube, rSeg, tSeg);
+    const g = prim.torus(R, tube, rSeg, tSeg).clone();
     if (rx) g.rotateX(rx);
     if (rz) g.rotateZ(rz);
     if (ry) g.rotateY(ry);
@@ -281,6 +357,7 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
   const turretBaseMatPair = makeMatPair(
     { vertexColors: true, roughness: 0.42, metalness: 0.48 },
     { vertexColors: true },
+    'tu:lam:vc',
   );
 
   const turretPool = [];
@@ -289,13 +366,13 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
     g.name = 'fx-turret-pcb';
     g.visible = false;
 
-    const baseMesh = bindSwappable(new THREE.Mesh(turretBaseGeo, turretBaseMatPair.std), turretBaseMatPair, false);
+    const baseMesh = bindSwappable(new THREE.Mesh(turretBaseGeo, ensurePairMat(turretBaseMatPair, lite)), turretBaseMatPair, false);
 
     const collarPair = makeMatPair(
       { color: 0xc8743c, emissive: 0x28e5ff, emissiveIntensity: 0.7, roughness: 0.3, metalness: 0.6 },
       { color: 0xc8743c, emissive: 0x28e5ff, emissiveIntensity: 0.7 },
     );
-    const heatCollarMesh = bindSwappable(new THREE.Mesh(turretCollarGeo, collarPair.std), collarPair, true);
+    const heatCollarMesh = bindSwappable(new THREE.Mesh(turretCollarGeo, ensurePairMat(collarPair, lite)), collarPair, true);
 
     const headPair = makeMatPair(
       { vertexColors: true, color: 0xffffff, roughness: 0.36, metalness: 0.55 },
@@ -303,7 +380,7 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
     );
     const yawPivot = new THREE.Group();
     yawPivot.position.y = 0.46;
-    const headMesh = bindSwappable(new THREE.Mesh(turretHeadGeo, headPair.std), headPair, true);
+    const headMesh = bindSwappable(new THREE.Mesh(turretHeadGeo, ensurePairMat(headPair, lite)), headPair, true);
     yawPivot.add(headMesh);
 
     g.add(baseMesh, heatCollarMesh, yawPivot);
@@ -413,6 +490,7 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
   const barricadeFrameMatPair = makeMatPair(
     { vertexColors: true, roughness: 0.48, metalness: 0.45 },
     { vertexColors: true },
+    'tu:lam:vc',
   );
 
   const barricadePool = [];
@@ -421,19 +499,19 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
     g.name = 'fx-barricade-guard';
     g.visible = false;
 
-    const frameMesh = bindSwappable(new THREE.Mesh(barricadeFrameGeo, barricadeFrameMatPair.std), barricadeFrameMatPair, false);
+    const frameMesh = bindSwappable(new THREE.Mesh(barricadeFrameGeo, ensurePairMat(barricadeFrameMatPair, lite)), barricadeFrameMatPair, false);
 
     const beamPair = makeMatPair(
       { map: hazardTex, color: 0xffffff, roughness: 0.35, metalness: 0.18 },
       { map: hazardTex, color: 0xffffff },
     );
-    const beamMesh = bindSwappable(new THREE.Mesh(barricadeBeamGeo, beamPair.std), beamPair, true);
+    const beamMesh = bindSwappable(new THREE.Mesh(barricadeBeamGeo, ensurePairMat(beamPair, lite)), beamPair, true);
 
     const strobePair = makeMatPair(
       { vertexColors: true, emissive: 0xffa41b, emissiveIntensity: 1.05, roughness: 0.22, metalness: 0.2 },
       { vertexColors: true, emissive: 0xffa41b, emissiveIntensity: 1.05 },
     );
-    const strobeMesh = bindSwappable(new THREE.Mesh(barricadeStrobeGeo, strobePair.std), strobePair, true);
+    const strobeMesh = bindSwappable(new THREE.Mesh(barricadeStrobeGeo, ensurePairMat(strobePair, lite)), strobePair, true);
     strobeMesh.position.y = 0.755;
 
     g.add(frameMesh, beamMesh, strobeMesh);
@@ -513,7 +591,7 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
     // Rear armored cable gland (20 tris)
     parts.push(setFlatUV(pCyl(0.02, 0.024, 0.055, 5, 0, -0.01, -0.095, 0x232b38, Math.PI / 2, 0, 0), 0.12, 0.5));
     // Crimson REC indicator LED beside lens (8 tris, UV in bright half of ledMaskTex)
-    const led = new THREE.OctahedronGeometry(0.028, 0);
+    const led = prim.oct(0.028, 0).clone();
     led.translate(0.048, 0.028, 0.185);
     paintGeo(led, 0xff3b47);
     setFlatUV(led, 0.88, 0.5);
@@ -535,6 +613,24 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
   const wardPoleMatPair = makeMatPair(
     { vertexColors: true, roughness: 0.34, metalness: 0.62 },
     { vertexColors: true },
+    'tu:lam:vc',
+  );
+  // Shared globally-pulsed CCTV head material (REC LED blinks identically on global time across wards).
+  const wardCamMatPair = makeMatPair(
+    {
+      vertexColors: true,
+      emissive: 0xff1e2e,
+      emissiveMap: ledMaskTex,
+      emissiveIntensity: 1.1,
+      roughness: 0.38,
+      metalness: 0.38,
+    },
+    {
+      vertexColors: true,
+      emissive: 0xff1e2e,
+      emissiveMap: ledMaskTex,
+      emissiveIntensity: 1.1,
+    },
   );
 
   const wardPool = [];
@@ -543,28 +639,12 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
     g.name = 'fx-ward-cctv';
     g.visible = false;
 
-    const poleMesh = bindSwappable(new THREE.Mesh(wardPoleGeo, wardPoleMatPair.std), wardPoleMatPair, false);
+    const poleMesh = bindSwappable(new THREE.Mesh(wardPoleGeo, ensurePairMat(wardPoleMatPair, lite)), wardPoleMatPair, false);
 
     const headGroup = new THREE.Group();
     headGroup.position.y = 1.01;
 
-    const camPair = makeMatPair(
-      {
-        vertexColors: true,
-        emissive: 0xff1e2e,
-        emissiveMap: ledMaskTex,
-        emissiveIntensity: 1.1,
-        roughness: 0.38,
-        metalness: 0.38,
-      },
-      {
-        vertexColors: true,
-        emissive: 0xff1e2e,
-        emissiveMap: ledMaskTex,
-        emissiveIntensity: 1.1,
-      },
-    );
-    const camMesh = bindSwappable(new THREE.Mesh(wardHeadGeo, camPair.std), camPair, true);
+    const camMesh = bindSwappable(new THREE.Mesh(wardHeadGeo, ensurePairMat(wardCamMatPair, lite)), wardCamMatPair, true);
 
     const fovMat = trackMat(new THREE.MeshBasicMaterial({
       color: 0x48dbfb,
@@ -628,7 +708,7 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
     // QA orange sensor dome cap (24 tris)
     parts.push(pCyl(0.095, 0.135, 0.042, 6, 0, 0.056, 0, 0xff9824));
     // Bottom cyan optical QA lens pod (48 tris)
-    const eye = new THREE.SphereGeometry(0.062, 6, 5);
+    const eye = prim.sphere(0.062, 6, 5).clone();
     eye.translate(0, -0.05, 0);
     parts.push(paintGeo(eye, 0x32ecff));
     // Crossed X-frame quad-rotor arms (24 tris)
@@ -665,7 +745,21 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
   const droneBodyMatPair = makeMatPair(
     { vertexColors: true, roughness: 0.36, metalness: 0.52 },
     { vertexColors: true },
+    'tu:lam:vc',
   );
+  const droneHaloMatPair = makeMatPair(
+    { vertexColors: true, emissive: 0x28e8ff, emissiveIntensity: 0.95, roughness: 0.25, metalness: 0.4 },
+    { vertexColors: true, emissive: 0x28e8ff, emissiveIntensity: 0.95 },
+  );
+  const droneConeMat = resCache.mat('tu:droneConeMat', () => new THREE.MeshBasicMaterial({
+    color: 0x28e8ff,
+    transparent: true,
+    opacity: 0.16,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  }));
 
   // --- 4B. clip: Studio LED Ring Light (3 draw calls, ~244 tris) ---
   const ringStemGeo = (() => {
@@ -689,6 +783,15 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
   const ringStemMatPair = makeMatPair(
     { vertexColors: true, roughness: 0.34, metalness: 0.58 },
     { vertexColors: true },
+    'tu:lam:vc',
+  );
+  const ringHaloMatPair = makeMatPair(
+    { color: 0xfff4e6, emissive: 0xffe4c4, emissiveIntensity: 1.15, roughness: 0.22, metalness: 0.1 },
+    { color: 0xfff4e6, emissive: 0xffe4c4, emissiveIntensity: 1.15 },
+  );
+  const ringRecMatPair = makeMatPair(
+    { color: 0xff4da6, emissive: 0xff2e93, emissiveIntensity: 1.4, roughness: 0.2, metalness: 0.1 },
+    { color: 0xff4da6, emissive: 0xff2e93, emissiveIntensity: 1.4 },
   );
 
   // --- 4C. fallback (duck/other): Crisp Glowing Office Aura Ring (1 draw call, ~160 tris) ---
@@ -716,24 +819,10 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
     const hoverGroup = new THREE.Group();
     hoverGroup.position.y = 0.82;
 
-    const bodyMesh = bindSwappable(new THREE.Mesh(droneBodyGeo, droneBodyMatPair.std), droneBodyMatPair, false);
+    const bodyMesh = bindSwappable(new THREE.Mesh(droneBodyGeo, ensurePairMat(droneBodyMatPair, lite)), droneBodyMatPair, false);
+    const haloMesh = bindSwappable(new THREE.Mesh(droneHaloGeo, ensurePairMat(droneHaloMatPair, lite)), droneHaloMatPair, false);
 
-    const haloPair = makeMatPair(
-      { vertexColors: true, emissive: 0x28e8ff, emissiveIntensity: 0.95, roughness: 0.25, metalness: 0.4 },
-      { vertexColors: true, emissive: 0x28e8ff, emissiveIntensity: 0.95 },
-    );
-    const haloMesh = bindSwappable(new THREE.Mesh(droneHaloGeo, haloPair.std), haloPair, true);
-
-    const coneMat = trackMat(new THREE.MeshBasicMaterial({
-      color: 0x28e8ff,
-      transparent: true,
-      opacity: 0.16,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      toneMapped: false,
-    }));
-    const coneMesh = new THREE.Mesh(droneConeGeo, coneMat);
+    const coneMesh = new THREE.Mesh(droneConeGeo, droneConeMat);
     coneMesh.renderOrder = 6;
     coneMesh.visible = !lite;
     liteHidden.push(coneMesh);
@@ -752,19 +841,9 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
     g.visible = false;
 
     const hoverGroup = new THREE.Group();
-    const stemMesh = bindSwappable(new THREE.Mesh(ringStemGeo, ringStemMatPair.std), ringStemMatPair, false);
-
-    const ringPair = makeMatPair(
-      { color: 0xfff4e6, emissive: 0xffe4c4, emissiveIntensity: 1.15, roughness: 0.22, metalness: 0.1 },
-      { color: 0xfff4e6, emissive: 0xffe4c4, emissiveIntensity: 1.15 },
-    );
-    const ringMesh = bindSwappable(new THREE.Mesh(ringHaloGeo, ringPair.std), ringPair, true);
-
-    const recPair = makeMatPair(
-      { color: 0xff4da6, emissive: 0xff2e93, emissiveIntensity: 1.4, roughness: 0.2, metalness: 0.1 },
-      { color: 0xff4da6, emissive: 0xff2e93, emissiveIntensity: 1.4 },
-    );
-    const recMesh = bindSwappable(new THREE.Mesh(ringRecGeo, recPair.std), recPair, true);
+    const stemMesh = bindSwappable(new THREE.Mesh(ringStemGeo, ensurePairMat(ringStemMatPair, lite)), ringStemMatPair, false);
+    const ringMesh = bindSwappable(new THREE.Mesh(ringHaloGeo, ensurePairMat(ringHaloMatPair, lite)), ringHaloMatPair, false);
+    const recMesh = bindSwappable(new THREE.Mesh(ringRecGeo, ensurePairMat(ringRecMatPair, lite)), ringRecMatPair, true);
 
     hoverGroup.add(stemMesh, ringMesh, recMesh);
     g.add(hoverGroup);
@@ -783,7 +862,7 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
       { vertexColors: true, color: 0x6cffd6, emissive: 0x6cffd6, emissiveIntensity: 0.85, roughness: 0.3, metalness: 0.2 },
       { vertexColors: true, color: 0x6cffd6, emissive: 0x6cffd6, emissiveIntensity: 0.85 },
     );
-    const auraMesh = bindSwappable(new THREE.Mesh(auraGeo, auraPair.std), auraPair, true);
+    const auraMesh = bindSwappable(new THREE.Mesh(auraGeo, ensurePairMat(auraPair, lite)), auraPair, true);
     auraMesh.position.y = 0.14;
 
     g.add(auraMesh);
@@ -1024,14 +1103,17 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
   const packageBarcodeGeo = (() => {
     const parts = [];
     // Front & back glowing express-barcode label plates (24 tris)
-    parts.push(paintGeo(new THREE.BoxGeometry(0.2, 0.085, 0.012).translate(0, 0.018, 0.154), 0xffffff));
-    parts.push(paintGeo(new THREE.BoxGeometry(0.2, 0.085, 0.012).translate(0, 0.018, -0.154), 0xffffff));
+    parts.push(paintGeo(prim.box(0.2, 0.085, 0.012).clone().translate(0, 0.018, 0.154), 0xffffff));
+    parts.push(paintGeo(prim.box(0.2, 0.085, 0.012).clone().translate(0, 0.018, -0.154), 0xffffff));
     return mergeParts(parts, true, -0.04, 0.08, 0.96); // 24 tris
   })();
+  // All init-time merged turret/unit geometries are built; release scratch templates immediately.
+  prim.dispose();
 
   const packageBodyMatPair = makeMatPair(
     { vertexColors: true, roughness: 0.44, metalness: 0.22 },
     { vertexColors: true },
+    'tu:lam:vc',
   );
   const packageBarcodeMatPair = makeMatPair(
     {
@@ -1056,8 +1138,8 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
     g.name = 'fx-courier-package';
     g.visible = false;
 
-    const bodyMesh = bindSwappable(new THREE.Mesh(packageBodyGeo, packageBodyMatPair.std), packageBodyMatPair, false);
-    const barcodeMesh = bindSwappable(new THREE.Mesh(packageBarcodeGeo, packageBarcodeMatPair.std), packageBarcodeMatPair, false);
+    const bodyMesh = bindSwappable(new THREE.Mesh(packageBodyGeo, ensurePairMat(packageBodyMatPair, lite)), packageBodyMatPair, false);
+    const barcodeMesh = bindSwappable(new THREE.Mesh(packageBarcodeGeo, ensurePairMat(packageBarcodeMatPair, lite)), packageBarcodeMatPair, false);
 
     g.add(bodyMesh, barcodeMesh);
     g.userData = { bodyMesh, barcodeMesh };
@@ -1085,12 +1167,12 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
   // ============================================================================
   function setLite(flag) {
     const next = Boolean(flag);
-    if (next === lite) return;
+    if (next === lite || disposed) return;
     lite = next;
     for (let i = 0; i < swappable.length; i++) {
       const e = swappable[i];
       const prev = e.mesh.material;
-      const target = lite ? e.lam : e.std;
+      const target = ensurePairMat(e.pair, lite);
       if (e.syncDynamic && prev && target && prev !== target) {
         if (prev.color && target.color) target.color.copy(prev.color);
         if (prev.emissive && target.emissive) target.emissive.copy(prev.emissive);
@@ -1109,19 +1191,14 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
   }
 
   function dispose() {
+    if (disposed) return;
     disposed = true;
     for (let i = 0; i < allGroups.length; i++) {
       const g = allGroups[i];
       if (g.parent) g.parent.remove(g);
     }
-    for (let i = 0; i < allGeos.length; i++) allGeos[i].dispose();
-    for (let i = 0; i < allTexs.length; i++) allTexs[i].dispose();
-    for (let i = 0; i < allMats.length; i++) allMats[i].dispose();
 
     allGroups.length = 0;
-    allGeos.length = 0;
-    allTexs.length = 0;
-    allMats.length = 0;
     swappable.length = 0;
     liteHidden.length = 0;
     turretPool.length = 0;
@@ -1132,6 +1209,8 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
     auraPool.length = 0;
     shadowPool.length = 0;
     packagePool.length = 0;
+
+    if (ownCache) resCache.dispose();
   }
 
   return {

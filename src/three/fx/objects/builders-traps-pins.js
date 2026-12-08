@@ -87,23 +87,67 @@ const SUBTYPE_CFG = {
   },
 };
 
-export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = false }) {
+function createLocalCache(THREE) {
+  const geos = new Set();
+  const mats = new Set();
+  return {
+    trackGeo: (g) => { if (g) geos.add(g); return g; },
+    trackMat: (m) => { if (m) mats.add(m); return m; },
+    createScratchPrimitives() {
+      const map = new Map();
+      const get = (k, make) => {
+        let g = map.get(k);
+        if (!g) {
+          const raw = make();
+          g = raw.index ? raw.toNonIndexed() : raw;
+          if (g !== raw) raw.dispose();
+          if (!g.attributes.normal) g.computeVertexNormals();
+          map.set(k, g);
+        }
+        return g;
+      };
+      const r = (v) => Math.round(v * 10000);
+      return {
+        box: (w, h, d) => get(`b:${r(w)},${r(h)},${r(d)}`, () => new THREE.BoxGeometry(w, h, d)),
+        cyl: (rt, rb, h, seg = 8, openEnded = false) =>
+          get(`c:${r(rt)},${r(rb)},${r(h)},${seg},${openEnded ? 1 : 0}`, () => new THREE.CylinderGeometry(rt, rb, h, seg, 1, openEnded)),
+        oct: (rad, detail = 0) => get(`o:${r(rad)},${detail}`, () => new THREE.OctahedronGeometry(rad, detail)),
+        dispose() { for (const g of map.values()) g.dispose(); map.clear(); },
+      };
+    },
+    dispose() {
+      for (const g of geos) g.dispose();
+      for (const m of mats) m.dispose();
+      geos.clear();
+      mats.clear();
+    },
+  };
+}
+
+export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = false, cache = null }) {
   let lite = Boolean(isLite);
   let disposed = false;
 
-  const allGeos = [];
+  const ownCache = !cache;
+  const resCache = cache || createLocalCache(THREE);
+  const trackGeo = (g) => resCache.trackGeo(g);
+  const trackMat = (m) => resCache.trackMat(m);
+  const _col = new THREE.Color();
+
   const allGroups = [];
 
   // ---------- geometry sculpting helpers (build-time only) ----------
+  const prim = resCache.createScratchPrimitives();
+
   const paintGeo = (geo, hex) => {
-    const c = new THREE.Color(hex);
+    _col.set(hex);
     const n = geo.attributes.position.count;
     const arr = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) {
       const o = i * 3;
-      arr[o] = c.r;
-      arr[o + 1] = c.g;
-      arr[o + 2] = c.b;
+      arr[o] = _col.r;
+      arr[o + 1] = _col.g;
+      arr[o + 2] = _col.b;
     }
     geo.setAttribute('color', new THREE.BufferAttribute(arr, 3));
     return geo;
@@ -133,21 +177,20 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
     const norm = [];
     for (let i = 0; i < parts.length; i++) {
       const p = parts[i];
-      const g = p.index ? p.toNonIndexed() : p.clone();
+      const g = p.index ? p.toNonIndexed() : p;
+      if (g !== p) p.dispose();
       if (!g.attributes.normal) g.computeVertexNormals();
       if (!g.attributes.color) paintGeo(g, 0xffffff);
       if (g.attributes.uv) g.deleteAttribute('uv');
       norm.push(g);
-      p.dispose();
     }
     const merged = mergeGeometries(norm, false);
     for (let i = 0; i < norm.length; i++) norm[i].dispose();
-    allGeos.push(merged);
-    return merged;
+    return trackGeo(merged);
   };
 
   const makeBox = (w, h, d, x, y, z, hex, rx = 0, ry = 0, rz = 0) => {
-    const g = new THREE.BoxGeometry(w, h, d);
+    const g = prim.box(w, h, d).clone();
     if (rx) g.rotateX(rx);
     if (rz) g.rotateZ(rz);
     if (ry) g.rotateY(ry);
@@ -155,7 +198,7 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
   };
 
   const makeCyl = (rt, rb, h, seg, x, y, z, hex, rx = 0, rz = 0) => {
-    const g = new THREE.CylinderGeometry(rt, rb, h, seg);
+    const g = prim.cyl(rt, rb, h, seg).clone();
     if (rx) g.rotateX(rx);
     if (rz) g.rotateZ(rz);
     return paintGeo(g.translate(x, y, z), hex);
@@ -261,7 +304,7 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
     for (let i = 0; i < 3; i++) {
       const a = (i / 3) * Math.PI * 2 + 0.35;
       const ca = Math.cos(a), sa = Math.sin(a);
-      const leg = new THREE.BoxGeometry(0.056, 0.35, 0.064);
+      const leg = prim.box(0.056, 0.35, 0.064).clone();
       leg.rotateZ(-0.56);
       leg.rotateY(-a);
       leg.translate(ca * 0.145, 0.16, sa * 0.145);
@@ -317,11 +360,11 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
       const faceRx = -sgn * tilt;
       const zMid = sgn * 0.090;
       const zCross = sgn * 0.105;
-      const legL = new THREE.BoxGeometry(0.034, 0.22, 0.018);
+      const legL = prim.box(0.034, 0.22, 0.018).clone();
       legL.rotateZ(-0.26);
       legL.rotateX(faceRx);
       legL.translate(-0.048, 0.245, zMid);
-      const legR = new THREE.BoxGeometry(0.034, 0.22, 0.018);
+      const legR = prim.box(0.034, 0.22, 0.018).clone();
       legR.rotateZ(0.26);
       legR.rotateX(faceRx);
       legR.translate(0.048, 0.245, zMid);
@@ -335,7 +378,7 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
     const ringParts = [makeWaveRing(0.33, 0.40, 8, 0, 0, 0.024, 0xf0c24b)];
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
-      const pip = new THREE.OctahedronGeometry(0.048, 0);
+      const pip = prim.oct(0.048, 0).clone();
       pip.scale(1, 0.42, 1);
       pip.translate(Math.cos(a) * 0.37, 0.038, Math.sin(a) * 0.37);
       ringParts.push(paintGeo(pip, 0xffe484));
@@ -346,7 +389,7 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
 
   // ---------- 5. flag (mod.Q) - Flag Post Moderation Pennant (212 tris, 2 draws) ----------
   function buildFlagGeos() {
-    const finial = new THREE.OctahedronGeometry(0.056, 0);
+    const finial = prim.oct(0.056, 0).clone();
     finial.translate(0, 0.90, 0);
     const poleGeo = bakeVerticalAO(
       mergeParts([
@@ -401,9 +444,9 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
     const line3 = makeBox(0.15, 0.030, 0.080, -0.085, -0.18, 0, 0x3b82f6);
     const cardGeo = bakeVerticalAO(mergeParts([cardBody, headerBar, goldStrip, line1, line2, line3]), -0.28, 0.28, 0.74, 1.0);
 
-    const diamond = new THREE.OctahedronGeometry(0.112, 0);
+    const diamond = prim.oct(0.112, 0).clone();
     diamond.scale(0.85, 1.35, 0.85);
-    const arrow = new THREE.OctahedronGeometry(0.044, 0);
+    const arrow = prim.oct(0.044, 0).clone();
     arrow.scale(1.0, 0.65, 1.0);
     arrow.translate(0, -0.175, 0);
     const beaconParts = [paintGeo(diamond, 0xffd43b), paintGeo(arrow, 0xd8fbff)];
@@ -423,25 +466,27 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
     flag: buildFlagGeos(),
     ticket: buildTicketGeos(),
   };
+  // All init-time merged trap/pin geometries are built; release scratch templates immediately.
+  prim.dispose();
 
   // ---------- material factory & dynamic lite swap ----------
   const createMat = (emissiveHex, emissiveIntensity, rough, metal, useLite) => {
     if (useLite) {
-      return new THREE.MeshLambertMaterial({
+      return trackMat(new THREE.MeshLambertMaterial({
         color: 0xffffff,
         vertexColors: true,
         emissive: emissiveHex,
         emissiveIntensity,
-      });
+      }));
     }
-    return new THREE.MeshStandardMaterial({
+    return trackMat(new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
       emissive: emissiveHex,
       emissiveIntensity,
       roughness: rough,
       metalness: metal,
-    });
+    }));
   };
 
   const makeSlotMaterialPair = (emissiveHex, baseEmissive, rough, metal) => {
@@ -852,15 +897,8 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
         st.released = true;
       }
       root.remove(g);
-      if (st.slot1.matStd) st.slot1.matStd.dispose();
-      if (st.slot1.matLam) st.slot1.matLam.dispose();
-      if (st.slot2.matStd) st.slot2.matStd.dispose();
-      if (st.slot2.matLam) st.slot2.matLam.dispose();
     }
     allGroups.length = 0;
-
-    for (let i = 0; i < allGeos.length; i++) allGeos[i].dispose();
-    allGeos.length = 0;
 
     pools.nit.free.length = 0;
     pools.block.free.length = 0;
@@ -868,6 +906,8 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
     pools.exhibit.free.length = 0;
     pools.flag.free.length = 0;
     pools.ticket.free.length = 0;
+
+    if (ownCache) resCache.dispose();
   }
 
   return { supports, build, update, setStealthHidden, release, setLite, dispose };

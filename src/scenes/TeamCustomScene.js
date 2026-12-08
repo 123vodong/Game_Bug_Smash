@@ -17,7 +17,7 @@
 // `?room=<roomId>`, main.js) → joins that room right away; 🔗 INVITE copies `<origin>/?room=<id>`.
 // NOTE: we never send 'hello' here (answered once per client; TeamModeScene needs that 'welcome').
 import { TEAM_INFO, TEAM_SIZE, ROOM_NAME_MAX, ROOM_MAX_HUMANS } from '../../shared/moba/rules.js';
-import { BOT_LEVEL_ORDER, DEFAULT_BOT_LEVEL, normalizeBotLevel, nextBotLevel, getBotLevelMeta } from '../../shared/moba/botLevels.js';
+import { BOT_LEVEL_ORDER, BOT_LEVEL_ALIASES, DEFAULT_BOT_LEVEL, normalizeBotLevel, nextBotLevel, getBotLevelMeta } from '../../shared/moba/botLevels.js';
 import { SaveManager } from '../core/SaveManager.js';
 import { getPid, takeover, joinError, CLOSE_TAKEN_OVER, DUP_TAB_TEXT } from '../core/Identity.js';
 import { AudioManager } from '../core/AudioManager.js';
@@ -80,6 +80,7 @@ export default class TeamCustomScene extends Phaser.Scene {
     this._roomSig = '';
     this._sideAt = 0;
     this._sidePending = null;
+    this._botPending = null;
     this._startSentAt = 0;
     this._inputEl = null;
     this._onWinResize = null;
@@ -619,11 +620,28 @@ export default class TeamCustomScene extends Phaser.Scene {
     this._mode = 'room';
     this._roomSig = '';
     this._sidePending = null;
+    this._botPending = null;
     this._startSentAt = 0;
     setTreeInput(this._listRoot, false);
     this._listRoot.setVisible(false);
     // Catch-all: feed / chat / announce in the room phase are ignored here (kept until handoff).
     this._offMsg = room.onMessage('*', () => { /* ignored before the draft */ });
+    const offBotDeny = room.onMessage('botLevelDeny', (msg) => {
+      if (this._shuttingDown || this._handedOff || this._room !== room) return;
+      this._botPending = null;
+      this._botBtn?.shake();
+      this._toast(msg?.reason === 'not_host' ? 'Only the host can change bot level' : 'Could not change bot level', '#ffd23f');
+      this._renderRoom(true);
+    });
+    this._unsub.push(() => { try { offBotDeny?.(); } catch (_) { /* ignore */ } });
+    const onState = () => {
+      if (this._shuttingDown || this._handedOff || this._room !== room || this._mode !== 'room') return;
+      const ph = room.state?.phase;
+      if (ph === 'select' || ph === 'loading' || ph === 'playing' || ph === 'ended') { this._handoff(); return; }
+      this._renderRoom(false);
+    };
+    room.onStateChange(onState);
+    this._unsub.push(() => room.onStateChange.remove?.(onState));
     const onLeave = (code) => {
       if (this._shuttingDown || this._handedOff || this._room !== room) return;
       this._dropRoom(false);
@@ -785,8 +803,17 @@ export default class TeamCustomScene extends Phaser.Scene {
       if (s.myTeam !== this._sidePending.team) this._toast("Couldn't switch sides (that side may be full)", '#ff8a8a');
       this._sidePending = null; force = true;
     }
+    if (this._botPending && (s.botLevel === this._botPending.level || now - this._botPending.at > 1500)) {
+      if (s.botLevel !== this._botPending.level) {
+        const liveRaw = String(this._room?.state?.botLevel || '').trim().toLowerCase();
+        const legacySrv = Object.prototype.hasOwnProperty.call(BOT_LEVEL_ALIASES, liveRaw);
+        this._toast(legacySrv ? 'Server needs restart for 5-tier bot levels' : "Couldn't change bot level", '#ff8a8a');
+      }
+      this._botPending = null; force = true;
+    }
     const startPending = this._startSentAt && now - this._startSentAt < 2500;
-    const sig = JSON.stringify([s.roomName, s.hostId, s.isHost, s.myTeam, s.sides, s.botLevel, !!this._sidePending, !!startPending, this._room?.roomId]);
+    const shownBotLevel = this._botPending ? this._botPending.level : s.botLevel;
+    const sig = JSON.stringify([s.roomName, s.hostId, s.isHost, s.myTeam, s.sides, shownBotLevel, !!this._botPending, !!this._sidePending, !!startPending, this._room?.roomId]);
     if (!force && sig === this._roomSig) return;
     this._roomSig = sig;
     this._rmName.setText(`🏠 ${clipName(s.roomName || 'Custom room', ROOM_NAME_MAX)}`);
@@ -821,11 +848,11 @@ export default class TeamCustomScene extends Phaser.Scene {
         .setDimmed(mine || full || pend);
     }
     const bots = Math.max(0, PER_SIDE * 2 - s.humans);
-    const botMeta = getBotLevelMeta(s.botLevel);
-    const botLabel = String(tText(`bot.${botMeta.id}`, botMeta.shortLabel || botMeta.name || s.botLevel)).toUpperCase();
+    const botMeta = getBotLevelMeta(shownBotLevel);
+    const botLabel = String(tText(`bot.${botMeta.id}`, botMeta.shortLabel || botMeta.name || shownBotLevel)).toUpperCase();
     const botIdx = BOT_LEVEL_ORDER.indexOf(botMeta.id) + 1;
     this._botBtn.setLabel(`BOT: ${botLabel}`)
-      .setSub(s.isHost ? `tier ${botIdx}/${BOT_LEVEL_ORDER.length} · click / B` : 'host sets bot level')
+      .setSub(this._botPending ? 'updating…' : (s.isHost ? `tier ${botIdx}/${BOT_LEVEL_ORDER.length} · click / B` : 'host sets bot level'))
       .setDimmed(!s.isHost);
     this._botBtn.label.setColor(botMeta.css);
     glow(this._botBtn.label, botMeta.color, 7);
@@ -851,13 +878,16 @@ export default class TeamCustomScene extends Phaser.Scene {
     this._renderRoom(true);
   }
 
-  _cycleBotLevel() {
+  _cycleBotLevel(fromKey = false) {
     const s = this._roomRead();
     if (!s || s.phase !== 'room') return;
     if (!s.isHost) { this._botBtn?.shake(); this._toast('Only the host can change bot level', '#ffd23f'); return; }
-    const next = nextBotLevel(s.botLevel);
-    try { this._room.send('botLevel', { level: next }); } catch (e) { console.warn('[TeamCustom] botLevel failed', e?.message); return; }
-    AudioManager.uiClick();
+    const current = this._botPending ? this._botPending.level : s.botLevel;
+    const next = nextBotLevel(current);
+    try { this._room.send('botLevel', { level: next }); } catch (e) { console.warn('[TeamCustom] botLevel failed', e?.message); this._toast("Couldn't send bot level", '#ff8a8a'); return; }
+    this._botPending = { level: next, at: Date.now() };
+    if (fromKey) { try { AudioManager.uiClick(); } catch (_) { /* ignore */ } }
+    this._renderRoom(true);
   }
 
   _startNow() {
@@ -948,7 +978,7 @@ export default class TeamCustomScene extends Phaser.Scene {
         else if (k === 'Enter') this._startNow();
         else if (k === 'c' || k === 'C') this._copyCode();
         else if (k === 'i' || k === 'I') this._copyInvite();
-        else if (k === 'b' || k === 'B') this._cycleBotLevel();
+        else if (k === 'b' || k === 'B') this._cycleBotLevel(true);
         else if (k === 'Escape') this._leaveRoom();
         return;
       }

@@ -190,7 +190,7 @@ export class TeamRoom extends Room {
     this.patchRate = PATCH_MS;
     const st0 = this.state;
     st0.custom = custom;
-    st0.botLevel = custom ? DEFAULT_BOT_LEVEL : '';
+    st0.botLevel = custom ? (isBotLevel(options?.botLevel) ? normalizeBotLevel(options.botLevel) : DEFAULT_BOT_LEVEL) : '';
     if (custom) {
       st0.phase = 'room';
       st0.roomName = cleanText(options?.roomName, ROOM_NAME_MAX) || `${sanitizeName(options?.name)}'s room`.slice(0, ROOM_NAME_MAX);
@@ -372,7 +372,7 @@ export class TeamRoom extends Room {
     if (pub) Presence.register(pub, { mode: 'team', room: this, sid, client });
     this._bindClient(client, team);
     if (ph === 'room') {
-      if (!this.state.hostId) this.state.hostId = sid;
+      if (!this.state.hostId || !this.slots.has(this.state.hostId)) this.state.hostId = sid;
     } else {
       // RP-06 queue: LOBBY_MS from the first join; a later join keeps ≥ LOBBY_JOIN_EXTEND_MS on the
       // clock (never past LOBBY_MAX_MS from the first join); a full queue starts LOBBY_FULL_MS later.
@@ -647,9 +647,11 @@ export class TeamRoom extends Room {
   /** botLevel {level} — custom room, phase 'room', host only: set bot difficulty ('beginner'..'expert', legacy aliases accepted). */
   _doBotLevel(sid, msg) {
     const st = this.state;
-    if (!st.custom || st.phase !== 'room' || sid !== st.hostId) return false;
-    const raw = String(msg?.level || '').trim().toLowerCase();
-    if (!isBotLevel(raw)) return false;
+    if (!st.custom) { this._sendTo(sid, 'botLevelDeny', { reason: 'not_custom' }); return false; }
+    if (st.phase !== 'room') { this._sendTo(sid, 'botLevelDeny', { reason: 'phase' }); return false; }
+    if (sid !== st.hostId) { this._sendTo(sid, 'botLevelDeny', { reason: 'not_host' }); return false; }
+    const raw = String(typeof msg === 'string' ? msg : (msg?.level ?? '')).trim().toLowerCase();
+    if (!isBotLevel(raw)) { this._sendTo(sid, 'botLevelDeny', { reason: 'invalid' }); return false; }
     const lv = normalizeBotLevel(raw);
     if (st.botLevel === lv) return true;
     st.botLevel = lv;
@@ -858,7 +860,7 @@ export class TeamRoom extends Room {
     if (st.custom) {
       const sides = this._humansBySide();
       const host = st.hostId ? this._member(st.hostId) : null;
-      meta = { mode: 'team_custom', roomName: st.roomName, host: host ? host.name : '', humans: sides.blue + sides.red, blue: sides.blue, red: sides.red, phase: st.phase, bots };
+      meta = { mode: 'team_custom', roomName: st.roomName, host: host ? host.name : '', humans: sides.blue + sides.red, blue: sides.blue, red: sides.red, phase: st.phase, bots, botLevel: st.botLevel };
     } else {
       meta = { mode: 'team', phase: st.phase, humans: this.humanCount(), bots };
     }
@@ -1010,7 +1012,7 @@ export class TeamRoom extends Room {
     this._announce({ title: '🏁 SPRINT STARTED', sub: 'Push the bug waves · destroy the enemy Production Server', color: '#ffd23f', big: true });
     let humans = 0;
     for (const sl of this.slots.values()) if (!sl.isBot) humans++;
-    if (humans && this.bots.count) this._feed({ text: `🤖 AI coworkers: ${BOT_SKILL[this.bots.skillLevel].name} (they adapt to how well you play)`, color: '#9fd0ff' });
+    if (humans && this.bots.count) this._feed({ text: `🤖 AI coworkers: ${BOT_SKILL[this.bots.skillLevel].name} (${st.custom ? 'custom room setting' : 'they adapt to how well you play'})`, color: '#9fd0ff' });
     this._feed({ text: `⚔️ ${teamLabel('blue')} vs ${teamLabel('red')} — first bug waves ship at ${fmtTime(WAVE_FIRST_MS)}`, color: '#ffd23f' });
     this.bots.onMatchStart();
     this._updateMetadata();

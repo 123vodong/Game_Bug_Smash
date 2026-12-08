@@ -9,8 +9,10 @@ import TeamModeScene from './scenes/TeamModeScene.js';
 import TeamSelectScene from './scenes/TeamSelectScene.js';
 import TeamCustomScene from './scenes/TeamCustomScene.js';
 import { mountPerfHud } from './ui/PerfHud.js';
+import { mountVersionBadge } from './ui/VersionBadge.js';
 
 mountPerfHud();
+mountVersionBadge();
 
 // Three.js renderer opt-in: ?renderer=3d or localStorage bs.renderer='3d'; ?renderer=2d forces classic.
 // When active, Phaser is not instantiated and src/three/boot.js takes over. Absent flag = untouched 2D path.

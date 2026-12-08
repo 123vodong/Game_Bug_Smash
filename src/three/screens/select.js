@@ -11,7 +11,7 @@
 
 import { CHAMPIONS, CHAMPION_IDS, ROLE_ORDER, isChampionId } from '../../../shared/moba/champions.js';
 import { SPELLS, SPELL_IDS, DEFAULT_SPELLS, ROLE_SPELLS, validSpellPair } from '../../../shared/moba/spells.js';
-import { BOT_LEVEL_ORDER, DEFAULT_BOT_LEVEL, normalizeBotLevel, nextBotLevel, getBotLevelMeta } from '../../../shared/moba/botLevels.js';
+import { BOT_LEVEL_ORDER, BOT_LEVEL_ALIASES, DEFAULT_BOT_LEVEL, normalizeBotLevel, nextBotLevel, getBotLevelMeta } from '../../../shared/moba/botLevels.js';
 import { SaveManager } from '../../core/SaveManager.js';
 import { AudioManager } from '../../core/AudioManager.js';
 import { t, tText } from '../../core/I18n.js';
@@ -459,10 +459,12 @@ const CUSTOM_CSS = `
 #bs3d-custom .wait-note{display:inline-flex;align-items:center;gap:7px;color:#f0d58a;font-weight:700;font-size:13px}
 #bs3d-custom .bot-seg{display:inline-flex;align-items:center;gap:3px;padding:3px;border-radius:3px;background:#070f18;border:1px solid rgba(114,158,182,.26);flex-wrap:wrap}
 #bs3d-custom .bot-seg-ic{display:inline-flex;align-items:center;padding:0 6px;color:#8ea6ba}
-#bs3d-custom .bot-pill{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 9px;border-radius:2px;border:1px solid transparent;background:transparent;color:#8ea6ba;font:750 11px "Segoe UI",system-ui,sans-serif;letter-spacing:.05em;text-transform:uppercase;cursor:pointer;transition:border-color .14s,color .14s,background .14s}
+#bs3d-custom .bot-pill{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 9px;border-radius:2px;border:1px solid transparent;background:transparent;color:#8ea6ba;font:750 11px "Segoe UI",system-ui,sans-serif;letter-spacing:.05em;text-transform:uppercase;cursor:pointer;touch-action:manipulation;transition:border-color .14s,color .14s,background .14s}
 #bs3d-custom .bot-pill:hover{color:#eef4f8;background:rgba(114,158,182,.12)}
 #bs3d-custom .bot-pill.on{border-color:var(--bot-c,#6ee7b7);background:linear-gradient(160deg,rgba(18,34,48,.96),rgba(9,16,25,.98));color:#ffffff;box-shadow:inset 0 0 10px rgba(255,255,255,.06)}
+#bs3d-custom .bot-pill.pending{opacity:.78}
 #bs3d-custom .bot-dot{width:7px;height:7px;border-radius:50%;background:var(--bot-c,#6ee7b7);box-shadow:0 0 7px var(--bot-c,#6ee7b7);flex-shrink:0}
+#bs3d-custom button{touch-action:manipulation}
 @media(max-width:720px){
   #bs3d-custom .cols{grid-template-columns:1fr}
   #bs3d-custom .rrow{grid-template-columns:1fr auto}
@@ -1052,11 +1054,13 @@ function showCustom(deps, preset = {}) {
     : (isChampionId(savedChamp) ? savedChamp : (CHAMPION_IDS.includes('oncall') ? 'oncall' : CHAMPION_IDS[0]));
   let hat = preset.hat !== undefined ? preset.hat : getHat();
   let activeRoom = null;
+  let roomTeardown = null;
   let handedOff = false;
   let refreshTimer = 0;
 
   const httpBase = () => Room.teamServerUrl().replace(/^ws/, 'http').replace(/\/+$/, '');
   const cleanRoom = (leave = true) => {
+    if (roomTeardown) { const fn = roomTeardown; roomTeardown = null; try { fn(); } catch (_) { /* ignore */ } }
     if (activeRoom && leave && !handedOff) { try { activeRoom.leave(); } catch (_) { /* ignore */ } }
     activeRoom = null;
   };
@@ -1213,15 +1217,134 @@ function showCustom(deps, preset = {}) {
   }
 
   function enterCustomRoom(room, playerName) {
+    if (roomTeardown) { const fn = roomTeardown; roomTeardown = null; try { fn(); } catch (_) { /* ignore */ } }
     activeRoom = room;
     handedOff = false;
     clearInterval(refreshTimer);
     listView.style.display = 'none';
     roomView.style.display = 'block';
 
+    let lastSig = '';
+    let lastBaseSig = '';
+    let pendingBotLevel = '';
+    let pendingBotTimer = 0;
+    const clearPendingBot = () => {
+      if (pendingBotTimer) { clearTimeout(pendingBotTimer); pendingBotTimer = 0; }
+      pendingBotLevel = '';
+    };
+
+    const inviteUrl = `${location.origin}${location.pathname}?room=${encodeURIComponent(room.roomId)}&renderer=3d`;
+
+    const returnToList = (leaveRoom) => {
+      cleanRoom(leaveRoom);
+      roomView.style.display = 'none';
+      roomView.innerHTML = '';
+      listView.style.display = 'block';
+      fetchRooms();
+      refreshTimer = setInterval(fetchRooms, 5000);
+    };
+
+    const onRoomClick = (e) => {
+      if (handedOff || activeRoom !== room) return;
+      const target = e.target;
+      if (!target || typeof target.closest !== 'function') return;
+
+      const botPill = target.closest('.bot-pill[data-bot-lvl]');
+      if (botPill) {
+        const st = room.state;
+        if (!st || st.phase !== 'room') return;
+        const isHost = !!st.hostId && st.hostId === room.sessionId;
+        if (!isHost) {
+          showToast('Only the host can change bot difficulty');
+          return;
+        }
+        const next = normalizeBotLevel(botPill.dataset.botLvl, DEFAULT_BOT_LEVEL);
+        const current = pendingBotLevel || normalizeBotLevel(st.botLevel, DEFAULT_BOT_LEVEL);
+        if (next === current) return;
+        try {
+          room.send('botLevel', { level: next });
+        } catch (err) {
+          console.warn('[three:custom] botLevel send failed', err);
+          showToast('Could not send bot difficulty update');
+          return;
+        }
+        try { AudioManager.uiClick?.(); } catch (_) { /* audio optional */ }
+        clearPendingBot();
+        pendingBotLevel = next;
+        pendingBotTimer = setTimeout(() => {
+          pendingBotTimer = 0;
+          if (handedOff || activeRoom !== room) return;
+          const liveRaw = String(room.state?.botLevel || '').trim().toLowerCase();
+          const liveNorm = normalizeBotLevel(liveRaw, DEFAULT_BOT_LEVEL);
+          if (liveNorm !== pendingBotLevel) {
+            const legacySrv = Object.prototype.hasOwnProperty.call(BOT_LEVEL_ALIASES, liveRaw);
+            pendingBotLevel = '';
+            lastSig = '';
+            renderRoomState();
+            showToast(legacySrv
+              ? 'Server is running an older build — restart server for 5-tier bot levels'
+              : 'Bot difficulty change was not confirmed by server');
+          } else {
+            pendingBotLevel = '';
+            lastSig = '';
+            renderRoomState();
+          }
+        }, 1500);
+        renderRoomState();
+        return;
+      }
+
+      if (target.closest('#copy-code')) {
+        navigator.clipboard?.writeText(room.roomId).catch(() => {});
+        showToast(`Code ${room.roomId} copied`);
+        return;
+      }
+      if (target.closest('#copy-link')) {
+        navigator.clipboard?.writeText(inviteUrl).catch(() => {});
+        showToast('Invite link copied');
+        return;
+      }
+      if (target.closest('#leave-room')) {
+        returnToList(true);
+        return;
+      }
+      const jb = target.closest('#join-blue');
+      if (jb && !jb.disabled) {
+        try { room.send('side', { team: 'blue' }); } catch (_) { /* ignore */ }
+        return;
+      }
+      const jr = target.closest('#join-red');
+      if (jr && !jr.disabled) {
+        try { room.send('side', { team: 'red' }); } catch (_) { /* ignore */ }
+        return;
+      }
+      if (target.closest('#start-now')) {
+        try { room.send('startNow'); } catch (_) { /* ignore */ }
+      }
+    };
+    roomView.addEventListener('click', onRoomClick);
+
+    const offDeny = room.onMessage('botLevelDeny', (msg) => {
+      if (handedOff || activeRoom !== room) return;
+      clearPendingBot();
+      lastSig = '';
+      renderRoomState();
+      showToast(msg?.reason === 'not_host'
+        ? 'Only the host can change bot difficulty'
+        : 'Could not change bot difficulty');
+    });
+    const offAny = room.onMessage('*', () => { /* ignored in custom room phase */ });
+
+    const onLeave = () => {
+      if (handedOff || activeRoom !== room) return;
+      returnToList(false);
+      showToast('Left custom room');
+    };
+
     const handoffToMatch = () => {
       if (handedOff) return;
       handedOff = true;
+      if (roomTeardown) { const fn = roomTeardown; roomTeardown = null; try { fn(); } catch (_) { /* ignore */ } }
       activeRoom = null;
       const back = () => showCustom(deps, { champ, name: playerName, hat });
       const source = Room.createNetSource(room, {
@@ -1249,11 +1372,33 @@ function showCustom(deps, preset = {}) {
         sides[team].push({ id: key, name: String(ch.name || 'Player'), host: key === hostId, me: key === me });
         if (key === me) myTeam = team;
       });
-      const botLevel = normalizeBotLevel(st.botLevel, DEFAULT_BOT_LEVEL);
+      const serverBotLevel = normalizeBotLevel(st.botLevel, DEFAULT_BOT_LEVEL);
+      if (pendingBotLevel && serverBotLevel === pendingBotLevel) clearPendingBot();
+      const botLevel = pendingBotLevel || serverBotLevel;
       const botMeta = getBotLevelMeta(botLevel);
       const botName = botTierLabel(botMeta);
       const botDesc = botTierDesc(botMeta);
-      const inviteUrl = `${location.origin}${location.pathname}?room=${encodeURIComponent(room.roomId)}&renderer=3d`;
+
+      const baseSig = JSON.stringify([st.roomName || '', hostId, isHost, myTeam, sides, room.roomId]);
+      const fullSig = `${baseSig}|${botLevel}|${pendingBotLevel}`;
+      if (fullSig === lastSig) return;
+      lastSig = fullSig;
+
+      // Fast in-place update when only bot difficulty changed (never rebuilds DOM during clicks).
+      if (baseSig === lastBaseSig && roomView.querySelector('#bot-lvl-name')) {
+        const nameNode = roomView.querySelector('#bot-lvl-name');
+        if (nameNode) { nameNode.textContent = botName; nameNode.style.color = botMeta.css; }
+        const descNode = roomView.querySelector('#bot-lvl-desc');
+        if (descNode) { descNode.textContent = botDesc; descNode.hidden = !botDesc; }
+        roomView.querySelectorAll('#bot-lvl .bot-pill').forEach((btn) => {
+          const on = btn.dataset.botLvl === botLevel;
+          btn.classList.toggle('on', on);
+          btn.classList.toggle('pending', on && !!pendingBotLevel);
+          btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+        return;
+      }
+      lastBaseSig = baseSig;
 
       const renderSeats = (list) => {
         let html = '';
@@ -1276,7 +1421,8 @@ function showCustom(deps, preset = {}) {
       const botPillsHtml = BOT_LEVEL_ORDER.map((id) => {
         const m = getBotLevelMeta(id);
         const on = id === botLevel;
-        return `<button type="button" class="bot-pill${on ? ' on' : ''}" data-bot-lvl="${esc(id)}" style="--bot-c:${esc(m.css)}" title="${esc(m.name)}: ${esc(botTierDesc(m))}"><span class="bot-dot"></span><span>${esc(botTierLabel(m))}</span></button>`;
+        const pend = on && !!pendingBotLevel;
+        return `<button type="button" class="bot-pill${on ? ' on' : ''}${pend ? ' pending' : ''}" data-bot-lvl="${esc(id)}" aria-pressed="${on ? 'true' : 'false'}" style="--bot-c:${esc(m.css)}" title="${esc(m.name)}: ${esc(botTierDesc(m))}"><span class="bot-dot"></span><span>${esc(botTierLabel(m))}</span></button>`;
       }).join('');
 
       roomView.innerHTML = `
@@ -1313,8 +1459,8 @@ function showCustom(deps, preset = {}) {
 
           <div class="room-foot">
             <div>
-              <div style="color:#8ea6ba;font-size:13px">Bots fill empty seats &middot; Bot level: <b style="color:${esc(botMeta.css)}">${esc(botName)}</b></div>
-              ${botDesc ? `<div style="color:#7892a8;font-size:12px;margin-top:3px">${esc(botDesc)}</div>` : ''}
+              <div style="color:#8ea6ba;font-size:13px">Bots fill empty seats &middot; Bot level: <b id="bot-lvl-name" style="color:${esc(botMeta.css)}">${esc(botName)}</b></div>
+              <div id="bot-lvl-desc" style="color:#7892a8;font-size:12px;margin-top:3px"${botDesc ? '' : ' hidden'}>${esc(botDesc)}</div>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
               ${isHost
@@ -1323,42 +1469,19 @@ function showCustom(deps, preset = {}) {
             </div>
           </div>
         </div>`;
+    };
 
-      roomView.querySelector('#copy-code').onclick = () => { navigator.clipboard?.writeText(room.roomId).catch(() => {}); showToast(`Code ${room.roomId} copied`); };
-      roomView.querySelector('#copy-link').onclick = () => { navigator.clipboard?.writeText(inviteUrl).catch(() => {}); showToast('Invite link copied'); };
-      roomView.querySelector('#leave-room').onclick = () => {
-        cleanRoom(true);
-        roomView.style.display = 'none';
-        listView.style.display = 'block';
-        fetchRooms();
-        refreshTimer = setInterval(fetchRooms, 5000);
-      };
-      const jb = roomView.querySelector('#join-blue');
-      if (jb && !jb.disabled) jb.onclick = () => { try { room.send('side', { team: 'blue' }); } catch (_) { /* ignore */ } };
-      const jr = roomView.querySelector('#join-red');
-      if (jr && !jr.disabled) jr.onclick = () => { try { room.send('side', { team: 'red' }); } catch (_) { /* ignore */ } };
-      roomView.querySelectorAll('#bot-lvl .bot-pill').forEach((btn) => {
-        btn.onclick = () => {
-          const next = normalizeBotLevel(btn.dataset.botLvl, DEFAULT_BOT_LEVEL);
-          if (next === botLevel) return;
-          AudioManager.uiClick?.();
-          try { room.send('botLevel', { level: next }); } catch (_) { /* ignore */ }
-        };
-      });
-      const sn = roomView.querySelector('#start-now');
-      if (sn) sn.onclick = () => { try { room.send('startNow'); } catch (_) { /* ignore */ } };
+    roomTeardown = () => {
+      clearPendingBot();
+      roomView.removeEventListener('click', onRoomClick);
+      try { offDeny?.(); } catch (_) { /* ignore */ }
+      try { offAny?.(); } catch (_) { /* ignore */ }
+      try { room.onStateChange.remove?.(renderRoomState); } catch (_) { /* ignore */ }
+      try { room.onLeave.remove?.(onLeave); } catch (_) { /* ignore */ }
     };
 
     room.onStateChange(renderRoomState);
-    room.onLeave(() => {
-      if (handedOff || activeRoom !== room) return;
-      activeRoom = null;
-      roomView.style.display = 'none';
-      listView.style.display = 'block';
-      showToast('Left custom room');
-      fetchRooms();
-      refreshTimer = setInterval(fetchRooms, 5000);
-    });
+    room.onLeave(onLeave);
     renderRoomState();
   }
 
