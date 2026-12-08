@@ -416,11 +416,18 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
   const onResize = () => resize();
   addEventListener('resize', onResize);
 
-  const project = (wx, wy) => {
-    if (!camBox) return { x: 0, y: 0, visible: false };
-    v3.set(wx * S, 0, wy * S).project(camBox.camera);
+  const project = (wx, wy, worldY = 0, out = null) => {
+    if (!camBox) {
+      if (out) { out.x = 0; out.y = 0; out.visible = false; return out; }
+      return { x: 0, y: 0, visible: false };
+    }
+    v3.set(wx * S, worldY, wy * S).project(camBox.camera);
     const { w, h } = size();
-    return { x: (v3.x * 0.5 + 0.5) * w, y: (-v3.y * 0.5 + 0.5) * h, visible: v3.z > -1 && v3.z < 1 && Math.abs(v3.x) <= 1.05 && Math.abs(v3.y) <= 1.05 };
+    const px = (v3.x * 0.5 + 0.5) * w;
+    const py = (-v3.y * 0.5 + 0.5) * h;
+    const vis = v3.z > -1 && v3.z < 1 && Math.abs(v3.x) <= 1.05 && Math.abs(v3.y) <= 1.05;
+    if (out) { out.x = px; out.y = py; out.visible = vis; return out; }
+    return { x: px, y: py, visible: vis };
   };
   const pick = (sx, sy) => {
     const r = canvas.getBoundingClientRect();
@@ -615,7 +622,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
   }
   function guard(fn) { try { return fn(); } catch (e) { console.warn('[Renderer] module init failed', e); return null; } }
 
-  const call = (m, fn, a, b, c, d) => { if (m && typeof m[fn] === 'function') { try { m[fn](a, b, c, d); } catch (e) { console.error('[Renderer]', fn, e); } } };
+  const call = (m, fn, a, b, c, d, e) => { if (m && typeof m[fn] === 'function') { try { m[fn](a, b, c, d, e); } catch (err) { console.error('[Renderer]', fn, err); } } };
   const ctx = { state: null, srvNow: 0, dtSec: 0, t: 0, camera: null }; // reused every frame (no per-frame allocation)
   const HUD_MS = 100; // HUD DOM updates at <= 10 Hz
 
@@ -673,7 +680,8 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       ctx.state = state; ctx.srvNow = source.srvNow(); ctx.dtSec = effectiveDtS; ctx.t = clock.t / 1000; ctx.camera = camBox.camera;
       call(mods.world, 'update', ctx);
       const pred = source.kind === 'online' && mods.input ? mods.input.pred : null; // local champion drawn at the predicted position online
-      call(mods.units, 'sync', state, effectiveDtS, ctx.t, pred);
+      call(mods.units, 'sync', state, effectiveDtS, ctx.t, pred, ctx);
+      call(mods.hud, 'syncFrame', state, pred, t0, effectiveDtS);
       call(mods.fx, 'update', effectiveDtS);
 
       if (impactController) {

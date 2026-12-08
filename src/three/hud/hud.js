@@ -861,6 +861,9 @@ export function createHud({ source, project, mode, opts = {} }) {
     closePanels: extras.closePanels,
     panelOpen: extras.panelOpen,
     update,
+    syncFrame(st, mePos, nowPerfMs, dtSec) {
+      if (!disposed) nameplates.syncFrame(st, mePos, nowPerfMs, dtSec);
+    },
     toast: feeds.toast,
     tip: feeds.tip,
     setStatus: feeds.setStatus,

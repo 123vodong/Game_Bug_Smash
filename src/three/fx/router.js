@@ -204,7 +204,7 @@ export function createFx({
   });
   const statusFx = createStatusFx({ pos, kit });
   const spr = createSprites({ THREE, scene: vfxTarget, S, lite: isLite, ent, pos, source });
-  const objects = createObjects({ THREE, scene: vfxTarget, source, sh, SH, tg, S, ent, CHAMPIONS, addShake, flair: (sid) => flairOf(sid).c2, depthShared: depthShared || null, atlas, rng });
+  const objects = createObjects({ THREE, scene: vfxTarget, source, sh, SH, tg, S, ent, CHAMPIONS, addShake, flair: (sid) => flairOf(sid).c2, depthShared: depthShared || null, atlas, rng, isLite });
   const styleOf = (m) => { if (!m || !m.sid || !m.slot) return null; const c = ent(m.sid); return (c && c.champ && resolveSkill(c.champ, m.slot)) || null; };
   const castStyle = (st, m) => { if (!st || !st.cast) return false; try { return st.cast(kit, m) === true; } catch (_) { return false; } };
   const landStyle = (st, m, x, y) => { if (st && st.land) { try { st.land(kit, m, x, y); } catch (_) { /* style bug must never break fx */ } } };
@@ -896,6 +896,9 @@ export function createFx({
     kit.lite = isLite;
     vfxPool.setQuality(settings);
     parts.setQuality(settings);
+    if (objects && typeof objects.setQuality === 'function') objects.setQuality(settings);
+    if (turretBurst && typeof turretBurst.setQuality === 'function') turretBurst.setQuality(settings);
+    if (tg && typeof tg.setQuality === 'function') tg.setQuality(settings);
   }
   if (quality) setQuality(Q);
   function stats() {

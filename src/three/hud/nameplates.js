@@ -127,14 +127,32 @@ export function createNameplates({ source, project, root }) {
   flags.hud = flags.hud || {};
   if (flags.hud.hideChampBars == null) flags.hud.hideChampBars = true;
 
-  let raf = 0, last = 0, disposed = false, suppressed = false, mePos = null, pxScale = 1;
+  let raf = 0, last = 0, lastContent = 0, disposed = false, suppressed = false, mePos = null, externalDriven = false;
   let lowFx = IS_MOBILE, vw = innerWidth, vh = innerHeight;
+  const _pr = { x: 0, y: 0, visible: false };
   const onResize = () => { vw = innerWidth; vh = innerHeight; };
   addEventListener('resize', onResize);
 
+  const worldHeightFor = (kind, e) => {
+    if (kind === 'champ') return 2.10;
+    if (kind === 'obj') return 1.22;
+    if (kind === 'struct') return e && e.kind === 'core' ? 3.55 : 3.75;
+    const k = e && e.kind;
+    if (k === 'deadline') return 3.50;
+    if (k === 'golden') return 2.15;
+    if (k === 'big') return 2.20;
+    if (k === 'dummy') return 1.95;
+    if (k === 'siege') return 1.35;
+    return 1.15;
+  };
+
   function build(kind) {
     const el = mk(layer, 'div', 'bsh-np');
-    const p = { el, kind, id: '', cls: '', x: 0, y: 0, sx: 0, sy: 0, offPx: 0, prio: 0, hpLag: 1, init: false, seen: 0 };
+    const p = {
+      el, kind, id: '', cls: '', x: 0, y: 0, sx: 0, sy: 0, offPx: 0, prio: 0, zIndex: 60,
+      hpLag: 1, init: false, seen: 0, ent: null, isMyChamp: false, isUnit: false,
+      worldY: 1.15, wx: 0, wy: 0, hasWPos: false,
+    };
     if (kind === 'champ') {
       el.innerHTML = '<div class="lv"></div><div class="col">'
         + '<div class="cc-bar" hidden><span class="ccb-ic"></span><span class="ccb-lb"></span><span class="ccb-tm"></span><i class="ccb-fill"></i></div>'
@@ -199,6 +217,8 @@ export function createNameplates({ source, project, root }) {
       p.id = id;
       p.init = false;
       p.hpLag = 1;
+      p.ent = null;
+      p.hasWPos = false;
       plates.set(id, p);
     }
     return p;
@@ -208,24 +228,46 @@ export function createNameplates({ source, project, root }) {
     const p = plates.get(id);
     if (!p) return;
     plates.delete(id);
+    p.ent = null;
+    p.hasWPos = false;
     sHid(p.el, true);
     free.push(p);
   }
 
-  const place = (p, sx, sy, offPx, zIndex) => {
-    if (!p.init) { p.x = sx; p.y = sy; p.init = true; }
-    else { p.x += (sx - p.x) * 0.45; p.y += (sy - p.y) * 0.45; }
-    p.sx = p.x;
-    p.sy = p.y - offPx;
-    p.offPx = offPx;
-    const rx = Math.round(p.sx), ry = Math.round(p.sy);
+  const place = (p, sx, sy, zIndex) => {
+    p.init = true;
+    p.x = sx;
+    p.y = sy;
+    p.sx = sx;
+    p.sy = sy;
+    p.zIndex = zIndex;
+    const rx = Math.round(sx * 5) * 0.2;
+    const ry = Math.round(sy * 5) * 0.2;
     if (p._rx !== rx || p._ry !== ry) {
       p._rx = rx;
       p._ry = ry;
-      p.el.style.transform = `translate3d(${rx}px,${ry}px,0) translate(-50%,-100%)`;
+      p.el.style.transform = `translate3d(${rx.toFixed(1)}px,${ry.toFixed(1)}px,0) translate(-50%,-100%)`;
     }
     if (p._z !== zIndex) { p._z = zIndex; p.el.style.zIndex = String(zIndex); }
     sHid(p.el, false);
+  };
+
+  const smoothWorld = (p, tx, ty, isUnit, dtSec) => {
+    if (!isUnit || !p.hasWPos) {
+      p.wx = tx;
+      p.wy = ty;
+      p.hasWPos = true;
+      return;
+    }
+    const dx = tx - p.wx, dy = ty - p.wy;
+    if (dx * dx + dy * dy > 250000) { // teleport/respawn snap (>500px)
+      p.wx = tx;
+      p.wy = ty;
+      return;
+    }
+    const k = Math.min(1, Math.max(0.008, dtSec || 0.016) * 18);
+    p.wx += dx * k;
+    p.wy += dy * k;
   };
 
   const frac = (a, b) => Math.max(0, Math.min(1, b > 0 ? a / b : 0));
@@ -251,14 +293,22 @@ export function createNameplates({ source, project, root }) {
   const visibleChamps = [];
   const minionQueue = [];
 
-  function champPlate(c, id, myId, myTeam, srvNow, nowMs, scale, tick) {
+  function champPlate(c, id, myId, myTeam, srvNow, nowMs, tick) {
     const sx = (id === myId && mePos) ? mePos.x : c.x;
     const sy = (id === myId && mePos) ? mePos.y : c.y;
-    const pr = project(sx, sy);
+    const wy3 = worldHeightFor('champ', c);
+    const pr = project(sx, sy, wy3, _pr);
     if (!isOnScreen(pr, vw, vh)) return;
     const p = getPlate(id, 'champ');
     if (!p) return;
     p.seen = tick;
+    p.ent = c;
+    p.isMyChamp = id === myId;
+    p.isUnit = false;
+    p.worldY = wy3;
+    p.wx = sx;
+    p.wy = sy;
+    p.hasWPos = true;
     const me = id === myId, ally = c.team === myTeam, rel = me ? 'me' : ally ? 'ally' : 'foe';
     const def = CHAMPIONS[c.champ];
     sCls(p.el, `bsh-np champ ${rel}`);
@@ -410,16 +460,30 @@ export function createNameplates({ source, project, root }) {
     const yTie = Math.max(0, Math.min(40, Math.round(pr.y * 0.04)));
     const prio = me ? 300 : rel === 'foe' ? 220 + yTie : 190 + yTie;
     p.prio = prio;
-    place(p, pr.x, pr.y, T_PX * 0 + 150 * scale, prio);
+    place(p, pr.x, pr.y, prio);
     visibleChamps.push(p);
   }
 
-  function smallPlate(key, e, kind, myTeam, scale, tick, myAd, prArg) {
-    const pr = prArg || project(e.x, e.y);
+  function smallPlate(key, e, kind, myTeam, tick, myAd, prArg, dtSec) {
+    const wy3 = worldHeightFor(kind, e);
+    const isUnit = kind === 'unit';
+    const existing = plates.get(key);
+    let wx = e.x, wy = e.y;
+    if (existing && isUnit && existing.hasWPos) {
+      smoothWorld(existing, e.x, e.y, true, dtSec);
+      wx = existing.wx;
+      wy = existing.wy;
+    }
+    const pr = prArg || project(wx, wy, wy3, _pr);
     if (!isOnScreen(pr, vw, vh)) return;
     const p = getPlate(key, 'small');
     if (!p) return;
     p.seen = tick;
+    p.ent = e;
+    p.isMyChamp = false;
+    p.isUnit = isUnit;
+    p.worldY = wy3;
+    if (!p.hasWPos) { p.wx = wx; p.wy = wy; p.hasWPos = true; }
     const isStruct = kind === 'struct', k = e.kind;
     const isEpic = k === 'deadline' || k === 'golden';
     const big = isStruct || isEpic || k === 'big' || k === 'dummy';
@@ -456,18 +520,25 @@ export function createNameplates({ source, project, root }) {
     sHid(p.hpt, !showHpText);
     if (showHpText) sText(p.hpt, `${Math.max(0, Math.round(e.hp || 0))} / ${Math.round(mhp)}`);
 
-    const up = (isStruct ? (k === 'core' ? 330 : 300) : k === 'deadline' ? 360 : k === 'golden' ? 200 : k === 'big' ? 220 : k === 'dummy' ? 190 : 110);
     const yTie = Math.max(0, Math.min(30, Math.round(pr.y * 0.03)));
     const zIndex = isEpic ? 170 + yTie : isStruct ? 140 + yTie : big ? 110 + yTie : 60 + yTie;
-    place(p, pr.x, pr.y, up * scale, zIndex);
+    place(p, pr.x, pr.y, zIndex);
   }
 
-  function objPlate(key, id, u, st, myTeam, scale, tick) {
-    const pr = project(u.x, u.y);
+  function objPlate(key, id, u, st, myTeam, tick) {
+    const wy3 = worldHeightFor('obj', u);
+    const pr = project(u.x, u.y, wy3, _pr);
     if (!isOnScreen(pr, vw, vh)) return;
     const p = getPlate(key, 'obj');
     if (!p) return;
     p.seen = tick;
+    p.ent = u;
+    p.isMyChamp = false;
+    p.isUnit = false;
+    p.worldY = wy3;
+    p.wx = u.x;
+    p.wy = u.y;
+    p.hasWPos = true;
     const rel = u.team === 'neutral' || !u.team ? 'neu' : u.team === myTeam ? 'ally' : 'foe';
     sCls(p.el, `bsh-np small ${rel}`);
     sHid(p.nt, true);
@@ -487,7 +558,7 @@ export function createNameplates({ source, project, root }) {
       sSty(p.heatFill, 'background', heatColor(k));
     }
     const yTie = Math.max(0, Math.min(30, Math.round(pr.y * 0.03)));
-    place(p, pr.x, pr.y, 115 * scale, 60 + yTie);
+    place(p, pr.x, pr.y, 60 + yTie);
   }
 
   function separateChampions() {
@@ -504,44 +575,49 @@ export function createNameplates({ source, project, root }) {
         }
       }
       if (lift > 0.5) {
-        const rx = Math.round(cur.sx), ry = Math.round(cur.sy - lift);
+        const rx = Math.round(cur.sx * 5) * 0.2;
+        const ry = Math.round((cur.sy - lift) * 5) * 0.2;
         if (cur._rx !== rx || cur._ry !== ry) {
           cur._rx = rx;
           cur._ry = ry;
-          cur.el.style.transform = `translate3d(${rx}px,${ry}px,0) translate(-50%,-100%)`;
+          cur.el.style.transform = `translate3d(${rx.toFixed(1)}px,${ry.toFixed(1)}px,0) translate(-50%,-100%)`;
         }
       }
     }
   }
 
+  // Fast 60 Hz lock-step position-only pass: welds every active nameplate onto its 3D entity
+  // using the exact post-camera-update matrix of the current render frame (zero DOM content writes).
+  function syncPositions(dtSec) {
+    visibleChamps.length = 0;
+    for (const p of plates.values()) {
+      const e = p.ent;
+      if (!e || e.dead || e.alive === false) { sHid(p.el, true); continue; }
+      const tx = (p.isMyChamp && mePos) ? mePos.x : e.x;
+      const ty = (p.isMyChamp && mePos) ? mePos.y : e.y;
+      if (!Number.isFinite(tx) || !Number.isFinite(ty)) { sHid(p.el, true); continue; }
+      smoothWorld(p, tx, ty, p.isUnit, dtSec);
+      const pr = project(p.wx, p.wy, p.worldY, _pr);
+      if (!isOnScreen(pr, vw, vh)) { sHid(p.el, true); continue; }
+      place(p, pr.x, pr.y, p.zIndex);
+      if (p.kind === 'champ') visibleChamps.push(p);
+    }
+    separateChampions();
+  }
+
   let tickN = 0;
-  function frame(t) {
-    raf = requestAnimationFrame(frame);
-    const minInterval = lowFx ? 50 : 33;
-    if (disposed || document.hidden || t - last < minInterval) return;
-    last = t;
-    if (suppressed) { layer.hidden = true; return; }
-    const st = source.state && source.state();
-    if (!st) return;
+  function syncContent(st, dtSec) {
     const myId = source.localId, srvNow = source.srvNow(), nowMs = Date.now();
     const me = st.champions && st.champions.get ? st.champions.get(myId) : null;
     const myTeam = me ? me.team : 'blue';
-    const hide = (flags.hud && flags.hud.nameplates === false);
-    if (hide) { layer.hidden = true; return; }
-    layer.hidden = false;
-
-    const a = project(me ? me.x : 3000, me ? me.y : 3000);
-    const b = project((me ? me.x : 3000) + 200, me ? me.y : 3000);
-    const sc = a && b ? Math.abs(b.x - a.x) / 200 : 0.3;
-    pxScale = Math.max(0.05, Math.min(3, sc));
-    const tick = ++tickN, scale = pxScale, myAd = (me && me.ad) || 0;
+    const tick = ++tickN, myAd = (me && me.ad) || 0;
 
     visibleChamps.length = 0;
     if (st.champions) {
       st.champions.forEach((c, key) => {
         const id = c.id || key;
         if (c.dead || (c.stealthed && c.team !== myTeam)) return;
-        champPlate(c, id, myId, myTeam, srvNow, nowMs, scale, tick);
+        champPlate(c, id, myId, myTeam, srvNow, nowMs, tick);
       });
     }
     separateChampions();
@@ -549,7 +625,7 @@ export function createNameplates({ source, project, root }) {
     if (st.structures) {
       st.structures.forEach((s, key) => {
         if (s.alive === false || !(s.maxHp > 0)) return;
-        smallPlate('s' + key, s, 'struct', myTeam, scale, tick, 0, null);
+        smallPlate('s' + key, s, 'struct', myTeam, tick, 0, null, dtSec);
       });
     }
 
@@ -558,14 +634,22 @@ export function createNameplates({ source, project, root }) {
       const cx = vw * 0.5, cy = vh * 0.5;
       st.units.forEach((u, key) => {
         if (u.alive === false || u.kind === 'pet' || u.kind === 'ward' || !(u.maxHp > 0)) return;
-        if (u.kind === 'obj') { objPlate('u' + key, u.id || key, u, st, myTeam, scale, tick); return; }
+        if (u.kind === 'obj') { objPlate('u' + key, u.id || key, u, st, myTeam, tick); return; }
         const k = u.kind;
         const isPriority = k === 'deadline' || k === 'golden' || k === 'big' || k === 'dummy';
         if (!lowFx || isPriority) {
-          smallPlate('u' + key, u, 'unit', myTeam, scale, tick, myAd, null);
+          smallPlate('u' + key, u, 'unit', myTeam, tick, myAd, null, dtSec);
           return;
         }
-        const pr = project(u.x, u.y);
+        const wy3 = worldHeightFor('unit', u);
+        const existing = plates.get('u' + key);
+        let wx = u.x, wy = u.y;
+        if (existing && existing.hasWPos) {
+          smoothWorld(existing, u.x, u.y, true, dtSec);
+          wx = existing.wx;
+          wy = existing.wy;
+        }
+        const pr = project(wx, wy, wy3, _pr);
         if (!isOnScreen(pr, vw, vh)) return;
         const isFoe = !!u.team && u.team !== 'neutral' && u.team !== myTeam;
         const mhp = u.maxHp || 1;
@@ -587,15 +671,61 @@ export function createNameplates({ source, project, root }) {
       }
       for (let i = 0; i < minionQueue.length; i++) {
         const it = minionQueue[i];
-        smallPlate(it.key, it.u, 'unit', myTeam, scale, tick, myAd, it.pr);
+        smallPlate(it.key, it.u, 'unit', myTeam, tick, myAd, it.pr, dtSec);
       }
     }
     for (const [id, p] of plates) if (p.seen !== tick) release(id);
+  }
+
+  function syncFrame(stArg, predPos, nowPerfMs, dtSec = 0.016) {
+    if (disposed || document.hidden) return;
+    if (!externalDriven) {
+      externalDriven = true;
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    }
+    if (predPos !== undefined) mePos = predPos || null;
+    if (suppressed || (flags.hud && flags.hud.nameplates === false)) {
+      layer.hidden = true;
+      return;
+    }
+    const st = stArg || (source.state && source.state());
+    if (!st) return;
+    layer.hidden = false;
+
+    const t = Number.isFinite(nowPerfMs) ? nowPerfMs : performance.now();
+    const contentInterval = lowFx ? 80 : 66;
+    if (t - lastContent >= contentInterval || lastContent === 0) {
+      lastContent = t;
+      syncContent(st, dtSec);
+    } else {
+      syncPositions(dtSec);
+    }
+  }
+
+  // Fallback RAF only if Renderer does not invoke syncFrame().
+  function frame(t) {
+    if (disposed || externalDriven) { raf = 0; return; }
+    raf = requestAnimationFrame(frame);
+    if (document.hidden) return;
+    const dtSec = last ? Math.min(0.05, Math.max(0.004, (t - last) / 1000)) : 0.016;
+    last = t;
+    if (suppressed || (flags.hud && flags.hud.nameplates === false)) { layer.hidden = true; return; }
+    const st = source.state && source.state();
+    if (!st) return;
+    layer.hidden = false;
+    const contentInterval = lowFx ? 80 : 66;
+    if (t - lastContent >= contentInterval || lastContent === 0) {
+      lastContent = t;
+      syncContent(st, dtSec);
+    } else {
+      syncPositions(dtSec);
+    }
   }
   raf = requestAnimationFrame(frame);
 
   return {
     setMePos(p) { mePos = p; },
+    syncFrame,
     setHidden(on) { suppressed = !!on; if (suppressed) layer.hidden = true; },
     setQuality(settings) { lowFx = resolveLowFx(settings); },
     dispose() {
