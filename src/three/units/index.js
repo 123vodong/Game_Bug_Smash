@@ -27,7 +27,7 @@ const COLS = { ally: 0x5fe36a, foe: 0xff4f5f, me: 0x39e8ff, neutral: 0xffd23f };
 const each = (m, fn) => { if (m && m.forEach) m.forEach(fn); };
 
 const HOVER_COL = { enemy: 0xff4a4a, ally: 0x5fe36a, neutral: 0xffd23f };
-const HOVER_R = { champ: 0.62, core: 1.45, tower: 1.0, deadline: 1.3, golden: 0.9 };
+const HOVER_R = { champ: 0.62, core: 1.45, tower: 1.0, deadline: 1.3, golden: 0.9, herald: 1.15, siege_bot: 1.0 };
 const CHAMP_CULL_LITE_SQ = 20 * 20;
 const CHAMP_CULL_STD_SQ = 28 * 28;
 const UNIT_UI_CULL_SQ = 24 * 24;
@@ -38,6 +38,7 @@ const CAMP_BATCH = Object.freeze({
   medium: 'shredder',
   big: 'mainframe',
   golden: 'scarab',
+  herald: 'herald',
   deadline: 'clock',
 });
 const CAMP_SCALE = Object.freeze({
@@ -45,8 +46,10 @@ const CAMP_SCALE = Object.freeze({
   medium: 1.3,
   big: 1.5,
   golden: 1.8,
+  herald: 1.65,
   deadline: 2.6,
 });
+const SIEGE_BOT_SCALE = 1.45;
 
 const BESTIARY_BATCH = Object.freeze({
   bugNull: 'bugNull',
@@ -486,7 +489,8 @@ export function createUnits({
       seenU.add(id);
       let ms = minions.get(id);
       if (!ms) {
-        ms = { x: u.x, y: u.y, yaw: u.team === 'blue' ? 2.4 : -0.7, ph: Math.random() * 6 };
+        const initYaw = u.kind === 'herald' ? 0.78 : (u.team === 'blue' ? 2.4 : -0.7);
+        ms = { x: u.x, y: u.y, yaw: initYaw, ph: Math.random() * 6 };
         minions.set(id, ms);
       }
       const dx = u.x - ms.x;
@@ -494,11 +498,12 @@ export function createUnits({
       const d = Math.hypot(dx, dy);
       ms.x += dx * Math.min(1, dt * 18);
       ms.y += dy * Math.min(1, dt * 18);
-      if (d > 0.6) {
+      const isSiegeBot = u.kind === 'siege_bot';
+      if (d > (isSiegeBot ? 0.35 : 0.6)) {
         const want = Math.atan2(dx, dy);
         let df = want - ms.yaw;
         df = Math.atan2(Math.sin(df), Math.cos(df));
-        ms.yaw += df * Math.min(1, dt * 10);
+        ms.yaw += df * Math.min(1, dt * (isSiegeBot ? 14 : 10));
       }
       const moving = d / Math.max(dt, 1e-3) > 30;
       ms.ph += dt * (moving ? 12 : 2);
@@ -549,13 +554,22 @@ export function createUnits({
         b.siege.add(px, bob * 0.3, pz, ms.yaw, 1.2, 1.2, 1.2, col, fl);
         top = 0.9;
         w = 0.7;
+      } else if (u.kind === 'siege_bot') {
+        const k = SIEGE_BOT_SCALE;
+        b.siege_bot.add(px, bob * 0.25, pz, ms.yaw, k, k, k, col, fl);
+        top = 1.35 * k;
+        w = 1.05;
       } else if (CAMP_BATCH[u.kind]) {
         const campKey = CAMP_BATCH[u.kind];
         const k = CAMP_SCALE[u.kind];
-        const wob = u.kind === 'small' ? 0.12 + Math.sin(ms.ph * 3) * 0.04 : bob * 0.6;
+        const wob = u.kind === 'small'
+          ? 0.12 + Math.sin(ms.ph * 3) * 0.04
+          : u.kind === 'herald'
+            ? bob * 0.25
+            : bob * 0.6;
         b[campKey].add(px, wob, pz, ms.yaw, k, k, k, 0xe6e6e6, fl);
-        top = 1.1 * k;
-        w = 0.5 * k + 0.2;
+        top = (u.kind === 'herald' ? 1.28 : 1.1) * k;
+        w = u.kind === 'herald' ? 1.3 : 0.5 * k + 0.2;
       } else if (u.kind === 'obj') {
         top = 0.9;
         w = 0.4; // Kit objects are rendered by fx/objects.js; HP bar only.
@@ -571,20 +585,22 @@ export function createUnits({
       }
 
       const unitNearCam = !hasCam || ((px - camX) * (px - camX) + (pz - camZ) * (pz - camZ) <= UNIT_UI_CULL_SQ);
-      if (unitNearCam && (u.hp < u.maxHp || u.team === 'neutral') && !hideChampBars) {
+      if (unitNearCam && (u.hp < u.maxHp || u.team === 'neutral' || u.kind === 'siege_bot') && !hideChampBars) {
         const uFrac = u.maxHp > 0 ? u.hp / u.maxHp : 0;
-        const isBoss = u.kind === 'deadline' || u.kind === 'golden' || u.kind === 'big';
+        const isEpic = u.kind === 'deadline' || u.kind === 'golden' || u.kind === 'herald';
+        const isBoss = isEpic || u.kind === 'siege_bot' || u.kind === 'big';
         if (isBoss) {
           _hpOpts.shield = u.shield || 0;
           _hpOpts.maxHp = u.maxHp || 0;
           _hpOpts.lag = stepHpLag(id, uFrac, dt);
         }
+        const barH = isEpic ? 0.11 : u.kind === 'siege_bot' ? 0.095 : 0.07;
         hp.add(
           px,
           top,
           pz,
           w,
-          0.07,
+          barH,
           uFrac,
           u.team === team ? COLS.ally : u.team === 'neutral' ? COLS.neutral : COLS.foe,
           isBoss ? _hpOpts : null,
@@ -640,7 +656,10 @@ export function createUnits({
       if (d < r && d < bd) { bd = d; best = e.id || key; }
     };
     each(st.champions, (c, k) => test(c, k, 90, c.team !== team && !c.dead && !c.stealthed));
-    each(st.units, (u, k) => test(u, k, 70, u.team !== team && u.alive !== false && u.kind !== 'pet' && !u.invulnerable));
+    each(st.units, (u, k) => {
+      const r = u.kind === 'deadline' || u.kind === 'golden' || u.kind === 'herald' ? 115 : u.kind === 'siege_bot' ? 95 : 70;
+      test(u, k, r, u.team !== team && u.alive !== false && u.kind !== 'pet' && !u.invulnerable);
+    });
     each(st.structures, (s, k) => test(s, k, s.kind === 'core' ? 150 : 110, s.team !== team && s.alive !== false));
     return best;
   }
@@ -660,7 +679,7 @@ export function createUnits({
     };
     each(st.champions, (c, k) => test(c, k, 90, 'champ', !c.dead && !(c.stealthed && c.team !== team)));
     each(st.units, (u, k) => {
-      const r = u.kind === 'deadline' || u.kind === 'golden' ? 115 : 70;
+      const r = u.kind === 'deadline' || u.kind === 'golden' || u.kind === 'herald' ? 115 : u.kind === 'siege_bot' ? 95 : 70;
       test(u, k, r, u.kind || 'unit', u.alive !== false && u.kind !== 'pet');
     });
     each(st.structures, (s, k) => test(s, k, s.kind === 'core' ? 150 : 110, s.kind === 'core' ? 'core' : 'tower', s.alive !== false));

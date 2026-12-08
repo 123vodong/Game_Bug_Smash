@@ -229,16 +229,19 @@ function updateRecallChannel(progress) {
 const ANN_MAX_LEN = 3;
 const ANN_MIN_GAP_MS = 650;
 const ANN_PRIORITY = {
-  penta: 11,
-  ace: 10,
-  quadra: 9,
-  triple: 8,
-  first_blood: 7,
-  deadline: 6,
-  crunch: 5,
-  shutdown: 4,
-  double: 3,
-  golden: 2,
+  penta: 14,
+  ace: 13,
+  quadra: 12,
+  triple: 11,
+  first_blood: 10,
+  deadline: 9,
+  release_soul: 8,
+  crunch: 7,
+  shutdown: 6,
+  herald: 5,
+  double: 4,
+  golden: 3,
+  plates_fall: 2,
   tower_down: 1,
 };
 
@@ -403,6 +406,33 @@ function playAnnouncerCue(cue, opts = {}) {
       filteredTone({ freq: 110, durMs: 620, type: 'sawtooth', gain: 0.076, cutoff: 950, cutoffEnd: 460, attackMs: 12, delayMs: 440, bus: B });
       filteredTone({ freq: 220, durMs: 620, type: 'sawtooth', gain: 0.058, cutoff: 1350, cutoffEnd: 620, attackMs: 12, delayMs: 440, bus: B });
       S.heavySlam({ subF0: 110, subF1: 38, durMs: 320, gain: 0.09, delayMs: 440, bus: B });
+      return true;
+
+    case 'plates_fall':
+      S.duckMusic(0.65, 650);
+      // Firewall Plating expiry cadence: descending metallic brass/triangle triad + plate release click
+      S.metallicCrack({ f0: 2100, f1: 760, durMs: 70, gain: 0.058, bus: B });
+      filteredTone({ freq: 659.3, durMs: 165, type: 'triangle', gain: 0.068, cutoff: 2600, delayMs: 35, bus: B });
+      filteredTone({ freq: 523.3, durMs: 175, type: 'triangle', gain: 0.066, cutoff: 2200, delayMs: 145, bus: B });
+      filteredTone({ freq: 392.0, durMs: 320, type: 'sawtooth', gain: 0.058, cutoff: 1500, cutoffEnd: 680, delayMs: 265, bus: B });
+      return true;
+
+    case 'herald':
+      S.duckMusic(0.52, 850);
+      // CI Runner deployment horn: mechanical bulldozer brass lift + servo air-whoosh + pipeline ping
+      S.whoosh({ f0: 280, f1: 2100, q: 2.3, durMs: 240, gain: 0.052, pink: true, bus: B });
+      filteredTone({ freq: 146.8, freqEnd: 196.0, durMs: 420, type: 'sawtooth', gain: 0.082, cutoff: 1600, cutoffEnd: 920, attackMs: 14, delayMs: 20, bus: B });
+      filteredTone({ freq: 293.7, freqEnd: 392.0, durMs: 380, type: 'triangle', gain: 0.055, cutoff: 2400, attackMs: 14, delayMs: 40, bus: B });
+      S.tone(880, 120, 'triangle', 0.056, 3, null, 250, B);
+      S.tone(1318.5, 220, 'sine', 0.062, 3, null, 330, B);
+      return true;
+
+    case 'release_soul':
+      S.duckMusic(0.42, 1150);
+      // Release Soul unlock fanfare: cyber-synth powerup swell + radiant golden arpeggio + shimmer chord
+      S.powerSwell({ f0: 196, f1: 784, durMs: 380, gain: 0.082, bus: B });
+      S.digital({ notes: [523.3, 659.3, 784, 1046.5, 1318.5], stepMs: 46, durMs: 210, type: 'triangle', gain: 0.064, delayMs: 120, bus: B });
+      S.shimmerChord({ notes: [523.3, 784.0, 1046.5, 1568.0], durMs: 520, gain: 0.062, delayMs: 300, bus: B });
       return true;
 
     default:
@@ -1184,6 +1214,64 @@ export const AudioManager = {
         S.tone(1175, 72, 'triangle', 0.036, 2, spatial, 55, B);
         break;
     }
+  },
+  /**
+   * Celebratory Champion Mastery flash chime scaling in richness by tier (Lv 1..7):
+   *   Lv 1-3: clean rising harmonic triad
+   *   Lv 4-5: bright cyber-cyan arpeggio + airy shimmer whoosh
+   *   Lv 6-7: triumphant prismatic fanfare + detuned shimmer chord
+   */
+  masteryEmote(level = 1, spatial = null) {
+    if (!isAudible(spatial) || throttled('emote', 150)) return;
+    const lv = Math.max(1, Math.min(7, Math.floor(Number(level) || 1)));
+    const B = 'sfx';
+
+    if (lv <= 3) {
+      // Clean rising harmonic triad (E5 -> G#5 -> B5) + subtle octave sine glint
+      S.digital({ notes: [659.3, 830.6, 987.8], stepMs: 45, durMs: 155, type: 'triangle', gain: 0.052, spatial, bus: B });
+      S.tone(1318.5, 160, 'sine', 0.026, 4, spatial, 88, B);
+      return;
+    }
+
+    if (lv <= 5) {
+      // Bright cyber-cyan arpeggio (D5 -> A5 -> D6) + high bandpass shimmer whoosh
+      S.whoosh({ f0: 1150, f1: 3600, q: 3.4, durMs: 220, gain: 0.036, pink: false, spatial, bus: B });
+      S.digital({ notes: [587.3, 880.0, 1174.7], stepMs: 52, durMs: 210, type: 'triangle', gain: 0.058, spatial, bus: B });
+      S.tone(1760.0, 220, 'sine', 0.036, 5, spatial, 112, B);
+      return;
+    }
+
+    // Lv 6-7: Prismatic fanfare arpeggio blooming into shimmering octave chord
+    S.whoosh({ f0: 980, f1: 4200, q: 3.0, durMs: 280, gain: 0.042, pink: false, spatial, bus: B });
+    S.digital({ notes: [523.3, 784.0, 1046.5, 1568.0], stepMs: 44, durMs: 230, type: 'triangle', gain: 0.064, spatial, bus: B });
+    S.shimmerChord({ notes: [523.3, 784.0, 1046.5, 1568.0], durMs: 360, gain: 0.052, detuneCents: 8, spatial, delayMs: 130, bus: B });
+    S.tone(2093.0, 260, 'sine', 0.036, 6, spatial, 175, B);
+  },
+  /** Outer tower Firewall Plate shatter: metallic armor-plate crack + bright gold coin clink. */
+  plateBreak(spatial = null) {
+    if (!isAudible(spatial) || throttled('plateBreak', 120)) return;
+    const B = 'sfx';
+    S.metallicCrack({ f0: 2400, f1: 940, durMs: 75, gain: 0.09, spatial, bus: B });
+    S.tone(1046.5, 140, 'triangle', 0.088, 2, spatial, 34, B);
+    S.tone(1568.0, 195, 'triangle', 0.082, 2, spatial, 82, B);
+    S.tone(2093.0, 165, 'sine', 0.044, 2, spatial, 86, B);
+  },
+  /** Release Soul combat/unlock cue: energetic cyber-synth powerup swell + golden shimmer. */
+  releaseSoul(spatial = null) {
+    if (!isAudible(spatial) || throttled('releaseSoul', 240)) return;
+    const B = 'sfx';
+    S.powerSwell({ f0: 196, f1: 784, durMs: 330, gain: 0.078, spatial, bus: B });
+    S.digital({ notes: [523.3, 659.3, 784.0, 1046.5, 1318.5], stepMs: 40, durMs: 185, type: 'triangle', gain: 0.056, delayMs: 85, spatial, bus: B });
+    S.shimmerChord({ notes: [523.3, 784.0, 1046.5, 1568.0], durMs: 340, gain: 0.046, delayMs: 210, spatial, bus: B });
+  },
+  /** CI Runner Siege Bot tower-ram slam: heavy low-end metallic impact + deep sub-thump. */
+  siegeRam(spatial = null) {
+    if (!isAudible(spatial) || throttled('siegeRam', 180)) return;
+    S.metalRam({ subF0: 95, subF1: 34, durMs: 360, gain: 0.13, spatial, bus: 'sfx' });
+  },
+  /** Spec alias for siegeRam(spatial). */
+  heraldSlam(spatial = null) {
+    this.siegeRam(spatial);
   },
   trapTrigger(spatial = null) {
     if (!isAudible(spatial) || throttled('trap', 60)) return;

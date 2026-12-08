@@ -1,11 +1,12 @@
 # Code Augments v1 — Mid-Match Evolution System
 
-This document describes Team Mode augment mechanics. Phaser 2D remains the default renderer; for
-the opt-in Three.js 3D renderer and Cyber-IDE augment picker, see
+This document describes Team Mode augment mechanics and artwork. The Three.js 3D renderer is the
+smart default on hardware-accelerated WebGL2 devices (with automatic Phaser 2D fallback via
+`src/core/RendererPref.js`); for the 3D Cyber-IDE renderer and augment picker, see
 [06_3D_RENDERER_AND_VFX_ARCHITECTURE.md](./06_3D_RENDERER_AND_VFX_ARCHITECTURE.md).
 
 **Author:** Duke Nguyen (`duc.nguyen@onethesis.com`)
-**Source:** `shared/moba/augments.js`, `src/entities/moba/OfflineSim.js` (26 augments [common: 8 · rare: 10 · epic: 8], **18/18 champions covered in Epic**, 3 synergies)
+**Source:** `shared/moba/augments.js`, `src/three/hud/augment-spell-icons.js`, `src/ui/moba/skillIcons2d.js`, `src/entities/moba/OfflineSim.js` (26 augments [common: 8 · rare: 10 · epic: 8], 3 synergies)
 
 ---
 
@@ -315,6 +316,25 @@ Recommendations below assume standard 5v5 pacing (milestones at Lv 5, 10, 15) an
   - **`augmentPickRate`:** Tracks how often each Augment is chosen when offered across the 3-card presentation.
   - **`augmentWinRateDelta`:** Tracks `(winRateWithAugment - champBaselineWinRate)` broken down by `champId`, `milestone` (`5 / 10 / 15`), `teamComp` (Poke / Dive / Front-to-Back), and `augmentPickOrder`.
   - **`synergyTriggerCount` & `rerollUsage`:** Counts combat activations of the `3` synergies plus how frequently players spend their shared `1` reroll at Lv 5, Lv 10, and Lv 15.
+
+### 11.2. Bespoke Full-Color `48x48` Augment SVG Emblems (3D DOM & 2D Phaser Parity)
+All 26 Code Augments render with painted full-color programmer-office vector emblems from `src/three/hud/augment-spell-icons.js` (`AUGMENT_ICONS`, `AUGMENT_FALLBACK_SVG`, `hasAugmentIcon`, `getAugmentSvg`, `augmentIconHtml`), eliminating raw Unicode emoji placeholders across both renderers:
+
+- **Authoring & Isolation Contract:** Every emblem uses `viewBox="0 0 48 48"`, zero `<filter>` tags, zero external image/font links, zero raw Unicode emojis, and globally unique `<defs>` IDs prefixed `baug-<augId>-*` (plus `baug-fallback-*`) so picker modals, owned trays, tooltips, and scoreboards never collide in the DOM.
+- **Tier-Coded Metallic Frames (mapped to `RARITY_COLOR`):**
+  | `augments.js` Rarity | `RARITY_COLOR` | Frame Tier | Visual Treatment |
+  | :--- | :---: | :--- | :--- |
+  | `common` | `#39c2ff` | **Silver** (Cyber-Steel) | Brushed steel-to-cyan rim gradient (`#f1f5f9 -> #94a3b8 -> #38bdf8`), subtle cyan corner ticks, obsidian-slate backing |
+  | `rare` | `#c44dff` | **Gold** (Gilded Amethyst-Gold) | Warm gold-to-amethyst rim (`#fef08a -> #f59e0b -> #c44dff`), top-center chevron crest, deep plum-obsidian backing |
+  | `epic` | `#ffd23f` | **Prismatic** (Holographic Gold) | Multi-stop cyan/gold/magenta/violet iridescent rim, outer luminous halo (`rx="8.6"`), 4-corner prismatic diamond studs |
+- **Synergy Corner Pips:** The 6 augments participating in `AUGMENT_SYNERGIES` carry a corner medallion socket at `(40.5, 7.5)` so players identify 2-piece combos at a glance:
+  - `cascade_overflow` (`chain_reaction`, `overload`): Amber-orange plasma diamond pip.
+  - `immortal_hotfix` (`last_stand`, `emergency_patch`): Emerald-gold medical cross pip.
+  - `shadow_ops` (`bush_hacker`, `ghost_protocol`): Cyan-violet stealth diamond pip.
+- **Cross-Renderer Consumption:**
+  - **3D Cyber-IDE DOM:** `src/three/hud/augments.js` renders `augmentIconHtml(id, 56)` on the 3-card offer tray, `26px` icons in the installed augments tray, and `16px` partner icons inside active synergy hint banners; `src/three/hud/scoreboard.js` renders `16px` augment emblems per champion row.
+  - **2D Phaser Lazy Texture Bridge (`src/ui/moba/skillIcons2d.js`):** Rather than decoding all 176 game icons upfront, `ensureAugmentTextures(scene, augIds, onReady)` lazily rasterizes only offered/owned augment SVGs into `64x64` `CanvasTexture`s keyed `bs_aug_<id>` (coalesced per `requestAnimationFrame` with scene `shutdown`/`destroy` cleanup) and binds them in `src/ui/moba/AugmentPanel.js` via `applyAugmentIcon`.
+- **Automated Verification:** `server/tests/icons_smoke.mjs` (run by `npm run check`) verifies 26/26 augment coverage, prefix compliance, global `<defs>` ID uniqueness across all 220 game SVGs, valid `url(#...)` references, zero `<filter>` tags, zero raw Unicode emojis, and headless `skillIcons2d.js` key resolution.
 
 ### 11.3. Quick-Reference Augment Rarity & Group Totals
 | Group | Common (60%) | Rare (30%) | Epic (10%) | Group Total |

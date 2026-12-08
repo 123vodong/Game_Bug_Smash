@@ -797,16 +797,18 @@ try {
     assert.ok(me.hp > me.maxHp - 300, 'OfflineSim: fountain heals');
     assert.equal(me._stats.healShield, 0, 'OfflineSim: fountain regen excluded from healShield');
 
+    const dmgDummy = reds.find((c) => c.champ !== 'ledger' && c.champ !== 'guard' && c.champ !== 'arch') || reds[0];
     me.x = 3000; me.y = 3000;
-    reds[0].x = 3150; reds[0].y = 3000;
+    dmgDummy.x = 3150; dmgDummy.y = 3000;
+    dmgDummy.shield = 0;
     me.hp = me.maxHp - 200;
     sim._healChamp(me, 100, me, false);
     sim._grantShield(me, 150, sim.t + 3000, me);
     assert.equal(Math.round(me._stats.healShield), 250, 'OfflineSim: heal + shield tracked');
 
-    sim._damage(reds[0], 200, me, false, false, 'physical', { slot: 'aa', kind: 'atk' });
+    sim._damage(dmgDummy, 200, me, false, false, 'physical', { slot: 'aa', kind: 'atk' });
     assert.ok(me._stats.dmgChamps > 0 && me._stats.dmgChamps < 200, 'OfflineSim: post-mitigation dmgChamps');
-    assert.equal(Math.round(reds[0]._stats.dmgTaken), Math.round(me._stats.dmgChamps));
+    assert.equal(Math.round(dmgDummy._stats.dmgTaken), Math.round(me._stats.dmgChamps));
 
     sim._damage(redTw, 300, me, false, false, 'physical', { slot: 'aa', kind: 'atk' });
     assert.ok(me._stats.dmgStructs > 0, 'OfflineSim: dmgStructs incremented');

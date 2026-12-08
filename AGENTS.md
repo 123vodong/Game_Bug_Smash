@@ -2,12 +2,12 @@
 
 ## Project
 
-Bug Smash is a browser game using Phaser 3.70, plain JavaScript ES modules, and Colyseus for online play. There is no client build step. `index.html` loads `src/main.js`; the Phaser 2D game is the default, and the Three.js renderer is opt-in with `?renderer=3d` or `bs.renderer=3d`.
+Bug Smash is a browser game using Three.js r160, Phaser 3.70, plain JavaScript ES modules, and Colyseus for online play. There is no client build step. `index.html` loads `src/main.js`; `src/core/RendererPref.js` defaults to the Three.js 3D renderer (`bs.renderer='auto'`) on hardware-accelerated WebGL2 devices with automatic Phaser 2D fallback on unsupported/software GPUs or startup crashes, and supports explicit `?renderer=2d` / `?renderer=3d` URL overrides and `bs.renderer='auto'|'3d'|'2d'`.
 
 ## Where to make changes
 
 - `src/scenes/`, `src/entities/`, `src/systems/`, `src/ui/`, `src/core/`, and `src/data/`: Phaser client.
-- `src/three/`: opt-in Three.js renderer and its HUD, world, units, and effects.
+- `src/three/`: Three.js 3D renderer (smart default on hardware WebGL2 via `src/core/RendererPref.js`) and its HUD, world, units, and effects.
 - `src/story2/`: Story Mode 2.0, loaded on demand.
 - `server/`: Colyseus server, room logic, authoritative rules, and server tests.
 - `shared/moba/`: game data and rules shared by client and server.

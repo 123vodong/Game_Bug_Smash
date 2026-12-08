@@ -19,6 +19,7 @@
 import * as R from '../../../shared/moba/rules.js';
 import { CHAMP_RADIUS } from '../../../shared/moba/map.js';
 import { CHAMPIONS, resolveSkill, parseKitTags, parseCcTags, CC_TYPES, autoAimsAtEnemy, autoAimReach } from '../../../shared/moba/champions.js';
+import { masteryLevelForPoints } from '../../../shared/moba/progression.js';
 import { SPELLS } from '../../../shared/moba/spells.js';
 import { t } from '../../core/I18n.js';
 import { AudioManager } from '../../core/AudioManager.js';
@@ -34,6 +35,10 @@ const AUTO_AIM_SELF_PX = 60;   // cursor on your own champion -> auto-aim
 const AIM_DRAG_PX = 14;        // touch: finger travel from a skill button before it counts as a drag-aim
 const PING_DEADZONE_PX = 26;   // radial ping wheel deadzone radius (CSS px)
 const CHAMP_PICK_RADIUS = 95;  // fallback champion pick radius when Target Champions Only filters out minions/towers
+const EMOTE_CLIENT_THROTTLE_MS = 3500; // client-side throttle matching server 4s emote rate limit
+const OBJECTIVE_SCAN_PAD_PX = 320;
+const OBJECTIVE_ADVANCE_PX = 240;
+const TOUCH_WARD_LEAD_PX = 240;
 const NO_AIM_TYPES = new Set(['stance', 'echo', 'timebox', 'pickup', 'objcmd', 'resolve', 'rewind']);
 const FORCED_CC = new Set(['suppress', 'airborne', 'charm', 'fear', 'taunt']);
 const SPEC_BLUE_KEYS = { Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3, Digit5: 4 };
@@ -57,6 +62,92 @@ function ccIconKey(cc) {
   return 'stun';
 }
 
+function eachEntry(col, fn) {
+  if (!col) return;
+  if (typeof col.forEach === 'function') {
+    col.forEach((v, k) => fn(v, k));
+    return;
+  }
+  if (typeof col === 'object') {
+    for (const [k, v] of Object.entries(col)) fn(v, k);
+  }
+}
+
+/**
+ * Pure objective target resolver for touch TOWER / CREEP attack-move priority.
+ * Never selects enemy champions. Prefers structures (or minions when priority === 'minion'),
+ * falling back to an advance point along lastMoveDir or toward the enemy core.
+ */
+export function resolveObjectiveAttackTarget(state, pos, myTeam, range = 300, lastMoveDir = null, priority = 'structure') {
+  if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return null;
+  const reach = (Number.isFinite(range) && range > 0 ? range : 300) + OBJECTIVE_SCAN_PAD_PX;
+  let bestStruct = null;
+  let bestStructDist = reach + 1e-6;
+  let enemyCore = null;
+
+  eachEntry(state && state.structures, (s, key) => {
+    if (!s || s.team === myTeam) return;
+    if (s.kind === 'core' && Number.isFinite(s.x) && Number.isFinite(s.y)) enemyCore = s;
+    if (s.alive === false || (s.hp != null && s.hp <= 0) || s.invulnerable) return;
+    if (!Number.isFinite(s.x) || !Number.isFinite(s.y)) return;
+    const d = Math.hypot(s.x - pos.x, s.y - pos.y);
+    if (d <= bestStructDist) {
+      bestStructDist = d;
+      bestStruct = { id: s.id != null ? s.id : key, x: s.x, y: s.y, kind: 'structure' };
+    }
+  });
+
+  let bestUnit = null;
+  let bestUnitDist = reach + 1e-6;
+  let bestUnitEpic = false;
+  eachEntry(state && state.units, (u, key) => {
+    if (!u || u.team === myTeam) return;
+    if (u.alive === false || (u.hp != null && u.hp <= 0)) return;
+    if (u.kind === 'pet' || u.kind === 'ward' || u.kind === 'obj') return;
+    if (!Number.isFinite(u.x) || !Number.isFinite(u.y)) return;
+    const d = Math.hypot(u.x - pos.x, u.y - pos.y);
+    if (d > reach + 1e-6) return;
+    const isEpic = u.kind === 'deadline' || u.kind === 'golden' || u.kind === 'herald';
+    const better = d < bestUnitDist - 1 || (Math.abs(d - bestUnitDist) <= 1 && isEpic && !bestUnitEpic);
+    if (better) {
+      bestUnitDist = d;
+      bestUnitEpic = isEpic;
+      bestUnit = { id: u.id != null ? u.id : key, x: u.x, y: u.y, kind: 'unit' };
+    }
+  });
+
+  if (priority === 'minion') {
+    if (bestUnit) return bestUnit;
+    if (bestStruct) return bestStruct;
+  } else {
+    if (bestStruct) return bestStruct;
+    if (bestUnit) return bestUnit;
+  }
+
+  let dx = 0;
+  let dy = 0;
+  if (lastMoveDir && Number.isFinite(lastMoveDir.x) && Number.isFinite(lastMoveDir.y)) {
+    const l = Math.hypot(lastMoveDir.x, lastMoveDir.y);
+    if (l > 1e-4) { dx = lastMoveDir.x / l; dy = lastMoveDir.y / l; }
+  }
+  if (!dx && !dy && enemyCore) {
+    const cx = enemyCore.x - pos.x;
+    const cy = enemyCore.y - pos.y;
+    const l = Math.hypot(cx, cy);
+    if (l > 1e-4) { dx = cx / l; dy = cy / l; }
+  }
+  if (!dx && !dy) {
+    dx = myTeam === 'red' ? -Math.SQRT1_2 : Math.SQRT1_2;
+    dy = myTeam === 'red' ? Math.SQRT1_2 : -Math.SQRT1_2;
+  }
+  return {
+    id: null,
+    x: pos.x + dx * OBJECTIVE_ADVANCE_PX,
+    y: pos.y + dy * OBJECTIVE_ADVANCE_PX,
+    kind: 'advance',
+  };
+}
+
 export function createInput({ canvas, source, pick, project, camera, mode = 'team' }) {
   const hooks = {};
   const input = { hooks, isBlocked: null, pred: null, mouseWorld: null, selectedId: null };
@@ -66,7 +157,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
   let moveDest = null, movePath = null, dashUntil = 0, lastMoveDir = null;
   let ptrX = -1, ptrY = -1, ptrIn = false, ptrType = 'mouse', mouseMovedAt = 0, lastPtrX = -1, lastPtrY = -1;
   let rawClientX = 0, rawClientY = 0;
-  let dragAt = 0, stickAt = 0, sticking = false, voteOpen = false, voteMine = false, noEnemyAt = -1e9, stunToastAt = -1e9, hoverAt = 0, lastCursor = '';
+  let dragAt = 0, stickAt = 0, sticking = false, voteOpen = false, voteMine = false, noEnemyAt = -1e9, stunToastAt = -1e9, lastEmoteAt = -1e9, hoverAt = 0, lastCursor = '';
   let lastSpecFollowId = null;
   const keys = new Set();
   const now = () => performance.now();
@@ -143,6 +234,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     targetChampsActive = next;
     syncCursorClasses();
     try { if (hooks.setTargetChampsOnly) hooks.setTargetChampsOnly(targetChampsActive); } catch (_) { /* ignore */ }
+    try { if (hooks.onTargetChampsOnly) hooks.onTargetChampsOnly(targetChampsActive); } catch (_) { /* ignore */ }
   }
 
   function clearArmed() {
@@ -369,10 +461,10 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     order({ type: 'stop' });
     moveDest = null; movePath = null;
   }
-  function attackNearest(viaButton = false) {
+  function attackNearest(_viaButton = false) {
     if (!canAct()) return;
     const m = me(), p = posNow(), reach = (m.range || 300) + 160;
-    const co = !viaButton && ptrType !== 'touch' && targetChampsActive;
+    const co = !!targetChampsActive;
     const tg = nearestEnemy(p.x, p.y, reach, true) || (co ? null : nearestEnemy(p.x, p.y, reach, false, null, true));
     if (!tg) {
       const n = now();
@@ -380,6 +472,100 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
       return;
     }
     attackOrder(tg.id);
+  }
+  function attackObjective(priority = 'structure') {
+    if (!canAct()) return false;
+    checkHardCcToast();
+    const m = me(), p = posNow();
+    if (!m || !p) return false;
+    const prio = priority === 'minion' ? 'minion' : 'structure';
+    const range = m.range || 300;
+    const resolved = resolveObjectiveAttackTarget(state(), p, myTeam(), range, lastMoveDir, prio);
+    const rawX = resolved ? resolved.x : p.x;
+    const rawY = resolved ? resolved.y : p.y;
+    const w = source.world;
+    const c = w && w.clampToMap ? w.clampToMap(rawX, rawY) : { x: rawX, y: rawY };
+    order({
+      type: 'attackMove',
+      x: Math.round(c.x),
+      y: Math.round(c.y),
+      cursorTarget: true,
+      champsOnly: false,
+      prefer: 'objective',
+      objectivePriority: prio,
+    });
+    if (hooks.clickMark) hooks.clickMark(c.x, c.y, 0xf5b841);
+    const inReach = resolved && resolved.kind !== 'advance' && Math.hypot(resolved.x - p.x, resolved.y - p.y) <= range + 75;
+    if (inReach) {
+      moveDest = null;
+      movePath = null;
+    } else {
+      predictMoveTo(c.x, c.y);
+    }
+    return true;
+  }
+  function triggerEmote(kind = 'mastery') {
+    if (!canAct()) return false;
+    const m = me();
+    if (!m || m.dead) return false;
+    const tNow = now();
+    if (tNow - lastEmoteAt < EMOTE_CLIENT_THROTTLE_MS) return false;
+    lastEmoteAt = tNow;
+    let level = 1;
+    try {
+      const info = SaveManager.getChampMastery?.(m.champ);
+      if (info && Number.isFinite(Number(info.level))) {
+        level = Number(info.level);
+      } else if (info && Number.isFinite(Number(info.points))) {
+        level = masteryLevelForPoints(info.points).level;
+      }
+    } catch (_) {
+      level = 1;
+    }
+    level = Math.max(1, Math.min(7, Math.floor(level) || 1));
+    send('emote', { kind: kind === 'mastery' ? 'mastery' : 'mastery', level });
+    try { if (hooks.onEmoteSent) hooks.onEmoteSent(R.EMOTE_COOLDOWN_MS || 4000); } catch (_) { /* ignore */ }
+    return true;
+  }
+  function placeWardAuto() {
+    if (!canAct()) return false;
+    const p = posNow();
+    if (!p) return false;
+    const d = lastMoveDir && Number.isFinite(lastMoveDir.x) && Number.isFinite(lastMoveDir.y)
+      ? lastMoveDir
+      : { x: 0, y: 0 };
+    const rx = p.x + d.x * TOUCH_WARD_LEAD_PX;
+    const ry = p.y + d.y * TOUCH_WARD_LEAD_PX;
+    const w = source.world;
+    const c = w && w.clampToMap ? w.clampToMap(rx, ry) : { x: rx, y: ry };
+    send('ward', { x: Math.round(c.x), y: Math.round(c.y) });
+    return true;
+  }
+  function getCameraFocusWorld() {
+    if (!pick || !canvas) return null;
+    const r = canvas.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0)) return null;
+    const h = pick(r.width * 0.5, r.height * 0.5);
+    if (h && h.ground && Number.isFinite(h.ground.x) && Number.isFinite(h.ground.y)) {
+      return { x: h.ground.x, y: h.ground.y };
+    }
+    return null;
+  }
+  function sendTouchPing(kind = 'default', worldPos = null) {
+    if (!canPing() || kind === 'cancel') return false;
+    const allowed = Array.isArray(R.PING_KINDS) ? R.PING_KINDS : ['default', 'danger', 'missing', 'omw', 'assist'];
+    const safeKind = allowed.includes(kind) ? kind : 'default';
+    let pt = worldPos && Number.isFinite(worldPos.x) && Number.isFinite(worldPos.y) ? worldPos : null;
+    if (!pt) {
+      const c = cam();
+      if (c && c.locked === false) pt = getCameraFocusWorld();
+    }
+    if (!pt) pt = posNow() || me();
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return false;
+    const w = source.world;
+    const clamped = w && w.clampToMap ? w.clampToMap(pt.x, pt.y) : { x: pt.x, y: pt.y };
+    send('ping', { kind: safeKind, x: Math.round(clamped.x), y: Math.round(clamped.y) });
+    return true;
   }
 
   // ---------------- casts ----------------
@@ -509,7 +695,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     if (!v) return false;
     const { sk, tNow, rcLive } = v;
     const pos = posNow(); if (!pos) return false;
-    const co = !viaButton && ptrType !== 'touch' && targetChampsActive;
+    const co = !!targetChampsActive;
     const auto = !manual && (viaButton || autoAimWanted(pos));
     const em = manual || effMouse();
     let aimPt = auto || !em ? autoAim(sk, pos, co) : { x: em.x, y: em.y, id: null };
@@ -576,7 +762,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     const v = validateSpellCast(slot);
     if (!v) return false;
     const { m, K, sp } = v;
-    const co = !viaButton && ptrType !== 'touch' && targetChampsActive;
+    const co = !!targetChampsActive;
     let aimPt = null;
     if (manual) {
       let id = null;
@@ -605,7 +791,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
   /** aim for a summoner spell: cursor (+ nearest enemy id) or auto-aim */
   function aimFor(viaButton) {
     const pos = posNow(); if (!pos) return null;
-    const co = !viaButton && ptrType !== 'touch' && targetChampsActive;
+    const co = !!targetChampsActive;
     if (!viaButton && !autoAimWanted(pos)) {
       const m = effMouse(); let id = null;
       const hit = pick && ptrIn ? pickFiltered(ptrX, ptrY, co) : null;
@@ -740,7 +926,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
         const st = state();
         const isChamp = !!(st && st.champions && st.champions.get && st.champions.get(hit.unitId));
         const isStruct = !!(st && st.structures && st.structures.get && st.structures.get(hit.unitId));
-        const isEpic = !!(e && (e.kind === 'deadline' || e.kind === 'golden'));
+        const isEpic = !!(e && (e.kind === 'deadline' || e.kind === 'golden' || e.kind === 'herald'));
         if (e && e.dead !== true && e.alive !== false && (isChamp || isStruct || isEpic)) {
           targetId = hit.unitId;
           if (isEpic || (e.team && e.team !== myTeam())) targetIsEnemyThreat = true;
@@ -882,7 +1068,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
       if (held || (aimSess && aimSess.moved)) { cancelHeld(); aimSess = null; return; }
     }
 
-    const co = !touch && targetChampsActive;
+    const co = !!targetChampsActive;
     const hit = pickFiltered(ptrX, ptrY, co);
     const g = hit && hit.ground; if (!g) return;
 
@@ -1013,6 +1199,12 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     }
 
     const action = codeToAction[code] || '';
+    if (ev.ctrlKey && (code === 'Digit6' || code === 'Numpad6')) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (!ev.repeat) triggerEmote('mastery');
+      return;
+    }
     if (ev.ctrlKey && (action === 'q' || action === 'w' || action === 'e' || action === 'r')) {
       ev.preventDefault(); ev.stopPropagation();
       if (!ev.repeat) upgrade(action);
@@ -1275,7 +1467,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
 
     if ((rightHeld || touchHeld) && ptrIn && canAct() && tNow - dragAt > DRAG_ORDER_MS) {
       dragAt = tNow;
-      const co = !touchHeld && targetChampsActive;
+      const co = !!targetChampsActive;
       const h = pickFiltered(ptrX, ptrY, co);
       if (h && h.ground && !(h.unitId && isEnemyId(h.unitId) && (!co || isChampId(h.unitId)))) moveOrder(h.ground.x, h.ground.y, false);
     }
@@ -1306,6 +1498,16 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
   input.heldInfo = () => held && { slot: held.slot, mode: held.mode, since: Date.now() - (now() - held.since), spec: held.spec };
   input.cast = cast; input.spell = spell; input.upgrade = upgrade; input.recall = recall;
   input.attackNearest = (viaButton = true) => attackNearest(viaButton);
+  input.attackObjective = attackObjective;
+  input.triggerEmote = triggerEmote;
+  input.getEmoteCooldownMs = () => Math.max(0, (R.EMOTE_COOLDOWN_MS || 4000) - (now() - lastEmoteAt));
+  input.setTargetChampsOnly = (on) => { setTargetChampsActive(on); return targetChampsActive; };
+  input.toggleTargetChampsOnly = () => { setTargetChampsActive(!targetChampsActive); return targetChampsActive; };
+  input.isTargetChampsOnly = () => !!targetChampsActive;
+  input.getTargetChampsOnly = () => !!targetChampsActive;
+  input.placeWardAuto = placeWardAuto;
+  input.getCameraFocusWorld = getCameraFocusWorld;
+  input.sendTouchPing = sendTouchPing;
   input.stop = stop; input.vote = vote;
 
   addEventListener('pointerdown', onWinPointerDownCapture, true);
@@ -1327,6 +1529,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     if (targetChampsActive) {
       targetChampsActive = false;
       try { if (hooks.setTargetChampsOnly) hooks.setTargetChampsOnly(false); } catch (_) { /* ignore */ }
+      try { if (hooks.onTargetChampsOnly) hooks.onTargetChampsOnly(false); } catch (_) { /* ignore */ }
     }
     syncCursorClasses();
     clearHover();

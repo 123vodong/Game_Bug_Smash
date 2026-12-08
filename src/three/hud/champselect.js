@@ -1,24 +1,35 @@
-// src/three/hud/champselect.js — 3D Draft Champion Select & 5v5 Matchup Loading Screen.
+// src/three/hud/champselect.js — 3D Draft Champion Select (Ban Phase, Role Selector, Pick & 5v5 Matchup Loading Screen).
 // Author: Duke Nguyen <duc.nguyen@onethesis.com>
 //
-// createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeave, spells }) -> { update(), destroy() }
-//   snap() -> { phase:'select'|'loading', selectEndsAt, loadingEndsAt, now, rows:[{id,team,champ,locked,name,isBot,spellD,spellF,hat?}] }
-//   onPick(champId) / onLock() / onSpells(d, f) / onLeave() — caller owns the transport (room.send or LocalDraft).
+// createChampSelect({ myId, snap, onPick, onLock, onBan, onLockBan, onRole, onSpells, onLeave, spells }) -> { update(), destroy() }
+//   snap() -> {
+//     phase:'ban'|'select'|'loading', draftMode?:'blind'|'draft',
+//     selectEndsAt, loadingEndsAt, now,
+//     draft?: { banEndsAt, banSeats:{blue,red}, banned:[], roles:{} }, draftJson?: string,
+//     rows:[{id,team,champ,locked,name,isBot,spellD,spellF,hat?,role?}]
+//   }
+//   onPick(champId) / onLock() / onBan(champId) / onLockBan() / onRole(role) / onSpells(d, f) / onLeave() — caller owns the transport.
 //
 // Draft rules:
-// - Teammates' hovers & locks are visible and block duplicate picks; enemy duplicates are allowed.
+// - Ban phase (draft mode): simultaneous 3v3 bans with hidden opponent hovers until locked; teammate locked bans block duplicates.
+// - Pick phase: teammates' hovers & locks are visible and block duplicate picks; banned champions are disabled; in draft mode, enemy locked champions are also disabled (no mirror picks).
 // - Enemies remain hidden ("Picking..." / "Hovering...") until locked in.
-// - Picks are rate-throttled above PICK_RATE_MS with optimistic local selection and server-echoed auto-lock.
+// - Picks/bans are rate-throttled above PICK_RATE_MS with optimistic local selection and server-echoed auto-lock.
 // - Persistent DOM scaffold: mounted once and patched in-place so scrollTop, search focus, and spell popover never reset.
 
 import { CHAMPIONS, CHAMPION_IDS, ROLE_ORDER, isChampionId } from '../../../shared/moba/champions.js';
 import { SPELLS, SPELL_IDS, DEFAULT_SPELLS, ROLE_SPELLS, validSpellPair, isSpellId } from '../../../shared/moba/spells.js';
-import { TEAM_INFO, TEAM_SIZE, SELECT_MS, LOADING_MS, PICK_RATE_MS } from '../../../shared/moba/rules.js';
+import { TEAM_INFO, TEAM_SIZE, SELECT_MS, LOADING_MS, PICK_RATE_MS, BAN_MS, BAN_SLOTS_PER_TEAM } from '../../../shared/moba/rules.js';
+import { ROLES, normalizeDraftMode, parseDraftJson, normalizeRole, roleTagToLane } from '../../../shared/moba/progression.js';
+import { SaveManager } from '../../core/SaveManager.js';
 import { tText } from '../../core/I18n.js';
 import { AudioManager } from '../../core/AudioManager.js';
-import { UI_ICONS, champCrestSvg, spellIconHtml, laneIconHtml } from './select-icons.js';
+import * as SelectIcons from './select-icons.js';
+import { skillIconHtml } from './skill-icons.js';
 import { hudIconHtml } from './shop.js';
 import { createChampStage3D } from './champ-stage3d.js';
+
+const { UI_ICONS, champCrestSvg, spellIconHtml, laneIconHtml } = SelectIcons;
 
 const SEND_GAP_MS = PICK_RATE_MS + 30;
 const OPTIMISTIC_MS = 900;
@@ -39,6 +50,64 @@ const LANE_COLORS = {
   bot: '#38bdf8',
   support: '#f472b6',
 };
+
+const ROLE_COLORS = {
+  top: '#f59e0b',
+  jg: '#22c55e',
+  mid: '#a855f7',
+  bot: '#38bdf8',
+  sup: '#f472b6',
+};
+
+const BAN_SLASH_FALLBACK = '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7.2" stroke="currentColor" stroke-width="1.9"/><line x1="4.8" y1="4.8" x2="15.2" y2="15.2" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>';
+
+function roleIconHtml(role, size = 14) {
+  if (typeof SelectIcons.roleIconHtml === 'function') return SelectIcons.roleIconHtml(role, size);
+  const lane = roleTagToLane(role) || role || 'mid';
+  return laneIconHtml(lane, size);
+}
+
+function banSlashSvg(size = 16) {
+  return resizeSvg(SelectIcons.UI_ICONS?.banSlash || BAN_SLASH_FALLBACK, size);
+}
+
+function readDraftState(s) {
+  if (!s) return { banEndsAt: 0, banSeats: { blue: [], red: [] }, banned: [], roles: {} };
+  if (s.draft && typeof s.draft === 'object') {
+    const roles = {};
+    const rawRoles = s.draft.roles && typeof s.draft.roles === 'object' ? s.draft.roles : (s.roles || {});
+    for (const [k, v] of Object.entries(rawRoles)) {
+      const tag = normalizeRole(v);
+      if (k && tag) roles[k] = tag;
+    }
+    return {
+      banEndsAt: Number(s.draft.banEndsAt ?? s.banEndsAt) || 0,
+      banSeats: {
+        blue: Array.isArray(s.draft.banSeats?.blue) ? s.draft.banSeats.blue : [],
+        red: Array.isArray(s.draft.banSeats?.red) ? s.draft.banSeats.red : [],
+      },
+      banned: Array.isArray(s.draft.banned) ? s.draft.banned.filter(Boolean) : (Array.isArray(s.banned) ? s.banned.filter(Boolean) : []),
+      roles,
+    };
+  }
+  if (typeof s.draftJson === 'string' && s.draftJson) return parseDraftJson(s.draftJson);
+  const roles = {};
+  if (s.roles && typeof s.roles === 'object') {
+    for (const [k, v] of Object.entries(s.roles)) {
+      const tag = normalizeRole(v);
+      if (k && tag) roles[k] = tag;
+    }
+  }
+  return {
+    banEndsAt: Number(s.banEndsAt) || 0,
+    banSeats: {
+      blue: Array.isArray(s.banSeats?.blue) ? s.banSeats.blue : [],
+      red: Array.isArray(s.banSeats?.red) ? s.banSeats.red : [],
+    },
+    banned: Array.isArray(s.banned) ? s.banned.filter(Boolean) : [],
+    roles,
+  };
+}
 
 const LOADING_TIPS = [
   'Tip: Never deploy on Friday without Alt+Tab ready to cross walls.',
@@ -169,6 +238,10 @@ const CSS = `
   width:7px;height:7px;border-radius:50%;background:#0ac8b9;
   box-shadow:0 0 8px #0ac8b9;animation:bscsPulse 1.6s ease-in-out infinite;
 }
+.bscs-phase-pill.is-ban{
+  background:rgba(255,68,92,0.18);border-color:rgba(255,94,94,0.62);color:#ffb8c1;
+}
+.bscs-phase-pill.is-ban .dot{background:#ff4d64;box-shadow:0 0 9px #ff4d64}
 .bscs-phase-pill.is-locked{
   background:rgba(126,217,87,0.14);border-color:rgba(126,217,87,0.5);color:#bdf5a0;
 }
@@ -179,6 +252,69 @@ const CSS = `
 .bscs-phase-pill.is-loading .dot{background:#f0d58a;box-shadow:0 0 8px #f0d58a}
 .bscs-phase-pill.is-spectator{
   background:rgba(10,200,185,0.16);border-color:rgba(94,242,230,0.56);color:#c4fff9;
+}
+.bscs.is-ban-phase .bscs-vignette{
+  background:
+    radial-gradient(ellipse 56% 52% at 50% 42%, rgba(28,6,12,0) 0%, rgba(28,6,12,0.34) 65%, rgba(16,4,8,0.86) 100%),
+    linear-gradient(180deg, rgba(24,6,12,0.78) 0%, rgba(6,11,18,0) 18%, rgba(6,11,18,0) 68%, rgba(16,5,10,0.88) 100%);
+}
+.bscs.is-ban-phase .bscs-dock{
+  border-color:rgba(255,94,94,0.48);
+  box-shadow:0 -8px 28px rgba(48,6,14,0.55);
+}
+
+/* Ban Strip (Draft Mode: Ban Phase + Select Phase Banned Bar) */
+.bscs-ban-bar{
+  flex:0 0 auto;pointer-events:auto;z-index:9;
+  display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;
+  padding:5px 16px;
+  background:linear-gradient(90deg,rgba(12,24,38,0.92) 0%,rgba(28,10,18,0.94) 50%,rgba(36,12,18,0.92) 100%);
+  border-bottom:1px solid rgba(255,94,94,0.34);
+  backdrop-filter:blur(8px);
+}
+.bscs-ban-side{display:flex;align-items:center;gap:6px;min-width:0}
+.bscs-ban-side.right{justify-content:flex-end}
+.bscs-ban-side-lbl{
+  font-size:10px;font-weight:800;letter-spacing:0.09em;text-transform:uppercase;
+  color:#8ea9bc;white-space:nowrap;
+}
+.bscs-ban-tray{display:flex;align-items:center;gap:5px}
+.bscs-ban-slot{
+  position:relative;width:34px;height:34px;border-radius:4px;
+  display:flex;align-items:center;justify-content:center;flex-shrink:0;
+  background:rgba(7,13,22,0.9);border:1px solid rgba(94,126,144,0.34);
+  transition:border-color 0.16s,box-shadow 0.16s;
+}
+.bscs-ban-slot.is-me{
+  border-color:#f0d58a;box-shadow:0 0 0 1px rgba(240,213,138,0.42),0 0 10px rgba(240,213,138,0.22);
+}
+.bscs-ban-slot.is-hover{
+  border-color:#ff7b7b;box-shadow:0 0 10px rgba(255,94,94,0.36);
+}
+.bscs-ban-slot.is-locked{
+  border-color:rgba(255,78,96,0.72);background:rgba(36,10,16,0.94);
+}
+.bscs-ban-slot.is-locked .bscs-ban-crest{opacity:0.5;filter:saturate(0.35)}
+.bscs-ban-slot.is-empty{opacity:0.55;border-style:dashed}
+.bscs-ban-crest{line-height:0;display:flex;align-items:center;justify-content:center}
+.bscs-ban-slash{
+  position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  color:#ff4d64;pointer-events:none;
+  filter:drop-shadow(0 0 4px rgba(0,0,0,0.85));
+}
+.bscs-ban-dot{
+  position:absolute;bottom:2px;right:2px;width:6px;height:6px;border-radius:50%;
+  background:#ff7b7b;box-shadow:0 0 6px #ff5e5e;animation:bscsPulse 1.2s ease-in-out infinite;
+}
+.bscs-ban-mid{
+  display:inline-flex;align-items:center;gap:7px;
+  padding:4px 12px;border-radius:3px;
+  background:rgba(255,68,92,0.14);border:1px solid rgba(255,94,94,0.45);
+  color:#ffc2ca;font-size:11px;font-weight:900;letter-spacing:0.1em;text-transform:uppercase;
+  white-space:nowrap;
+}
+.bscs-ban-mid.is-done{
+  background:rgba(16,24,34,0.86);border-color:rgba(255,94,94,0.35);color:#ff9aa6;
 }
 .bscs.is-spectator .bscs-draft{
   grid-template-columns:minmax(256px,390px) minmax(136px,220px) minmax(256px,390px);
@@ -251,6 +387,10 @@ const CSS = `
   background:linear-gradient(90deg,#0ac8b9 0%,#f0d58a 100%);
   box-shadow:0 0 10px rgba(10,200,185,0.6);
   transition:width 0.18s linear,background 0.2s ease;
+}
+.bscs-cd-fill.is-ban{
+  background:linear-gradient(90deg,#ff3b5c 0%,#ff9f43 100%);
+  box-shadow:0 0 12px rgba(255,68,92,0.75);
 }
 .bscs-cd-fill.urgent{
   background:linear-gradient(90deg,#ff3b5c 0%,#ff8c42 100%);
@@ -344,6 +484,13 @@ const CSS = `
   background:rgba(200,155,60,0.22);border:1px solid rgba(240,213,138,0.45);
   color:#f7e4ac;font-size:9px;font-weight:800;letter-spacing:0.06em;
 }
+.bscs-role-badge{
+  display:inline-flex;align-items:center;gap:3px;flex-shrink:0;
+  padding:1px 5px;border-radius:2px;
+  background:rgba(8,18,28,0.88);border:1px solid var(--rc,#0ac8b9);
+  color:var(--rc,#0ac8b9);font-size:9px;font-weight:800;letter-spacing:0.05em;text-transform:uppercase;
+}
+.bscs-role-badge svg{display:block;flex-shrink:0}
 .bscs-slot-spells{
   display:flex;flex-direction:column;gap:3px;flex-shrink:0;
 }
@@ -451,19 +598,33 @@ const CSS = `
   backdrop-filter:blur(8px);
   max-width:740px;width:100%;margin:0 auto;
 }
-.bscs-sk-keys{display:flex;gap:5px;flex-shrink:0}
+.bscs-sk-keys{display:flex;gap:6px;flex-shrink:0}
 .bscs-sk-btn{
-  width:38px;height:38px;border-radius:4px;cursor:pointer;
+  position:relative;width:42px;height:42px;padding:0;overflow:hidden;
+  border-radius:4px;cursor:pointer;
   display:flex;align-items:center;justify-content:center;
-  background:#0a1722;border:1px solid rgba(82,122,140,0.42);
-  color:#9ab6c8;font-size:13px;font-weight:900;letter-spacing:0.04em;
-  transition:border-color 0.14s,background 0.14s,color 0.14s,transform 0.1s;
+  background:#0a1722;border:1px solid rgba(82,122,140,0.48);
+  color:#9ab6c8;font-size:12px;font-weight:900;letter-spacing:0.04em;
+  transition:border-color 0.14s,background 0.14s,color 0.14s,transform 0.1s,box-shadow 0.14s;
+}
+.bscs-sk-btn .bsi-skill{display:inline-flex;align-items:center;justify-content:center;line-height:0}
+.bscs-sk-btn .bsi-skill svg{display:block;border-radius:3px}
+.bscs-sk-kbd{
+  position:absolute;right:1px;bottom:1px;z-index:2;
+  min-width:14px;height:14px;padding:0 3px;border-radius:2px;
+  display:inline-flex;align-items:center;justify-content:center;
+  background:rgba(6,11,18,0.9);border:1px solid rgba(200,155,60,0.65);
+  color:#f5e4b3;font-size:9px;font-weight:900;line-height:1;
+  pointer-events:none;
 }
 .bscs-sk-btn:hover{border-color:#0ac8b9;color:#e6fffd}
 .bscs-sk-btn.on{
   border-color:#f0d58a;color:#fff6d6;
   background:linear-gradient(145deg,rgba(78,64,28,0.88),rgba(18,28,36,0.94));
-  box-shadow:0 0 10px rgba(240,213,138,0.28);
+  box-shadow:0 0 11px rgba(240,213,138,0.34);
+}
+.bscs-sk-btn.on .bscs-sk-kbd{
+  background:#f0d58a;border-color:#fff2c6;color:#071018;
 }
 .bscs-sk-btn:active{transform:scale(0.95)}
 .bscs-sk-info{flex:1;min-width:0}
@@ -560,7 +721,7 @@ const CSS = `
   text-align:center;
   transition:border-color 0.12s,transform 0.1s,background 0.14s,opacity 0.14s;
 }
-.bscs-card:hover:not(.taken):not(.off){
+.bscs-card:hover:not(.taken):not(.off):not(.banned):not(.enemy-locked){
   border-color:#0ac8b9;background:linear-gradient(155deg,rgba(20,46,58,0.96),rgba(10,22,32,0.96));
   transform:translateY(-1px);
 }
@@ -577,23 +738,54 @@ const CSS = `
   background:linear-gradient(155deg,rgba(66,58,28,0.92),rgba(15,24,26,0.96));
   box-shadow:inset 0 0 0 1px rgba(240,213,138,0.55),0 0 12px rgba(240,213,138,0.22);
 }
+.bscs-card.ban-hover{
+  border-color:#ff5e5e;
+  background:linear-gradient(155deg,rgba(78,22,32,0.94),rgba(18,12,18,0.96));
+  box-shadow:inset 0 0 0 1px rgba(255,94,94,0.6),0 0 12px rgba(255,68,92,0.32);
+}
+.bscs-card.ban-locked{
+  border-color:#ff3b5c;
+  background:linear-gradient(155deg,rgba(92,16,28,0.95),rgba(20,8,14,0.98));
+  box-shadow:inset 0 0 0 1px rgba(255,78,96,0.7),0 0 14px rgba(255,68,92,0.35);
+}
 .bscs-card.locked{
   border-color:#7ed957;
   background:linear-gradient(155deg,rgba(26,64,36,0.92),rgba(10,24,16,0.96));
   box-shadow:inset 0 0 0 1px rgba(126,217,87,0.55),0 0 12px rgba(126,217,87,0.25);
 }
-.bscs-card.taken,.bscs-card.off{
+.bscs-card.taken,.bscs-card.off,.bscs-card.enemy-locked{
   opacity:0.36;cursor:not-allowed;filter:saturate(0.45);
 }
-.bscs-card-mark{
-  position:absolute;inset:0;display:none;align-items:center;justify-content:center;
+.bscs-card.banned{
+  opacity:0.34;cursor:not-allowed;filter:grayscale(0.85);
+  border-color:rgba(255,68,92,0.72);
+}
+.bscs-card-mark,.bscs-card-ban-mark{
+  position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:2px;
   border-radius:4px;pointer-events:none;
 }
-.bscs-card.taken .bscs-card-mark{
+.bscs-card.taken .bscs-card-mark,.bscs-card.enemy-locked .bscs-card-mark{
   display:flex;
-  background:repeating-linear-gradient(-45deg,rgba(8,14,22,0.55) 0 6px,rgba(255,94,94,0.14) 6px 12px);
+  background:repeating-linear-gradient(-45deg,rgba(8,14,22,0.58) 0 6px,rgba(255,94,94,0.16) 6px 12px);
   color:#ff847c;
 }
+.bscs-card.banned .bscs-card-mark{display:none}
+.bscs-card.banned .bscs-card-ban-mark{
+  display:flex;
+  background:repeating-linear-gradient(-45deg,rgba(32,6,12,0.78) 0 6px,rgba(255,48,72,0.28) 6px 12px);
+  color:#ff5268;
+}
+.bscs-card-ban-tag{
+  padding:1px 4px;border-radius:2px;
+  background:rgba(130,14,28,0.92);border:1px solid rgba(255,112,126,0.75);
+  color:#ffe3e6;font-size:8.5px;font-weight:900;letter-spacing:0.08em;text-transform:uppercase;
+}
+.bscs-card-enemy-tag{
+  display:none;padding:1px 4px;border-radius:2px;
+  background:rgba(76,22,28,0.92);border:1px solid rgba(255,120,120,0.65);
+  color:#ffd2d2;font-size:8px;font-weight:900;letter-spacing:0.07em;text-transform:uppercase;
+}
+.bscs-card.enemy-locked .bscs-card-enemy-tag{display:inline-block}
 .bscs-card-chk{
   position:absolute;top:4px;left:4px;display:none;
   width:16px;height:16px;border-radius:2px;
@@ -601,6 +793,31 @@ const CSS = `
   background:#225c2d;border:1px solid #7ed957;color:#d6ffca;
 }
 .bscs-card.locked .bscs-card-chk{display:flex}
+
+/* Compact Role Preference Bar */
+.bscs-role-bar{
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+  padding-top:6px;border-top:1px solid rgba(74,112,130,0.2);
+}
+.bscs-role-lbl{
+  font-size:10px;font-weight:800;letter-spacing:0.09em;text-transform:uppercase;
+  color:#7e9cb0;margin-right:2px;
+}
+.bscs-role-pills{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.bscs-role-btn{
+  display:inline-flex;align-items:center;gap:4px;
+  height:26px;padding:0 8px;border-radius:3px;cursor:pointer;
+  background:#091520;border:1px solid rgba(72,108,126,0.42);
+  color:#90acc0;font-size:10.5px;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;
+  transition:border-color 0.14s,background 0.14s,color 0.14s;
+}
+.bscs-role-btn:hover{border-color:var(--rc,#0ac8b9);color:#eef8fc}
+.bscs-role-btn.on{
+  border-color:var(--rc,#0ac8b9);color:#ffffff;
+  background:linear-gradient(155deg,rgba(22,42,56,0.95),rgba(9,17,26,0.98));
+  box-shadow:inset 0 0 0 1px var(--rc,#0ac8b9),0 0 8px rgba(10,200,185,0.2);
+}
+.bscs-role-hint{margin-left:auto;font-size:10px;color:#6f8da1}
 
 .bscs-empty{
   padding:22px 12px;text-align:center;color:#7d9ab0;font-size:12px;
@@ -736,11 +953,24 @@ const CSS = `
 }
 .bscs-lock:active:not(:disabled){transform:scale(0.98)}
 .bscs-lock:disabled{opacity:0.42;cursor:not-allowed;filter:saturate(0.45)}
+.bscs-lock.is-ban{
+  background:linear-gradient(150deg,#8c1d2e 0%,#4d111d 55%,#5c2614 100%);
+  border-color:#ff7b7b;color:#fff0f2;
+  box-shadow:0 4px 18px rgba(140,24,42,0.52),inset 0 1px 0 rgba(255,210,214,0.28);
+}
+.bscs-lock.is-ban:hover:not(:disabled){
+  filter:brightness(1.16);border-color:#ffb3bc;
+}
 .bscs-lock.is-locked{
   opacity:1;filter:none;cursor:default;
   background:linear-gradient(150deg,#1a4d2c,#0e2919);
   border-color:#7ed957;color:#c9fcb4;
   box-shadow:0 0 18px rgba(126,217,87,0.28);
+}
+.bscs-lock.is-ban.is-locked{
+  background:linear-gradient(150deg,#521622,#260a10);
+  border-color:#ff5e5e;color:#ffb8c1;
+  box-shadow:0 0 16px rgba(255,68,92,0.3);
 }
 .bscs-lock-kbd{
   padding:2px 5px;border-radius:2px;
@@ -875,8 +1105,13 @@ const CSS = `
   .bscs-hero-name{font-size:16px}
   .bscs-stats{display:none}
   .bscs-skills{padding:5px 7px;gap:7px}
-  .bscs-sk-btn{width:34px;height:34px;font-size:12px}
+  .bscs-sk-btn{width:36px;height:36px;font-size:11px}
+  .bscs-sk-btn .bsi-skill svg{width:32px;height:32px}
   .bscs-sk-desc{-webkit-line-clamp:1}
+  .bscs-ban-bar{padding:4px 8px;gap:6px}
+  .bscs-ban-side-lbl,.bscs-role-hint{display:none}
+  .bscs-ban-slot{width:28px;height:28px}
+  .bscs-ban-mid{font-size:9.5px;padding:3px 7px}
   .bscs-dock{padding:7px}
   .bscs-lane-btn span.lb{display:none}
   .bscs-search-wrap{min-width:100px;max-width:none}
@@ -893,7 +1128,18 @@ const CSS = `
 }
 `;
 
-export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeave, spells = DEFAULT_SPELLS }) {
+export function createChampSelect({
+  myId,
+  snap,
+  onPick,
+  onLock,
+  onBan,
+  onLockBan,
+  onRole,
+  onSpells,
+  onLeave,
+  spells = DEFAULT_SPELLS,
+}) {
   const style = document.createElement('style');
   style.textContent = CSS;
   const root = document.createElement('div');
@@ -916,10 +1162,16 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
   let view = null;
   let dead = false;
   let local = null;
+  let localBan = null;
+  let localRole = null;
   let lastSend = 0;
   let queued = '';
   let queueTimer = 0;
+  let lastBanSend = 0;
+  let queuedBan = '';
+  let banQueueTimer = 0;
   let want = null;
+  let wantBan = null;
   let flash = '';
   let flashErr = false;
   let flashAt = 0;
@@ -929,10 +1181,15 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
   let prevChamp = '';
   let prevHat = '';
   let prevLocked = false;
+  let prevBanLocked = false;
   let prevFilterKey = '';
   let prevGridStateKey = '';
+  let prevBanBarKey = '';
+  let prevRoleBarKey = '';
   let prevHeroKey = '';
+  let prevSkillChamp = '';
   let prevSkillKey = '';
+  let banTotalMs = BAN_MS;
   let selectTotalMs = SELECT_MS;
   let loadingTotalMs = LOADING_MS;
   let loadingTipIdx = Math.floor(Math.random() * LOADING_TIPS.length);
@@ -972,6 +1229,21 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
         </div>
         <div class="bscs-cd-rail"><div class="bscs-cd-fill" data-el="cd-fill"></div></div>
       </header>
+
+      <div class="bscs-ban-bar" data-el="ban-bar" hidden>
+        <div class="bscs-ban-side left">
+          <span class="bscs-ban-side-lbl" data-el="bans-ally-lbl">ALLY BANS</span>
+          <div class="bscs-ban-tray" data-el="bans-ally"></div>
+        </div>
+        <div class="bscs-ban-mid" data-el="ban-mid">
+          ${banSlashSvg(14)}
+          <span data-el="ban-mid-txt">BAN PHASE // SELECT CHAMPION TO BAN</span>
+        </div>
+        <div class="bscs-ban-side right">
+          <div class="bscs-ban-tray" data-el="bans-enemy"></div>
+          <span class="bscs-ban-side-lbl" data-el="bans-enemy-lbl">ENEMY BANS</span>
+        </div>
+      </div>
 
       <div class="bscs-draft" data-el="draft">
         <aside class="bscs-col ally">
@@ -1074,6 +1346,14 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
               <div class="bscs-empty" data-el="empty" hidden>No champions match this filter.</div>
             </div>
 
+            <div class="bscs-role-bar" data-el="role-bar">
+              <span class="bscs-role-lbl">ROLE</span>
+              <div class="bscs-role-pills" data-el="role-pills">
+                ${ROLES.map((r) => `<button type="button" class="bscs-role-btn" data-a="role" data-role="${r}" style="--rc:${ROLE_COLORS[r] || '#0ac8b9'}" title="Preferred lane: ${r.toUpperCase()} (click again for Auto)">${roleIconHtml(r, 13)}<span>${r.toUpperCase()}</span></button>`).join('')}
+              </div>
+              <span class="bscs-role-hint" data-el="role-hint">Auto lane</span>
+            </div>
+
             <div class="bscs-shelf">
               <div class="bscs-spells">
                 <button type="button" class="bscs-sp-btn" data-a="spell-open" data-slot="0" data-el="sp-d" aria-haspopup="dialog" aria-expanded="false">
@@ -1173,6 +1453,13 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
     msg: q('msg'),
     cd: q('cd'),
     cdFill: q('cd-fill'),
+    banBar: q('ban-bar'),
+    bansAllyLbl: q('bans-ally-lbl'),
+    bansAlly: q('bans-ally'),
+    bansEnemyLbl: q('bans-enemy-lbl'),
+    bansEnemy: q('bans-enemy'),
+    banMid: q('ban-mid'),
+    banMidTxt: q('ban-mid-txt'),
     draft: q('draft'),
     dock: q('dock'),
     stageHint: q('stage-hint'),
@@ -1212,6 +1499,9 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
     randBtn: q('rand-btn'),
     grid: q('grid'),
     empty: q('empty'),
+    roleBar: q('role-bar'),
+    rolePills: q('role-pills'),
+    roleHint: q('role-hint'),
     spD: q('sp-d'),
     spDIc: q('sp-d-ic'),
     spDNm: q('sp-d-nm'),
@@ -1273,6 +1563,7 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
 
   // Pre-mount all 36 champion portrait tiles ONCE (filtered via `hidden`, never rebuilt).
   const cardMap = new Map();
+  const cardBaseTitle = new Map();
   const cardSearchIndex = new Map();
   for (const id of ORDER) {
     const c = CHAMPIONS[id];
@@ -1281,15 +1572,18 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
     btn.className = 'bscs-card';
     btn.dataset.a = 'pick';
     btn.dataset.id = id;
-    btn.title = `${c.name}${c.title ? ' - ' + c.title : ''}`;
+    const baseTitle = `${c.name}${c.title ? ' - ' + c.title : ''}`;
+    btn.title = baseTitle;
     btn.style.setProperty('--lc', LANE_COLORS[c.lane] || hexCss(c.color));
     btn.innerHTML = `<span class="bscs-card-lane"></span>`
       + `<span class="bscs-card-chk">${resizeSvg(UI_ICONS.check, 11)}</span>`
       + champCrestSvg(id, 42)
       + `<span class="bscs-card-name">${esc(c.name)}</span>`
-      + `<span class="bscs-card-mark">${resizeSvg(UI_ICONS.lock, 20)}</span>`;
+      + `<span class="bscs-card-mark">${resizeSvg(UI_ICONS.lock, 18)}<span class="bscs-card-enemy-tag">ENEMY</span></span>`
+      + `<span class="bscs-card-ban-mark">${banSlashSvg(20)}<span class="bscs-card-ban-tag">BANNED</span></span>`;
     els.grid.appendChild(btn);
     cardMap.set(id, btn);
+    cardBaseTitle.set(id, baseTitle);
     cardSearchIndex.set(id, `${id} ${c.name || ''} ${c.title || ''} ${c.role || ''} ${c.lane || ''}`.toLowerCase());
   }
 
@@ -1303,7 +1597,7 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
     btn.className = 'bscs-sp-opt';
     btn.dataset.a = 'spell-pick';
     btn.dataset.sp = id;
-    btn.innerHTML = `<span class="bscs-sp-opt-ic">${spellIconHtml(id, 26)}</span>`
+    btn.innerHTML = `<span class="bscs-sp-opt-ic">${spellIconHtml(id, 34)}</span>`
       + `<span class="bscs-sp-opt-body">`
       + `<span class="bscs-sp-opt-top"><span class="bscs-sp-opt-nm">${esc(sp.name)}</span><span class="bscs-sp-opt-cd">${esc(cdLabel)}</span></span>`
       + `<p class="bscs-sp-opt-desc">${esc(sp.desc || '')}</p>`
@@ -1316,13 +1610,69 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
   // ---- Draft state helpers ----
   const meRow = (s) => (s && s.rows ? s.rows.find((r) => r.id === myId) || null : null);
   const myTeam = (s) => meRow(s)?.team || 'blue';
+  const isDraftModeActive = (s) => normalizeDraftMode(s?.draftMode) === 'draft';
+  const getDraft = (s) => readDraftState(s);
+
+  const getBannedSet = (s) => {
+    const draft = getDraft(s);
+    const out = new Set();
+    for (const c of draft.banned) if (isChampionId(c)) out.add(c);
+    if (s && s.phase !== 'ban' && !out.size) {
+      for (const t of ['blue', 'red']) {
+        for (const seat of draft.banSeats[t]) {
+          if (seat.locked && isChampionId(seat.champ)) out.add(seat.champ);
+        }
+      }
+    }
+    return out;
+  };
+
+  const myBanSeatInfo = (s) => {
+    const draft = getDraft(s);
+    for (const team of ['blue', 'red']) {
+      const seat = draft.banSeats[team].find((x) => x && x.sid === myId);
+      if (seat) return { team, seat };
+    }
+    return null;
+  };
+
+  const teammateLockedBan = (s, champ) => {
+    if (!isChampionId(champ)) return false;
+    const team = myTeam(s);
+    const seats = getDraft(s).banSeats[team] || [];
+    return seats.some((x) => x && x.sid !== myId && x.locked && x.champ === champ);
+  };
+
+  const myBanChamp = (s) => {
+    const info = myBanSeatInfo(s);
+    if (!info) return '';
+    const seat = info.seat;
+    if (!seat.locked && localBan && Date.now() - localBan.at < OPTIMISTIC_MS && seat.champ !== localBan.champ) {
+      return localBan.champ;
+    }
+    return isChampionId(seat.champ) ? seat.champ : '';
+  };
+
   const takenByTeammate = (s, champ) => !!s && !!s.rows && s.rows.some((r) => r.id !== myId && r.team === myTeam(s) && r.champ === champ);
+  const lockedByEnemy = (s, champ) => !!s && !!s.rows && isDraftModeActive(s)
+    && s.rows.some((r) => r.team !== myTeam(s) && r.locked && r.champ === champ);
+  const isBannedChamp = (s, champ) => !!s && s.phase !== 'ban' && getBannedSet(s).has(champ);
+  const isUnavailablePick = (s, champ) => isBannedChamp(s, champ) || takenByTeammate(s, champ) || lockedByEnemy(s, champ);
 
   const myChamp = (s) => {
     const me = meRow(s);
     if (!me) return '';
     if (!me.locked && local && Date.now() - local.at < OPTIMISTIC_MS && me.champ !== local.champ) return local.champ;
     return me.champ;
+  };
+
+  const mySelectedRole = (s) => {
+    if (localRole && Date.now() - localRole.at < 1200) return localRole.role;
+    const draft = getDraft(s);
+    const fromDraft = draft.roles[myId] || '';
+    if (fromDraft) return fromDraft;
+    const me = meRow(s);
+    return normalizeRole(me?.role || '') || '';
   };
 
   const say = (m, isErr = false) => {
@@ -1341,23 +1691,84 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
     });
   };
 
-  // ---- Throttled pick & lock transport ----
+  // ---- Throttled pick, ban & role transport ----
   const sendPick = (id) => {
     const now = Date.now();
-    const go = () => { lastSend = Date.now(); queued = ''; onPick(id); };
+    const go = () => { lastSend = Date.now(); queued = ''; if (typeof onPick === 'function') onPick(id); };
     if (now - lastSend >= SEND_GAP_MS) { go(); return; }
     queued = id;
     clearTimeout(queueTimer);
     queueTimer = setTimeout(() => { if (!dead && queued === id) go(); }, SEND_GAP_MS - (now - lastSend));
   };
 
+  const sendBan = (id) => {
+    const now = Date.now();
+    const go = () => { lastBanSend = Date.now(); queuedBan = ''; if (typeof onBan === 'function') onBan(id); };
+    if (now - lastBanSend >= SEND_GAP_MS) { go(); return; }
+    queuedBan = id;
+    clearTimeout(banQueueTimer);
+    banQueueTimer = setTimeout(() => { if (!dead && queuedBan === id) go(); }, SEND_GAP_MS - (now - lastBanSend));
+  };
+
+  const hoverBan = (id) => {
+    const s = view;
+    if (!s || s.phase !== 'ban' || !isChampionId(id)) return;
+    const info = myBanSeatInfo(s);
+    if (!info) {
+      say('Waiting for designated teammates to lock bans', true);
+      return;
+    }
+    if (info.seat.locked) return;
+    if (teammateLockedBan(s, id)) {
+      say('A teammate already banned that champion', true);
+      return;
+    }
+    localBan = { champ: id, at: Date.now() };
+    AudioManager.uiClick?.();
+    sendBan(id);
+    render();
+  };
+
+  const lockBan = () => {
+    const s = view;
+    if (!s || s.phase !== 'ban') return;
+    const info = myBanSeatInfo(s);
+    const c = myBanChamp(s);
+    if (!info || info.seat.locked || !isChampionId(c)) return;
+    if (teammateLockedBan(s, c)) {
+      say('A teammate already banned that champion', true);
+      return;
+    }
+    AudioManager.uiClick?.();
+    if (c !== info.seat.champ) {
+      wantBan = { champ: c, at: Date.now() };
+      sendBan(c);
+      render();
+      return;
+    }
+    if (typeof onLockBan === 'function') onLockBan();
+  };
+
   const hover = (id) => {
     const s = view;
-    if (!s || s.phase !== 'select') return;
+    if (!s) return;
+    if (s.phase === 'ban') {
+      hoverBan(id);
+      return;
+    }
+    if (s.phase !== 'select') return;
     const me = meRow(s);
     if (!me || me.locked || !isChampionId(id)) return;
+    if (isBannedChamp(s, id)) {
+      say(`${CHAMPIONS[id]?.name || id} was banned`, true);
+      return;
+    }
     if (takenByTeammate(s, id)) {
       say('A teammate already has that champion', true);
+      return;
+    }
+    if (lockedByEnemy(s, id)) {
+      say(`${CHAMPIONS[id]?.name || id} is locked by the enemy team (Draft mode)`, true);
       return;
     }
     local = { champ: id, at: Date.now() };
@@ -1368,12 +1779,25 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
 
   const lock = () => {
     const s = view;
-    if (!s || s.phase !== 'select') return;
+    if (!s) return;
+    if (s.phase === 'ban') {
+      lockBan();
+      return;
+    }
+    if (s.phase !== 'select') return;
     const me = meRow(s);
     const c = myChamp(s);
     if (!me || me.locked || !isChampionId(c)) return;
+    if (isBannedChamp(s, c)) {
+      say(`${CHAMPIONS[c]?.name || c} was banned`, true);
+      return;
+    }
     if (takenByTeammate(s, c)) {
       say('A teammate already has that champion', true);
+      return;
+    }
+    if (lockedByEnemy(s, c)) {
+      say(`${CHAMPIONS[c]?.name || c} is locked by the enemy team (Draft mode)`, true);
       return;
     }
     AudioManager.uiClick?.();
@@ -1384,17 +1808,44 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
       render();
       return;
     }
-    onLock();
+    if (typeof onLock === 'function') onLock();
+  };
+
+  const pickRole = (rawRole) => {
+    const s = view;
+    if (!s || (s.phase !== 'ban' && s.phase !== 'select') || !meRow(s)) return;
+    const norm = normalizeRole(rawRole);
+    const cur = mySelectedRole(s);
+    const next = norm && norm === cur ? '' : norm;
+    localRole = { role: next, at: Date.now() };
+    try { SaveManager.setPreferredRole?.(next); } catch (_) { /* ignore */ }
+    AudioManager.uiClick?.();
+    if (typeof onRole === 'function') onRole(next);
+    render();
   };
 
   const randomPick = () => {
     const s = view;
-    if (!s || s.phase !== 'select') return;
+    if (!s) return;
+    if (s.phase === 'ban') {
+      const info = myBanSeatInfo(s);
+      if (!info || info.seat.locked) return;
+      const cur = myBanChamp(s);
+      let pool = visible().filter((id) => !teammateLockedBan(s, id) && id !== cur);
+      if (!pool.length) pool = ORDER.filter((id) => !teammateLockedBan(s, id) && id !== cur);
+      if (!pool.length) return;
+      const pickId = pool[Math.floor(Math.random() * pool.length)];
+      hoverBan(pickId);
+      const card = cardMap.get(pickId);
+      if (card && !card.hidden) card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      return;
+    }
+    if (s.phase !== 'select') return;
     const me = meRow(s);
     if (!me || me.locked) return;
     const cur = myChamp(s);
-    let pool = visible().filter((id) => !takenByTeammate(s, id) && id !== cur);
-    if (!pool.length) pool = ORDER.filter((id) => !takenByTeammate(s, id) && id !== cur);
+    let pool = visible().filter((id) => !isUnavailablePick(s, id) && id !== cur);
+    if (!pool.length) pool = ORDER.filter((id) => !isUnavailablePick(s, id) && id !== cur);
     if (!pool.length) return;
     const pickId = pool[Math.floor(Math.random() * pool.length)];
     hover(pickId);
@@ -1404,13 +1855,15 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
 
   const step = (dir) => {
     const s = view;
-    if (!s || s.phase !== 'select') return;
+    if (!s || (s.phase !== 'ban' && s.phase !== 'select')) return;
     const list = visible();
     if (!list.length) return;
-    const i = Math.max(0, list.indexOf(myChamp(s)));
+    const cur = s.phase === 'ban' ? myBanChamp(s) : myChamp(s);
+    const blocked = (id) => (s.phase === 'ban' ? teammateLockedBan(s, id) : isUnavailablePick(s, id));
+    const i = Math.max(0, list.indexOf(cur));
     for (let k = 1; k <= list.length; k++) {
       const id = list[(i + dir * k + list.length * k) % list.length];
-      if (!takenByTeammate(s, id)) {
+      if (!blocked(id)) {
         hover(id);
         const card = cardMap.get(id);
         if (card) card.scrollIntoView({ block: 'nearest' });
@@ -1425,10 +1878,10 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
     const fId = isSpellId(spellSel[1]) ? spellSel[1] : DEFAULT_SPELLS[1];
     const dSp = SPELLS[dId];
     const fSp = SPELLS[fId];
-    setHtml(els.spDIc, spellIconHtml(dId, 24));
+    setHtml(els.spDIc, spellIconHtml(dId, 30));
     setText(els.spDNm, dSp.name);
     setText(els.spDCd, `${dSp.cd}s`);
-    setHtml(els.spFIc, spellIconHtml(fId, 24));
+    setHtml(els.spFIc, spellIconHtml(fId, 30));
     setText(els.spFNm, fSp.name);
     setText(els.spFCd, `${fSp.cd}s`);
 
@@ -1515,6 +1968,15 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
     const d = champId && CHAMPIONS[champId] ? CHAMPIONS[champId] : null;
     setHidden(els.skills, !d);
     if (!d) return;
+
+    if (champId !== prevSkillChamp) {
+      prevSkillChamp = champId;
+      els.skKeys.querySelectorAll('.bscs-sk-btn').forEach((btn) => {
+        const slot = btn.dataset.sk;
+        btn.innerHTML = `${skillIconHtml(champId, slot, d.skills?.[slot], 38)}<span class="bscs-sk-kbd">${slot.toUpperCase()}</span>`;
+      });
+    }
+
     const key = `${champId}|${activeSkill}`;
     if (key === prevSkillKey) return;
     prevSkillKey = key;
@@ -1582,19 +2044,136 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
     setText(els.heroBlurb, d.blurb || '');
   }
 
+  // ---- Ban strip (Ban phase + Select phase banned bar) ----
+  function renderBanBar(s) {
+    const banning = s.phase === 'ban';
+    const draft = getDraft(s);
+    const bannedSet = getBannedSet(s);
+    const show = (banning || s.phase === 'select') && (banning || isDraftModeActive(s) || bannedSet.size > 0);
+    setHidden(els.banBar, !show);
+    if (!show) return;
+
+    const isSpec = !meRow(s);
+    const allyTeam = isSpec ? 'blue' : myTeam(s);
+    const enemyTeam = allyTeam === 'blue' ? 'red' : 'blue';
+    const allyInfo = TEAM_INFO[allyTeam] || TEAM_INFO.blue;
+    const enemyInfo = TEAM_INFO[enemyTeam] || TEAM_INFO.red;
+    const curMyBan = banning ? myBanChamp(s) : '';
+
+    const buildTeamSlots = (team, isAllySide) => {
+      const seats = draft.banSeats[team] || [];
+      const slots = [];
+      for (let i = 0; i < BAN_SLOTS_PER_TEAM; i++) {
+        const seat = seats[i] || null;
+        if (seat) {
+          const isMeSeat = !isSpec && seat.sid === myId;
+          const rawChamp = isMeSeat && banning ? curMyBan : (isChampionId(seat.champ) ? seat.champ : '');
+          const reveal = isAllySide || isSpec || seat.locked || !banning;
+          const shown = reveal && isChampionId(rawChamp) ? rawChamp : '';
+          slots.push({
+            shown,
+            locked: !!seat.locked,
+            isMe: isMeSeat && banning,
+            pending: banning && !seat.locked,
+            who: seat.name || '',
+            hiddenEnemy: banning && !reveal && !seat.locked,
+          });
+        } else {
+          slots.push({ shown: '', locked: !banning, isMe: false, pending: false, who: '', hiddenEnemy: false });
+        }
+      }
+      return slots;
+    };
+
+    let allyBans = buildTeamSlots(allyTeam, true);
+    let enemyBans = buildTeamSlots(enemyTeam, false);
+
+    // Fallback when snap only provides finalized `draft.banned` array without per-team `banSeats`.
+    if (!banning && !draft.banSeats.blue.length && !draft.banSeats.red.length && bannedSet.size > 0) {
+      const list = [...bannedSet];
+      allyBans = Array.from({ length: BAN_SLOTS_PER_TEAM }, (_, i) => ({
+        shown: list[i] || '', locked: true, isMe: false, pending: false, who: '', hiddenEnemy: false,
+      }));
+      enemyBans = Array.from({ length: BAN_SLOTS_PER_TEAM }, (_, i) => ({
+        shown: list[BAN_SLOTS_PER_TEAM + i] || '', locked: true, isMe: false, pending: false, who: '', hiddenEnemy: false,
+      }));
+    }
+
+    const key = JSON.stringify([s.phase, allyTeam, isSpec, bannedSet.size, allyBans, enemyBans]);
+    if (key === prevBanBarKey) return;
+    prevBanBarKey = key;
+
+    els.bansAllyLbl.style.color = allyInfo.css;
+    els.bansEnemyLbl.style.color = enemyInfo.css;
+    setText(els.bansAllyLbl, `${(allyInfo.name || allyTeam).toUpperCase()} BANS`);
+    setText(els.bansEnemyLbl, `${(enemyInfo.name || enemyTeam).toUpperCase()} BANS`);
+
+    const renderTray = (list, accent) => list.map((slot) => {
+      const d = slot.shown ? CHAMPIONS[slot.shown] : null;
+      const cls = [
+        'bscs-ban-slot',
+        slot.isMe ? 'is-me' : '',
+        slot.locked && d ? 'is-locked' : '',
+        !slot.locked && d ? 'is-hover' : '',
+        !d && !slot.pending ? 'is-empty' : '',
+      ].filter(Boolean).join(' ');
+      const title = d
+        ? `${d.name}${slot.locked ? ' (BANNED)' : ' (Ban hover)'}${slot.who ? ' - ' + slot.who : ''}`
+        : (slot.hiddenEnemy ? 'Enemy banning...' : (slot.pending ? `${slot.who || 'Player'} choosing ban...` : 'No ban'));
+      const crest = d
+        ? `<span class="bscs-ban-crest">${champCrestSvg(slot.shown, 28)}</span>`
+        : `<span class="bscs-ban-crest">${mysteryCrestSvg(28, accent)}</span>`;
+      const overlay = d && slot.locked
+        ? `<span class="bscs-ban-slash">${banSlashSvg(18)}</span>`
+        : (slot.pending ? '<span class="bscs-ban-dot"></span>' : '');
+      return `<div class="${cls}" title="${esc(title)}">${crest}${overlay}</div>`;
+    }).join('');
+
+    setHtml(els.bansAlly, renderTray(allyBans, allyInfo.css));
+    setHtml(els.bansEnemy, renderTray(enemyBans, enemyInfo.css));
+
+    els.banMid.classList.toggle('is-done', !banning);
+    const midLabel = banning
+      ? (isSpec ? 'BAN PHASE // LIVE DRAFT BANS' : 'BAN PHASE // SELECT CHAMPION TO BAN')
+      : `BANNED (${bannedSet.size})`;
+    setText(els.banMidTxt, midLabel);
+  }
+
+  // ---- Role selector bar ----
+  function renderRoleBar(s) {
+    const cur = mySelectedRole(s);
+    const key = `${cur}|${s.phase}`;
+    if (key === prevRoleBarKey) return;
+    prevRoleBarKey = key;
+
+    els.rolePills.querySelectorAll('.bscs-role-btn').forEach((btn) => {
+      const on = btn.dataset.role === cur;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', String(on));
+    });
+    setText(els.roleHint, cur ? `Preferred: ${cur.toUpperCase()}` : 'Auto lane');
+  }
+
   // ---- Team columns (dirty-checked per slot) ----
-  function renderSlot(el, cache, idx, r, isAlly, isMe, champOverride, revealAll = false) {
-    const rawChamp = isMe ? champOverride : (r ? r.champ : '');
-    const revealed = !!r && isChampionId(rawChamp) && (isAlly || r.locked || revealAll);
+  function renderSlot(el, cache, idx, r, isAlly, isMe, champOverride, revealAll = false, draft = null, phase = 'select') {
+    const banning = phase === 'ban';
+    const rawChamp = banning ? (r ? r.champ : '') : (isMe ? champOverride : (r ? r.champ : ''));
+    const revealed = !banning && !!r && isChampionId(rawChamp) && (isAlly || r.locked || revealAll);
     const d = revealed ? CHAMPIONS[rawChamp] : null;
     const spD = isMe ? spellSel[0] : (revealed && isSpellId(r.spellD) ? r.spellD : '');
     const spF = isMe ? spellSel[1] : (revealed && isSpellId(r.spellF) ? r.spellF : '');
-    const hovering = !!r && !r.locked && isChampionId(r.champ);
+    const hovering = !banning && !!r && !r.locked && isChampionId(r.champ);
     const name = r ? (r.name || r.id) : 'Open Slot';
     const isBot = !!r?.isBot;
-    const locked = !!r?.locked;
+    const locked = !banning && !!r?.locked;
 
-    const sig = `${isAlly ? 1 : 0}|${isMe ? 1 : 0}|${revealAll ? 1 : 0}|${locked ? 1 : 0}|${hovering ? 1 : 0}|${revealed ? rawChamp : ''}|${name}|${isBot ? 1 : 0}|${spD}|${spF}`;
+    let roleTag = '';
+    if (r) {
+      if (isMe) roleTag = mySelectedRole(view);
+      else if (isAlly || revealAll || locked) roleTag = (draft?.roles?.[r.id] || normalizeRole(r.role) || (d ? normalizeRole(d.lane) : ''));
+    }
+
+    const sig = `${phase}|${isAlly ? 1 : 0}|${isMe ? 1 : 0}|${revealAll ? 1 : 0}|${locked ? 1 : 0}|${hovering ? 1 : 0}|${revealed ? rawChamp : ''}|${name}|${isBot ? 1 : 0}|${spD}|${spF}|${roleTag}`;
     if (cache[idx] === sig) return;
     cache[idx] = sig;
 
@@ -1606,24 +2185,27 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
       : mysteryCrestSvg(38, isAlly ? '#2c5a74' : '#63333d');
     const champLabel = d
       ? d.name
-      : (hovering && !isAlly && !revealAll ? 'Hovering...' : 'Picking...');
+      : (banning ? 'Banning...' : (hovering && !isAlly && !revealAll ? 'Hovering...' : 'Picking...'));
     const statusIcon = locked
       ? resizeSvg(UI_ICONS.lock, 13)
-      : (hovering || (isMe && isChampionId(champOverride)) ? '<span class="hover-dot"></span>' : '');
+      : (!banning && (hovering || (isMe && isChampionId(champOverride))) ? '<span class="hover-dot"></span>' : '');
 
+    const roleHtml = roleTag
+      ? `<span class="bscs-role-badge" style="--rc:${ROLE_COLORS[roleTag] || '#0ac8b9'}">${roleIconHtml(roleTag, 11)}<span>${roleTag.toUpperCase()}</span></span>`
+      : '';
     const tagHtml = isMe
       ? '<span class="bscs-you-tag">YOU</span>'
       : (isBot ? `<span class="bscs-bot-tag">${resizeSvg(UI_ICONS.bot, 10)}BOT</span>` : '');
 
     const spHtml = `<div class="bscs-slot-spells">`
-      + `<span class="bscs-mini-sp${spD ? '' : ' empty'}">${spD ? spellIconHtml(spD, 15) : ''}</span>`
-      + `<span class="bscs-mini-sp${spF ? '' : ' empty'}">${spF ? spellIconHtml(spF, 15) : ''}</span>`
+      + `<span class="bscs-mini-sp${spD ? '' : ' empty'}">${spD ? spellIconHtml(spD, 18) : ''}</span>`
+      + `<span class="bscs-mini-sp${spF ? '' : ' empty'}">${spF ? spellIconHtml(spF, 18) : ''}</span>`
       + `</div>`;
 
     el.innerHTML = `<div class="bscs-slot-crest">${crest}</div>`
       + `<div class="bscs-slot-body">`
       + `<div class="bscs-slot-top"><span class="bscs-slot-champ${d ? '' : ' is-dim'}">${esc(champLabel)}</span><span class="bscs-slot-st">${statusIcon}</span></div>`
-      + `<div class="bscs-slot-sub"><span class="bscs-slot-player">${esc(name)}</span>${tagHtml}</div>`
+      + `<div class="bscs-slot-sub"><span class="bscs-slot-player">${esc(name)}</span>${roleHtml}${tagHtml}</div>`
       + `</div>`
       + spHtml;
   }
@@ -1635,6 +2217,7 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
     const mine = s.rows.filter((r) => r.team === team);
     const theirs = s.rows.filter((r) => r.team !== team);
     const curChamp = myChamp(s);
+    const draft = getDraft(s);
 
     const allyInfo = TEAM_INFO[team] || TEAM_INFO.blue;
     const enemyInfo = TEAM_INFO[enemy] || TEAM_INFO.red;
@@ -1649,11 +2232,11 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
 
     for (let i = 0; i < TEAM_SIZE; i++) {
       const r = mine[i] || null;
-      renderSlot(allySlots[i], allySlotCache, i, r, true, !isSpec && !!r && r.id === myId, curChamp, isSpec);
+      renderSlot(allySlots[i], allySlotCache, i, r, true, !isSpec && !!r && r.id === myId, curChamp, isSpec, draft, s.phase);
     }
     for (let i = 0; i < TEAM_SIZE; i++) {
       const r = theirs[i] || null;
-      renderSlot(enemySlots[i], enemySlotCache, i, r, false, false, '', isSpec);
+      renderSlot(enemySlots[i], enemySlotCache, i, r, false, false, '', isSpec, draft, s.phase);
     }
   }
 
@@ -1681,27 +2264,83 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
   }
 
   function renderGridStates(s, champ, locked) {
+    const banning = s.phase === 'ban';
     const team = myTeam(s);
+    const draft = getDraft(s);
+    const isDraft = isDraftModeActive(s);
+
+    if (banning) {
+      const banInfo = myBanSeatInfo(s);
+      const myLocked = !banInfo || !!banInfo.seat.locked;
+      const myTarget = myBanChamp(s);
+      const allyLockedBans = (draft.banSeats[team] || [])
+        .filter((x) => x && x.sid !== myId && x.locked && isChampionId(x.champ))
+        .map((x) => x.champ);
+      const allyBanSet = new Set(allyLockedBans);
+      const key = `ban|${myTarget}|${myLocked ? 1 : 0}|${banInfo ? 1 : 0}|${allyLockedBans.sort().join(',')}`;
+      if (key === prevGridStateKey) return;
+      prevGridStateKey = key;
+
+      for (const id of ORDER) {
+        const card = cardMap.get(id);
+        if (!card) continue;
+        const isBanned = allyBanSet.has(id);
+        const isBanHover = !isBanned && !!banInfo && !myLocked && id === myTarget;
+        const isBanLocked = !isBanned && !!banInfo && myLocked && id === myTarget;
+        const isOff = !isBanned && myLocked && id !== myTarget;
+        card.classList.toggle('banned', isBanned);
+        card.classList.toggle('taken', false);
+        card.classList.toggle('enemy-locked', false);
+        card.classList.toggle('mine', false);
+        card.classList.toggle('locked', false);
+        card.classList.toggle('ban-hover', isBanHover);
+        card.classList.toggle('ban-locked', isBanLocked);
+        card.classList.toggle('off', isOff);
+        card.title = isBanned ? `${CHAMPIONS[id].name} - Already banned by teammate` : cardBaseTitle.get(id);
+        card.setAttribute('aria-pressed', String(isBanHover || isBanLocked));
+        card.setAttribute('aria-disabled', String(isBanned || isOff));
+      }
+      return;
+    }
+
+    const bannedSet = getBannedSet(s);
     const takenIds = s.rows
       .filter((r) => r.id !== myId && r.team === team && isChampionId(r.champ))
       .map((r) => r.champ);
     const takenSet = new Set(takenIds);
-    const key = `${champ}|${locked ? 1 : 0}|${takenIds.sort().join(',')}`;
+    const enemyLockedIds = isDraft
+      ? s.rows.filter((r) => r.team !== team && r.locked && isChampionId(r.champ)).map((r) => r.champ)
+      : [];
+    const enemyLockedSet = new Set(enemyLockedIds);
+    const key = `sel|${isDraft ? 1 : 0}|${champ}|${locked ? 1 : 0}|${[...bannedSet].sort().join(',')}|${takenIds.sort().join(',')}|${enemyLockedIds.sort().join(',')}`;
     if (key === prevGridStateKey) return;
     prevGridStateKey = key;
 
     for (const id of ORDER) {
       const card = cardMap.get(id);
       if (!card) continue;
-      const isTaken = takenSet.has(id);
-      const isMine = !isTaken && id === champ && !locked;
-      const isLocked = !isTaken && id === champ && locked;
-      const isOff = !isTaken && locked && id !== champ;
+      const isBanned = bannedSet.has(id);
+      const isTaken = !isBanned && takenSet.has(id);
+      const isEnemyLocked = !isBanned && !isTaken && enemyLockedSet.has(id);
+      const unavailable = isBanned || isTaken || isEnemyLocked;
+      const isMine = !unavailable && id === champ && !locked;
+      const isLocked = !unavailable && id === champ && locked;
+      const isOff = !unavailable && locked && id !== champ;
+      card.classList.toggle('banned', isBanned);
       card.classList.toggle('taken', isTaken);
+      card.classList.toggle('enemy-locked', isEnemyLocked);
       card.classList.toggle('mine', isMine);
       card.classList.toggle('locked', isLocked);
+      card.classList.toggle('ban-hover', false);
+      card.classList.toggle('ban-locked', false);
       card.classList.toggle('off', isOff);
+      card.title = isBanned
+        ? `${CHAMPIONS[id].name} - BANNED`
+        : (isEnemyLocked
+          ? `${CHAMPIONS[id].name} - Locked by enemy team (Draft mode)`
+          : cardBaseTitle.get(id));
       card.setAttribute('aria-pressed', String(isMine || isLocked));
+      card.setAttribute('aria-disabled', String(unavailable || isOff));
     }
   }
 
@@ -1709,6 +2348,7 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
   function renderStatus() {
     const s = view;
     if (!s) return;
+    const banning = s.phase === 'ban';
     const picking = s.phase === 'select';
     const me = meRow(s);
     const locked = !!me?.locked;
@@ -1719,6 +2359,23 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
     let text = '';
     if (hasFlash) {
       text = flash;
+    } else if (banning) {
+      const draft = getDraft(s);
+      const allSeats = [...draft.banSeats.blue, ...draft.banSeats.red];
+      const lockedBans = allSeats.filter((x) => x.locked).length;
+      const banInfo = myBanSeatInfo(s);
+      if (!me) {
+        text = `Watching Ban Phase (${lockedBans}/${allSeats.length || BAN_SLOTS_PER_TEAM * 2} bans locked)`;
+      } else if (!banInfo) {
+        text = 'Waiting for teammates to finalize bans... (you may pick role & spells)';
+      } else if (banInfo.seat.locked) {
+        const bName = CHAMPIONS[banInfo.seat.champ]?.name;
+        text = bName
+          ? `Ban locked (${bName}) - waiting for remaining bans (${lockedBans}/${allSeats.length})`
+          : `Ban locked - waiting for remaining bans (${lockedBans}/${allSeats.length})`;
+      } else {
+        text = 'BAN PHASE // Select a champion to ban, then click LOCK BAN';
+      }
     } else if (!me) {
       text = picking
         ? `Watching live 5v5 draft (${lockedN}/${total} locked)`
@@ -1726,7 +2383,9 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
     } else if (picking) {
       text = locked
         ? `Locked in - waiting for teammates (${lockedN}/${total})`
-        : 'Select your champion, configure D / F spells, then LOCK IN';
+        : (isDraftModeActive(s)
+          ? 'Draft Pick (no mirror picks) - select champion, role & spells, then LOCK IN'
+          : 'Select your champion, configure role & D / F spells, then LOCK IN');
     } else {
       text = 'All champions locked - initializing arena...';
     }
@@ -1735,7 +2394,7 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
   }
 
   // ---- 5v5 Matchup Loading Screen ----
-  function renderMatchupCard(el, cache, idx, r) {
+  function renderMatchupCard(el, cache, idx, r, draft = null) {
     const isMe = !!r && r.id === myId;
     const cid = r && isChampionId(r.champ) ? r.champ : '';
     const d = cid ? CHAMPIONS[cid] : null;
@@ -1743,16 +2402,17 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
     const spF = isMe ? spellSel[1] : (r && isSpellId(r.spellF) ? r.spellF : '');
     const pname = r ? (r.name || r.id) : 'Bot';
     const isBot = !!r?.isBot;
+    const roleTag = r ? (draft?.roles?.[r.id] || normalizeRole(r.role) || (d ? normalizeRole(d.lane) : '')) : '';
 
-    const sig = `${isMe ? 1 : 0}|${cid}|${pname}|${isBot ? 1 : 0}|${spD}|${spF}`;
+    const sig = `${isMe ? 1 : 0}|${cid}|${pname}|${isBot ? 1 : 0}|${spD}|${spF}|${roleTag}`;
     if (cache[idx] === sig) return;
     cache[idx] = sig;
 
     el.classList.toggle('is-me', isMe);
     const crest = d ? champCrestSvg(cid, 58) : mysteryCrestSvg(58);
-    const roleHtml = d
-      ? `${laneIconHtml(d.lane, 12)}<span>${esc(d.role || '')}${d.lane ? ' / ' + esc(d.lane) : ''}</span>`
-      : '<span>READY</span>';
+    const roleHtml = roleTag
+      ? `<span class="bscs-role-badge" style="--rc:${ROLE_COLORS[roleTag] || '#0ac8b9'}">${roleIconHtml(roleTag, 11)}<span>${roleTag.toUpperCase()}</span></span>`
+      : (d ? `${laneIconHtml(d.lane, 12)}<span>${esc(d.role || '')}${d.lane ? ' / ' + esc(d.lane) : ''}</span>` : '<span>READY</span>');
     const tag = isMe
       ? '<span class="bscs-you-tag">YOU</span>'
       : (isBot ? `<span class="bscs-bot-tag">${resizeSvg(UI_ICONS.bot, 10)}BOT</span>` : '');
@@ -1762,16 +2422,17 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
       + `<div class="bscs-mcard-role">${roleHtml}</div>`
       + `<div class="bscs-mcard-pname">${esc(pname)} ${tag}</div>`
       + `<div class="bscs-mcard-sps">`
-      + `<span class="bscs-mini-sp${spD ? '' : ' empty'}">${spD ? spellIconHtml(spD, 15) : ''}</span>`
-      + `<span class="bscs-mini-sp${spF ? '' : ' empty'}">${spF ? spellIconHtml(spF, 15) : ''}</span>`
+      + `<span class="bscs-mini-sp${spD ? '' : ' empty'}">${spD ? spellIconHtml(spD, 18) : ''}</span>`
+      + `<span class="bscs-mini-sp${spF ? '' : ' empty'}">${spF ? spellIconHtml(spF, 18) : ''}</span>`
       + `</div>`;
   }
 
   function renderLoadingScreen(s) {
+    const draft = getDraft(s);
     const blues = s.rows.filter((r) => r.team === 'blue');
     const reds = s.rows.filter((r) => r.team === 'red');
-    for (let i = 0; i < TEAM_SIZE; i++) renderMatchupCard(loadBlueCards[i], loadBlueCache, i, blues[i] || null);
-    for (let i = 0; i < TEAM_SIZE; i++) renderMatchupCard(loadRedCards[i], loadRedCache, i, reds[i] || null);
+    for (let i = 0; i < TEAM_SIZE; i++) renderMatchupCard(loadBlueCards[i], loadBlueCache, i, blues[i] || null, draft);
+    for (let i = 0; i < TEAM_SIZE; i++) renderMatchupCard(loadRedCards[i], loadRedCache, i, reds[i] || null, draft);
 
     const rem = Math.max(0, Math.min(loadingTotalMs, (s.loadingEndsAt || 0) - s.now));
     const frac = 1 - rem / Math.max(1, loadingTotalMs);
@@ -1794,20 +2455,35 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
 
     const me = meRow(s);
     const isSpec = !me;
+    const banning = s.phase === 'ban';
     const picking = s.phase === 'select';
-    const champ = myChamp(s);
+    const inWorkspace = banning || picking;
+    const draft = getDraft(s);
+    const banInfo = banning ? myBanSeatInfo(s) : null;
+    const banLocked = !!banInfo?.seat?.locked;
+    const champ = banning ? myBanChamp(s) : myChamp(s);
     const locked = !!me?.locked;
-    const hat = me?.hat || '';
+    const hat = banning ? '' : (me?.hat || '');
     const total = s.rows.length || TEAM_SIZE * 2;
     const lockedN = s.rows.filter((r) => r.locked).length;
 
     root.classList.toggle('is-spectator', isSpec);
+    root.classList.toggle('is-ban-phase', banning);
     if (isSpec && popOpen) closePopover();
 
     // Phase transitions
     if (s.phase !== prevPhase) {
       prevPhase = s.phase;
-      if (picking) {
+      local = null;
+      localBan = null;
+      want = null;
+      wantBan = null;
+      prevGridStateKey = '';
+      prevBanBarKey = '';
+      if (banning) {
+        const initBanRem = Math.max(1000, (draft.banEndsAt || 0) - s.now);
+        banTotalMs = Math.min(BAN_MS, Math.max(5000, initBanRem));
+      } else if (picking) {
         const initRem = Math.max(1000, (s.selectEndsAt || 0) - s.now);
         selectTotalMs = Math.min(SELECT_MS, Math.max(5000, initRem));
       } else {
@@ -1835,28 +2511,52 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
       updateSpellButtons();
       if (popOpen) updateSpellPopover();
     }
-    if (locked && !prevLocked) {
+    if (picking && locked && !prevLocked) {
       stage.triggerLock();
       AudioManager.combo?.(1);
     }
-    prevLocked = locked;
+    if (banning && banLocked && !prevBanLocked) {
+      AudioManager.combo?.(1);
+    }
+    prevLocked = picking && locked;
+    prevBanLocked = banning && banLocked;
 
     // Header: phase pill, ready counter, countdown digits & rail (in-place patch).
     els.phasePill.classList.toggle('is-spectator', isSpec);
+    els.phasePill.classList.toggle('is-ban', !isSpec && banning);
     els.phasePill.classList.toggle('is-locked', !isSpec && picking && locked);
-    els.phasePill.classList.toggle('is-loading', !isSpec && !picking);
+    els.phasePill.classList.toggle('is-loading', !isSpec && !inWorkspace);
     setHidden(els.phaseDot, isSpec);
     setHidden(els.phaseIc, !isSpec);
     if (isSpec) setHtml(els.phaseIc, hudIconHtml('spectate', 14, '#7fe7de'));
     setText(
       els.phaseTxt,
       isSpec
-        ? (picking ? 'SPECTATOR VIEW // LIVE DRAFT' : 'SPECTATOR VIEW // LOADING MATCH')
-        : (picking ? (locked ? 'LOCKED IN' : 'DRAFT PICK') : 'LOADING MATCH'),
+        ? (banning ? 'SPECTATOR VIEW // BAN PHASE' : (picking ? 'SPECTATOR VIEW // LIVE DRAFT' : 'SPECTATOR VIEW // LOADING MATCH'))
+        : (banning
+          ? (banInfo ? (banLocked ? 'BAN LOCKED' : 'BAN PHASE') : 'BAN PHASE // WAITING')
+          : (picking ? (locked ? 'LOCKED IN' : (isDraftModeActive(s) ? 'DRAFT PICK' : 'BLIND PICK')) : 'LOADING MATCH')),
     );
-    setText(els.readyTxt, `${lockedN} / ${total} READY`);
 
-    if (picking) {
+    if (banning) {
+      const allSeats = [...draft.banSeats.blue, ...draft.banSeats.red];
+      const lockedBans = allSeats.filter((x) => x.locked).length;
+      setText(els.readyTxt, `${lockedBans} / ${allSeats.length || BAN_SLOTS_PER_TEAM * 2} BANS`);
+    } else {
+      setText(els.readyTxt, `${lockedN} / ${total} READY`);
+    }
+
+    if (banning) {
+      const left = Math.max(0, Math.min(banTotalMs, (draft.banEndsAt || 0) - s.now));
+      const urgent = left > 0 && left <= 6000;
+      const pct = Math.max(0, Math.min(100, (left / Math.max(1, banTotalMs)) * 100));
+      setHidden(els.cd, false);
+      setText(els.cd, fmtCountdown(left));
+      els.cd.classList.toggle('urgent', urgent);
+      els.cdFill.style.width = `${pct.toFixed(1)}%`;
+      els.cdFill.classList.toggle('is-ban', true);
+      els.cdFill.classList.toggle('urgent', urgent);
+    } else if (picking) {
       const left = Math.max(0, Math.min(selectTotalMs, (s.selectEndsAt || 0) - s.now));
       const urgent = left > 0 && left <= 10000;
       const pct = Math.max(0, Math.min(100, (left / Math.max(1, selectTotalMs)) * 100));
@@ -1864,24 +2564,26 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
       setText(els.cd, fmtCountdown(left));
       els.cd.classList.toggle('urgent', urgent);
       els.cdFill.style.width = `${pct.toFixed(1)}%`;
+      els.cdFill.classList.toggle('is-ban', false);
       els.cdFill.classList.toggle('urgent', urgent);
     } else {
       setHidden(els.cd, true);
       els.cd.classList.remove('urgent');
       els.cdFill.style.width = '100%';
-      els.cdFill.classList.remove('urgent');
+      els.cdFill.classList.remove('is-ban', 'urgent');
     }
 
     renderStatus();
+    renderBanBar(s);
 
-    // Toggle draft vs 5v5 matchup loading overlay.
-    setHidden(els.draft, !picking);
-    setHidden(els.load, picking);
+    // Toggle workspace (ban/select) vs 5v5 matchup loading overlay.
+    setHidden(els.draft, !inWorkspace);
+    setHidden(els.load, inWorkspace);
     setHidden(els.dock, isSpec);
     setHidden(els.stageHint, isSpec);
     setHidden(els.specCenter, !isSpec);
 
-    if (!picking) {
+    if (!inWorkspace) {
       renderLoadingScreen(s);
       return;
     }
@@ -1891,16 +2593,29 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
     renderHeroOverlay(isSpec ? '' : champ);
     renderSkillStrip(isSpec ? '' : champ);
     if (isSpec) return;
+    renderRoleBar(s);
     renderGridFilters();
     renderGridStates(s, champ, locked);
 
-    // Random + Lock In controls
-    els.randBtn.disabled = locked;
-    els.lockBtn.disabled = !isChampionId(champ) || locked;
-    els.lockBtn.classList.toggle('is-locked', locked);
-    setHtml(els.lockIc, locked ? resizeSvg(UI_ICONS.check, 17) : resizeSvg(UI_ICONS.lock, 15));
-    setText(els.lockTxt, locked ? 'LOCKED IN' : 'LOCK IN');
-    setHidden(els.lockKbd, locked);
+    // Random + Lock In / Lock Ban controls
+    if (banning) {
+      const canBan = !!banInfo && !banLocked;
+      els.randBtn.disabled = !canBan;
+      els.lockBtn.disabled = !canBan || !isChampionId(champ) || teammateLockedBan(s, champ);
+      els.lockBtn.classList.toggle('is-ban', true);
+      els.lockBtn.classList.toggle('is-locked', banLocked);
+      setHtml(els.lockIc, banLocked ? resizeSvg(UI_ICONS.check, 17) : banSlashSvg(16));
+      setText(els.lockTxt, !banInfo ? 'WAITING BANS' : (banLocked ? 'BAN LOCKED' : 'LOCK BAN'));
+      setHidden(els.lockKbd, !canBan);
+    } else {
+      els.randBtn.disabled = locked;
+      els.lockBtn.disabled = !isChampionId(champ) || locked || isUnavailablePick(s, champ);
+      els.lockBtn.classList.toggle('is-ban', false);
+      els.lockBtn.classList.toggle('is-locked', locked);
+      setHtml(els.lockIc, locked ? resizeSvg(UI_ICONS.check, 17) : resizeSvg(UI_ICONS.lock, 15));
+      setText(els.lockTxt, locked ? 'LOCKED IN' : 'LOCK IN');
+      setHidden(els.lockKbd, locked);
+    }
   }
 
   // ---- Event listeners (bound once, cleaned up cleanly on destroy) ----
@@ -1912,6 +2627,8 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
       hover(t.dataset.id);
     } else if (a === 'lock') {
       lock();
+    } else if (a === 'role') {
+      pickRole(t.dataset.role);
     } else if (a === 'leave') {
       AudioManager.uiClick?.();
       if (onLeave) onLeave();
@@ -2013,20 +2730,32 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
       if (dead) return;
       view = snap();
       if (!view) return;
+      if (wantBan) {
+        const info = myBanSeatInfo(view);
+        if (!info || info.seat.locked || view.phase !== 'ban' || Date.now() - wantBan.at > 3000) wantBan = null;
+        else if (info.seat.champ === wantBan.champ) {
+          wantBan = null;
+          if (typeof onLockBan === 'function') onLockBan();
+        }
+      }
       if (want) {
         const me = meRow(view);
-        if (!me || me.locked || Date.now() - want.at > 3000) want = null;
+        if (!me || me.locked || view.phase !== 'select' || Date.now() - want.at > 3000) want = null;
         else if (me.champ === want.champ) {
           want = null;
-          onLock();
+          if (typeof onLock === 'function') onLock();
         }
       }
       render();
+    },
+    flash(msg, isErr = false) {
+      if (!dead && msg) say(String(msg), !!isErr);
     },
     destroy() {
       if (dead) return;
       dead = true;
       clearTimeout(queueTimer);
+      clearTimeout(banQueueTimer);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('pointerdown', onDocPointerDown);
       root.removeEventListener('click', onRootClick);

@@ -4,7 +4,7 @@
 // epic boss emblems + <60s radial spawn countdowns, champion monogram pips, ping ripples,
 // and perspective camera frustum trapezoid. Zero raw emojis.
 // Author: Duke Nguyen <duc.nguyen@onethesis.com>
-import { TEAM_INFO } from '../../../shared/moba/rules.js';
+import { TEAM_INFO, EPICS, parseObjectivesState } from '../../../shared/moba/rules.js';
 import { LANES, LANE_WIDTH, RIVER, RIVER_PATH, CAMPS, EPIC_SPOTS, BASE_RADIUS } from '../../../shared/moba/map.js';
 import { IS_MOBILE } from '../core/Quality.js';
 
@@ -132,6 +132,9 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
   let lowFx = IS_MOBILE, lastDraw = 0, needLayout = true;
   const gpings = [];
   const ripples = [];
+  const siegeBotTrack = new Map();
+  const siegeBotSeen = new Set();
+  const siegeBots = [];
   const isSpectator = () => !!(source && source.isSpectator);
   const markLayout = () => { needLayout = true; };
   addEventListener('resize', markLayout);
@@ -512,19 +515,41 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
     g.fill();
   }
 
-  function drawEpicMarker(g, kind, x, y, alive, remMs) {
-    const col = kind === 'golden' ? '#f0d58a' : '#ff5e5e';
+  function drawEpicMarker(g, kind, x, y, alive, remMs, now = 0) {
+    const col = kind === 'golden' ? '#f0d58a' : (kind === 'herald' ? '#ff9800' : '#ff5e5e');
     if (alive) {
       g.save();
+      if (kind === 'herald' && !lowFx) {
+        const pulse = 0.5 + 0.5 * Math.sin(now * 0.0055);
+        g.strokeStyle = `rgba(255, 152, 0, ${(0.28 + 0.36 * pulse).toFixed(2)})`;
+        g.lineWidth = 1.3;
+        g.beginPath(); g.arc(x, y, 7.6 + pulse * 0.9, 0, Math.PI * 2); g.stroke();
+      }
       g.fillStyle = '#060c14';
-      g.beginPath(); g.arc(x, y, 5.8, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.arc(x, y, kind === 'herald' ? 6.2 : 5.8, 0, Math.PI * 2); g.fill();
       g.strokeStyle = col;
-      g.lineWidth = 1.4;
+      g.lineWidth = 1.45;
       g.stroke();
       g.fillStyle = col;
       if (kind === 'golden') {
         drawDiamond(g, x, y, 3.4);
         g.fill();
+      } else if (kind === 'herald') {
+        // CI Runner glowing amber-cyan diamond-gear vector emblem
+        g.strokeStyle = '#ff9800';
+        g.lineWidth = 1.25;
+        g.beginPath();
+        for (let i = 0; i < 8; i++) {
+          const a = (i * Math.PI) / 4;
+          g.moveTo(x + Math.cos(a) * 3.4, y + Math.sin(a) * 3.4);
+          g.lineTo(x + Math.cos(a) * 5.0, y + Math.sin(a) * 5.0);
+        }
+        g.stroke();
+        g.fillStyle = '#ffb833';
+        drawDiamond(g, x, y, 3.1);
+        g.fill();
+        g.fillStyle = '#38e8ff';
+        g.beginPath(); g.arc(x, y, 1.3, 0, Math.PI * 2); g.fill();
       } else {
         // Deadline clock glyph
         g.beginPath(); g.arc(x, y, 3.1, 0, Math.PI * 2); g.stroke();
@@ -552,6 +577,53 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
       g.fillText(String(Math.ceil(remMs / 1000)), x, y + 0.4);
       g.restore();
     }
+  }
+
+  function drawSiegeBotGlyph(g, x, y, col, ang, now) {
+    g.save();
+    g.translate(x, y);
+    if (!lowFx) {
+      const pulse = 0.5 + 0.5 * Math.sin(now * 0.007);
+      g.strokeStyle = col;
+      g.globalAlpha = 0.30 + 0.35 * pulse;
+      g.lineWidth = 1.2;
+      g.beginPath();
+      g.arc(0, 0, 7.2 + pulse * 1.1, 0, Math.PI * 2);
+      g.stroke();
+      g.globalAlpha = 1;
+    }
+    g.rotate(ang);
+    // Dark obsidian backing halo for sharp contrast against lane & fog
+    g.beginPath();
+    g.moveTo(7.4, 0);
+    g.lineTo(-4.8, -5.8);
+    g.lineTo(-2.6, 0);
+    g.lineTo(-4.8, 5.8);
+    g.closePath();
+    g.fillStyle = 'rgba(6, 11, 18, 0.92)';
+    g.fill();
+    // Team-colored CI Siege Bot arrow-ram chevron with crisp white outline
+    g.beginPath();
+    g.moveTo(6.5, 0);
+    g.lineTo(-4.2, -4.9);
+    g.lineTo(-2.1, 0);
+    g.lineTo(-4.2, 4.9);
+    g.closePath();
+    g.fillStyle = col;
+    g.fill();
+    g.strokeStyle = '#ffffff';
+    g.lineWidth = 1.25;
+    g.lineJoin = 'round';
+    g.stroke();
+    // Forward hazard-amber bulldozer plow bar
+    g.strokeStyle = '#ffb833';
+    g.lineWidth = 1.5;
+    g.beginPath();
+    g.moveTo(1.8, -2.5);
+    g.lineTo(4.2, 0);
+    g.lineTo(1.8, 2.5);
+    g.stroke();
+    g.restore();
   }
 
   function draw(st, myId, mePos, view) {
@@ -613,14 +685,38 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
       });
     }
 
-    // 3. Units (lane minions, jungle camps, live epics)
-    let goldenAlive = false, deadlineAlive = false;
+    // 3. Units (lane minions, jungle camps, live epics, CI Siege Bots)
+    const obj = parseObjectivesState(st.objectivesJson);
+    const matchMs = st.startedAt > 0 ? Math.max(0, srvNow - st.startedAt) : 0;
+    const heraldDespawnMs = (EPICS && EPICS.herald && EPICS.herald.despawnMs) || 780000;
+    let goldenAlive = false, deadlineAlive = false, heraldAlive = false;
+    siegeBots.length = 0;
+    siegeBotSeen.clear();
     if (st.units) {
-      st.units.forEach((u) => {
+      st.units.forEach((u, key) => {
         if (!u.alive || u.kind === 'pet' || u.kind === 'ward') return;
         const ux = u.x * k, uy = u.y * k;
-        if (u.kind === 'golden') { goldenAlive = true; drawEpicMarker(g, 'golden', ux, uy, true, 0); return; }
-        if (u.kind === 'deadline') { deadlineAlive = true; drawEpicMarker(g, 'deadline', ux, uy, true, 0); return; }
+        if (u.kind === 'golden') { goldenAlive = true; drawEpicMarker(g, 'golden', ux, uy, true, 0, now); return; }
+        if (u.kind === 'herald') { heraldAlive = true; drawEpicMarker(g, 'herald', ux, uy, true, 0, now); return; }
+        if (u.kind === 'deadline') { deadlineAlive = true; drawEpicMarker(g, 'deadline', ux, uy, true, 0, now); return; }
+        if (u.kind === 'siege_bot') {
+          const id = u.id || key;
+          siegeBotSeen.add(id);
+          let tr = siegeBotTrack.get(id);
+          if (!tr) {
+            tr = { x: u.x, y: u.y, ang: u.team === 'red' ? Math.PI * 0.75 : -Math.PI * 0.25 };
+            siegeBotTrack.set(id, tr);
+          } else {
+            const dx = u.x - tr.x, dy = u.y - tr.y;
+            if (dx * dx + dy * dy > 4) {
+              tr.ang = Math.atan2(dy, dx);
+              tr.x = u.x;
+              tr.y = u.y;
+            }
+          }
+          siegeBots.push({ ux, uy, col: teamCol(u.team), ang: tr.ang });
+          return;
+        }
         if (u.team === 'blue' || u.team === 'red') {
           g.fillStyle = teamCol(u.team);
           const r = u.kind === 'siege' ? 2.1 : 1.5;
@@ -632,13 +728,31 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
         }
       });
     }
-
-    // 4. Epic respawn countdown rings (<60s remaining)
-    if (!goldenAlive && EPIC_SPOTS.golden && st.epicGoldenAt > srvNow) {
-      drawEpicMarker(g, 'golden', EPIC_SPOTS.golden.x * k, EPIC_SPOTS.golden.y * k, false, st.epicGoldenAt - srvNow);
+    if (siegeBotTrack.size > 0) {
+      for (const id of siegeBotTrack.keys()) {
+        if (!siegeBotSeen.has(id)) siegeBotTrack.delete(id);
+      }
     }
-    if (!deadlineAlive && EPIC_SPOTS.deadline && st.epicDeadlineAt > srvNow) {
-      drawEpicMarker(g, 'deadline', EPIC_SPOTS.deadline.x * k, EPIC_SPOTS.deadline.y * k, false, st.epicDeadlineAt - srvNow);
+
+    // 4. Epic live fog-indicator & respawn countdown rings (<60s remaining)
+    if (!goldenAlive && EPIC_SPOTS.golden && st.epicGoldenAt > srvNow) {
+      drawEpicMarker(g, 'golden', EPIC_SPOTS.golden.x * k, EPIC_SPOTS.golden.y * k, false, st.epicGoldenAt - srvNow, now);
+    }
+    if (!heraldAlive && !deadlineAlive && obj.heraldUp && EPIC_SPOTS.deadline) {
+      heraldAlive = true;
+      drawEpicMarker(g, 'herald', EPIC_SPOTS.deadline.x * k, EPIC_SPOTS.deadline.y * k, true, 0, now);
+    }
+    const inHeraldWindow = !obj.heraldDone && !deadlineAlive && matchMs < heraldDespawnMs;
+    if (!heraldAlive && inHeraldWindow && EPIC_SPOTS.deadline && obj.heraldAt > srvNow) {
+      drawEpicMarker(g, 'herald', EPIC_SPOTS.deadline.x * k, EPIC_SPOTS.deadline.y * k, false, obj.heraldAt - srvNow, now);
+    } else if (!heraldAlive && !deadlineAlive && EPIC_SPOTS.deadline && st.epicDeadlineAt > srvNow && (obj.heraldDone || matchMs >= heraldDespawnMs || !obj.heraldAt)) {
+      drawEpicMarker(g, 'deadline', EPIC_SPOTS.deadline.x * k, EPIC_SPOTS.deadline.y * k, false, st.epicDeadlineAt - srvNow, now);
+    }
+
+    // 4b. High-visibility CI Siege Bot arrow-ram glyphs marching in lane (drawn above minion dots)
+    for (let i = 0; i < siegeBots.length; i++) {
+      const sb = siegeBots[i];
+      drawSiegeBotGlyph(g, sb.ux, sb.uy, sb.col, sb.ang, now);
     }
 
     // 5. Champions (crisp circular role pips with team ring + 2-letter monogram + facing tick)
@@ -805,6 +919,9 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
       if (ro) ro.disconnect();
       gpings.length = 0;
       ripples.length = 0;
+      siegeBots.length = 0;
+      siegeBotTrack.clear();
+      siegeBotSeen.clear();
       dyn.removeEventListener('pointerdown', down);
       dyn.removeEventListener('pointermove', move);
       dyn.removeEventListener('pointerup', up);

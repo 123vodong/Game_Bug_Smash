@@ -4,19 +4,22 @@
 //
 // createExtras({root, source, opts, hudApi}) -> {
 //   update(me, ctx), toggleShop(), toggleInfo(), openSwap(),
-//   togglePause(force?), pauseOpen(), closePanels(), panelOpen(), dispose()
+//   togglePause(force?), pauseOpen(), closePanels(), panelOpen(),
+//   setTargetChampsOnly(active), dispose()
 // }
 import { CHAMPIONS, CHAMPION_IDS, resolveSkill, parseKitTags } from '../../../shared/moba/champions.js';
-import { ULT_UNLOCK_LEVEL } from '../../../shared/moba/rules.js';
+import { ULT_UNLOCK_LEVEL, EMOTE_COOLDOWN_MS } from '../../../shared/moba/rules.js';
 import { SPELLS, spellCooldownMs } from '../../../shared/moba/spells.js';
 import { AudioManager } from '../../core/AudioManager.js';
 import { SaveManager, DEFAULT_KEYBINDS } from '../../core/SaveManager.js';
 import { clearMatch } from '../../core/Identity.js';
+import { getRendererPref, setRendererPref, buildRendererSwitchUrl } from '../../core/RendererPref.js';
 import { getLang, toggleLang, t, tText, onLangChange } from '../../core/I18n.js';
 import { IS_MOBILE } from '../core/Quality.js';
-import { skillIconUrl } from './tooltip.js';
-import { hudIconHtml, statIconHtml, skillFallbackSvg } from './shop.js';
-import { champCrestSvg, spellIconHtml } from './select-icons.js';
+import { hudIconHtml, statIconHtml } from './shop.js';
+import { champCrestSvg } from './select-icons.js';
+import { skillIconHtml } from './skill-icons.js';
+import { spellIconRichHtml } from './augment-spell-icons.js';
 
 const el = (parent, tag, cls, html) => {
   const e = document.createElement(tag);
@@ -28,6 +31,28 @@ const el = (parent, tag, cls, html) => {
 const setText = (e, v) => { if (e && e._v !== v) { e._v = v; e.textContent = v; } };
 const setHtml = (e, v) => { if (e && e._h !== v) { e._h = v; e.innerHTML = v; } };
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const tr = (key, fallback, vars) => {
+  const s = t(key, vars);
+  if (s && s !== key) return s;
+  if (!vars) return fallback;
+  return String(fallback).replace(/\{(\w+)\}/g, (_, k) => (vars[k] == null ? '' : String(vars[k])));
+};
+
+const TOUCH_PING_DEADZONE_PX = 24;
+const TOUCH_PING_CANCEL_PX = 128;
+const TOUCH_OBJ_SCAN_PAD_PX = 320;
+
+function resolveTouchPingKind(dx, dy) {
+  const dist = Math.hypot(dx, dy);
+  if (dist > TOUCH_PING_CANCEL_PX) return 'cancel';
+  if (dist < TOUCH_PING_DEADZONE_PX) return 'default';
+  const adx = Math.abs(dx);
+  const ady = Math.abs(dy);
+  if (dy < 0 && ady >= adx) return 'danger';
+  if (dx > 0 && adx >= ady) return 'omw';
+  if (dy > 0 && ady >= adx) return 'assist';
+  return 'missing';
+}
 
 const evalAmt = (a, me) => {
   if (!a || !me) return 0;
@@ -313,6 +338,14 @@ const EXTRAS_CSS = `
 #bsh-root .bsx-sk-num > span{display:inline-flex;align-items:center;gap:4px}
 #bsh-root .bsx-sk-h .sk-cd{display:inline-flex;align-items:center;gap:3px}
 #bsh-root .bsx-ch{gap:4px}
+#bsh-root .bsx-ren-confirm{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  padding:8px 10px;border-radius:3px;
+  background:rgba(64,34,10,.62);border:1px solid rgba(245,158,11,.68);
+  font:650 11.5px/1.3 "Segoe UI",system-ui,sans-serif;color:#fde68a;
+}
+#bsh-root .bsx-ren-acts{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
+#bsh-root .bsx-ren-acts .bsh-btn{min-height:28px;padding:3px 10px;font:800 11px/1 Consolas,monospace}
 @media (max-width:640px){
   #bsh-root .bsx-kb-grid{grid-template-columns:1fr}
   #bsh-root .bsx-srow{flex-direction:column;align-items:stretch}
@@ -427,6 +460,7 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
   let kbNotice = '';
   let kbNoticeErr = false;
   let swappedPair = [];
+  let pendingRenderer2d = false;
 
   pauseEl.innerHTML = `<div class="bsx-pause-box bsx-modal-v2" role="dialog" aria-label="Match Settings">`
     + `<div class="bsx-m-head">`
@@ -571,10 +605,27 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
   }
 
   function renderGraphicsTab(s) {
+    const curRenderer = getRendererPref();
     const curQuality = (opts.getQuality && opts.getQuality()) || s.quality || 'high';
     const redMotion = !!s.reducedMotion;
     const flashesOn = s.flashes !== false;
     const langCode = getLang() === 'vi' ? 'VI' : 'EN';
+    const renOpts = [
+      { id: 'auto', label: tr('set.renderer.auto', 'AUTO (3D)') },
+      { id: '3d', label: tr('set.renderer.3d', '3D') },
+      { id: '2d', label: tr('set.renderer.2d', '2D') },
+    ];
+    const renBtns = renOpts.map((r) => (
+      `<button type="button" class="bsh-btn${curRenderer === r.id ? ' on' : ''}" data-act="renderer" data-v="${r.id}">${esc(r.label)}</button>`
+    )).join('');
+    const confirmHtml = pendingRenderer2d
+      ? `<div class="bsx-ren-confirm">`
+        + `<span>${esc(tr('set.renderer.confirmReload', 'Switch to {mode}? Current match will reload.', { mode: '2D' }))}</span>`
+        + `<div class="bsx-ren-acts">`
+        + `<button type="button" class="bsh-btn warn" data-act="renderer-confirm">${esc(tr('set.renderer.confirmBtn', 'RELOAD NOW'))}</button>`
+        + `<button type="button" class="bsh-btn" data-act="renderer-cancel">Cancel</button>`
+        + `</div></div>`
+      : '';
     const qBtns = [
       { id: 'low', label: 'Low' },
       { id: 'med', label: 'Medium' },
@@ -582,6 +633,10 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
     ].map((q) => `<button type="button" class="bsh-btn${curQuality === q.id ? ' on' : ''}" data-act="quality" data-v="${q.id}">${q.label}</button>`).join('');
 
     return `<div class="bsx-sec-h"><span>RENDERING &amp; ACCESSIBILITY</span></div>`
+      + `<div class="bsx-srow">`
+      + `<div class="bsx-srow-lbl"><b>${esc(tr('set.renderer', 'Renderer'))}</b><small>${esc(tr('set.rendererSub', 'Auto uses 3D on WebGL2 devices; 2D for older GPUs'))}</small></div>`
+      + `<div class="bsx-seg">${renBtns}</div></div>`
+      + confirmHtml
       + `<div class="bsx-srow">`
       + `<div class="bsx-srow-lbl"><b>Quality Preset</b><small>Controls shadows, bloom, MSAA, and VFX pool limits</small></div>`
       + `<div class="bsx-seg">${qBtns}</div></div>`
@@ -707,6 +762,7 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
       if (next && next !== activeTab) {
         activeTab = next;
         capturingAction = null;
+        pendingRenderer2d = false;
         AudioManager.uiClick?.();
         renderPauseModal();
       }
@@ -775,6 +831,32 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
         kbNoticeErr = false;
         AudioManager.uiClick?.();
         renderPauseModal();
+      } else if (act === 'renderer') {
+        const v = actBtn.dataset.v;
+        AudioManager.uiClick?.();
+        if (v === '2d') {
+          pendingRenderer2d = true;
+          renderPauseModal();
+        } else {
+          pendingRenderer2d = false;
+          const saved = setRendererPref(v === '3d' ? '3d' : 'auto');
+          const modeLabel = saved === 'auto'
+            ? tr('set.renderer.auto', 'AUTO (3D)')
+            : tr('set.renderer.3d', '3D');
+          toast(tr('set.renderer.savedToast', 'Renderer preference saved: {mode}', { mode: modeLabel }), '#0ac8b9');
+          renderPauseModal();
+        }
+      } else if (act === 'renderer-cancel') {
+        pendingRenderer2d = false;
+        AudioManager.uiClick?.();
+        renderPauseModal();
+      } else if (act === 'renderer-confirm') {
+        pendingRenderer2d = false;
+        setRendererPref('2d');
+        AudioManager.uiClick?.();
+        toast(tr('set.renderer.reloadToast', 'Switching to {mode} renderer... reloading', { mode: '2D' }), '#0ac8b9');
+        const nextUrl = buildRendererSwitchUrl('2d');
+        setTimeout(() => { location.href = nextUrl; }, 500);
       } else if (act === 'quality') {
         const q = actBtn.dataset.v;
         applyQualityPreset(q);
@@ -821,7 +903,10 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
       clearMatch();
       const exitFn = opts.onExit || hudApi.onExit;
       if (typeof exitFn === 'function') exitFn();
-      else location.href = location.pathname + '?scene=menu&renderer=3d';
+      else {
+        const curRen = new URLSearchParams(location.search).get('renderer');
+        location.href = `${location.pathname}?scene=menu${curRen ? `&renderer=${encodeURIComponent(curRen)}` : ''}`;
+      }
     }
   });
 
@@ -830,6 +915,15 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
     syncSandboxUi();
     infoSig = '';
     if (kind) render();
+    if (tchampBtn) setText(tchampBtn.querySelector('.bsx-mlbl'), tr('touch.champOnly', 'CHAMP'));
+    if (tpingBtn) {
+      const lbl = tr('touch.ping', 'PING');
+      setText(tpingBtn.querySelector('.bsx-mlbl'), lbl);
+      tpingBtn.title = lbl;
+    }
+    if (tpingCancelEl) setText(tpingCancelEl.querySelector('span'), tr('touch.cancel', 'CANCEL'));
+    if (uMasteryBtn) uMasteryBtn.title = `${tr('touch.mastery', 'MASTERY')} (Ctrl+6)`;
+    if (tobjBtn) tobjStruct = null;
   }));
   cleanup.push(SaveManager.onSettingsChange?.(() => {
     if (!pauseEl.hidden && !capturingAction && activeTab !== 'audio' && activeTab !== 'camera') {
@@ -846,11 +940,13 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
       kbNotice = '';
       kbNoticeErr = false;
       swappedPair = [];
+      pendingRenderer2d = false;
       renderPauseModal();
       pauseEl.hidden = false;
       AudioManager.pause?.();
     } else if (!pauseEl.hidden) {
       capturingAction = null;
+      pendingRenderer2d = false;
       pauseEl.hidden = true;
       AudioManager.resume?.();
     }
@@ -918,10 +1014,8 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
         + `<div><span>${statIconHtml('ms', 13, '#50e88a')} Move Spd</span><b>${me.ms | 0}</b></div>`
         + `</div>`;
 
-      const skillObjs = {};
       const skillsHtml = ['q', 'w', 'e', 'r'].map((k) => {
         const s = resolveSkill(def, k, stance); if (!s) return '';
-        skillObjs[k] = s;
         const left = Math.max(0, (me['cd' + k.toUpperCase()] || 0) - sr);
         const locked = k === 'r' && (me.level || 1) < ULT_UNLOCK_LEVEL;
         const cdBadge = locked ? `<span class="sk-cd lock">${hudIconHtml('lock', 11, '#8ea3b0')} Lv ${ULT_UNLOCK_LEVEL}</span>`
@@ -931,10 +1025,7 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
         if (s.dmg) nums.push(`<span>${statIconHtml('ad', 12, '#f0d58a')} ${evalAmt(s.dmg, me)} dmg</span>`);
         if (s.heal) nums.push(`<span>${statIconHtml('hp', 12, '#52e07a')} ${evalAmt(s.heal, me)} heal</span>`);
         if (s.shield) nums.push(`<span>${statIconHtml('ar', 12, '#dce8f5')} ${evalAmt(s.shield, me)} shield</span>`);
-        const iconUrl = skillIconUrl(s.iconKey);
-        const icon = iconUrl
-          ? `<img class="sk-icon-art" src="${esc(iconUrl)}" data-sk="${k}" alt="">`
-          : skillFallbackSvg(s, 30);
+        const icon = skillIconHtml(me.champ, k, s, 32, stance);
         return `<div class="bsx-sk"><div class="bsx-sk-h"><b>${k.toUpperCase()}</b> ${icon} <b>${esc(s.name)}</b> <i>${s.mana || 0} mana · ${s.cd || 0}s</i> ${cdBadge}</div>`
           + (nums.length ? `<div class="bsx-sk-num">${nums.join('')}</div>` : '')
           + `<div>${esc(tText(`skill.${me.champ}.${k}`, s.desc || ''))}</div></div>`;
@@ -947,34 +1038,59 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
         const hasCh = sp.maxCharges > 1, chg = hasCh ? (me['charges' + K] == null ? sp.maxCharges : me['charges' + K]) : 0;
         const cdSec = +(spellCooldownMs(sp, me.level || 1) / 1000).toFixed(1);
         const cdBadge = left > 0 ? `<span class="sk-cd wait">${(left / 1000).toFixed(1)}s</span>` : '<span class="sk-cd ok">READY</span>';
-        return `<div class="bsx-sk"><div class="bsx-sk-h"><b>${K}</b> ${spellIconHtml(id, 18)} <b>${esc(sp.name)}</b> <i>${cdSec}s CD${hasCh ? ` · ${chg}/${sp.maxCharges} charges` : ''}</i> ${cdBadge}</div><div>${esc(tText(`spell.${id}`, sp.desc || ''))}</div></div>`;
+        return `<div class="bsx-sk"><div class="bsx-sk-h"><b>${K}</b> ${spellIconRichHtml(id, 24)} <b>${esc(sp.name)}</b> <i>${cdSec}s CD${hasCh ? ` · ${chg}/${sp.maxCharges} charges` : ''}</i> ${cdBadge}</div><div>${esc(tText(`spell.${id}`, sp.desc || ''))}</div></div>`;
       }).join('');
 
       pBody.innerHTML = `<div class="bsx-blurb">${esc(def.role)} · ${esc(def.blurb || '')}</div>`
         + `<div class="bsx-info-grid">${statsHtml}<div class="bsx-info-kit">${skillsHtml}`
         + (spellsHtml ? `<div class="st-h" style="margin-top:8px">SUMMONER SPELLS</div>${spellsHtml}` : '')
         + `</div></div>`
-        + '<div class="bsx-blurb">Keys: Q W E R skills · D F spells · right-click move · A attack-move · G ping · SPACE attack · B recall · P shop · C info · TAB scoreboard · ESC settings</div>';
-
-      for (const img of pBody.querySelectorAll('img.sk-icon-art')) {
-        img.addEventListener('error', () => {
-          const wrap = document.createElement('span');
-          wrap.innerHTML = skillFallbackSvg(skillObjs[img.dataset.sk], 30);
-          img.replaceWith(wrap.firstChild || wrap);
-        }, { once: true });
-      }
+        + '<div class="bsx-blurb">Keys: Q W E R skills · D F spells · right-click move · A attack-move · G ping · Ctrl+6 mastery emote · SPACE attack · B recall · P shop · C info · TAB scoreboard · ESC settings</div>';
     }
   }
 
   // ---------- touch controls ----------
-  let touch = null, touchTick = null; const touchBtns = {};
+  let touch = null, touchTick = null;
+  let targetChampsUi = false;
+  let tchampBtn = null, tobjBtn = null, tobjIc = null, tobjLbl = null, tobjStruct = null;
+  let uRecallBtn = null, uWardBtn = null, uWardCd = null, uMasteryBtn = null, uMasteryCd = null, uShopBtn = null, uShopGold = null;
+  let tpingBtn = null, tpingCancelEl = null, tpingSess = null;
+  let lastTouchEmoteAt = -1e9;
+  const touchBtns = {};
+
+  function setTargetChampsOnly(active) {
+    const next = !!active;
+    targetChampsUi = next;
+    if (tchampBtn) {
+      tchampBtn.classList.toggle('is-on', next);
+      tchampBtn.setAttribute('aria-pressed', next ? 'true' : 'false');
+    }
+  }
+
+  function getPingWheel() {
+    return hudApi.pingWheel || input?.hooks?.pingWheel || null;
+  }
+
+  function clearTouchPing() {
+    if (!tpingSess) return;
+    tpingSess = null;
+    const pw = getPingWheel();
+    if (pw && typeof pw.close === 'function') pw.close();
+    const pwEl = root.querySelector('.bsh-pingwheel');
+    if (pwEl) pwEl.classList.remove('is-cancel');
+    if (tpingBtn) {
+      tpingBtn.classList.remove('is-drag', 'is-cancel');
+    }
+    if (tpingCancelEl) tpingCancelEl.hidden = true;
+  }
+
   if (isTouchDevice()) {
     root.classList.add('bsx-touch');
     touch = el(root, 'div', 'bsx-touchui');
     // joystick (left)
     const base = el(touch, 'div', 'bsx-joy bsh-pop'), knob = el(base, 'div', 'bsx-knob');
     let jid = -1, jx = 0, jy = 0, lastSend = 0, moving = false;
-    const R = 55;
+    const R = 50;
     const setKnob = (dx, dy) => { knob.style.transform = `translate(${dx}px,${dy}px)`; };
     const jmove = (e) => {
       const r = base.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
@@ -990,22 +1106,208 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
       lastSend = now; const p = (input && input.pred) || meRef, m = Math.hypot(jx, jy), tx = p.x + (jx / m) * 500, ty = p.y + (jy / m) * 500;
       if (input) input.minimapTap(tx, ty); else send('order', { type: 'move', x: tx, y: ty });
     };
+
     const chatBtn = el(touch, 'button', 'bsh-btn bsx-chatbtn bsh-pop', hudIconHtml('chat', 18, '#e9f1f5'));
+    chatBtn.type = 'button';
     chatBtn.title = 'Open Chat';
     press(chatBtn, () => {
       AudioManager.uiClick?.();
       try { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true })); } catch (_) { /* ignore */ }
     });
     const menuBtn = el(touch, 'button', 'bsh-btn bsx-menubtn bsh-pop', hudIconHtml('menu', 18, '#e9f1f5'));
+    menuBtn.type = 'button';
     menuBtn.title = 'Open Settings';
     press(menuBtn, () => togglePause());
-    // action buttons (right)
+
+    // Touch Radial Tactical Ping button (.bsx-tping) with 128px cancel ring
+    tpingBtn = el(
+      touch,
+      'button',
+      'bsx-tping bsh-pop',
+      `<span class="ic">${hudIconHtml('pingDefault', 18, '#38bdf8')}</span><small class="bsx-mlbl">${esc(tr('touch.ping', 'PING'))}</small>`,
+    );
+    tpingBtn.type = 'button';
+    tpingBtn.title = tr('touch.ping', 'PING');
+    tpingCancelEl = el(
+      touch,
+      'div',
+      'bsx-tping-cancel',
+      `${hudIconHtml('close', 14, '#ff5e5e')}<span>${esc(tr('touch.cancel', 'CANCEL'))}</span>`,
+    );
+    tpingCancelEl.hidden = true;
+
+    on(tpingBtn, 'pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (isSpectator() || !meRef) return;
+      AudioManager.uiClick?.();
+      try { tpingBtn.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+      let anchor = null;
+      if (opts.camera && !opts.camera.locked && input && typeof input.getCameraFocusWorld === 'function') {
+        anchor = input.getCameraFocusWorld();
+      }
+      if (!anchor) {
+        const p = (input && input.pred) || meRef;
+        if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) anchor = { x: p.x, y: p.y };
+      }
+      tpingSess = { id: e.pointerId, x0: e.clientX, y0: e.clientY, anchor };
+      tpingBtn.classList.add('is-drag');
+      tpingBtn.classList.remove('is-cancel');
+      if (tpingCancelEl) tpingCancelEl.hidden = true;
+      const pw = getPingWheel();
+      if (pw && typeof pw.open === 'function') pw.open(e.clientX, e.clientY, { allowCancel: true });
+    });
+    on(tpingBtn, 'pointermove', (e) => {
+      if (!tpingSess || e.pointerId !== tpingSess.id) return;
+      e.preventDefault();
+      const dx = e.clientX - tpingSess.x0;
+      const dy = e.clientY - tpingSess.y0;
+      const localKind = resolveTouchPingKind(dx, dy);
+      const pw = getPingWheel();
+      if (pw && typeof pw.update === 'function') pw.update(e.clientX, e.clientY);
+      const isCancel = localKind === 'cancel';
+      tpingBtn.classList.toggle('is-cancel', isCancel);
+      const pwEl = root.querySelector('.bsh-pingwheel');
+      if (pwEl) pwEl.classList.toggle('is-cancel', isCancel);
+      if (tpingCancelEl) tpingCancelEl.hidden = !isCancel;
+    });
+    on(tpingBtn, 'pointerup', (e) => {
+      if (!tpingSess || e.pointerId !== tpingSess.id) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const sess = tpingSess;
+      const dx = e.clientX - sess.x0;
+      const dy = e.clientY - sess.y0;
+      const localKind = resolveTouchPingKind(dx, dy);
+      const pw = getPingWheel();
+      let pwKind = null;
+      if (pw && typeof pw.update === 'function') pwKind = pw.update(e.clientX, e.clientY);
+      clearTouchPing();
+      const finalKind = (localKind === 'cancel' || pwKind === 'cancel') ? 'cancel' : localKind;
+      if (finalKind !== 'cancel') {
+        if (input && typeof input.sendTouchPing === 'function') {
+          input.sendTouchPing(finalKind, sess.anchor);
+        } else if (sess.anchor) {
+          const w = source.world;
+          const c = w && w.clampToMap ? w.clampToMap(sess.anchor.x, sess.anchor.y) : sess.anchor;
+          send('ping', { kind: finalKind, x: Math.round(c.x), y: Math.round(c.y) });
+        }
+      }
+    });
+    on(tpingBtn, 'pointercancel', (e) => {
+      if (!tpingSess || e.pointerId !== tpingSess.id) return;
+      clearTouchPing();
+    });
+
+    // Touch utility rail (.bsx-util): Recall, CCTV Ward, Mastery Emote, Shop Quick-Access
+    const util = el(touch, 'div', 'bsx-util');
+    uRecallBtn = el(util, 'button', 'bsx-ubtn bsx-urecall bsh-pop', `${hudIconHtml('recall', 17, '#0ac8b9')}<small class="bsx-uk">B</small>`);
+    uRecallBtn.type = 'button';
+    uRecallBtn.title = 'Recall to Base (B)';
+    press(uRecallBtn, () => { AudioManager.uiClick?.(); if (input) input.recall(); else send('recall', {}); });
+
+    uWardBtn = el(util, 'button', 'bsx-ubtn bsx-uward bsh-pop', `${hudIconHtml('ward', 17, '#52e07a')}<small class="bsx-uk">4</small><i></i>`);
+    uWardBtn.type = 'button';
+    uWardBtn.title = 'Place CCTV Ward (4)';
+    uWardCd = uWardBtn.querySelector('i');
+    press(uWardBtn, () => {
+      AudioManager.uiClick?.();
+      if (input && typeof input.placeWardAuto === 'function') input.placeWardAuto();
+      else if (meRef) send('ward', { x: Math.round(meRef.x), y: Math.round(meRef.y) });
+    });
+
+    uMasteryBtn = el(util, 'button', 'bsx-ubtn bsx-umastery bsh-pop', `${hudIconHtml('medal', 17, '#f0d58a')}<small class="bsx-uk">M</small><i></i>`);
+    uMasteryBtn.type = 'button';
+    uMasteryBtn.title = `${tr('touch.mastery', 'MASTERY')} (Ctrl+6)`;
+    uMasteryCd = uMasteryBtn.querySelector('i');
+    press(uMasteryBtn, () => {
+      AudioManager.uiClick?.();
+      if (input && typeof input.triggerEmote === 'function') {
+        if (input.triggerEmote('mastery')) lastTouchEmoteAt = performance.now();
+      } else if (meRef && !meRef.dead) {
+        const tNow = performance.now();
+        if (tNow - lastTouchEmoteAt >= 3500) {
+          lastTouchEmoteAt = tNow;
+          const lv = SaveManager.getChampMastery?.(meRef.champ)?.level || 1;
+          send('emote', { kind: 'mastery', level: lv });
+        }
+      }
+    });
+
+    uShopBtn = el(util, 'button', 'bsx-ubtn bsx-ushop bsh-pop', `${hudIconHtml('shop', 15, '#f0d58a')}<span class="bsx-ugold">0g</span>`);
+    uShopBtn.type = 'button';
+    uShopBtn.title = 'Open Office Shop (P)';
+    uShopGold = uShopBtn.querySelector('.bsx-ugold');
+    press(uShopBtn, () => { AudioManager.uiClick?.(); toggleShop(); });
+
+    // Wild Rift / AoV 3-button attack cluster + ability arc (right)
     const pad = el(touch, 'div', 'bsx-pad');
     const atk = el(pad, 'button', 'bsx-abtn bsx-atk bsh-pop', statIconHtml('ad', 28, '#ffb3b3'));
-    press(atk, () => { if (input) input.attackNearest(); });
+    atk.type = 'button';
+    press(atk, () => { if (input) input.attackNearest(true); });
     atk.dataset.k = 'atk';
+
+    // Flanking CHAMP (Target Champions Only): hybrid tap-toggle + hold-focus
+    tchampBtn = el(
+      pad,
+      'button',
+      'bsx-abtn bsx-tchamp bsh-pop',
+      `<span class="ic">${hudIconHtml('target', 16, '#ffb3b3')}</span><small class="bsx-mlbl">${esc(tr('touch.champOnly', 'CHAMP'))}</small>`,
+    );
+    tchampBtn.type = 'button';
+    tchampBtn.dataset.k = 'champ';
+    tchampBtn.setAttribute('aria-pressed', 'false');
+    let champPtrId = -1, champDownAt = 0, champWasOn = false;
+    on(tchampBtn, 'pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      champPtrId = e.pointerId;
+      try { tchampBtn.setPointerCapture(champPtrId); } catch (_) { /* ignore */ }
+      champDownAt = performance.now();
+      champWasOn = !!(input?.isTargetChampsOnly ? input.isTargetChampsOnly() : targetChampsUi);
+      AudioManager.uiClick?.();
+      if (!champWasOn) {
+        const next = input?.toggleTargetChampsOnly ? input.toggleTargetChampsOnly() : true;
+        setTargetChampsOnly(next);
+        if (input?.attackNearest) input.attackNearest(true);
+      }
+    });
+    const endChamp = (e) => {
+      if (e.pointerId !== champPtrId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      champPtrId = -1;
+      const heldMs = performance.now() - champDownAt;
+      if (champWasOn) {
+        const next = input?.toggleTargetChampsOnly ? input.toggleTargetChampsOnly() : false;
+        setTargetChampsOnly(next);
+      } else if (heldMs >= 240) {
+        if (input?.setTargetChampsOnly) input.setTargetChampsOnly(false);
+        setTargetChampsOnly(false);
+      }
+    };
+    on(tchampBtn, 'pointerup', endChamp);
+    on(tchampBtn, 'pointercancel', endChamp);
+
+    // Flanking TOWER / CREEP (Objective & Structure priority)
+    tobjBtn = el(
+      pad,
+      'button',
+      'bsx-abtn bsx-tobj bsh-pop',
+      `<span class="ic">${hudIconHtml('bug', 16, '#7ed957')}</span><small class="bsx-mlbl">${esc(tr('touch.creep', 'CREEP'))}</small>`,
+    );
+    tobjBtn.type = 'button';
+    tobjBtn.dataset.k = 'obj';
+    tobjIc = tobjBtn.querySelector('.ic');
+    tobjLbl = tobjBtn.querySelector('.bsx-mlbl');
+    press(tobjBtn, () => {
+      AudioManager.uiClick?.();
+      if (input && typeof input.attackObjective === 'function') input.attackObjective('structure');
+    });
+
     for (const k of ['q', 'w', 'e', 'r']) {
       const b = el(pad, 'button', `bsx-abtn bsx-s bsx-${k} bsh-pop`, `<span class="ic">${k.toUpperCase()}</span><small class="kl">${k.toUpperCase()}</small><i></i>`);
+      b.type = 'button';
       b.dataset.k = k;
       press(b, () => { if (input) input.cast(k, true); });
       const rel = (e) => { e.preventDefault(); e.stopPropagation(); input?.release?.(k); };
@@ -1015,6 +1317,7 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
     }
     for (const k of ['d', 'f']) {
       const b = el(pad, 'button', `bsx-abtn bsx-sp bsx-${k} bsh-pop`, `<span class="ic">${k.toUpperCase()}</span><b class="chg" hidden></b><i></i>`);
+      b.type = 'button';
       b.dataset.k = k;
       press(b, () => { if (input) input.spell(k, true); });
       touchBtns[k] = { btn: b, ic: b.querySelector('.ic'), cd: b.querySelector('i'), chg: b.querySelector('.chg'), iconSig: '' };
@@ -1024,7 +1327,11 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
   function update(me, ctx) {
     if (disposed) return;
     meRef = me || null; nowMs = ctx.now || Date.now(); srvNowMs = ctx.srvNow || nowMs;
-    if (touch) touch.hidden = isSpectator();
+    if (touch) {
+      const spec = isSpectator();
+      touch.hidden = spec;
+      if (spec && tpingSess) clearTouchPing();
+    }
     if (touchTick && !isSpectator()) touchTick(nowMs);
     if (sbx && sim) {
       setText(sbxBtns.cd, `${t('prac.noCd')}: ${sim.noCd ? 'ON' : 'OFF'}`);
@@ -1035,26 +1342,58 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
       const sr = srvNowMs;
       const def = CHAMPIONS[me.champ];
       const stance = parseKitTags(me.buffs || '').stance;
+      if (input && typeof input.isTargetChampsOnly === 'function') {
+        const curTc = !!input.isTargetChampsOnly();
+        if (curTc !== targetChampsUi) setTargetChampsOnly(curTc);
+      }
+      if (tobjBtn) {
+        const pos = (input && input.pred) || me;
+        const reach = (me.range || 300) + TOUCH_OBJ_SCAN_PAD_PX;
+        const st = source.state && source.state();
+        let hasStruct = false;
+        if (st && st.structures && typeof st.structures.forEach === 'function' && pos) {
+          st.structures.forEach((s) => {
+            if (hasStruct || !s || s.alive === false || (s.hp != null && s.hp <= 0) || s.invulnerable || s.team === me.team) return;
+            if (Math.hypot(s.x - pos.x, s.y - pos.y) <= reach) hasStruct = true;
+          });
+        }
+        if (hasStruct !== tobjStruct) {
+          tobjStruct = hasStruct;
+          tobjBtn.classList.toggle('is-struct', hasStruct);
+          setHtml(tobjIc, hasStruct ? hudIconHtml('tower', 16, '#f5b841') : hudIconHtml('bug', 16, '#7ed957'));
+          setText(tobjLbl, hasStruct ? tr('touch.tower', 'TOWER') : tr('touch.creep', 'CREEP'));
+        }
+      }
+      if (uRecallBtn) {
+        const recOn = (me.recallUntil || 0) > sr && !me.dead;
+        if (uRecallBtn._on !== recOn) { uRecallBtn._on = recOn; uRecallBtn.classList.toggle('is-active', recOn); }
+      }
+      if (uWardBtn) {
+        const wLeft = Math.max(0, (me.wardCdUntil || me.cdWard || 0) - sr);
+        setText(uWardCd, wLeft > 0 ? String(Math.ceil(wLeft / 1000)) : '');
+        const wDim = wLeft > 0 || !!me.dead;
+        if (uWardBtn._d !== wDim) { uWardBtn._d = wDim; uWardBtn.classList.toggle('cd', wDim); }
+      }
+      if (uMasteryBtn) {
+        const eLeft = input && typeof input.getEmoteCooldownMs === 'function'
+          ? input.getEmoteCooldownMs()
+          : Math.max(0, (EMOTE_COOLDOWN_MS || 4000) - (performance.now() - lastTouchEmoteAt));
+        setText(uMasteryCd, eLeft > 0 ? String(Math.ceil(eLeft / 1000)) : '');
+        const eDim = eLeft > 0 || !!me.dead;
+        if (uMasteryBtn._d !== eDim) { uMasteryBtn._d = eDim; uMasteryBtn.classList.toggle('cd', eDim); }
+      }
+      if (uShopBtn) {
+        setText(uShopGold, `${me.gold | 0}g`);
+        const shopHot = !!(ctx.canShop || me.dead);
+        if (uShopBtn._hot !== shopHot) { uShopBtn._hot = shopHot; uShopBtn.classList.toggle('can-shop', shopHot); }
+      }
       for (const k of ['q', 'w', 'e', 'r']) {
         const tb = touchBtns[k], sk = def && resolveSkill(def, k, stance);
         if (sk) {
-          const iconUrl = skillIconUrl(sk.iconKey);
-          const nextSig = `${me.champ}:${k}:${stance || ''}:${iconUrl || 'svg'}:${tb.ic.dataset.failedSrc === iconUrl ? 1 : 0}`;
+          const nextSig = `${me.champ}:${k}:${stance || ''}`;
           if (tb.iconSig !== nextSig) {
             tb.iconSig = nextSig;
-            if (iconUrl && tb.ic.dataset.failedSrc !== iconUrl) {
-              tb.ic.replaceChildren();
-              const img = document.createElement('img');
-              img.alt = '';
-              img.src = iconUrl;
-              img.onerror = () => {
-                tb.ic.dataset.failedSrc = iconUrl;
-                tb.ic.innerHTML = skillFallbackSvg(sk, 28);
-              };
-              tb.ic.appendChild(img);
-            } else {
-              tb.ic.innerHTML = skillFallbackSvg(sk, 28);
-            }
+            tb.ic.innerHTML = skillIconHtml(me.champ, k, sk, 34, stance);
           }
         }
         const left = Math.max(0, (me['cd' + k.toUpperCase()] || 0) - sr);
@@ -1067,7 +1406,7 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
         const nextSig = sp ? `sp:${spId}` : `k:${K}`;
         if (tb.iconSig !== nextSig) {
           tb.iconSig = nextSig;
-          tb.ic.innerHTML = sp ? spellIconHtml(spId, 22) : K;
+          tb.ic.innerHTML = sp ? spellIconRichHtml(spId, 28) : K;
         }
         const left = Math.max(0, (me['cd' + K] || 0) - sr);
         setText(tb.cd, left > 0 ? (left >= 1000 ? String(Math.ceil(left / 1000)) : (left / 1000).toFixed(1)) : '');
@@ -1090,9 +1429,11 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
     pauseOpen,
     closePanels: close,
     panelOpen: () => !panel.hidden || !!(shopApi && shopApi.isOpen()),
+    setTargetChampsOnly,
     dispose() {
       disposed = true;
       capturingAction = null;
+      clearTouchPing();
       cleanup.forEach((f) => { try { f(); } catch (_) { /* ignore */ } });
       for (const n of [sbx, panel, pauseEl, touch]) if (n) n.remove();
     },

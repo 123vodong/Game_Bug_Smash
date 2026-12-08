@@ -270,7 +270,7 @@ const tickSamples = [];
 // across TWO ticks inside ONE patch window (+ an item change). Pre-fix this made the decoder see a
 // refId it never got ("refId" not found …). Decoders below are the same Reflection path the client uses.
 {
-  const { bushAt } = await import(pathToFileURL(path.join(ROOT, 'shared/moba/map.js')).href);
+  const { BUSHES, bushAt } = await import(pathToFileURL(path.join(ROOT, 'shared/moba/map.js')).href);
   let churnErrs = 0;
   const prevErr = console.error;
   console.error = (...a) => { if (/refId/.test(String(a[0]))) churnErrs++; else prevErr(...a); };
@@ -285,8 +285,9 @@ const tickSamples = [];
   const patch = () => { room.onBeforePatch?.(room.state); const it = { offset: 0 }; enc.encode(it); const so = it.offset; for (const t of ['blue', 'red']) dec[t].decode(enc.encodeView(room._views[t], so, it)); enc.discardChanges(); };
   const tick = () => { fake += 50; room._tick(50); };
   const red = [...room.champs.values()].find((c) => c.team === 'red');
-  const spot = { x: 1250, y: 3350 }; // bush b5 (circle r110)
-  let ok = bushAt(spot.x, spot.y) === 'b5';
+  const b5 = BUSHES.find((b) => b.id === 'b5');
+  const spot = b5 ? (b5.kind === 'circle' ? { x: b5.x, y: b5.y } : { x: Math.round((b5.x1 + b5.x2) / 2), y: Math.round((b5.y1 + b5.y2) / 2) }) : { x: 2524, y: 2620 };
+  let ok = Boolean(b5) && bushAt(spot.x, spot.y) === 'b5';
   for (let round = 0; round < 30 && ok; round++) {
     for (const c of room.champs.values()) if (c.team === 'blue') { c.x = 500; c.y = 5500; c.order = null; } // nobody near
     red.x = spot.x; red.y = spot.y; red.order = null; red.revealUntil = 0; red.recallUntil = 0; red.atkReadyAt = Infinity;

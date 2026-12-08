@@ -14,9 +14,12 @@
 //   message handler kept until TeamSelectScene registers its own; clock sample handed over).
 // room.leave() only on LEAVE / back / scene shutdown without handoff.
 // EP-11 (Experience Pass 1): join option `hat`; started with { joinCode } (invite deep link
-// `?room=<roomId>`, main.js) → joins that room right away; 🔗 INVITE copies `<origin>/?room=<id>`.
+// `?join=<roomId>` or legacy `?room=<roomId>`) → joins that room right away; COPY INVITE copies `<origin>/?join=<id>`.
 // NOTE: we never send 'hello' here (answered once per client; TeamModeScene needs that 'welcome').
-import { TEAM_INFO, TEAM_SIZE, ROOM_NAME_MAX, ROOM_MAX_HUMANS, ROOM_MAX_SPECTATORS } from '../../shared/moba/rules.js';
+import {
+  TEAM_INFO, TEAM_SIZE, ROOM_NAME_MAX, ROOM_MAX_HUMANS, ROOM_MAX_SPECTATORS,
+  DEFAULT_DRAFT_MODE, normalizeDraftMode, parseDraftJson, ROLE_TAGS, normalizeRoleTag,
+} from '../../shared/moba/rules.js';
 import { BOT_LEVEL_ORDER, BOT_LEVEL_ALIASES, DEFAULT_BOT_LEVEL, normalizeBotLevel, nextBotLevel, getBotLevelMeta } from '../../shared/moba/botLevels.js';
 import { SaveManager } from '../core/SaveManager.js';
 import { getPid, takeover, joinError, CLOSE_TAKEN_OVER, DUP_TAB_TEXT } from '../core/Identity.js';
@@ -37,8 +40,24 @@ const ROOMS_URL = () => `${teamServerUrl().replace(/^ws/, 'http').replace(/\/+$/
 
 const PHASE_LABEL = {
   room: { t: '🟢 open', c: '#7ed957' }, lobby: { t: '🟢 open', c: '#7ed957' },
+  ban: { t: 'BAN PHASE', c: '#ff5e5e' },
   select: { t: '🎯 drafting', c: '#ffd23f' }, loading: { t: '⏳ loading', c: '#ffd23f' },
   playing: { t: '⚔ in game', c: '#ff9f43' }, ended: { t: '🏁 ended', c: '#8fa3bf' },
+};
+
+const ROLE_COLOR_HEX = {
+  top: 0xf59e0b,
+  jg: 0x22c55e,
+  mid: 0xa855f7,
+  bot: 0x38bdf8,
+  sup: 0xf472b6,
+};
+const ROLE_COLOR_CSS = {
+  top: '#f59e0b',
+  jg: '#22c55e',
+  mid: '#a855f7',
+  bot: '#38bdf8',
+  sup: '#f472b6',
 };
 
 // ── Layout (1280×720) ──
@@ -81,6 +100,8 @@ export default class TeamCustomScene extends Phaser.Scene {
     this._sideAt = 0;
     this._sidePending = null;
     this._botPending = null;
+    this._draftPending = null;
+    this._rolePending = null;
     this._startSentAt = 0;
     this._inputEl = null;
     this._onWinResize = null;
@@ -100,15 +121,22 @@ export default class TeamCustomScene extends Phaser.Scene {
     this._buildList();
     this._bindKeys();
     this._fetchRooms();
-    // EP-11 invite link: join the room straight away (once — the URL param is dropped so a reload
-    // or a later visit to this screen doesn't re-join a stale room).
-    const code = String(this._data.joinCode || '');
+    // Invite link (?join=<CODE> or legacy ?room=<CODE>): join straight away once, then clear URL params.
+    let urlCode = '';
+    try {
+      const u = new URL(window.location.href);
+      urlCode = String(u.searchParams.get('join') || u.searchParams.get('room') || '').trim();
+    } catch (_) { /* no URL API */ }
+    const code = String(this._data.joinCode || urlCode || '').trim();
     if (/^[A-Za-z0-9_-]{3,40}$/.test(code)) {
       this._data.joinCode = '';
       this._invited = code;
       try {
         const u = new URL(window.location.href);
-        if (u.searchParams.has('room')) { u.searchParams.delete('room'); window.history.replaceState(null, '', u.toString()); }
+        let changed = false;
+        if (u.searchParams.has('join')) { u.searchParams.delete('join'); changed = true; }
+        if (u.searchParams.has('room')) { u.searchParams.delete('room'); changed = true; }
+        if (changed) window.history.replaceState(null, '', u.toString());
       } catch (_) { /* no history API */ }
       // Round 2: a friend without a saved name picks one first (else they'd land as Guest-xxxx).
       this.time.delayedCall(200, () => { if (!this._shuttingDown) this._joinInvite(code); });
@@ -267,6 +295,9 @@ export default class TeamCustomScene extends Phaser.Scene {
     }).setOrigin(0, 0.5);
     const name = txt(COLX.name, 17, '#ffffff', FONT_TITLE);
     const code = this.add.text(COLX.name, ROW.h / 2 + 15, '', { fontFamily: FONT_MONO, fontSize: 10, color: '#4f6380' }).setOrigin(0, 0.5);
+    const modeTag = this.add.text(COLX.host - 16, ROW.h / 2 + 13, '', {
+      fontFamily: FONT_TITLE, fontSize: 10, color: '#7ec8ff', backgroundColor: '#102136', padding: { x: 6, y: 2 },
+    }).setOrigin(1, 0.5);
     name.y -= 7;
     const host = txt(COLX.host, 14, '#ffd23f');
     const players = txt(COLX.players, 15, '#ffffff');
@@ -274,7 +305,7 @@ export default class TeamCustomScene extends Phaser.Scene {
     const status = txt(COLX.status, 14, '#7ed957');
     const hit = this.add.rectangle(LIST.x + 12, 0, COLX.join - 90 - LIST.x - 12, ROW.h, 0xffffff, 0).setOrigin(0)
       .setInteractive({ useHandCursor: true });
-    const row = { c, bg, name, code, host, players, sides, status, hit, idx: -1, hover: false };
+    const row = { c, bg, name, code, modeTag, host, players, sides, status, hit, idx: -1, hover: false };
     const btn = makeButton(this, {
       x: COLX.join, y: ROW.h / 2, w: 140, h: 40, label: t('ui.join'), color: NEON.green, fontSize: 15,
       onClick: () => { if (row.idx >= 0) this._joinIdx(row.idx); },
@@ -288,7 +319,7 @@ export default class TeamCustomScene extends Phaser.Scene {
       this._lastRowTap = Date.now();
       this._sel = row.idx; AudioManager.uiHover(); this._renderList(true);
     });
-    c.add([bg, name, code, host, players, sides, status, hit, btn.root]);
+    c.add([bg, name, code, modeTag, host, players, sides, status, hit, btn.root]);
     this._listRoot.add(c);
     return row;
   }
@@ -316,7 +347,7 @@ export default class TeamCustomScene extends Phaser.Scene {
     if (this._sel >= this._scroll + ROW.visible) this._scroll = this._sel - ROW.visible + 1;
     this._scroll = Math.max(0, Math.min(this._scroll, Math.max(0, n - ROW.visible)));
     const sig = `${this._sel}|${this._scroll}|${this._listErr}|${this._mode}|${!!this._fetchedAt}|` + rooms.map((r) =>
-      `${r.roomId}:${r.roomName}:${r.host}:${r.humans}:${r.blue}:${r.red}:${r.phase}:${r.locked}`).join(',');
+      `${r.roomId}:${r.roomName}:${r.host}:${r.humans}:${r.blue}:${r.red}:${r.phase}:${r.locked}:${r.draftMode}`).join(',');
     if (!force && sig === this._listSig) return;
     this._listSig = sig;
     const active = this._mode === 'list' && !this._modal && !this._busy;
@@ -328,6 +359,10 @@ export default class TeamCustomScene extends Phaser.Scene {
       if (!r) continue;
       row.name.setText(clipName(r.roomName || 'Untitled room', ROOM_NAME_MAX));
       row.code.setText(`code ${r.roomId}`);
+      const isDraft = normalizeDraftMode(r.draftMode) === 'draft';
+      row.modeTag.setText(isDraft ? 'DRAFT' : 'BLIND')
+        .setColor(isDraft ? '#ff9aa6' : '#7ec8ff')
+        .setBackgroundColor(isDraft ? '#3a1420' : '#102136');
       row.host.setText(`👑 ${clipName(r.host || '?', 16)}`);
       row.players.setText(`👤 ${r.humans | 0}/${ROOM_MAX_HUMANS}`);
       row.sides.setText(`${TEAM_INFO.blue.emoji} ${r.blue | 0}  ·  ${TEAM_INFO.red.emoji} ${r.red | 0}`);
@@ -372,6 +407,7 @@ export default class TeamCustomScene extends Phaser.Scene {
         humans: r.humans | 0, blue: r.blue | 0, red: r.red | 0,
         spectators: r.spectators | 0, maxSpectators: (r.maxSpectators | 0) || ROOM_MAX_SPECTATORS,
         phase: String(r.phase || ''), locked: !!r.locked,
+        draftMode: normalizeDraftMode(r.draftMode),
       }));
       const keep = this._rooms.findIndex((r) => r.roomId === selId);
       if (keep >= 0) this._sel = keep;
@@ -576,7 +612,8 @@ export default class TeamCustomScene extends Phaser.Scene {
     if (typeof Colyseus === 'undefined') { this._toast('The Colyseus client did not load — check your connection', '#ff8a8a'); return; }
     const b = this._openBusy(kind === 'create' ? 'CREATING ROOM…' : 'JOINING ROOM…');
     b.sub.setText(kind === 'create' ? `"${arg}"` : `code ${arg}`);
-    const opts = { name: this._name, hat: SaveManager.getHat?.() || '', pid: getPid() }; // EP-11 cosmetic hat · Pass 2 player id
+    const prefRole = SaveManager.getPreferredRole?.() || '';
+    const opts = { name: this._name, hat: SaveManager.getHat?.() || '', pid: getPid(), ...(prefRole ? { role: prefRole } : {}) }; // EP-11 cosmetic hat · Pass 2 player id
     if (this._data.champ) opts.champ = this._data.champ;
     try {
       const client = new Colyseus.Client(teamServerUrl());
@@ -623,6 +660,8 @@ export default class TeamCustomScene extends Phaser.Scene {
     this._roomSig = '';
     this._sidePending = null;
     this._botPending = null;
+    this._draftPending = null;
+    this._rolePending = null;
     this._startSentAt = 0;
     setTreeInput(this._listRoot, false);
     this._listRoot.setVisible(false);
@@ -636,10 +675,18 @@ export default class TeamCustomScene extends Phaser.Scene {
       this._renderRoom(true);
     });
     this._unsub.push(() => { try { offBotDeny?.(); } catch (_) { /* ignore */ } });
+    const offDraftDeny = room.onMessage('draftModeDeny', (msg) => {
+      if (this._shuttingDown || this._handedOff || this._room !== room) return;
+      this._draftPending = null;
+      this._draftBtn?.shake();
+      this._toast(msg?.reason === 'not_host' ? 'Only the host can change draft mode' : 'Could not change draft mode', '#ffd23f');
+      this._renderRoom(true);
+    });
+    this._unsub.push(() => { try { offDraftDeny?.(); } catch (_) { /* ignore */ } });
     const onState = () => {
       if (this._shuttingDown || this._handedOff || this._room !== room || this._mode !== 'room') return;
       const ph = room.state?.phase;
-      if (ph === 'select' || ph === 'loading' || ph === 'playing' || ph === 'ended') { this._handoff(); return; }
+      if (ph === 'ban' || ph === 'select' || ph === 'loading' || ph === 'playing' || ph === 'ended') { this._handoff(); return; }
       this._renderRoom(false);
     };
     room.onStateChange(onState);
@@ -718,39 +765,67 @@ export default class TeamCustomScene extends Phaser.Scene {
     }
     const specBar = this.add.graphics();
     specBar.fillStyle(0x0a1322, 0.92);
-    fillRR(specBar, 40, 530, 1200, 30, 8);
+    fillRR(specBar, 40, 530, 740, 30, 8);
     specBar.lineStyle(1, NEON.cyan, 0.45);
-    strokeRR(specBar, 40, 530, 1200, 30, 8);
+    strokeRR(specBar, 40, 530, 740, 30, 8);
     this._specRowT = this.add.text(56, 545, `SPECTATORS (0/${ROOM_MAX_SPECTATORS}): none`, {
       fontFamily: FONT_MONO, fontSize: 12, color: '#8fdcff',
     }).setOrigin(0, 0.5);
+
+    const roleBar = this.add.graphics();
+    roleBar.fillStyle(0x0a1322, 0.92);
+    fillRR(roleBar, 794, 530, 446, 30, 8);
+    roleBar.lineStyle(1, NEON.purple, 0.45);
+    strokeRR(roleBar, 794, 530, 446, 30, 8);
+    this._roleBarLbl = this.add.text(808, 545, 'ROLE:', {
+      fontFamily: FONT_TITLE, fontSize: 11, color: '#8fa3bf',
+    }).setOrigin(0, 0.5);
+    root.add([specBar, this._specRowT, roleBar, this._roleBarLbl]);
+
+    this._roleBtns = [];
+    ROLE_TAGS.forEach((tag, i) => {
+      const rx = 895 + i * 74;
+      const g = this.add.graphics();
+      const tLbl = this.add.text(rx, 545, tag.toUpperCase(), {
+        fontFamily: FONT_TITLE, fontSize: 11, color: '#9bb5c7',
+      }).setOrigin(0.5);
+      const hit = this.add.rectangle(rx, 545, 68, 24, 0xffffff, 0).setInteractive({ useHandCursor: true });
+      hit.on('pointerup', () => this._pickRole(tag));
+      root.add([g, tLbl, hit]);
+      this._roleBtns.push({ tag, x: rx, g, lbl: tLbl, hit });
+    });
+
     this._specBtn = makeButton(this, {
       x: cx, y: 594, w: 280, h: 50, label: `SPECTATE (0/${ROOM_MAX_SPECTATORS})`, sub: '3 · watch',
       color: NEON.cyan, fontSize: 17, onClick: () => this._side('spectate'),
     });
     const vs = this.add.circle(cx, 320, 24, 0x0a0a14, 1).setStrokeStyle(2, 0xffffff, 0.7);
     const vsT = this.add.text(cx, 320, 'VS', { fontFamily: FONT_TITLE, fontSize: 15, color: '#ffffff' }).setOrigin(0.5);
-    root.add([specBar, this._specRowT, this._specBtn.root, vs, vsT]);
+    root.add([this._specBtn.root, vs, vsT]);
 
     this._leaveBtn = makeButton(this, {
-      x: 150, y: 668, w: 220, h: 56, label: t('ui.leave'), sub: 'ESC', color: NEON.red, fontSize: 18,
+      x: 120, y: 668, w: 160, h: 56, label: t('ui.leave'), sub: 'ESC', color: NEON.red, fontSize: 17,
       onClick: () => this._leaveRoom(),
     });
     this._botBtn = makeButton(this, {
-      x: 416, y: 668, w: 244, h: 56, label: 'BOT: BEGINNER', sub: 'host · B', color: NEON.teal, fontSize: 16,
+      x: 322, y: 668, w: 212, h: 56, label: 'BOT: BEGINNER', sub: 'host · B', color: NEON.teal, fontSize: 15,
       onClick: () => this._cycleBotLevel(),
     });
-    this._infoT = this.add.text(740, 668, '', {
-      fontFamily: FONT_MONO, fontSize: 13, color: '#cfe3f5', align: 'center', lineSpacing: 4,
+    this._draftBtn = makeButton(this, {
+      x: 556, y: 668, w: 228, h: 56, label: 'MODE: BLIND', sub: 'host · M', color: NEON.purple, fontSize: 15,
+      onClick: () => this._toggleDraftMode(),
+    });
+    this._infoT = this.add.text(804, 668, '', {
+      fontFamily: FONT_MONO, fontSize: 12, color: '#cfe3f5', align: 'center', lineSpacing: 4,
     }).setOrigin(0.5);
     this._startBtn = makeButton(this, {
-      x: 1096, y: 664, w: 320, h: 72, label: t('ui.start'), sub: ' ', color: NEON.green, fontSize: 24, primary: true,
+      x: 1096, y: 664, w: 300, h: 70, label: t('ui.start'), sub: ' ', color: NEON.green, fontSize: 23, primary: true,
       onClick: () => this._startNow(),
     });
     this._waitT = this.add.text(1096, 664, '', {
       fontFamily: FONT_TITLE, fontSize: 16, color: '#8fa3bf', stroke: '#000000', strokeThickness: 3, align: 'center',
     }).setOrigin(0.5);
-    root.add([this._leaveBtn.root, this._botBtn.root, this._infoT, this._startBtn.root, this._waitT]);
+    root.add([this._leaveBtn.root, this._botBtn.root, this._draftBtn.root, this._infoT, this._startBtn.root, this._waitT]);
     root.setAlpha(0);
     this.tweens.add({ targets: root, alpha: 1, duration: 200 });
     this._renderRoom(true);
@@ -759,6 +834,7 @@ export default class TeamCustomScene extends Phaser.Scene {
   _toListMode() {
     this._mode = 'list';
     if (this._roomRoot) { this._roomRoot.destroy(); this._roomRoot = null; }
+    this._roleBtns = null;
     this._title.setText('CUSTOM ROOMS');
     this._subtitle.setText('create a room, invite friends with a 🔗 link or the code, pick a side — the host starts any time');
     this._listRoot.setVisible(true);
@@ -791,12 +867,18 @@ export default class TeamCustomScene extends Phaser.Scene {
     const room = this._room, st = room?.state;
     if (!st) return null;
     const me = room.sessionId, hostId = st.hostId || '';
+    const draft = parseDraftJson(st.draftJson);
+    const rolesMap = { ...draft.roles };
+    if (this._rolePending && Date.now() - this._rolePending.at < 1200) {
+      if (this._rolePending.role) rolesMap[me] = this._rolePending.role;
+      else delete rolesMap[me];
+    }
     const sides = { blue: [], red: [] };
     let myTeam = '', hostName = '';
     st.champions?.forEach?.((ch, key) => {
       if (!ch || ch.isBot) return;
       const team = ch.team === 'red' ? 'red' : 'blue';
-      const e = { id: key, name: String(ch.name || 'Player'), host: key === hostId, me: key === me, rank: String(ch.rank || '') }; // Pass 2: rank badge
+      const e = { id: key, name: String(ch.name || 'Player'), host: key === hostId, me: key === me, rank: String(ch.rank || ''), role: rolesMap[key] || '' }; // Pass 2: rank badge
       sides[team].push(e);
       if (e.me) myTeam = team;
       if (e.host) hostName = e.name;
@@ -818,9 +900,12 @@ export default class TeamCustomScene extends Phaser.Scene {
       if (specHost) hostName = specHost.name;
     }
     const botLevel = normalizeBotLevel(st.botLevel, DEFAULT_BOT_LEVEL);
+    const draftMode = normalizeDraftMode(st.draftMode);
+    const myRole = rolesMap[me] || '';
     return {
       phase: st.phase || '', roomName: String(st.roomName || ''), hostId, isHost: !!hostId && hostId === me,
       hostName, sides, spectators, meIsSpectator, myTeam, humans: sides.blue.length + sides.red.length, botLevel,
+      draftMode, myRole,
     };
   }
 
@@ -840,9 +925,14 @@ export default class TeamCustomScene extends Phaser.Scene {
       }
       this._botPending = null; force = true;
     }
+    if (this._draftPending && (s.draftMode === this._draftPending.mode || now - this._draftPending.at > 1500)) {
+      if (s.draftMode !== this._draftPending.mode) this._toast("Couldn't change draft mode", '#ff8a8a');
+      this._draftPending = null; force = true;
+    }
     const startPending = this._startSentAt && now - this._startSentAt < 2500;
     const shownBotLevel = this._botPending ? this._botPending.level : s.botLevel;
-    const sig = JSON.stringify([s.roomName, s.hostId, s.isHost, s.myTeam, s.sides, s.spectators, shownBotLevel, !!this._botPending, !!this._sidePending, !!startPending, this._room?.roomId]);
+    const shownDraftMode = this._draftPending ? this._draftPending.mode : s.draftMode;
+    const sig = JSON.stringify([s.roomName, s.hostId, s.isHost, s.myTeam, s.myRole, s.sides, s.spectators, shownBotLevel, shownDraftMode, !!this._botPending, !!this._draftPending, !!this._sidePending, !!startPending, this._room?.roomId]);
     if (!force && sig === this._roomSig) return;
     this._roomSig = sig;
     this._rmName.setText(`🏠 ${clipName(s.roomName || 'Custom room', ROOM_NAME_MAX)}`);
@@ -863,7 +953,7 @@ export default class TeamCustomScene extends Phaser.Scene {
         if (e) {
           seat.icon.setText(e.host ? '👑' : '👤').setAlpha(1);
           seat.nm.setText(clipName(e.name, 16)).setColor(e.me ? '#ffd23f' : '#ffffff').setAlpha(1);
-          seat.tag.setText([e.rank, e.host ? 'HOST' : '', e.me ? '(you)' : ''].filter(Boolean).join(' · '));
+          seat.tag.setText([e.role ? `[${e.role.toUpperCase()}]` : '', e.rank, e.host ? 'HOST' : '', e.me ? '(you)' : ''].filter(Boolean).join(' · '));
         } else {
           seat.icon.setText('🤖').setAlpha(0.5);
           seat.nm.setText('bot will fill').setColor('#6f86a6').setAlpha(0.8);
@@ -891,6 +981,20 @@ export default class TeamCustomScene extends Phaser.Scene {
         : 'none';
       this._specRowT.setText(`SPECTATORS (${specN}/${ROOM_MAX_SPECTATORS}): ${names}`);
     }
+    if (this._roleBtns) {
+      const canRole = !s.meIsSpectator;
+      this._roleBarLbl?.setAlpha(canRole ? 1 : 0.4);
+      for (const rb of this._roleBtns) {
+        const on = canRole && s.myRole === rb.tag;
+        rb.g.clear();
+        rb.g.fillStyle(on ? 0x182b3e : 0x0b1220, canRole ? 0.95 : 0.45);
+        fillRR(rb.g, rb.x - 34, 533, 68, 24, 5);
+        rb.g.lineStyle(on ? 2 : 1, on ? (ROLE_COLOR_HEX[rb.tag] || NEON.cyan) : 0x263a54, canRole ? (on ? 1 : 0.8) : 0.35);
+        strokeRR(rb.g, rb.x - 34, 533, 68, 24, 5);
+        rb.lbl.setColor(on ? (ROLE_COLOR_CSS[rb.tag] || '#ffffff') : '#8fa3bf').setAlpha(canRole ? 1 : 0.4);
+        if (rb.hit.input) rb.hit.input.enabled = canRole;
+      }
+    }
     const bots = Math.max(0, PER_SIDE * 2 - s.humans);
     const botMeta = getBotLevelMeta(shownBotLevel);
     const botLabel = String(tText(`bot.${botMeta.id}`, botMeta.shortLabel || botMeta.name || shownBotLevel)).toUpperCase();
@@ -900,7 +1004,15 @@ export default class TeamCustomScene extends Phaser.Scene {
       .setDimmed(!s.isHost);
     this._botBtn.label.setColor(botMeta.css);
     glow(this._botBtn.label, botMeta.color, 7);
-    this._infoT.setText(`👤 ${s.humans}/${ROOM_MAX_HUMANS} humans · 🤖 ${bots} bot${bots === 1 ? '' : 's'}\nnext: champion draft → loading → match`);
+
+    const isDraft = shownDraftMode === 'draft';
+    this._draftBtn.setLabel(isDraft ? 'MODE: DRAFT' : 'MODE: BLIND')
+      .setSub(this._draftPending ? 'updating…' : (s.isHost ? (isDraft ? '3v3 bans · click / M' : 'blind pick · click / M') : (isDraft ? '3v3 bans (host)' : 'blind pick (host)')))
+      .setDimmed(!s.isHost);
+    this._draftBtn.label.setColor(isDraft ? '#ff8e9c' : '#7ec8ff');
+    glow(this._draftBtn.label, isDraft ? 0xff5e5e : 0x39c2ff, 7);
+
+    this._infoT.setText(`👤 ${s.humans}/${ROOM_MAX_HUMANS} humans · 🤖 ${bots} bot${bots === 1 ? '' : 's'}\nnext: ${isDraft ? 'bans → draft → match' : 'draft → loading → match'}`);
     this._startBtn.root.setVisible(s.isHost);
     setTreeInput(this._startBtn.root, s.isHost);
     this._startBtn.setSub(startPending ? 'starting…' : `Start · bots fill ${bots} seat${bots === 1 ? '' : 's'} · ENTER`).setDimmed(!!startPending);
@@ -954,6 +1066,30 @@ export default class TeamCustomScene extends Phaser.Scene {
     this._renderRoom(true);
   }
 
+  _toggleDraftMode(fromKey = false) {
+    const s = this._roomRead();
+    if (!s || s.phase !== 'room') return;
+    if (!s.isHost) { this._draftBtn?.shake(); this._toast('Only the host can change draft mode', '#ffd23f'); return; }
+    const current = this._draftPending ? this._draftPending.mode : s.draftMode;
+    const next = current === 'draft' ? 'blind' : 'draft';
+    try { this._room.send('draftMode', { mode: next }); } catch (e) { console.warn('[TeamCustom] draftMode failed', e?.message); this._toast("Couldn't send draft mode", '#ff8a8a'); return; }
+    this._draftPending = { mode: next, at: Date.now() };
+    if (fromKey) { try { AudioManager.uiClick(); } catch (_) { /* ignore */ } }
+    this._renderRoom(true);
+  }
+
+  _pickRole(rawTag) {
+    const s = this._roomRead();
+    if (!s || s.phase !== 'room' || s.meIsSpectator) return;
+    const clicked = normalizeRoleTag(rawTag);
+    const next = clicked && clicked === s.myRole ? '' : clicked;
+    try { SaveManager.setPreferredRole?.(next); } catch (_) { /* ignore */ }
+    try { this._room.send('role', { role: next }); } catch (e) { console.warn('[TeamCustom] role failed', e?.message); return; }
+    this._rolePending = { role: next, at: Date.now() };
+    AudioManager.uiClick();
+    this._renderRoom(true);
+  }
+
   _startNow() {
     const s = this._roomRead();
     if (!s || s.phase !== 'room') return;
@@ -986,13 +1122,13 @@ export default class TeamCustomScene extends Phaser.Scene {
     this._toast(ok ? `📋 Code ${code} copied — send it to your friends` : `Code: ${code} (copy it by hand)`, ok ? '#7ed957' : '#ffd23f');
   }
 
-  /** EP-11: a link that drops a friend straight into this room (main.js handles ?room=). */
+  /** Invite link that drops a friend straight into this room (?join=<CODE>, backward compatible with ?room=). */
   inviteUrl() {
     const code = this._room?.roomId;
     if (!code) return '';
     const loc = window.location;
     const keep = new URLSearchParams(loc.search).get('server'); // custom server stays in the link
-    return `${loc.origin}${loc.pathname}?room=${encodeURIComponent(code)}${keep ? `&server=${encodeURIComponent(keep)}` : ''}`;
+    return `${loc.origin}${loc.pathname}?join=${encodeURIComponent(code)}${keep ? `&server=${encodeURIComponent(keep)}` : ''}`;
   }
 
   async _copyInvite() {
@@ -1044,6 +1180,7 @@ export default class TeamCustomScene extends Phaser.Scene {
         else if (k === 'c' || k === 'C') this._copyCode();
         else if (k === 'i' || k === 'I') this._copyInvite();
         else if (k === 'b' || k === 'B') this._cycleBotLevel(true);
+        else if (k === 'm' || k === 'M') this._toggleDraftMode(true);
         else if (k === 'Escape') this._leaveRoom();
         return;
       }
@@ -1082,7 +1219,7 @@ export default class TeamCustomScene extends Phaser.Scene {
     }
     if (this._mode === 'room' && this._room) {
       const ph = this._room.state?.phase;
-      if (ph === 'select' || ph === 'loading' || ph === 'playing' || ph === 'ended') { this._handoff(); return; }
+      if (ph === 'ban' || ph === 'select' || ph === 'loading' || ph === 'playing' || ph === 'ended') { this._handoff(); return; }
       this._renderRoom(false);
     }
   }

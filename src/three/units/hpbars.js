@@ -1,6 +1,7 @@
 // units/hpbars.js - segmented MOBA billboard HP bars, one instanced draw call.
-// Supports 100 HP minor ticks, 500/1000 HP major ticks, translucent shield overlay,
-// and white/amber damage-trail lag bar. Backward-compatible 7-arg add() signature.
+// Supports 100 HP minor ticks, 500/1000 HP major ticks, outer tower Firewall Plating
+// gold segments (aMeta.w < -0.5 sentinel), translucent shield overlay, and damage-trail lag bar.
+// Backward-compatible 7-arg add() signature.
 // Author: Duke Nguyen <duc.nguyen@onethesis.com>
 import * as THREE from 'three';
 
@@ -9,7 +10,7 @@ export class HpBars {
     const geo = new THREE.PlaneGeometry(1, 1);
     this.aHp = new THREE.InstancedBufferAttribute(new Float32Array(max), 1);
     this.aHp.setUsage(THREE.DynamicDrawUsage);
-    // aMeta: x = shieldFrac (0..1), y = lagFrac (0..1), z = minorSegs, w = majorSegs
+    // aMeta: x = shieldFrac (0..1), y = lagFrac (0..1), z = minorSegs, w = majorSegs (negative = turret plates)
     this.aMeta = new THREE.InstancedBufferAttribute(new Float32Array(max * 4), 4);
     this.aMeta.setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('aHp', this.aHp);
@@ -47,8 +48,16 @@ export class HpBars {
         void main(){
           float bx = 0.018;
           float by = 0.13;
+          bool hasPlates = vMeta.w < -0.5;
           bool outerBorder = (vUv.x < bx || vUv.x > 1.0 - bx || vUv.y < by || vUv.y > 1.0 - by);
           if (outerBorder) {
+            if (hasPlates) {
+              vec3 plateRim = (vUv.y > 1.0 - by * 0.65)
+                ? vec3(0.98, 0.80, 0.28)
+                : vec3(0.36, 0.27, 0.08);
+              gl_FragColor = vec4(plateRim, 0.98);
+              return;
+            }
             // Metallic obsidian outer border with top antique-gold hairline
             vec3 rim = (vUv.y > 1.0 - by * 0.55) ? vec3(0.45, 0.37, 0.20) : vec3(0.02, 0.035, 0.055);
             gl_FragColor = vec4(rim, 0.96);
@@ -87,21 +96,41 @@ export class HpBars {
             }
           }
 
-          // Minor 100-HP segment ticks (top 65% of bar height for clean MOBA read)
-          if (minorN >= 2.0 && ix > 0.01 && ix < 0.99 && iy > 0.30) {
-            float mf = fract(ix * minorN);
-            float distM = min(mf, 1.0 - mf);
-            if (distM < 0.032 * minorN * 0.22) {
-              col = mix(col, vec3(0.02, 0.03, 0.05), 0.78);
+          // Outer tower Firewall Plating (vMeta.w < -0.5 encodes -plateCount, e.g. -5.0)
+          if (hasPlates) {
+            float plates = -majorN;
+            float cell = ix * plates;
+            float distP = min(fract(cell), 1.0 - fract(cell));
+            bool isDivider = ix > 0.025 && ix < 0.975 && distP < 0.044;
+            bool isGoldBand = iy > 0.72;
+            bool isGoldTrim = iy > 0.64 && iy <= 0.72;
+            vec3 goldBright = vec3(0.98, 0.82, 0.30);
+            vec3 goldWarm = vec3(0.88, 0.65, 0.16);
+            if (isDivider) {
+              col = (ix <= vHp && iy > 0.72) ? vec3(0.30, 0.20, 0.04) : vec3(0.06, 0.045, 0.02);
+            } else if (ix <= vHp) {
+              if (isGoldBand) col = mix(col, goldBright, 0.80);
+              else if (isGoldTrim) col = mix(col, goldWarm, 0.48);
+            } else if (isGoldBand) {
+              col = mix(col, vec3(0.24, 0.18, 0.06), 0.38);
             }
-          }
+          } else {
+            // Minor 100-HP segment ticks (top 65% of bar height for clean MOBA read)
+            if (minorN >= 2.0 && ix > 0.01 && ix < 0.99 && iy > 0.30) {
+              float mf = fract(ix * minorN);
+              float distM = min(mf, 1.0 - mf);
+              if (distM < 0.032 * minorN * 0.22) {
+                col = mix(col, vec3(0.02, 0.03, 0.05), 0.78);
+              }
+            }
 
-          // Major 500/1000-HP full-height bold ticks
-          if (majorN >= 1.0 && ix > 0.01 && ix < 0.99) {
-            float jf = fract(ix * majorN);
-            float distJ = min(jf, 1.0 - jf);
-            if (distJ < 0.022) {
-              col = vec3(0.01, 0.015, 0.025);
+            // Major 500/1000-HP full-height bold ticks
+            if (majorN >= 1.0 && ix > 0.01 && ix < 0.99) {
+              float jf = fract(ix * majorN);
+              float distJ = min(jf, 1.0 - jf);
+              if (distJ < 0.022) {
+                col = vec3(0.01, 0.015, 0.025);
+              }
             }
           }
 
@@ -127,7 +156,7 @@ export class HpBars {
 
   /**
    * (x,y,z) scene units (bar centre), w/h size, frac 0..1, color hex.
-   * Optional 8th parameter opts: { shield = 0, maxHp = 0, lag = 0 }.
+   * Optional 8th parameter opts: { shield = 0, maxHp = 0, lag = 0, plates = 0 }.
    */
   add(x, y, z, w, h, frac, color, opts = null) {
     if (this.n >= this.max) return;
@@ -147,7 +176,10 @@ export class HpBars {
       const mhp = opts.maxHp > 0 ? opts.maxHp : 0;
       if (opts.shield > 0) shFrac = mhp > 0 ? Math.min(1, opts.shield / mhp) : Math.min(1, opts.shield);
       if (Number.isFinite(opts.lag)) lagFrac = Math.max(hpFrac, Math.min(1, opts.lag));
-      if (mhp > 0) {
+      if (opts.plates > 0) {
+        minorSegs = 0;
+        majorSegs = -Math.min(10, Math.round(opts.plates));
+      } else if (mhp > 0) {
         const minorUnit = mhp > 3500 ? 500 : mhp > 1600 ? 250 : 100;
         const majorUnit = mhp > 3500 ? 1000 : 500;
         minorSegs = Math.min(18, mhp / minorUnit);

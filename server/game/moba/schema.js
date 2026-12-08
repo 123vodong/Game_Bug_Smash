@@ -268,6 +268,9 @@ export class TeamState extends Schema {
     this.relicsJson = '';
     this.botLevel = '';        // custom room bot difficulty: 'beginner' | 'basic' | 'standard' | 'advanced' | 'expert' ('' = MMR auto)
     this.spectatorsJson = '[]'; // JSON array of { id, name } spectators in custom rooms
+    this.objectivesJson = '';   // JSON snapshot: { b, r, heraldAt, heraldUp, heraldDone }
+    this.draftMode = 'blind';   // 'blind' | 'draft' (custom room toggle; quick play always 'blind')
+    this.draftJson = '';        // low-freq JSON snapshot: { banEndsAt, banSeats, banned, roles }
   }
 }
 type('string')(TeamState.prototype, 'phase');
@@ -295,6 +298,9 @@ type('string')(TeamState.prototype, 'winReason');           // EP-04 (appended)
 type('string')(TeamState.prototype, 'relicsJson');
 type('string')(TeamState.prototype, 'botLevel');
 type('string')(TeamState.prototype, 'spectatorsJson');
+type('string')(TeamState.prototype, 'objectivesJson');
+type('string')(TeamState.prototype, 'draftMode');
+type('string')(TeamState.prototype, 'draftJson');
 // Champions + units are per-client StateView filtered — TeamRoom adds/removes
 // each entry per team view (bush vision).
 // Wire indexes are unchanged; the view tag is server-side only.

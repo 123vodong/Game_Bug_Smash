@@ -29,8 +29,11 @@
 // v4 ("Bushes"): bots obey the same vision as humans — every enemy they sense, count,
 // snipe, gank or avoid goes through room.canSee(team, e), so an enemy hiding in a bush
 // is invisible to bot decisions too (no wallhack bots).
-import { TOWER, ULT_UNLOCK_LEVEL, damageAfterArmor, scaledAmount } from '../../../shared/moba/rules.js';
-import { FOUNTAIN, CHAMP_RADIUS, clampToMap } from '../../../shared/moba/map.js';
+import {
+  TOWER, ULT_UNLOCK_LEVEL, WARD, EPICS,
+  damageAfterArmor, scaledAmount, parseObjectivesState, parseDraftJson, roleTagToLane,
+} from '../../../shared/moba/rules.js';
+import { FOUNTAIN, CHAMP_RADIUS, EPIC_SPOTS, clampToMap, nearestLane } from '../../../shared/moba/map.js';
 import { clipMove, segmentClear } from '../../../shared/moba/nav.js';
 import { ITEMS, buyBlocker } from '../../../shared/moba/items.js';
 import { SPELLS } from '../../../shared/moba/spells.js';
@@ -58,9 +61,42 @@ const BASE_HEAL_TO = 0.9;             // wait in the fountain until this HP frac
 const GROUP_AFTER_MS = 10 * 60000;    // late game: the whole team groups and pushes one lane after 10:00
 const GROUP_AFTER_TOWERS = 3;         // … or once this many enemy towers are down (was 4)
 const EPIC_MIN_ALLIES = 3;
+const HERALD_MIN_ALLIES = 2;
 const DEADLINE_MIN_AVG_LEVEL = 6;
+const HERALD_MIN_AVG_LEVEL = 5;
 const GOLDEN_MIN_AVG_LEVEL = 3;
 const EPIC_GIVE_UP_MS = 60000;
+const EPIC_STAGE_BEFORE_MS = 15000;
+const JUNGLE_CIRCUIT = ['tj_small', 'tj_big', 'tj_medium', 'bj_medium', 'bj_big', 'bj_small'];
+
+// Per-tier capability defaults (used when BOT_LEVEL_META omits extended AI flags).
+const BOT_CAP_FALLBACK = {
+  beginner: { useJungle: false, useWards: false, wardIntervalMs: 0,     dodgeSkillshots: false, dodgeProb: 0,    dodgeHoldMs: 0,   dodgeCdMs: 0 },
+  basic:    { useJungle: false, useWards: false, wardIntervalMs: 0,     dodgeSkillshots: false, dodgeProb: 0,    dodgeHoldMs: 0,   dodgeCdMs: 0 },
+  standard: { useJungle: true,  useWards: true,  wardIntervalMs: 15000, dodgeSkillshots: false, dodgeProb: 0,    dodgeHoldMs: 0,   dodgeCdMs: 0 },
+  advanced: { useJungle: true,  useWards: true,  wardIntervalMs: 8000,  dodgeSkillshots: true,  dodgeProb: 0.62, dodgeHoldMs: 240, dodgeCdMs: 1400 },
+  expert:   { useJungle: true,  useWards: true,  wardIntervalMs: 4000,  dodgeSkillshots: true,  dodgeProb: 0.90, dodgeHoldMs: 300, dodgeCdMs: 900 },
+};
+
+// Verified tactical CCTV ward spots grounded in BUSHES and EPIC_SPOTS.
+export const WARD_SPOTS = [
+  { id: 'river_top_b',   x: 2524, y: 2620, bush: 'b5',  tag: 'river',      side: 'both' },
+  { id: 'river_top_r',   x: 2423, y: 2483, bush: 'b25', tag: 'river',      side: 'both' },
+  { id: 'river_bot_b',   x: 3577, y: 3517, bush: 'b8',  tag: 'river',      side: 'both' },
+  { id: 'river_bot_r',   x: 3476, y: 3380, bush: 'b22', tag: 'river',      side: 'both' },
+  { id: 'pit_upper',     x: 1995, y: 1645, bush: '',    tag: 'epic_upper', side: 'both' },
+  { id: 'pit_lower',     x: 4005, y: 4355, bush: '',    tag: 'epic_lower', side: 'both' },
+  { id: 'approach_up_b', x: 1842, y: 2525, bush: 'b4',  tag: 'epic_upper', side: 'blue' },
+  { id: 'approach_up_r', x: 2435, y: 1683, bush: 'b27', tag: 'epic_upper', side: 'red'  },
+  { id: 'approach_lo_b', x: 3565, y: 4317, bush: 'b10', tag: 'epic_lower', side: 'blue' },
+  { id: 'approach_lo_r', x: 4158, y: 3475, bush: 'b21', tag: 'epic_lower', side: 'red'  },
+  { id: 'jg_blue_top',   x: 1813, y: 3201, bush: 'b7',  tag: 'jungle',     side: 'blue' },
+  { id: 'jg_blue_mid',   x: 2718, y: 4265, bush: 'b9',  tag: 'jungle',     side: 'blue' },
+  { id: 'jg_blue_tri',   x: 4406, y: 4999, bush: 'b14', tag: 'jungle',     side: 'blue' },
+  { id: 'jg_red_bot',    x: 4188, y: 2799, bush: 'b24', tag: 'jungle',     side: 'red'  },
+  { id: 'jg_red_mid',    x: 3283, y: 1736, bush: 'b26', tag: 'jungle',     side: 'red'  },
+  { id: 'jg_red_tri',    x: 1594, y: 1002, bush: 'b31', tag: 'jungle',     side: 'red'  },
+];
 // Early-game pacing is tuned from bots-only simulations; see docs/01_GAME_RULES_AND_MECHANICS.md
 // for current match targets.
 const GANK_EVERY_MS = [12000, 20000];
@@ -113,7 +149,8 @@ export class MobaBots {
   /** Bot skill level for this match ('beginner'..'expert', legacy aliases supported); set before the brains are added. */
   setSkill(level) {
     this.skillLevel = normalizeBotLevel(level, 'advanced');
-    this.k = BOT_SKILL[this.skillLevel];
+    const fb = BOT_CAP_FALLBACK[this.skillLevel] || BOT_CAP_FALLBACK.standard;
+    this.k = { ...fb, ...BOT_SKILL[this.skillLevel] };
   }
 
   _newPlan() { return { epic: null, epicSince: 0, epicCooldownUntil: 0, defend: null, group: null, groupUntil: 0, pingCdUntil: 0 }; }
@@ -138,10 +175,77 @@ export class MobaBots {
       nextThinkAt: Date.now() + rand(100, 600),
       skills, lastHp: ch ? ch.hp : 0, hurtAt: 0,
       gankId: '', gankUntil: 0, nextGankAt: Date.now() + rand(...FIRST_GANK_MS),
-      campId: '', diveUntil: 0, lastStopAt: 0, recallChatAt: 0,
+      campId: '', campCircuitIdx: 0, diveUntil: 0, lastStopAt: 0, recallChatAt: 0,
+      nextWardCheckAt: 0, dodgeUntil: 0, dodgeCdUntil: 0, nextDodgeCheckAt: 0,
+      seenProjs: new WeakSet(),
     };
     this.brains.set(sid, b);
     return b;
+  }
+
+  /**
+   * Respect human role tags from draftJson and ensure every team has a dedicated jungler
+   * on standard / advanced / expert tiers without stealing a human's declared role.
+   */
+  ensureTeamJunglers() {
+    const room = this.room;
+    const draft = parseDraftJson(room.state?.draftJson);
+    const draftRoles = draft.roles || {};
+    // Apply declared human role tags first so bots never collide with them.
+    for (const ch of room.champs.values()) {
+      if (ch.isBot) continue;
+      const declared = roleTagToLane(draftRoles[ch.id]);
+      if (declared) ch.role = declared;
+    }
+    for (const team of ['blue', 'red']) {
+      const teamChamps = [...room.champs.values()].filter((c) => c.team === team);
+      const teamBots = [];
+      for (const ch of teamChamps) {
+        const b = this.brains.get(ch.id);
+        if (b) teamBots.push({ b, ch });
+      }
+      if (!teamBots.length) continue;
+
+      // Reassign any bot whose role collides with a human's declared role to an open role.
+      const humanRoles = new Set(teamChamps.filter((c) => !c.isBot && c.role).map((c) => c.role));
+      const allRoles = ['top', 'jungle', 'mid', 'bot', 'support'];
+      const taken = new Set(humanRoles);
+      for (const { b, ch } of teamBots) {
+        if (taken.has(b.role)) {
+          const open = allRoles.find((r) => !taken.has(r) && (r !== 'jungle' || this.k.useJungle));
+          if (open) {
+            ch.role = open;
+            b.role = open;
+            b.lane = ROLE_LANE[open] || 'mid';
+          }
+        }
+        taken.add(b.role);
+      }
+
+      if (!this.k.useJungle) continue;
+      const anyJungler = teamChamps.some((c) => c.role === 'jungle');
+      if (anyJungler) continue;
+
+      // Pick the best bot candidate to become this team's jungler.
+      const roleCounts = {};
+      for (const c of teamChamps) roleCounts[c.role] = (roleCounts[c.role] || 0) + 1;
+      const scoreCand = ({ b, ch }) => {
+        let s = 0;
+        if (ch.def?.lane === 'jungle') s += 40;
+        if (ch.def?.role === 'Assassin' || ch.def?.role === 'Fighter' || ch.def?.role === 'Bruiser') s += 15;
+        if ((roleCounts[b.role] || 0) > 1) s += 20;
+        if (b.role === 'mid' && teamBots.length < 4 && (roleCounts.mid || 0) <= 1) s -= 25;
+        return s;
+      };
+      teamBots.sort((a, c) => scoreCand(c) - scoreCand(a));
+      const pickBot = teamBots[0];
+      if (pickBot) {
+        pickBot.ch.role = 'jungle';
+        pickBot.b.role = 'jungle';
+        pickBot.b.lane = 'mid';
+        pickBot.b.campCircuitIdx = 0;
+      }
+    }
   }
 
   /** A human left mid-match (or asked for autopilot): a brain takes over their champion. */
@@ -173,6 +277,7 @@ export class MobaBots {
       if (!ch) { this.brains.delete(b.sid); continue; }
       if (ch.hp < b.lastHp - 1) b.hurtAt = now;
       b.lastHp = ch.hp;
+      if (this.k.dodgeSkillshots && !ch.dead) this._checkDodge(b, ch, now);
       if (now < b.nextThinkAt) continue;
       b.nextThinkAt = now + b.thinkMs * rand(0.85, 1.2);
       this._think(b, ch, now);
@@ -206,18 +311,44 @@ export class MobaBots {
       if (s.tier > bestTier) { bestTier = s.tier; plan.defend = s.id; }
     }
 
-    // River epics.
+    // River epics (THE DEADLINE, CI Runner, Golden Bug).
     if (plan.epic && !room._epicUnit(plan.epic)) plan.epic = null;
-    if (plan.epic && (alive.length < EPIC_MIN_ALLIES - 1 || now - plan.epicSince > EPIC_GIVE_UP_MS)) {
+    const activeMinAllies = plan.epic === 'herald' ? HERALD_MIN_ALLIES : EPIC_MIN_ALLIES;
+    if (plan.epic && (alive.length < Math.max(1, activeMinAllies - 1) || now - plan.epicSince > EPIC_GIVE_UP_MS)) {
       plan.epic = null;
       plan.epicCooldownUntil = now + 25000;
     }
     if (!plan.epic && now >= plan.epicCooldownUntil) {
-      for (const id of ['deadline', 'golden']) {
+      for (const id of ['deadline', 'herald', 'golden']) {
         const u = room._epicUnit(id);
         if (!u) continue;
-        const minLv = id === 'deadline' ? DEADLINE_MIN_AVG_LEVEL : GOLDEN_MIN_AVG_LEVEL;
-        if (alive.length >= EPIC_MIN_ALLIES && alive.length >= enemiesAlive - 1 && avgHp > 0.5 && avgLevel >= minLv) {
+        // Contest trigger: visible enemy inside pit area while we have >= 2 nearby allies or Smite.
+        let enemyAtPit = false;
+        for (const c of room.champs.values()) {
+          if (!c.dead && c.team !== team && dist(c, u) <= 650 && room.canSee(team, c, now)) { enemyAtPit = true; break; }
+        }
+        if (enemyAtPit) {
+          let alliesNearPit = 0;
+          let hasSmiteNear = false;
+          for (const a of alive) {
+            if (dist(a, u) <= 2600) {
+              alliesNearPit++;
+              if (this._spellSlot(a, 'smite', now)) hasSmiteNear = true;
+            }
+          }
+          if (alliesNearPit >= 2 || hasSmiteNear) {
+            plan.epic = id;
+            plan.epicSince = now;
+            break;
+          }
+        }
+        const minLv = id === 'deadline' ? DEADLINE_MIN_AVG_LEVEL : (id === 'herald' ? HERALD_MIN_AVG_LEVEL : GOLDEN_MIN_AVG_LEVEL);
+        let minAllies = id === 'herald' ? HERALD_MIN_ALLIES : EPIC_MIN_ALLIES;
+        if (id === 'golden' && enemiesAlive <= alive.length) {
+          const jgAtPit = alive.some((a) => a.role === 'jungle' && dist(a, u) <= 950);
+          if (jgAtPit) minAllies = 2;
+        }
+        if (alive.length >= minAllies && alive.length >= enemiesAlive - 1 && avgHp > 0.5 && avgLevel >= minLv) {
           plan.epic = id;
           plan.epicSince = now;
           break;
@@ -296,6 +427,8 @@ export class MobaBots {
 
     if (this._shouldRetreat(b, ch, ctx)) { b.lastMode = 'retreat'; this._retreat(b, ch, ctx, now); return; }
     if (this._shouldRecallToShop(b, ch, ctx, now)) { b.lastMode = 'shop'; this._recall(b, ch, now); return; }
+
+    this._maybePlaceWard(b, ch, ctx, now);
 
     if (ch._pingDanger && now >= ch._pingDanger.until) ch._pingDanger = null;
     if (ch._pingGoal && now >= ch._pingGoal.until) ch._pingGoal = null;
@@ -1029,7 +1162,7 @@ export class MobaBots {
     if (slot) {
       const sp = SPELLS[ch.spells[slot]];
       const dmg = scaledAmount(sp.dmg, ch.level, 0, 0);
-      const epicUp = !!(this.room._epicUnit('golden') || this.room._epicUnit('deadline'));
+      const epicUp = !!(this.room._epicUnit('golden') || this.room._epicUnit('herald') || this.room._epicUnit('deadline'));
       for (const { e, d } of ctx.monsters) {
         if (e.resetting || d > sp.range + e.radius || e.hp > dmg) continue;
         // Epics: always (secure / steal). Camps: the big ones being cleared, unless an epic is up (save it).
@@ -1083,7 +1216,7 @@ export class MobaBots {
     const slot = this._spellSlot(ch, 'smite', now);
     if (!slot || ctx.hp < 0.45) return false;
     const room = this.room;
-    for (const id of ['deadline', 'golden']) {
+    for (const id of ['deadline', 'herald', 'golden']) {
       const u = room._epicUnit(id);
       if (!u || u.resetting || u.hp > u.maxHp * 0.5 || dist(ch, u) > SMITE_STEAL_RANGE) continue;
       const camp = room.camps.get(id);
@@ -1223,11 +1356,12 @@ export class MobaBots {
           alive++;
           if (dist(c, u) < 950) near++;
         }
-        const go = near >= Math.min(EPIC_MIN_ALLIES, alive) || u.hp < u.maxHp * 0.85 || u.target;
+        const needAllies = plan.epic === 'herald' ? HERALD_MIN_ALLIES : EPIC_MIN_ALLIES;
+        const go = near >= Math.min(needAllies, alive) || u.hp < u.maxHp * 0.85 || u.target;
         if (go) {
           this._attack(b, ch, u.id);
           this._farmCasts(b, ch, u, ctx, now, 0.2);
-          if (u.kind === 'deadline' || hpPct(u) < 0.5) this._offensiveCastsOnUnit(b, ch, u, now);
+          if (u.kind === 'deadline' || u.kind === 'herald' || hpPct(u) < 0.5) this._offensiveCastsOnUnit(b, ch, u, now);
         } else {
           // Stage just outside its reach on our side of the river.
           const home = FOUNTAIN[ch.team];
@@ -1237,6 +1371,7 @@ export class MobaBots {
         return true;
       }
     }
+    if (b.role === 'jungle' && this._stageUpcomingEpic(b, ch, ctx, now)) return true;
     if (plan.group) {
       this._lane(b, ch, ctx, plan.group, now);
       return true;
@@ -1420,27 +1555,181 @@ export class MobaBots {
     return best;
   }
 
+  /** Jungler pre-spawn objective staging (rotates <= 15s before Golden Bug / CI Runner / THE DEADLINE spawns). */
+  _stageUpcomingEpic(b, ch, ctx, now) {
+    if (!this.k.useJungle || ctx.hp < 0.55 || this.plans[ch.team].defend) return false;
+    const room = this.room;
+    const st = room.state;
+    const obj = parseObjectivesState(st);
+    const soon = [];
+    if (st.epicGoldenAt > now && st.epicGoldenAt - now <= EPIC_STAGE_BEFORE_MS) {
+      soon.push({ id: 'golden', at: st.epicGoldenAt, spot: EPIC_SPOTS.golden });
+    }
+    if (!obj.heraldDone && !obj.heraldUp && obj.heraldAt > now && obj.heraldAt - now <= EPIC_STAGE_BEFORE_MS) {
+      soon.push({ id: 'herald', at: obj.heraldAt, spot: EPIC_SPOTS[EPICS.herald.pit || 'deadline'] });
+    }
+    if (st.epicDeadlineAt > now && st.epicDeadlineAt - now <= EPIC_STAGE_BEFORE_MS) {
+      soon.push({ id: 'deadline', at: st.epicDeadlineAt, spot: EPIC_SPOTS.deadline });
+    }
+    if (!soon.length) return false;
+    // Finish current camp monster if it is nearly dead (< 25% HP).
+    if (b.campId) {
+      const camp = room.camps.get(b.campId);
+      if (camp) {
+        for (const uid of camp.unitIds) {
+          const u = room.units.get(uid);
+          if (u && u.alive && !u.resetting && hpPct(u) < 0.25 && dist(ch, u) <= 450) return false;
+        }
+      }
+    }
+    soon.sort((a, c) => a.at - c.at);
+    const target = soon[0].spot;
+    const home = FOUNTAIN[ch.team];
+    const d = dist(target, home) || 1;
+    const sx = target.x + (home.x - target.x) / d * 260;
+    const sy = target.y + (home.y - target.y) / d * 260;
+    this._maybePlaceWard(b, ch, ctx, now);
+    this._move(b, ch, sx, sy);
+    return true;
+  }
+
+  /** Proactive CCTV ward placement at verified river / pit / jungle spots (standard / advanced / expert). */
+  _maybePlaceWard(b, ch, ctx, now) {
+    if (!this.k.useWards || ch.dead || ch.recallUntil > 0) return false;
+    if (now < (ch._wardCd || 0) || now < (b.nextWardCheckAt || 0)) return false;
+    if (now < ch.stunnedUntil || ctx.hp < this.k.retreatHp) return false;
+    b.nextWardCheckAt = now + 1500;
+    const room = this.room;
+    const st = room.state;
+    const obj = parseObjectivesState(st);
+    const upperHot = obj.heraldUp
+      || (!obj.heraldDone && obj.heraldAt > now && obj.heraldAt - now <= 45000)
+      || !!room._epicUnit('deadline')
+      || (st.epicDeadlineAt > now && st.epicDeadlineAt - now <= 45000);
+    const lowerHot = !!room._epicUnit('golden')
+      || (st.epicGoldenAt > now && st.epicGoldenAt - now <= 45000);
+
+    let best = null;
+    let bestScore = -Infinity;
+    for (let i = 0; i < WARD_SPOTS.length; i++) {
+      const spot = WARD_SPOTS[i];
+      if (spot.side !== 'both' && spot.side !== ch.team) continue;
+      const d = Math.hypot(spot.x - ch.x, spot.y - ch.y);
+      if (d > WARD.castRange) continue;
+      let covered = false;
+      for (const u of room.units.values()) {
+        if (u.alive && u.utype === 'ward' && u.team === ch.team && Math.hypot(u.x - spot.x, u.y - spot.y) <= 650) {
+          covered = true;
+          break;
+        }
+      }
+      if (covered) continue;
+      let score = 1.0;
+      if (spot.tag === 'epic_upper') score = upperHot ? 3.0 : 1.0;
+      else if (spot.tag === 'epic_lower') score = lowerHot ? 3.0 : 1.0;
+      else if (spot.tag === 'river') score = 2.0;
+      else if (spot.tag === 'jungle') score = 1.2;
+      score -= d / 2000;
+      if (score > bestScore) { bestScore = score; best = spot; }
+    }
+    if (!best) return false;
+    if (room._doWard(b.sid, { x: best.x, y: best.y })) {
+      b.nextWardCheckAt = now + (this.k.wardIntervalMs || 8000);
+      return true;
+    }
+    return false;
+  }
+
+  /** 100ms-gated perpendicular sidestep against incoming linear enemy skillshots (advanced / expert). */
+  _checkDodge(b, ch, now) {
+    if (!this.k.dodgeSkillshots || ch.dead) return false;
+    if (now < ch.stunnedUntil || now < ch.rootedUntil || ch.knock || ch._charge || now < (ch.polyUntil || 0)) return false;
+    if (now < (b.dodgeUntil || 0)) return true;
+    if (now < (b.dodgeCdUntil || 0) || now < (b.nextDodgeCheckAt || 0)) return false;
+    b.nextDodgeCheckAt = now + 100;
+    const projs = this.room.skills?.projectiles;
+    if (!projs || !projs.length) return false;
+
+    let threat = null;
+    let bestTti = Infinity;
+    for (let i = 0; i < projs.length; i++) {
+      const p = projs[i];
+      if (!p || p.team === ch.team) continue;
+      const vx = ch.x - p.x;
+      const vy = ch.y - p.y;
+      const dx = p.dx;
+      const dy = p.dy;
+      const along = vx * dx + vy * dy;
+      const maxAhead = Math.min(340, (p.left || 340) + 20);
+      if (!(along > 0 && along <= maxAhead)) continue;
+      if (p.owner && !this.room.canSee(ch.team, p.owner, now) && along > 180) continue;
+      const perp = vx * (-dy) + vy * dx;
+      const hitR = (p.half || 28) + CHAMP_RADIUS;
+      if (Math.abs(perp) > hitR + 28) continue;
+      const tti = along / Math.max(1, p.speed || 1000);
+      if (tti < bestTti) {
+        bestTti = tti;
+        threat = { p, perp, hitR };
+      }
+    }
+    if (!threat) return false;
+    if (b.seenProjs.has(threat.p)) return false;
+    b.seenProjs.add(threat.p);
+    if (Math.random() > (this.k.dodgeProb || 0)) return false;
+
+    const prefSign = Math.abs(threat.perp) < 4 ? b.side : (threat.perp >= 0 ? 1 : -1);
+    const stepDist = threat.hitR + 68;
+    const inTowerNow = !!this._enemyTowerAt(ch.x, ch.y, ch.team, 20);
+    for (const sign of [prefSign, -prefSign]) {
+      const nx = -threat.p.dy * sign;
+      const ny = threat.p.dx * sign;
+      const dest = clampToMap(ch.x + nx * stepDist, ch.y + ny * stepDist, CHAMP_RADIUS);
+      const clip = clipMove(ch.x, ch.y, dest.x, dest.y, CHAMP_RADIUS);
+      if (Math.hypot(clip.x - ch.x, clip.y - ch.y) < stepDist * 0.55) continue;
+      if (!inTowerNow && this._enemyTowerAt(clip.x, clip.y, ch.team, 20)) continue;
+      b.dodgeUntil = now + (this.k.dodgeHoldMs || 240);
+      b.dodgeCdUntil = now + (this.k.dodgeCdMs || 1400);
+      this._order(b, { type: 'move', x: clip.x, y: clip.y });
+      return true;
+    }
+    return false;
+  }
+
   _jungle(b, ch, ctx, now) {
     const room = this.room;
-    // Gank: a weak enemy laner near one of our lanes.
-    if (!b.gankId && now >= b.nextGankAt && ch.level >= GANK_MIN_LEVEL && ctx.hp > 0.6) {
+    // Gank: score visible enemy laners by low HP, overextension, and ally support.
+    if (!b.gankId && now >= b.nextGankAt && ch.level >= GANK_MIN_LEVEL && ctx.hp >= 0.58) {
       b.nextGankAt = now + rand(...GANK_EVERY_MS);
       let best = null, bestScore = 0;
       for (const e of room.champs.values()) {
         if (e.dead || e.team === ch.team || !room.canSee(ch.team, e, now)) continue;
         const d = dist(ch, e);
-        if (d > 3200 || this._enemyTowerAt(e.x, e.y, ch.team, 150)) continue;
+        if (d > 3200) continue;
+        const underTower = this._enemyTowerAt(e.x, e.y, ch.team, 60);
+        if (underTower && !(hpPct(e) <= DIVE_FOE_HP && ch.level >= DIVE_MIN_LEVEL)) continue;
         if (!e.isBot && room.matchMs(now) < this.k.gankGraceMs) continue; // let new humans learn their lane
         if (this._spareHuman(ch, e, now)) continue;
-        const allyNear = [...room.champs.values()].some((a) => a.team === ch.team && !a.dead && a !== ch && dist(a, e) < 1100);
-        const score = (1 - hpPct(e)) + (allyNear ? 0.5 : 0) - d / 6000;
+        const lowHpScore = (1 - hpPct(e)) * 1.4;
+        const lane = nearestLane(e.x, e.y);
+        const lp = lanePath(e.team, lane);
+        const prog = lp ? lp.progressOf(e.x, e.y) / Math.max(1, lp.length) : 0;
+        const pushedScore = prog > 0.52 ? 0.95 : 0;
+        let allyHelpScore = 0;
+        for (const a of room.champs.values()) {
+          if (a.team === ch.team && !a.dead && a !== ch && hpPct(a) > 0.35 && dist(a, e) < 950) {
+            allyHelpScore = 0.5;
+            break;
+          }
+        }
+        const distPenalty = d / 2800;
+        const score = lowHpScore + pushedScore + allyHelpScore - distPenalty;
         if (score > bestScore) { bestScore = score; best = e; }
       }
-      if (best && bestScore > GANK_MIN_SCORE) { b.gankId = best.id; b.gankUntil = now + 15000; }
+      if (best && bestScore >= 0.65) { b.gankId = best.id; b.gankUntil = now + 9000; }
     }
     if (b.gankId) {
       const t = room.champs.get(b.gankId);
-      if (!t || t.dead || now > b.gankUntil || this._enemyTowerAt(t.x, t.y, ch.team, 100) || !room.canSee(ch.team, t, now)) {
+      if (!t || t.dead || now > b.gankUntil || (this._enemyTowerAt(t.x, t.y, ch.team, 80) && !(hpPct(t) <= DIVE_FOE_HP && ch.level >= DIVE_MIN_LEVEL)) || !room.canSee(ch.team, t, now)) {
         b.gankId = '';
       } else {
         this._offensiveCasts(b, ch, t, ctx, now);
@@ -1449,13 +1738,13 @@ export class MobaBots {
         return;
       }
     }
-    // EP-05: from 3:00 a tanked siege beats farming camps.
+    // EP-05: from 2:00 a tanked siege beats farming camps.
     if (room.matchMs(now) >= SIEGE_FIRST_MS && ctx.hp > 0.5) {
       const lane = this._siegeLane(ch, SIEGE_ROAM_RANGE);
       if (lane) { b.campId = ''; b.lastMode = 'siege'; this._lane(b, ch, ctx, lane, now); return; }
     }
-    // Clear our camps.
-    const camp = this._pickCamp(b, ch, ctx);
+    // Clear our camps via deterministic 6-camp circuit.
+    const camp = this.k.useJungle ? this._nextJungleCamp(b, ch) : this._pickCamp(b, ch, ctx);
     if (camp) {
       b.campId = camp.id;
       let target = null;
@@ -1471,8 +1760,55 @@ export class MobaBots {
       }
     }
     b.campId = '';
-    // EP-05: nothing up → help siege a tanked enemy tower nearby, else the lane with the most pressure.
+    // Nothing up -> help siege a tanked enemy tower nearby, else the lane with the most pressure.
     this._lane(b, ch, ctx, this._siegeLane(ch) || this._busiestLane(ch.team), now);
+  }
+
+  _campAvailable(camp, ch) {
+    if (!camp || camp.epic || camp.side !== ch.team) return false;
+    let alive = 0;
+    for (const uid of camp.unitIds) {
+      const u = this.room.units.get(uid);
+      if (u && u.alive && !u.resetting) alive++;
+    }
+    if (!alive) return false;
+    for (const e of this.room.champs.values()) {
+      if (!e.dead && e.team !== ch.team && Math.hypot(e.x - camp.x, e.y - camp.y) < 900 && this.room.canSee(ch.team, e)) return false;
+    }
+    if (camp.type === 'big' && ch.level < 3 && hpPct(ch) < 0.8) return false;
+    return true;
+  }
+
+  /** Deterministic 6-camp jungle circuit with nearby same-quadrant efficiency check. */
+  _nextJungleCamp(b, ch) {
+    const room = this.room;
+    if (b.campId) {
+      const cur = room.camps.get(b.campId);
+      if (this._campAvailable(cur, ch)) return cur;
+      const curSuffix = b.campId.replace(/^(blue|red)_/, '');
+      const curIdx = JUNGLE_CIRCUIT.indexOf(curSuffix);
+      if (curIdx >= 0) b.campCircuitIdx = (curIdx + 1) % JUNGLE_CIRCUIT.length;
+    }
+    // Prefer an alive camp within 900 px in the current quadrant to avoid cross-mid travel.
+    let nearCamp = null;
+    let nearD = 900;
+    for (let i = 0; i < JUNGLE_CIRCUIT.length; i++) {
+      const camp = room.camps.get(`${ch.team}_${JUNGLE_CIRCUIT[i]}`);
+      if (!this._campAvailable(camp, ch)) continue;
+      const d = Math.hypot(camp.x - ch.x, camp.y - ch.y);
+      if (d < nearD) { nearD = d; nearCamp = camp; }
+    }
+    if (nearCamp) return nearCamp;
+    const start = b.campCircuitIdx || 0;
+    for (let off = 0; off < JUNGLE_CIRCUIT.length; off++) {
+      const idx = (start + off) % JUNGLE_CIRCUIT.length;
+      const camp = room.camps.get(`${ch.team}_${JUNGLE_CIRCUIT[idx]}`);
+      if (this._campAvailable(camp, ch)) {
+        b.campCircuitIdx = idx;
+        return camp;
+      }
+    }
+    return null;
   }
 
   _pickCamp(b, ch, ctx) {
@@ -1646,6 +1982,7 @@ export class MobaBots {
   _order(b, msg) { return this.room._doOrder(b.sid, msg); }
 
   _move(b, ch, x, y) {
+    if (Date.now() < (b.dodgeUntil || 0)) return false;
     const o = ch.order;
     if (o && o.type === 'move' && Math.hypot((o.rx ?? o.x) - x, (o.ry ?? o.y) - y) < 25) return true;
     if (!o && Math.hypot(ch.x - x, ch.y - y) < 30) return true; // already there (idle → auto-attacks)
@@ -1653,6 +1990,10 @@ export class MobaBots {
   }
 
   _attack(b, ch, id) {
+    if (Date.now() < (b.dodgeUntil || 0)) {
+      const t = this.room._ent(id);
+      if (!t || dist(ch, t) > ch.range + (t.radius || 0)) return false;
+    }
     if (ch.order && ch.order.type === 'attack' && ch.order.id === id) return true;
     return this._order(b, { type: 'attack', id });
   }
@@ -1738,6 +2079,7 @@ export class MobaBots {
 
   onEpicKilled(id, team) {
     for (const t of ['blue', 'red']) if (this.plans[t].epic === id) this.plans[t].epic = null;
+    if (!team) return;
     const b = this._randomBot((x) => !x.silent && this.room.champs.get(x.sid)?.team === team);
     if (b) this._say(b.sid, pick(BOT_TEAM_LINES.epicWon), 0.6);
   }

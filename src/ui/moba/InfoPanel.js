@@ -15,6 +15,12 @@ import { itemStats, ITEMS } from '../../../shared/moba/items.js';
 import { ULT_UNLOCK_LEVEL, scaledAmount, cooldownMs, MAX_HASTE_PCT, TEAM_INFO } from '../../../shared/moba/rules.js';
 import { LOOKS } from '../../entities/moba/mobaGfx.js';
 import { showSkillTipPanel } from '../../entities/moba/MobaHud.js';
+import {
+  ensureSkillTexturesForChamp,
+  ensureSpellTextures,
+  applySkillIcon,
+  applySpellIcon,
+} from './skillIcons2d.js';
 
 const FONT = 'Arial Black, sans-serif';
 const MONO = 'Consolas, monospace';
@@ -75,6 +81,9 @@ export class InfoPanel {
     this.onClose = onClose;
     this.sid = null;
     this._key = '';
+    this._iconBindings = [];
+    this._unsubSkillTex = null;
+    this._unsubSpellTex = null;
     const W = scene.scale.width;
     this.x0 = Math.round(W / 2 - PW / 2); this.y0 = 62;
     this.c = scene.add.container(this.x0, this.y0).setScrollFactor(0).setDepth(DEPTH).setVisible(false);
@@ -93,9 +102,23 @@ export class InfoPanel {
 
   get isOpen() { return this.c.visible; }
   open(sid) { if (sid !== undefined && sid !== this.sid) { this.sid = sid; this._key = ''; } this.c.setVisible(true); }
-  close() { this._hideSkillTip(); this.c.setVisible(false); }
+  close() { this._hideSkillTip(); this._clearIconTex(); this._key = ''; this.c.setVisible(false); }
   toggle(sid) { if (this.isOpen && (sid === undefined || sid === this.sid)) this.close(); else this.open(sid); }
-  destroy() { this._hideSkillTip(); this.c?.destroy(); this.c = null; }
+  destroy() { this._hideSkillTip(); this._clearIconTex(); this.c?.destroy(); this.c = null; }
+  _clearIconTex() {
+    if (this._unsubSkillTex) { this._unsubSkillTex(); this._unsubSkillTex = null; }
+    if (this._unsubSpellTex) { this._unsubSpellTex(); this._unsubSpellTex = null; }
+    this._iconBindings = [];
+  }
+  _refreshIcons() {
+    if (!this.isOpen || !this.body?.scene || !this.s?.textures) return;
+    for (let i = 0; i < this._iconBindings.length; i++) {
+      const b = this._iconBindings[i];
+      if (!b) continue;
+      if (b.kind === 'skill') applySkillIcon(this.s, b.img, b.txt, b.champId, b.slot, b.size, b.fallback, b.stance || '');
+      else if (b.kind === 'spell') applySpellIcon(this.s, b.img, b.txt, b.spellId, b.size, b.fallback);
+    }
+  }
   _showSkillTip(def, slot, x, y) { this._hideSkillTip(); this._skillTip = showSkillTipPanel(this.s, def, slot, { x, y, depth: 95 }); }
   _hideSkillTip() { this._skillTip?.destroy(); this._skillTip = null; }
 
@@ -156,7 +179,11 @@ export class InfoPanel {
   }
 
   _build(c, def, srvNow, buffPct) {
+    this._clearIconTex();
     const s = this.s, lv = c.level || 1;
+    this._unsubSkillTex = ensureSkillTexturesForChamp(s, def.id, () => this._refreshIcons());
+    const spellIds = [c.spellD, c.spellF].filter(Boolean);
+    if (spellIds.length) this._unsubSpellTex = ensureSpellTextures(s, spellIds, () => this._refreshIcons());
     const it = itemStats(toArr(c.items));
     const haste = Math.min(MAX_HASTE_PCT, it.haste || 0);
     // ── header ──
@@ -234,11 +261,12 @@ export class InfoPanel {
       box.on('pointerover', () => { box.setFillStyle(col, 0.16).setStrokeStyle(2, 0xffffff, 0.85); this._showSkillTip(def, slot, this.x0 + ax + aw / 2, this.y0 + rowY - 6); });
       box.on('pointerout', () => { box.setFillStyle(col, 0.08).setStrokeStyle(1, col, 0.45); this._hideSkillTip(); });
       this.body.add(box);
-      const iconTexture = typeof sk.iconKey === 'string' && /^pixel-[qwer]$/.test(sk.iconKey) ? `skill-${sk.iconKey}` : null;
-      if (iconTexture && s.textures.exists(iconTexture)) {
-        this.body.add(s.add.image(ax + 23, ay + 34, iconTexture).setDisplaySize(30, 30));
-        this._t(ax + 44, ay + 6, `[${K}] ${sk.name}`, { fontFamily: FONT, fontSize: 13, color: css(sk.color ?? 0xffffff), stroke: '#000', strokeThickness: 3 });
-      } else this._t(ax + 8, ay + 6, `${sk.icon} [${K}] ${sk.name}`, { fontFamily: FONT, fontSize: 13, color: css(sk.color ?? 0xffffff), stroke: '#000', strokeThickness: 3 });
+      const iconImg = s.add.image(ax + 26, ay + 33, '__DEFAULT').setVisible(false);
+      const iconFallback = s.add.text(ax + 26, ay + 33, sk.icon || '·', { fontSize: 24 }).setOrigin(0.5);
+      this.body.add([iconImg, iconFallback]);
+      this._iconBindings.push({ kind: 'skill', img: iconImg, txt: iconFallback, champId: def.id, slot, size: 38, fallback: sk.icon || '·', stance: '' });
+      applySkillIcon(s, iconImg, iconFallback, def.id, slot, 38, sk.icon || '·');
+      this._t(ax + 52, ay + 6, `[${K}] ${sk.name}`, { fontFamily: FONT, fontSize: 13, color: css(sk.color ?? 0xffffff), stroke: '#000', strokeThickness: 3 });
       const meta = `💧${sk.mana} · ⏱ ${s1(cdTot)}${haste ? ` (${sk.cd}s base)` : ''}${left > 0 ? ` · ready in ${s1(left)}` : (locked ? '' : ' · READY')}${locked ? ` · 🔒 Lv ${ULT_UNLOCK_LEVEL}` : ''}`;
       const mt = this._t(ax + aw - 8, ay + 8, meta, { fontSize: 11, color: left > 0 || locked ? '#ffb347' : '#7ed957' }, 1, 0);
       this._live.skills.push({ t: mt, sk, K, cdTot, haste, locked });
@@ -250,8 +278,8 @@ export class InfoPanel {
       if (sk.range && sk.at !== 'pet') geo.push(`range ${sk.range}`);
       if (sk.radius) geo.push(`radius ${sk.radius}`);
       if (sk.duration) geo.push(`${s1(sk.duration)}`);
-      this._t(ax + 8, ay + 26, `${nums.join(' · ')}${nums.length && geo.length ? ' · ' : ''}${geo.join(' · ')}`, { fontSize: 11, color: '#ffffff' });
-      let bx = ax + 8;
+      this._t(ax + 52, ay + 26, `${nums.join(' · ')}${nums.length && geo.length ? ' · ' : ''}${geo.join(' · ')}`, { fontSize: 11, color: '#ffffff' });
+      let bx = ax + 52;
       for (const b of badges(sk, def)) { if (bx > ax + aw - 60) break; bx += this._badge(bx, ay + 46, b, sk.color ?? 0x7ec8ff); }
       ay += 72;
     }
@@ -265,7 +293,12 @@ export class InfoPanel {
       this.body.add(s.add.rectangle(x, ay, half, 92, sp?.color ?? 0x8a94a8, 0.08).setOrigin(0).setStrokeStyle(1, sp?.color ?? 0x8a94a8, 0.5));
       if (!sp) { this._t(x + 8, ay + 8, `[${K}] —`, { fontFamily: FONT, fontSize: 13, color: '#8a94a8' }); return; }
       const left = Math.max(0, (c['cd' + K] || 0) - srvNow);
-      this._t(x + 8, ay + 6, `${sp.icon} [${K}] ${sp.name}`, { fontFamily: FONT, fontSize: 13, color: css(sp.color), stroke: '#000', strokeThickness: 3 });
+      const spImg = s.add.image(x + 24, ay + 24, '__DEFAULT').setVisible(false);
+      const spFallback = s.add.text(x + 24, ay + 24, sp.icon || '·', { fontSize: 22 }).setOrigin(0.5);
+      this.body.add([spImg, spFallback]);
+      this._iconBindings.push({ kind: 'spell', img: spImg, txt: spFallback, spellId: sp.id, size: 34, fallback: sp.icon || '·' });
+      applySpellIcon(s, spImg, spFallback, sp.id, 34, sp.icon || '·');
+      this._t(x + 48, ay + 6, `[${K}] ${sp.name}`, { fontFamily: FONT, fontSize: 13, color: css(sp.color), stroke: '#000', strokeThickness: 3 });
       const rt = this._t(x + half - 8, ay + 8, left > 0 ? `${s1(left)}` : 'READY', { fontSize: 11, color: left > 0 ? '#ffb347' : '#7ed957' }, 1, 0);
       this._live.spells.push({ t: rt, K });
       const L = [];
@@ -279,7 +312,7 @@ export class InfoPanel {
       if (sp.msPct) L.push(`+${pct(sp.msPct)} MS ${s1(sp.ms)}`);
       if (sp.healCut) L.push(`−${pct(sp.healCut)} healing`);
       if (sp.healSelf) L.push(`+${pct(sp.healSelf)} max HP on monsters`);
-      this._t(x + 8, ay + 26, L.join(' · '), { fontSize: 11, color: '#ffffff', wordWrap: { width: half - 16 } });
+      this._t(x + 48, ay + 26, L.join(' · '), { fontSize: 11, color: '#ffffff', wordWrap: { width: half - 56 } });
       this._t(x + 8, ay + 58, tText(`spell.${sp.id}`, sp.desc || ''), { fontSize: 10, color: '#9fb0c8', wordWrap: { width: half - 16 } });
     });
   }

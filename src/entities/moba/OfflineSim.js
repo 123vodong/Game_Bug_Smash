@@ -55,7 +55,66 @@ const MULTI_KILL_META = {
   5: { cue: 'penta', title: 'PENTA KILL', tag: 'FULL REPO WIPE', big: true },
 };
 const PING_BOT_TIERS = new Set(['standard', 'advanced', 'expert']);
+const JUNGLE_CIRCUIT = ['tj_small', 'tj_big', 'tj_medium', 'bj_medium', 'bj_big', 'bj_small'];
+const EPIC_STAGE_BEFORE_MS = 15000;
+const WARD_SPOTS = [
+  { id: 'river_top_b',   x: 2524, y: 2620, bush: 'b5',  tag: 'river',      side: 'both' },
+  { id: 'river_top_r',   x: 2423, y: 2483, bush: 'b25', tag: 'river',      side: 'both' },
+  { id: 'river_bot_b',   x: 3577, y: 3517, bush: 'b8',  tag: 'river',      side: 'both' },
+  { id: 'river_bot_r',   x: 3476, y: 3380, bush: 'b22', tag: 'river',      side: 'both' },
+  { id: 'pit_upper',     x: 1995, y: 1645, bush: '',    tag: 'epic_upper', side: 'both' },
+  { id: 'pit_lower',     x: 4005, y: 4355, bush: '',    tag: 'epic_lower', side: 'both' },
+  { id: 'approach_up_b', x: 1842, y: 2525, bush: 'b4',  tag: 'epic_upper', side: 'blue' },
+  { id: 'approach_up_r', x: 2435, y: 1683, bush: 'b27', tag: 'epic_upper', side: 'red'  },
+  { id: 'approach_lo_b', x: 3565, y: 4317, bush: 'b10', tag: 'epic_lower', side: 'blue' },
+  { id: 'approach_lo_r', x: 4158, y: 3475, bush: 'b21', tag: 'epic_lower', side: 'red'  },
+  { id: 'jg_blue_top',   x: 1813, y: 3201, bush: 'b7',  tag: 'jungle',     side: 'blue' },
+  { id: 'jg_blue_mid',   x: 2718, y: 4265, bush: 'b9',  tag: 'jungle',     side: 'blue' },
+  { id: 'jg_blue_tri',   x: 4406, y: 4999, bush: 'b14', tag: 'jungle',     side: 'blue' },
+  { id: 'jg_red_bot',    x: 4188, y: 2799, bush: 'b24', tag: 'jungle',     side: 'red'  },
+  { id: 'jg_red_mid',    x: 3283, y: 1736, bush: 'b26', tag: 'jungle',     side: 'red'  },
+  { id: 'jg_red_tri',    x: 1594, y: 1002, bush: 'b31', tag: 'jungle',     side: 'red'  },
+];
+const BOT_AI_CAPS = {
+  beginner: { useJungle: false, useWards: false, wardIntervalMs: 0,     dodgeSkillshots: false, dodgeProb: 0,    dodgeHoldMs: 0,   dodgeCdMs: 0    },
+  basic:    { useJungle: false, useWards: false, wardIntervalMs: 0,     dodgeSkillshots: false, dodgeProb: 0,    dodgeHoldMs: 0,   dodgeCdMs: 0    },
+  standard: { useJungle: true,  useWards: true,  wardIntervalMs: 15000, dodgeSkillshots: false, dodgeProb: 0,    dodgeHoldMs: 0,   dodgeCdMs: 0    },
+  advanced: { useJungle: true,  useWards: true,  wardIntervalMs: 8000,  dodgeSkillshots: true,  dodgeProb: 0.62, dodgeHoldMs: 240, dodgeCdMs: 1400 },
+  expert:   { useJungle: true,  useWards: true,  wardIntervalMs: 4000,  dodgeSkillshots: true,  dodgeProb: 0.90, dodgeHoldMs: 300, dodgeCdMs: 900  },
+};
 const LANE_OF_ROLE = { top: 'top', mid: 'mid', bot: 'bot', support: 'bot', jungle: null };
+
+function projectOnLane(path, x, y) {
+  let acc = 0, bestP = 0, bestD = Infinity, total = 0;
+  for (let i = 0; i < path.length - 1; i++) {
+    const a = path[i], b = path[i + 1];
+    const dx = b.x - a.x, dy = b.y - a.y, segLen = Math.hypot(dx, dy);
+    if (segLen > 1e-4) {
+      const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / (segLen * segLen)));
+      const px = a.x + dx * t, py = a.y + dy * t;
+      const d = Math.hypot(x - px, y - py);
+      if (d < bestD) { bestD = d; bestP = acc + t * segLen; }
+      acc += segLen;
+    }
+  }
+  total = acc;
+  return { p: bestP, dist: bestD, total };
+}
+
+function sampleLaneAt(path, progress) {
+  let acc = 0;
+  for (let i = 0; i < path.length - 1; i++) {
+    const a = path[i], b = path[i + 1];
+    const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+    if (segLen > 1e-4 && acc + segLen >= progress) {
+      const t = Math.max(0, Math.min(1, (progress - acc) / segLen));
+      return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, wp: i + 1 };
+    }
+    acc += segLen;
+  }
+  const last = path[path.length - 1];
+  return { x: last.x, y: last.y, wp: path.length };
+}
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const ENEMY = { blue: 'red', red: 'blue' };
 const PET_R = 18;
@@ -85,7 +144,7 @@ export class OfflineSim {
   constructor({ champ, name, emit, lobbyMs = 0, spells = null, allies = null, enemies = null, hat = '', world = null, sandbox = false, practiceGround = false, botLevel = DEFAULT_BOT_LEVEL }) {
     this.localId = 'me';
     this.botLevel = normalizeBotLevel(botLevel, DEFAULT_BOT_LEVEL);
-    this._botCfg = getBotLevelMeta(this.botLevel);
+    this._botCfg = { ...(BOT_AI_CAPS[this.botLevel] || BOT_AI_CAPS.beginner), ...getBotLevelMeta(this.botLevel) };
     this._emitRaw = emit; // unfiltered channel (gping goes to BOTH teams even when the caster is in fog)
     // 2026-11-25: the floor (size, fountains, bushes, nav). Story Mode passes its own; 5v5 = the Open Office.
     this.world = world || WORLD_5V5;
@@ -113,12 +172,22 @@ export class OfflineSim {
     this.b3 = new B3Sim(this);
     this._firstBlood = false;
     this._crunchAnnounced = false;
+    this._platesExpired = false;
+    this._sprintStacks = { blue: 0, red: 0 };
+    this._heraldAt = 0;
+    this._heraldUp = false;
+    this._heraldDone = false;
+    this._activeProjs = [];
+    this._lastEmoteAt = new Map();
     this._pingBucket = { tokens: R.PING_BUCKET_MAX ?? 4, lastRefill: this.t, lockedUntil: 0 };
     this._pingBotCdUntil = 0;
     this.state = {
       phase: 'lobby', lobbyEndsAt: this.t + lobbyMs, startedAt: 0, winner: '', blueKills: 0, redKills: 0,
       buffBlue: '', buffBlueUntil: 0, buffRed: '', buffRedUntil: 0, epicGoldenAt: 0, epicDeadlineAt: 0,
       botLevel: this.botLevel,
+      objectivesJson: '',
+      draftMode: R.DEFAULT_DRAFT_MODE || 'blind',
+      draftJson: '',
       champions: new Map(), units: new Map(), structures: new Map(),
     };
     // The local player's view: hidden enemy champions / units are absent (rebuilt every update).
@@ -139,8 +208,10 @@ export class OfflineSim {
         id: s.id, x: s.x, y: s.y, team: s.team, kind: s.kind, lane: s.lane, tier: s.tier,
         hp, maxHp: hp, alive: true, invulnerable: unlockedBy(s).length > 0, _req: unlockedBy(s), _atkAt: 0,
         targetId: '', _rampId: '', _rampCount: 0,
+        platesBroken: 0, platesActive: (s.kind === 'tower' && s.tier === 1),
       });
     }
+    this._syncObjectives();
     // AoV Tower Heal Relics behind each Tier-1 tower (60s respawn)
     this.state.relics = [];
     for (const s of STRUCTURES) {
@@ -173,6 +244,7 @@ export class OfflineSim {
     }
     if (this.state.phase !== 'playing' || !me) return;
     if (type === 'ping') { this._handlePing(me, m); return; }
+    if (type === 'emote') { this._handleEmote(me, m); return; }
     if (type === 'order') {
       if (this._orderLocked(me)) return; // v6.1: charm / fear / taunt / suppress / airborne drive the unit
       if (m.type === 'move' && Number.isFinite(m.x) && Number.isFinite(m.y)) {
@@ -185,11 +257,17 @@ export class OfflineSim {
         me.targetId = m.id;
       } else if (m.type === 'attackMove' && Number.isFinite(m.x) && Number.isFinite(m.y)) {
         const pos = this.world.clampToMap(m.x, m.y);
+        const prefer = m.prefer === 'objective' ? 'objective' : 'default';
+        const objectivePriority = (m.objectivePriority === 'structure' || m.objectivePriority === 'minion')
+          ? m.objectivePriority
+          : '';
         me.attackMove = {
           x: pos.x,
           y: pos.y,
           cursorTarget: m.cursorTarget !== false,
-          champsOnly: !!m.champsOnly,
+          champsOnly: (prefer === 'objective' || !!objectivePriority) ? false : !!m.champsOnly,
+          prefer,
+          objectivePriority,
         };
         me._order = { type: 'attackMove', x: pos.x, y: pos.y };
         me.targetId = '';
@@ -331,7 +409,7 @@ export class OfflineSim {
       chargesD: 0, chargesF: 0, _spellRechD: 0, _spellRechF: 0, _spellCastCdD: 0, _spellCastCdF: 0,
       stunnedUntil: 0, rootedUntil: 0, slowUntil: 0, slowPct: 0, shield: 0, buffs: '',
       recallUntil: 0, action: 'idle', action_seq: 0, targetId: '', hat: '',
-      _order: null, _atkAt: 0, _role: role || def.lane, _buffs: {}, _shieldUntil: 0, _thinkAt: 0, _coffeeUntil: 0,
+      _order: null, _atkAt: 0, _role: role || def.lane, role: role || def.lane, _buffs: {}, _shieldUntil: 0, _thinkAt: 0, _coffeeUntil: 0,
       _ghostUntil: 0, _spMsUntil: 0, _spMsPct: 0, _ignite: null, _atkCount: 0, _tankStacks: 0, _tankUntil: 0, _lifelineCd: 0, _grievousUntil: 0,
       _streak: 0, _activeCd: 0, _stasisUntil: 0, _castCount: 0, _lastTargetId: '', _cacheStacks: 0, _swipeReady: false, _gradStacks: 0, _gradUntil: 0, _auditUntil: 0,
       _mrPen: 0, _manaRegen: 0, _ccChainCount: 0, _ccChainUntil: 0, _ccImmuneUntil: 0, _wardCd: 0, _stealthUntil: 0, _servoOverdriveUntil: 0, _prefetchUntil: 0,
@@ -341,6 +419,10 @@ export class OfflineSim {
       _stats: { dmgChamps: 0, dmgStructs: 0, dmgTaken: 0, healShield: 0, wardsPlaced: 0, ccMs: 0 },
       _multiCount: 0, _multiUntil: 0,
       attackMove: null, _pingGoal: null, _pingDanger: null,
+      _lastDamagedAt: 0, lastDamagedAt: 0, _soulCdUntil: 0, _soulMsUntil: 0, _soulMsOn: false,
+      dodgeUntil: 0, _dodgeCdUntil: 0, _nextDodgeCheckAt: 0, _seenProjId: '', _dodgeSide: 0,
+      _campCircuitIdx: 0, _nextGankAt: 0, _gankUntil: 0, _gankTargetId: '', _nextWardCheckAt: 0,
+      haste: 0,
     };
     this._kitInit(c);
     if (isBot) this._autoSpendSkills(c);
@@ -375,13 +457,51 @@ export class OfflineSim {
     c._haste = it.haste; c._ls = it.lifesteal; c._armorPen = it.armorPen || 0; c._mrPen = it.mrPen || 0; c._manaRegen = it.manaRegen || 0;
     B2.b2Recalc(this, c, def, b, g, it); // batch 2 stance mods
     this.b3.recalc(c);
+    const sb = R.sprintBonusesFor(this._sprintStacks?.[c.team] || 0);
+    if (sb.asPct) c.as = +(c.as * (1 + sb.asPct)).toFixed(3);
+    if (sb.hastePct) c._haste = Math.min(R.MAX_HASTE_PCT, (c._haste || 0) + sb.hastePct);
+    c.haste = c._haste || 0;
+    if (sb.adPct) c.ad = Math.round(c.ad * (1 + sb.adPct));
+    if (sb.apPct) c.ap = Math.round(c.ap * (1 + sb.apPct));
+    if (sb.armorPct) c.armor = Math.round(c.armor * (1 + sb.armorPct));
+    if (sb.mrPct) c.mr = Math.round(c.mr * (1 + sb.mrPct));
+    if ((c._soulMsUntil || 0) > this.t) c.ms = Math.round(c.ms * (1 + R.RELEASE_SOUL.msPct));
     if (full) { c.hp = c.maxHp; c.mana = c.maxMana; } else if (c.maxHp > oldMax) c.hp += c.maxHp - oldMax;
+  }
+
+  _matchMs() {
+    return this.state.startedAt > 0 ? Math.max(0, this.t - this.state.startedAt) : 0;
+  }
+
+  _teamLabel(team) {
+    return R.TEAM_INFO?.[team]?.name || (team === 'blue' ? 'Startup' : 'MegaCorp');
+  }
+
+  _syncObjectives() {
+    this.state.objectivesJson = JSON.stringify({
+      b: this._sprintStacks.blue | 0,
+      r: this._sprintStacks.red | 0,
+      heraldAt: this._heraldAt || 0,
+      heraldUp: !!this._heraldUp,
+      heraldDone: !!this._heraldDone,
+    });
   }
 
   _start() {
     const st = this.state;
     st.phase = 'playing'; st.startedAt = this.t;
+    this._platesExpired = false;
+    this._sprintStacks = { blue: 0, red: 0 };
+    this._heraldAt = 0;
+    this._heraldUp = false;
+    this._heraldDone = false;
+    this._activeProjs = [];
+    st.structures.forEach((s) => {
+      s.platesBroken = 0;
+      s.platesActive = (s.kind === 'tower' && s.tier === 1);
+    });
     if (this.practiceGround) {
+      this._syncObjectives();
       this._startPracticeGround();
       return;
     }
@@ -412,13 +532,12 @@ export class OfflineSim {
         bi++;
       }
     }
+    this._ensureTeamJunglers();
     for (const camp of CAMPS) this._spawnCamp(camp);
-    // EP-21: epics spawn on the online schedule (firstSpawnMs) — the HUD timers count down like online.
-    for (const kind of ['golden', 'deadline']) {
-      const at = this.t + R.EPICS[kind].firstSpawnMs;
-      if (kind === 'golden') st.epicGoldenAt = at; else st.epicDeadlineAt = at;
-      this._timers.push([at, () => this._spawnEpic(kind)]);
-    }
+    st.epicGoldenAt = this.t + R.EPICS.golden.firstSpawnMs;
+    this._heraldAt = this.t + R.EPICS.herald.firstSpawnMs;
+    st.epicDeadlineAt = this.t + R.EPICS.deadline.firstSpawnMs;
+    this._syncObjectives();
     st.champions.forEach((c) => this._spawnPet(c));
     this._waveAt = this.t + 1500;
     this.emit('announce', { title: '⚔️ SHIP IT!', sub: 'Offline practice — bots fill every seat', color: '#ffd23f', big: true });
@@ -497,13 +616,281 @@ export class OfflineSim {
     }
   }
 
+  _epicUnit(kind) {
+    for (const u of this.state.units.values()) {
+      if (u.alive && u.kind === kind) return u;
+    }
+    return null;
+  }
+
   _spawnEpic(kind) {
-    const sp = R.EPICS[kind], p = EPIC_SPOTS[kind];
-    const sc = R.campScaleAt(Math.max(0, this.t - (this.state.startedAt || this.t)), true);
+    const sp = R.EPICS[kind];
+    if (!sp) return null;
+    const pitKey = sp.pit || kind;
+    const p = EPIC_SPOTS[pitKey] || EPIC_SPOTS[kind];
+    if (!p) return null;
+    if (kind === 'deadline' && (this._heraldUp || this._epicUnit('herald'))) return null;
+    const sc = R.campScaleAt(this._matchMs(), true);
     const hp = Math.round(sp.hp * sc.hpMul);
     const dmg = Math.round(sp.dmg * sc.dmgMul);
-    this._addUnit({ x: p.x, y: p.y, team: 'neutral', kind, hp, spec: { ...sp, hp, dmg, range: 160, speed: 220 }, home: { ...p } });
-    if (kind === 'golden') this.state.epicGoldenAt = 0; else this.state.epicDeadlineAt = 0;
+    const id = this._addUnit({
+      x: p.x, y: p.y, team: 'neutral', kind, hp,
+      campId: kind === 'herald' ? 'herald' : '',
+      spec: { ...sp, hp, dmg, range: 160, speed: 220 },
+      home: { ...p },
+    });
+    const u = this.state.units.get(id);
+    if (kind === 'golden') {
+      this.state.epicGoldenAt = 0;
+    } else if (kind === 'herald') {
+      this._heraldUp = true;
+      this._heraldAt = 0;
+      this._heraldDone = false;
+      this._syncObjectives();
+      this.emit('announce', {
+        title: 'CI RUNNER HAS SPAWNED',
+        sub: 'Upper river pit - deploys a tower-ramming Siege Bot',
+        color: '#ff9800',
+        cue: 'herald',
+      });
+      this.emit('fx', {
+        k: 'heraldSpawn', id, x: Math.round(p.x), y: Math.round(p.y), team: 'neutral', lane: '',
+      });
+    } else if (kind === 'deadline') {
+      this.state.epicDeadlineAt = 0;
+    }
+    return u;
+  }
+
+  _tickEpics(now) {
+    if (this.practiceGround || this.state.phase !== 'playing') return;
+    const st = this.state;
+    const matchMs = this._matchMs();
+    if (st.epicGoldenAt > 0 && now >= st.epicGoldenAt && !this._epicUnit('golden')) {
+      this._spawnEpic('golden');
+    }
+    const despawnMs = R.EPICS.herald?.despawnMs || 780000;
+    const graceMs = R.EPICS.herald?.combatGraceMs || 15000;
+    if (!this._heraldDone && !this._heraldUp) {
+      if (matchMs >= despawnMs) {
+        this._heraldDone = true;
+        this._heraldAt = 0;
+        this._syncObjectives();
+      } else if (this._heraldAt > 0 && now >= this._heraldAt) {
+        this._spawnEpic('herald');
+      }
+    }
+    if (this._heraldUp && !this._heraldDone && matchMs >= despawnMs) {
+      const hu = this._epicUnit('herald');
+      const inCombat = !!(hu && hu._aggro && !hu._resetting);
+      if (!hu || !inCombat || matchMs >= despawnMs + graceMs) {
+        if (hu) {
+          hu.alive = false;
+          hu.hp = 0;
+          st.units.delete(hu.id);
+        }
+        this._heraldUp = false;
+        this._heraldDone = true;
+        this._heraldAt = 0;
+        this._syncObjectives();
+        this.emit('feed', {
+          text: 'CI Runner recalled for scheduled maintenance - THE DEADLINE is arriving',
+          color: '#ff9800',
+        });
+      }
+    }
+    if (st.epicDeadlineAt > 0 && now >= st.epicDeadlineAt && !this._heraldUp && !this._epicUnit('herald') && !this._epicUnit('deadline')) {
+      this._spawnEpic('deadline');
+    }
+  }
+
+  _deploySiegeBot(team, killer) {
+    const st = this.state;
+    const standing = ['top', 'mid', 'bot'].filter((ln) => {
+      for (const s of st.structures.values()) {
+        if (s.team !== team && s.kind === 'tower' && s.lane === ln && s.alive) return true;
+      }
+      return false;
+    });
+    const candidates = standing.length ? standing : ['top', 'mid', 'bot'];
+    const ref = killer ? { x: killer.x, y: killer.y } : EPIC_SPOTS.deadline;
+    let lane = candidates[0], bestD = Infinity;
+    for (const ln of candidates) {
+      const path = laneFor(team, ln);
+      const proj = projectOnLane(path, ref.x, ref.y);
+      if (proj.dist < bestD - 1e-3) { bestD = proj.dist; lane = ln; }
+    }
+    const path = laneFor(team, lane);
+    const projRef = projectOnLane(path, ref.x, ref.y);
+    const ownT3 = st.structures.get(`${team}_${lane}_3`);
+    const ownT3P = ownT3 ? projectOnLane(path, ownT3.x, ownT3.y).p : 0;
+    const enemyTowers = [...st.structures.values()]
+      .filter((s) => s.team !== team && s.kind === 'tower' && s.lane === lane && s.alive)
+      .sort((a, b) => a.tier - b.tier);
+    const frontTw = enemyTowers[0] || st.structures.get(`${ENEMY[team]}_core`);
+    const enemyTwP = frontTw ? projectOnLane(path, frontTw.x, frontTw.y).p : projRef.total;
+    const lo = Math.min(projRef.total, ownT3P + 150);
+    const hi = Math.max(lo, enemyTwP - R.TOWER.range - 160);
+    const clampedP = Math.max(lo, Math.min(hi, projRef.p));
+    const sampled = sampleLaneAt(path, clampedP);
+    const pos = this.nav.nearestFree(sampled.x, sampled.y, R.CI_BOT.radius);
+    const hp = Math.round(R.CI_BOT.hp * R.campScaleAt(this._matchMs(), true).hpMul);
+    const id = this._addUnit({
+      x: pos.x, y: pos.y, team, kind: 'siege_bot', hp, owner: killer?.id || '',
+      spec: { ...R.CI_BOT, hp }, path,
+    });
+    const u = st.units.get(id);
+    if (u) {
+      u.lane = lane;
+      u._wp = sampled.wp;
+      u.radius = R.CI_BOT.radius;
+      u.chargeState = 'idle';
+      u.chargeTargetId = '';
+      u.chargeAt = 0;
+      u.chargeCdUntil = 0;
+      u.stunnedUntil = 0;
+      u.rootedUntil = 0;
+    }
+    this.emit('announce', {
+      title: `${this._teamLabel(team).toUpperCase()} DEPLOYED CI RUNNER`,
+      sub: `Pushing ${lane.toUpperCase()} lane - charging enemy towers`,
+      color: R.TEAM_INFO[team]?.css || (team === 'blue' ? '#39c2ff' : '#ff5e5e'),
+      team,
+      cue: 'herald',
+    });
+    this.emit('fx', {
+      k: 'heraldSpawn',
+      id,
+      x: Math.round(pos.x),
+      y: Math.round(pos.y),
+      team,
+      lane,
+    });
+    return u;
+  }
+
+  _tickSiegeBot(u, dt) {
+    const t = this.t, st = this.state, sp = u._spec || R.CI_BOT;
+    if ((u.stunnedUntil || 0) > t || (u.suppressUntil || 0) > t || (u.airUntil || 0) > t) {
+      if (u.chargeState === 'windup') {
+        u.chargeState = 'idle';
+        u.chargeTargetId = '';
+        u.chargeCdUntil = t + 2000;
+      }
+      return;
+    }
+    if (u.chargeState === 'windup') {
+      const tw = st.structures.get(u.chargeTargetId);
+      if (!tw || !tw.alive || tw.invulnerable) {
+        u.chargeState = 'idle';
+        u.chargeTargetId = '';
+        return;
+      }
+      if (t >= (u.chargeAt || 0)) u.chargeState = 'dash';
+      return;
+    }
+    if (u.chargeState === 'dash') {
+      const tw = st.structures.get(u.chargeTargetId);
+      if (!tw || !tw.alive || tw.invulnerable) {
+        u.chargeState = 'idle';
+        u.chargeTargetId = '';
+        return;
+      }
+      const dx = tw.x - u.x, dy = tw.y - u.y, d = Math.hypot(dx, dy) || 1;
+      const step = Math.min(d, (R.CI_BOT.chargeDashSpeed || 780) * dt);
+      const next = this.world.clampToMap(u.x + (dx / d) * step, u.y + (dy / d) * step);
+      u.x = next.x; u.y = next.y;
+      if (dist(u, tw) <= STRUCTURE_RADIUS.tower + (u.radius || R.CI_BOT.radius) + 18) {
+        const slamDmg = Math.round(R.CI_BOT.slamBaseDmg + tw.maxHp * R.CI_BOT.slamTowerMaxHpPct);
+        this._damage(tw, slamDmg, u, false, true, 'true', {
+          kind: 'siege_slam', slot: 'siege_slam', label: R.CI_BOT.name, bypassBackdoor: true,
+        });
+        st.champions.forEach((c) => {
+          if (c.dead || c.team === u.team) return;
+          if (dist(c, tw) <= R.CI_BOT.slamSplashRadius) {
+            this._damage(c, R.CI_BOT.slamSplashDmg, u, false, false, 'physical', {
+              kind: 'siege_slam', slot: 'siege_slam', label: R.CI_BOT.name,
+            });
+            if (!c.dead) this._knock(c, tw.x, tw.y, R.CI_BOT.slamKnockbackPx, 0);
+          }
+        });
+        this.emit('fx', {
+          k: 'heraldSlam',
+          id: u.id,
+          x: Math.round(u.x),
+          y: Math.round(u.y),
+          tx: Math.round(tw.x),
+          ty: Math.round(tw.y),
+          team: u.team,
+          r: R.CI_BOT.slamSplashRadius,
+          dmg: slamDmg,
+        });
+        u.hp = Math.max(0, u.hp - Math.round(u.maxHp * R.CI_BOT.slamSelfHpCostPct));
+        if (u.hp <= 0) {
+          this._kill(u, null);
+          return;
+        }
+        u.chargeState = 'idle';
+        u.chargeTargetId = '';
+        u.chargeCdUntil = t + R.CI_BOT.chargeCdMs;
+      }
+      return;
+    }
+    // State 'idle': scan for vulnerable enemy tower within chargeRange (never rams Core)
+    if (t >= (u.chargeCdUntil || 0) && t >= (u.rootedUntil || 0)) {
+      let bestTw = null, bestD = R.CI_BOT.chargeRange;
+      for (const s of st.structures.values()) {
+        if (!s.alive || s.invulnerable || s.team === u.team || s.kind !== 'tower') continue;
+        const d = dist(u, s);
+        if (d < bestD) { bestD = d; bestTw = s; }
+      }
+      if (bestTw) {
+        u.chargeState = 'windup';
+        u.chargeTargetId = bestTw.id;
+        u.chargeAt = t + R.CI_BOT.chargeWindupMs;
+        this.emit('fx', {
+          k: 'heraldCharge',
+          id: u.id,
+          x: Math.round(u.x),
+          y: Math.round(u.y),
+          tx: Math.round(bestTw.x),
+          ty: Math.round(bestTw.y),
+          team: u.team,
+          durMs: R.CI_BOT.chargeWindupMs,
+        });
+        return;
+      }
+    }
+    // Standard lane push targeting: vulnerable structure in melee reach -> enemy minions -> enemy champions
+    const reachBase = sp.range || R.CI_BOT.range;
+    let target = null;
+    let bestSd = Infinity;
+    for (const s of st.structures.values()) {
+      if (!s.alive || s.invulnerable || s.team === u.team) continue;
+      const d = dist(u, s);
+      if (d <= reachBase + this._radius(s) + 30 && d < bestSd) { bestSd = d; target = s; }
+    }
+    if (!target) {
+      target = this._nearestEnemy(u, R.MINION_AGGRO_RANGE, false);
+      if (target && isStruct(target) && target.invulnerable) target = null;
+    }
+    u._tgt = target ? target.id : '';
+    if (target) {
+      const reach = reachBase + this._radius(target);
+      if (dist(u, target) > reach) {
+        if (t >= (u.rootedUntil || 0)) this._stepNav(u, target, sp.speed || R.CI_BOT.speed, dt);
+      } else if (t >= (u._atkAt || 0)) {
+        u._atkAt = t + (sp.atkMs || R.CI_BOT.atkMs);
+        this._attack(u, target, sp.dmg || R.CI_BOT.dmg, false);
+      }
+    } else if (u._path && t >= (u.rootedUntil || 0)) {
+      const wp = u._path[Math.min(u._wp, u._path.length - 1)];
+      if (this._stepNav(u, wp, sp.speed || R.CI_BOT.speed, dt) && u._wp < u._path.length) u._wp++;
+      if (u._wp >= u._path.length) {
+        const core = st.structures.get(`${ENEMY[u.team]}_core`);
+        if (core) this._stepNav(u, core, sp.speed || R.CI_BOT.speed, dt);
+      }
+    }
   }
 
   // ───────────────────────── pets ─────────────────────────
@@ -597,6 +984,28 @@ export class OfflineSim {
     const st = this.state;
     if (st.phase === 'lobby') { if (now >= st.lobbyEndsAt) this._start(); return; }
     if (st.phase !== 'playing') { if (this._objs.length) this._objClearAll(); return; } // match end: every placed object is removed
+    if (!this._platesExpired && !this.practiceGround && st.startedAt > 0 && this._matchMs() >= R.TURRET_PLATE_END_MS) {
+      this._platesExpired = true;
+      let droppedCount = 0;
+      st.structures.forEach((s) => {
+        if (s.platesActive) {
+          s.platesActive = false;
+          if (s.alive) droppedCount++;
+        }
+      });
+      if (droppedCount > 0) {
+        this.emit('announce', {
+          title: 'FIREWALL PLATES EXPIRED',
+          sub: 'Outer tower bonus plating has dropped at 10:00',
+          color: '#ffd23f',
+          cue: 'plates_fall',
+        });
+        this.emit('feed', {
+          text: 'Firewall Plating expired at 10:00 - outer towers lost bonus armor',
+          color: '#ffd23f',
+        });
+      }
+    }
     if (!this._crunchAnnounced && !this.practiceGround && st.startedAt > 0 && (now - st.startedAt) >= R.CRUNCH_MS) {
       this._crunchAnnounced = true;
       this.emit('announce', {
@@ -610,6 +1019,17 @@ export class OfflineSim {
     for (let i = this._timers.length - 1; i >= 0; i--) {
       if (this._timers[i][0] <= now) { const fn = this._timers[i][1]; this._timers.splice(i, 1); fn(); }
     }
+    if (this._activeProjs.length) {
+      const keep = [];
+      for (const p of this._activeProjs) {
+        p.x += p.dx * p.speed * dt;
+        p.y += p.dy * p.speed * dt;
+        p.left -= p.speed * dt;
+        if (p.left > 0 && (!p.endAt || now < p.endAt)) keep.push(p);
+      }
+      this._activeProjs = keep;
+    }
+    this._tickEpics(now);
     this._tickTraps(now);
     this._tickObjs(now);
     B1.bleedTick(this, now);
@@ -709,6 +1129,8 @@ export class OfflineSim {
     if (e.kind === 'tower') return e.tier === 1 ? 'Outer Firewall' : e.tier === 2 ? 'Inner Firewall' : 'Core Firewall';
     if (e.kind === 'deadline') return 'THE DEADLINE';
     if (e.kind === 'golden') return "CEO's Golden Bug";
+    if (e.kind === 'herald') return 'CI Runner';
+    if (e.kind === 'siege_bot') return R.CI_BOT.name || 'CI Runner Siege Bot';
     if (R.MINIONS[e.kind]) return R.MINIONS[e.kind].name || 'Sprint Minions';
     return e._spec?.name || e.kind || 'Unit';
   }
@@ -802,6 +1224,7 @@ export class OfflineSim {
       rows.push({
         id: c.id,
         team: c.team,
+        role: R.laneToRoleTag(c._role || CHAMPIONS[c.champ]?.lane || 'mid') || 'mid',
         dmgChamps: Math.round(s.dmgChamps || 0),
         dmgStructs: Math.round(s.dmgStructs || 0),
         dmgTaken: Math.round(s.dmgTaken || 0),
@@ -810,7 +1233,14 @@ export class OfflineSim {
         ccMs: Math.round(s.ccMs || 0),
       });
     });
-    return { final: !!final, ts: this.t, rows };
+    return {
+      final: !!final,
+      ts: this.t,
+      matchId: `offline:${this.state.startedAt || this.t}:${this.localId}`,
+      draftMode: this.state.draftMode || R.DEFAULT_DRAFT_MODE || 'blind',
+      custom: false,
+      rows,
+    };
   }
 
   _healChamp(target, rawAmt, caster = null, applyMul = true) {
@@ -909,6 +1339,37 @@ export class OfflineSim {
     this._onTeamPingBots(me.team, payload, now);
   }
 
+  _handleEmote(me, m) {
+    if (this.state.phase !== 'playing' || !me || me.isBot || me.dead) return false;
+    if (!m || typeof m !== 'object') return false;
+    const kinds = R.EMOTE_KINDS || ['mastery'];
+    if (!kinds.includes(m.kind)) return false;
+    const now = this.t;
+    const cd = R.EMOTE_COOLDOWN_MS ?? 4000;
+    const last = this._lastEmoteAt.get(me.id);
+    if (last !== undefined && now - last < cd) {
+      this.emit('emote', { denied: true, reason: 'cooldown', retryMs: cd - (now - last) });
+      return false;
+    }
+    this._lastEmoteAt.set(me.id, now);
+    const level = Math.max(1, Math.min(7, Math.floor(Number(m.level) || 1)));
+    const ka = (me.kills || 0) + (me.assists || 0);
+    const tier = ((me.level || 1) >= 14 || ka >= 12) ? 3 : ((me.level || 1) >= 9 || ka >= 6) ? 2 : 1;
+    this.emit('emote', {
+      sid: me.id,
+      name: me.name,
+      champ: me.champ,
+      team: me.team,
+      kind: 'mastery',
+      level,
+      tier,
+      x: Math.round(me.x),
+      y: Math.round(me.y),
+      ts: now,
+    });
+    return true;
+  }
+
   _isUnderEnemyTower(c) {
     const r = (R.TOWER?.range || 600) + 60;
     for (const s of this.state.structures.values()) {
@@ -956,9 +1417,18 @@ export class OfflineSim {
     const leashPad = R.ATTACK_MOVE_LEASH_PAD ?? 80;
     const cursorScanR = 260;
     const cursorMode = am.cursorTarget !== false;
-    const champsOnly = !!am.champsOnly;
+    const objMode = am.objectivePriority === 'structure'
+      ? 'structure'
+      : am.objectivePriority === 'minion'
+        ? 'minion'
+        : (am.prefer === 'objective' ? 'structure' : '');
+    const champsOnly = !objMode && !!am.champsOnly;
     let bestIn = null, bestInDist = Infinity, bestInPrio = 99;
     let bestAp = null, bestApDist = Infinity, bestApPrio = 99;
+
+    const isBetter = (refDist, prio, curDist, curPrio) => (objMode
+      ? (prio < curPrio || (prio === curPrio && refDist < curDist - 1e-3))
+      : (refDist < curDist - 1e-3 || (Math.abs(refDist - curDist) <= 1e-3 && prio < curPrio)));
 
     const consider = (e, prio) => {
       const r = this._radius(e);
@@ -967,7 +1437,7 @@ export class OfflineSim {
       const dCursor = Math.hypot(e.x - am.x, e.y - am.y);
       const refDist = cursorMode ? dCursor : dSelf;
       if (inAtkRange) {
-        if (refDist < bestInDist - 1e-3 || (Math.abs(refDist - bestInDist) <= 1e-3 && prio < bestInPrio)) {
+        if (isBetter(refDist, prio, bestInDist, bestInPrio)) {
           bestIn = e;
           bestInDist = refDist;
           bestInPrio = prio;
@@ -977,7 +1447,7 @@ export class OfflineSim {
       const inLeash = dSelf <= c.range + r + leashPad;
       const inCursorWindow = cursorMode && dCursor <= cursorScanR && dist(c, am) <= c.range + cursorScanR + leashPad;
       if (inLeash || inCursorWindow) {
-        if (refDist < bestApDist - 1e-3 || (Math.abs(refDist - bestApDist) <= 1e-3 && prio < bestApPrio)) {
+        if (isBetter(refDist, prio, bestApDist, bestApPrio)) {
           bestAp = e;
           bestApDist = refDist;
           bestApPrio = prio;
@@ -985,18 +1455,21 @@ export class OfflineSim {
       }
     };
 
-    st.champions.forEach((e) => {
-      if (e.dead || e.team === c.team || !this._canSee(c.team, e) || !this._isTargetable(e, c)) return;
-      consider(e, 0);
-    });
+    if (!objMode) {
+      st.champions.forEach((e) => {
+        if (e.dead || e.team === c.team || !this._canSee(c.team, e) || !this._isTargetable(e, c)) return;
+        consider(e, 0);
+      });
+    }
 
     if (!champsOnly) {
+      const structPrio = objMode === 'structure' ? 0 : (objMode === 'minion' ? 2 : 1);
       st.structures.forEach((s) => {
         if (!s.alive || s.invulnerable || s.team === c.team) return;
-        consider(s, 1);
+        consider(s, structPrio);
       });
       st.units.forEach((u) => {
-        if (!u.alive || u.team === c.team || u.kind === 'pet' || u.kind === 'obj' || !this._canSee(c.team, u)) return;
+        if (!u.alive || u.team === c.team || u.kind === 'pet' || u.kind === 'obj' || (objMode && u.kind === 'ward') || !this._canSee(c.team, u)) return;
         const isEpic = !!R.EPICS[u.kind];
         if (u.team === 'neutral' && !isEpic) {
           const r = this._radius(u);
@@ -1004,7 +1477,12 @@ export class OfflineSim {
           const nearCur = cursorMode && Math.hypot(u.x - am.x, u.y - am.y) <= cursorScanR;
           if (u._aggro !== c.id && !nearSelf && !nearCur) return;
         }
-        consider(u, isEpic ? 2 : 3);
+        const unitPrio = objMode === 'structure'
+          ? (isEpic ? 1 : 2)
+          : objMode === 'minion'
+            ? (isEpic ? 1 : 0)
+            : (isEpic ? 2 : 3);
+        consider(u, unitPrio);
       });
     }
 
@@ -1043,7 +1521,7 @@ export class OfflineSim {
     });
   }
 
-  _radius(e) { return e.kind === 'tower' ? STRUCTURE_RADIUS.tower : e.kind === 'core' ? STRUCTURE_RADIUS.core : (e.champ || e.kind === 'dummy') ? 30 : 22; }
+  _radius(e) { return e.kind === 'tower' ? STRUCTURE_RADIUS.tower : e.kind === 'core' ? STRUCTURE_RADIUS.core : e.kind === 'siege_bot' ? R.CI_BOT.radius : (e.champ || e.kind === 'dummy') ? 30 : 22; }
 
   _step(e, to, speed, dt) {
     const dx = to.x - e.x, dy = to.y - e.y, d = Math.hypot(dx, dy);
@@ -1135,7 +1613,8 @@ export class OfflineSim {
     if ((u._carriedUntil || 0) > this.t) return; // carried by a Hard Deadline charge
     if (u.kind === 'pet') { if (u._drone) this._droneTick(u, dt); else this._petTick(u, dt); return; }
     if (u.kind === 'ward') { if (this.t >= (u._expiresAt || 0)) u.alive = false; return; }
-    const sp = u._spec;
+    if (u.kind === 'siege_bot') { this._tickSiegeBot(u, dt); return; }
+    const sp = u._spec || R.MINIONS[u.kind] || {};
     let target = null;
     if (!u.campId && R.MINIONS[u.kind]) {
       target = this._ent(u._tgt);
@@ -1144,9 +1623,15 @@ export class OfflineSim {
       target = this._ent(u._aggro);
       if (!this._alive(target) || dist(target, u._home) > R.CAMP_LEASH_RADIUS) { u._aggro = ''; target = null; }
       if (!target) {
-        if (dist(u, u._home) < 2 || this._moveAlong(u, u._home, sp.speed, dt, 'home')) u.hp = Math.min(u.maxHp, u.hp + u.maxHp * 0.5 * dt);
+        if (dist(u, u._home) < 2 || this._moveAlong(u, u._home, sp.speed, dt, 'home')) {
+          u._resetting = false;
+          u.hp = Math.min(u.maxHp, u.hp + u.maxHp * 0.5 * dt);
+        } else {
+          u._resetting = true;
+        }
         return;
       }
+      u._resetting = false;
     }
     u._tgt = target ? target.id : '';
     if (target) {
@@ -1188,13 +1673,15 @@ export class OfflineSim {
         if (vic && vic.team === s.team && !vic.dead) { t = c; break; }
       }
     }
-    // 2. Otherwise prioritize enemy minions in range
+    // 2. Otherwise prioritize enemy minions in range (siege_bot & siege ahead of regular minions)
     if (!t) {
-      let bd = rng2;
+      let bd = rng2, bestTier = 9;
       for (const u of st.units.values()) {
-        if (!u.alive || u.team === s.team || u.team === 'neutral' || u.kind === 'pet' || u.kind === 'obj' || this._hiddenFrom(u, s.team)) continue;
+        if (!u.alive || u.team === s.team || u.team === 'neutral' || u.kind === 'pet' || u.kind === 'obj' || u.kind === 'ward' || this._hiddenFrom(u, s.team)) continue;
         const dx = u.x - s.x, dy = u.y - s.y, d2 = dx * dx + dy * dy;
-        if (d2 <= bd) { bd = d2; t = u; }
+        if (d2 > rng2) continue;
+        const tier = (u.kind === 'siege_bot' || u.kind === 'siege') ? 0 : 1;
+        if (tier < bestTier || (tier === bestTier && d2 <= bd)) { bestTier = tier; bd = d2; t = u; }
       }
     }
     // 3. Otherwise nearest enemy champion in range
@@ -1211,7 +1698,10 @@ export class OfflineSim {
     if (this.t < s._atkAt) return;
     s._atkAt = this.t + (cfg.atkMs || R.TOWER.atkMs);
     const baseDmg = s.kind === 'core' ? (R.CORE.dmgChamp || 300) : (R.TOWER.dmgChampByTier?.[s.tier] ?? R.TOWER.dmgChamp);
-    let dmg = t.champ ? baseDmg : t.maxHp * (cfg.dmgMinionPctMaxHp ?? R.TOWER.dmgMinionPctMaxHp);
+    const unitPct = t.kind === 'siege_bot'
+      ? (cfg.dmgSiegeBotPctMaxHp ?? R.TOWER.dmgSiegeBotPctMaxHp ?? 0.10)
+      : (cfg.dmgMinionPctMaxHp ?? R.TOWER.dmgMinionPctMaxHp);
+    let dmg = t.champ ? baseDmg : Math.round(t.maxHp * unitPct);
     if (t.champ) {
       if (s._rampId === t.id) s._rampCount = Math.min(6, (s._rampCount || 0) + 1);
       else { s._rampId = t.id; s._rampCount = 0; }
@@ -1281,6 +1771,7 @@ export class OfflineSim {
     if ((c.silencedUntil || 0) > t) tags.push('silenced');
     const team = c.team === 'blue' ? 'Blue' : 'Red';
     if (this.state[`buff${team}`] && this.state[`buff${team}Until`] > t) tags.push('deadline');
+    if ((this._sprintStacks?.[c.team] || 0) >= R.RELEASE_SOUL.stacksRequired) tags.push(R.RELEASE_SOUL.id);
     if (c._ghostUntil > t) tags.push('ghost');
     if (c._ignite) {
       const ig = c._ignite;
@@ -1292,7 +1783,11 @@ export class OfflineSim {
     }
     const msOn = c._spMsUntil > t;
     const pfOn = (c._prefetchUntil || 0) > t;
-    if (msOn !== !!c._msOn || pfOn !== !!c._pfOn) { c._msOn = msOn; c._pfOn = pfOn; this._recalc(c, false); }
+    const soulMsOn = (c._soulMsUntil || 0) > t;
+    if (msOn !== !!c._msOn || pfOn !== !!c._pfOn || soulMsOn !== !!c._soulMsOn) {
+      c._msOn = msOn; c._pfOn = pfOn; c._soulMsOn = soulMsOn;
+      this._recalc(c, false);
+    }
     // Bush Hacker & Shadow Ops synergy transitions
     const inBush = !!c._bush;
     const augs = c.augments || [];
@@ -1325,6 +1820,11 @@ export class OfflineSim {
     }
     const hpRate = inFountain ? R.FOUNTAIN_HEAL_PER_SEC : R.HP_REGEN_PCT_PER_SEC;
     c.hp = Math.min(c.maxHp, c.hp + c.maxHp * hpRate * dt * this._healMul(c));
+    const sprintB = R.sprintBonusesFor(this._sprintStacks?.[c.team] || 0);
+    const lastDmgAt = Math.max(c._lastDamagedAt || 0, c.lastDamagedAt || 0);
+    if (sprintB.oocHpRegenPerSec > 0 && c.hp < c.maxHp && (t - lastDmgAt) >= R.OUT_OF_COMBAT_MS) {
+      c.hp = Math.min(c.maxHp, c.hp + c.maxHp * sprintB.oocHpRegenPerSec * dt);
+    }
     c.mana = Math.min(c.maxMana, c.mana + (c.maxMana * (inFountain ? R.FOUNTAIN_MANA_PER_SEC : R.MANA_REGEN_PCT_PER_SEC) + (c._manaRegen || 0)) * dt);
     if (t - this.state.startedAt > R.PASSIVE_GOLD_DELAY_MS) c._goldAcc = (c._goldAcc || 0) + R.PASSIVE_GOLD_PER_SEC * dt;
     if (c._goldAcc >= 1) { c.gold += Math.floor(c._goldAcc); c._goldAcc -= Math.floor(c._goldAcc); }
@@ -1342,7 +1842,10 @@ export class OfflineSim {
     if (c._dispUntil > t) return; // being knocked back
     const ccm = this._ccMode(c, t, dt); // v6.1 forced states (suppress > airborne > stun > charm | fear | taunt > root)
     if (ccm === 'done') return;
-    if (c.isBot && ccm !== 'forced') this._botThink(c);
+    if (c.isBot && ccm !== 'forced') {
+      this._checkDodge(c, t);
+      if (t >= (c.dodgeUntil || 0)) this._botThink(c);
+    }
     if (c.stunnedUntil > t) return;
     const speed = c.ms * (c.slowUntil > t ? 1 - c.slowPct / 100 : 1), rooted = c.rootedUntil > t;
     if (c.attackMove) {
@@ -1386,6 +1889,265 @@ export class OfflineSim {
     }
   }
 
+  _ensureTeamJunglers() {
+    if (!this._botCfg?.useJungle) return;
+    const st = this.state;
+    for (const team of ['blue', 'red']) {
+      const members = [...st.champions.values()].filter((c) => c.team === team);
+      const teamBots = members.filter((c) => c.isBot);
+      if (!teamBots.length) continue;
+      if (members.some((c) => c._role === 'jungle')) continue;
+      const laneCounts = {};
+      for (const m of members) laneCounts[m._role] = (laneCounts[m._role] || 0) + 1;
+      let best = null, bestScore = -Infinity;
+      for (const b of teamBots) {
+        const def = CHAMPIONS[b.champ] || {};
+        let sc = 0;
+        if (def.lane === 'jungle') sc += 5;
+        if (def.role === 'Fighter' || def.role === 'Assassin' || def.role === 'Tank') sc += 2;
+        if ((laneCounts[b._role] || 0) > 1) sc += 3;
+        if (b._role === 'mid' && (laneCounts.mid || 0) <= 1 && teamBots.length < 4) sc -= 4;
+        if (sc > bestScore) { bestScore = sc; best = b; }
+      }
+      if (best) {
+        best._role = 'jungle';
+        best.role = 'jungle';
+        best._campCircuitIdx = 0;
+        if (best.spellD !== 'smite' && best.spellF !== 'smite') {
+          best.spellF = 'smite';
+          best.chargesF = spellInitialCharges('smite');
+        }
+      }
+    }
+  }
+
+  _campUnitsAlive(campId) {
+    const out = [];
+    this.state.units.forEach((u) => {
+      if (u.alive && u.team === 'neutral' && u.campId === campId) out.push(u);
+    });
+    return out;
+  }
+
+  _nextJungleCamp(c) {
+    let nearBest = null, nearD = 900;
+    for (let i = 0; i < JUNGLE_CIRCUIT.length; i++) {
+      const cid = `${c.team}_${JUNGLE_CIRCUIT[i]}`;
+      const camp = CAMPS.find((k) => k.id === cid);
+      if (!camp) continue;
+      const units = this._campUnitsAlive(cid);
+      if (!units.length) continue;
+      const d = dist(c, camp);
+      if (d < nearD) {
+        nearD = d;
+        units.sort((a, b) => dist(c, a) - dist(c, b));
+        nearBest = { camp, unit: units[0], idx: i };
+      }
+    }
+    if (nearBest) {
+      c._campCircuitIdx = nearBest.idx;
+      return nearBest;
+    }
+    const startIdx = (c._campCircuitIdx || 0) % JUNGLE_CIRCUIT.length;
+    for (let off = 0; off < JUNGLE_CIRCUIT.length; off++) {
+      const idx = (startIdx + off) % JUNGLE_CIRCUIT.length;
+      const cid = `${c.team}_${JUNGLE_CIRCUIT[idx]}`;
+      const camp = CAMPS.find((k) => k.id === cid);
+      if (!camp) continue;
+      const units = this._campUnitsAlive(cid);
+      if (units.length) {
+        c._campCircuitIdx = idx;
+        units.sort((a, b) => dist(c, a) - dist(c, b));
+        return { camp, unit: units[0], idx };
+      }
+    }
+    c._campCircuitIdx = (startIdx + 1) % JUNGLE_CIRCUIT.length;
+    return null;
+  }
+
+  _isInTeamTowerRange(pos, towerTeam, pad = 60) {
+    const r = (R.TOWER?.range || 600) + pad;
+    for (const s of this.state.structures.values()) {
+      if (s.alive && s.team === towerTeam && s.kind === 'tower' && dist(pos, s) <= r) return true;
+    }
+    return false;
+  }
+
+  _findGankTarget(c) {
+    if (this.t < (c._nextGankAt || 0) || c.hp / Math.max(1, c.maxHp) < 0.58) return null;
+    const ownF = this.world.fountain[c.team];
+    const foeF = this.world.fountain[ENEMY[c.team]];
+    let best = null, bestScore = 0.65;
+    this.state.champions.forEach((e) => {
+      if (e.dead || e.team === c.team || this._hiddenFrom(e, c.team) || !this._isTargetable(e, c)) return;
+      const hpFrac = e.hp / Math.max(1, e.maxHp);
+      if (this._isInTeamTowerRange(e, e.team, 60) && !(hpFrac <= 0.25 && c.level >= 6)) return;
+      const lowHpScore = (1 - hpFrac) * 1.4;
+      const pushedScore = dist(e, ownF) < dist(e, foeF) ? 0.95 : 0;
+      let allyHelp = 0;
+      for (const a of this.state.champions.values()) {
+        if (a !== c && !a.dead && a.team === c.team && dist(a, e) <= 950 && a.hp / Math.max(1, a.maxHp) > 0.35) {
+          allyHelp = 0.5;
+          break;
+        }
+      }
+      const score = lowHpScore + pushedScore + allyHelp - dist(c, e) / 2800;
+      if (score >= bestScore) { bestScore = score; best = e; }
+    });
+    if (best) {
+      c._gankTargetId = best.id;
+      c._gankUntil = this.t + 9000;
+      c._nextGankAt = this.t + 14000;
+    }
+    return best;
+  }
+
+  _epicObjectiveFor(c) {
+    const st = this.state;
+    const hpFrac = c.hp / Math.max(1, c.maxHp);
+    if (hpFrac < 0.55) return null;
+    const minLevels = { deadline: 6, herald: 5, golden: 3 };
+    for (const kind of ['deadline', 'herald', 'golden']) {
+      const eu = this._epicUnit(kind);
+      if (!eu) continue;
+      if ((c.level || 1) < minLevels[kind]) continue;
+      const d = dist(c, eu);
+      const isJg = c._role === 'jungle';
+      let contest = false;
+      for (const e of st.champions.values()) {
+        if (!e.dead && e.team !== c.team && !this._hiddenFrom(e, c.team) && dist(e, eu) <= 650) { contest = true; break; }
+      }
+      let nearAllies = 0;
+      for (const a of st.champions.values()) {
+        if (!a.dead && a.team === c.team && dist(a, eu) <= 1300) nearAllies++;
+      }
+      if (isJg || (contest && d <= 1600) || (nearAllies >= 2 && d <= 1400)) {
+        return { kind: 'attack', unit: eu };
+      }
+    }
+    if (c._role === 'jungle') {
+      const upcoming = [
+        { at: st.epicGoldenAt, pos: EPIC_SPOTS.golden, minLv: 3 },
+        { at: (!this._heraldDone && !this._heraldUp) ? this._heraldAt : 0, pos: EPIC_SPOTS.deadline, minLv: 5 },
+        { at: st.epicDeadlineAt, pos: EPIC_SPOTS.deadline, minLv: 6 },
+      ];
+      for (const u of upcoming) {
+        if (u.at > this.t && u.at - this.t <= EPIC_STAGE_BEFORE_MS && (c.level || 1) >= u.minLv) {
+          return { kind: 'stage', pos: u.pos };
+        }
+      }
+    }
+    return null;
+  }
+
+  _maybePlaceWard(c) {
+    const cfg = this._botCfg;
+    if (!cfg?.useWards || c.dead || c.recallUntil) return false;
+    const now = this.t;
+    if (now < (c._wardCd || 0) || now < (c._nextWardCheckAt || 0)) return false;
+    if (this._hardCc(c, now) || c.hp < c.maxHp * cfg.retreatHp) return false;
+    c._nextWardCheckAt = now + 1500;
+
+    const st = this.state;
+    const upperHot = this._heraldUp || !!this._epicUnit('deadline')
+      || (!this._heraldDone && this._heraldAt > now && this._heraldAt - now <= 45000)
+      || (st.epicDeadlineAt > now && st.epicDeadlineAt - now <= 45000);
+    const lowerHot = !!this._epicUnit('golden')
+      || (st.epicGoldenAt > now && st.epicGoldenAt - now <= 45000);
+
+    let best = null, bestScore = -Infinity;
+    for (const spot of WARD_SPOTS) {
+      if (spot.side !== 'both' && spot.side !== c.team) continue;
+      const d = dist(c, spot);
+      if (d > R.WARD.castRange) continue;
+      let covered = false;
+      for (const u of st.units.values()) {
+        if (u.alive && u.kind === 'ward' && u.team === c.team && dist(u, spot) <= 650) { covered = true; break; }
+      }
+      if (covered) continue;
+      let w = 1.2;
+      if (spot.tag === 'epic_upper') w = upperHot ? 3.0 : 1.5;
+      else if (spot.tag === 'epic_lower') w = lowerHot ? 3.0 : 1.5;
+      else if (spot.tag === 'river') w = 2.0;
+      const score = w - d / 2000;
+      if (score > bestScore) { bestScore = score; best = spot; }
+    }
+    if (!best) return false;
+    this._placeWard(c, { x: best.x, y: best.y });
+    c._nextWardCheckAt = now + (cfg.wardIntervalMs || 8000);
+    return true;
+  }
+
+  _checkDodge(c, now) {
+    const cfg = this._botCfg;
+    if (!cfg?.dodgeSkillshots || !this._activeProjs.length) return false;
+    if (c.dead || c.stunnedUntil > now || c.rootedUntil > now || (c._dispUntil || 0) > now) return false;
+    if (now < (c.dodgeUntil || 0)) return true;
+    if (now < (c._dodgeCdUntil || 0)) return false;
+    if (now < (c._nextDodgeCheckAt || 0)) return false;
+    c._nextDodgeCheckAt = now + 100;
+
+    let best = null, bestEta = Infinity, bestPerp = 0, bestHitR = 0;
+    for (const p of this._activeProjs) {
+      if (p.team === c.team || !(p.left > 0)) continue;
+      const len = Math.hypot(p.dx, p.dy);
+      if (len < 1e-4) continue;
+      const dx = p.dx / len, dy = p.dy / len;
+      const vx = c.x - p.x, vy = c.y - p.y;
+      const along = vx * dx + vy * dy;
+      const maxLook = Math.min(460, (p.left || 460) + 20);
+      if (along <= 0 || along > maxLook) continue;
+      if (along > 180) {
+        const pb = this.world.bushAt(p.x, p.y);
+        if (pb && this._hiddenFrom({ x: p.x, y: p.y, team: p.team, _bush: pb, alive: true }, c.team)) continue;
+      }
+      const perp = vx * (-dy) + vy * dx;
+      const hitR = (p.half || 28) + CHAMP_RADIUS;
+      if (Math.abs(perp) > hitR + 28) continue;
+      const eta = along / Math.max(1, p.speed || 1000);
+      if (eta < bestEta) {
+        bestEta = eta;
+        best = { p, dx, dy };
+        bestPerp = perp;
+        bestHitR = hitR;
+      }
+    }
+    if (!best) return false;
+    if (c._seenProjId === best.p.id) return false;
+    c._seenProjId = best.p.id;
+    if (Math.random() > (cfg.dodgeProb || 0)) return false;
+
+    const prefSign = Math.abs(bestPerp) < 4
+      ? (c._dodgeSide || (c._dodgeSide = Math.random() < 0.5 ? 1 : -1))
+      : (bestPerp >= 0 ? 1 : -1);
+    const stepDist = bestHitR + 68;
+    const inTowerNow = this._isUnderEnemyTower(c);
+    const enemyTeam = ENEMY[c.team];
+
+    let chosen = null;
+    for (const sign of [prefSign, -prefSign]) {
+      const rawX = c.x + (-best.dy * sign) * stepDist;
+      const rawY = c.y + (best.dx * sign) * stepDist;
+      const clamped = this.world.clampToMap(rawX, rawY);
+      const clipped = this.nav.clipMove(c.x, c.y, clamped.x, clamped.y, CHAMP_RADIUS);
+      const moved = Math.hypot(clipped.x - c.x, clipped.y - c.y);
+      if (moved < stepDist * 0.55) continue;
+      if (!inTowerNow && this._isInTeamTowerRange(clipped, enemyTeam, 20)) continue;
+      chosen = { x: clipped.x, y: clipped.y };
+      break;
+    }
+    if (!chosen) return false;
+
+    c.dodgeUntil = now + (cfg.dodgeHoldMs || 240);
+    c._dodgeCdUntil = now + (cfg.dodgeCdMs || 1400);
+    c.attackMove = null;
+    c.targetId = '';
+    c._order = { type: 'move', x: chosen.x, y: chosen.y };
+    c._nav = null;
+    this._cancelRecall(c);
+    return true;
+  }
+
   _botThink(c) {
     if (this.t < c._thinkAt) return;
     const cfg = this._botCfg;
@@ -1413,6 +2175,7 @@ export class OfflineSim {
         }
       }
     }
+    this._maybePlaceWard(c);
     if (cfg.spellUse && this._botSpells(c)) return;
     if (this._botGlobal(c)) return;
     let foe = this._nearestEnemy(c, c.range + 380, true);
@@ -1439,26 +2202,72 @@ export class OfflineSim {
         return;
       }
     }
+    if (cfg.useJungle) {
+      const epicObj = this._epicObjectiveFor(c);
+      if (epicObj) {
+        if (epicObj.kind === 'attack') {
+          c._order = { type: 'attack', id: epicObj.unit.id };
+          c.targetId = epicObj.unit.id;
+          if (dist(c, epicObj.unit) <= c.range + 360 && Math.random() < cfg.offlineCastProb) this._botCast(c, epicObj.unit);
+          return;
+        }
+        if (dist(c, epicObj.pos) > 140) {
+          c._order = { type: 'move', x: epicObj.pos.x, y: epicObj.pos.y };
+          c.targetId = '';
+        }
+        return;
+      }
+    }
     // Join a teammate's fight (an ally trading with an enemy champion nearby) unless we'd be badly outnumbered.
     if (c.hp > c.maxHp * cfg.offlineJoinHp) {
       const reach = c._role === 'jungle' || c._role === 'support' ? 2600 : 1700;
       let go = null, gd = Infinity;
       for (const a of this.state.champions.values()) {
         if (a === c || a.dead || a.team !== c.team || dist(c, a) > reach) continue;
-        let foe = null;
-        for (const e of this.state.champions.values()) if (!e.dead && e.team !== c.team && dist(a, e) < 800 && (!foe || dist(a, e) < dist(a, foe))) foe = e;
-        if (!foe) continue;
+        let foe2 = null;
+        for (const e of this.state.champions.values()) if (!e.dead && e.team !== c.team && dist(a, e) < 800 && (!foe2 || dist(a, e) < dist(a, foe2))) foe2 = e;
+        if (!foe2) continue;
         let ally = 1, enemy = 0;
-        for (const o of this.state.champions.values()) { if (o.dead || dist(o, foe) > 1100) continue; if (o.team === c.team) ally++; else enemy++; }
+        for (const o of this.state.champions.values()) { if (o.dead || dist(o, foe2) > 1100) continue; if (o.team === c.team) ally++; else enemy++; }
         if (ally < enemy * 0.9) continue;
-        const d = dist(c, foe);
-        if (d < gd) { gd = d; go = foe; }
+        const d = dist(c, foe2);
+        if (d < gd) { gd = d; go = foe2; }
       }
       if (go && gd > c.range * 0.8 + 40) { c._order = { type: 'move', x: go.x, y: go.y }; return; }
     }
     const lane = LANE_OF_ROLE[c._role];
     let goal;
     if (!lane) {
+      if (cfg.useJungle) {
+        if (c._gankTargetId && this.t < (c._gankUntil || 0)) {
+          const gt = this.state.champions.get(c._gankTargetId);
+          if (gt && !gt.dead && !this._hiddenFrom(gt, c.team) && !this._isInTeamTowerRange(gt, gt.team, 60)) {
+            c._order = dist(c, gt) <= c.range + 280 ? { type: 'attack', id: gt.id } : { type: 'move', x: gt.x, y: gt.y };
+            c.targetId = dist(c, gt) <= c.range + 280 ? gt.id : '';
+            return;
+          }
+          c._gankTargetId = '';
+          c._gankUntil = 0;
+        }
+        const nextCamp = this._nextJungleCamp(c);
+        if (nextCamp && nextCamp.unit) {
+          if (dist(c, nextCamp.unit) <= c.range + 420) {
+            c._order = { type: 'attack', id: nextCamp.unit.id };
+            c.targetId = nextCamp.unit.id;
+            if (Math.random() < cfg.offlineCastProb) this._botCast(c, nextCamp.unit);
+            return;
+          }
+          c._order = { type: 'move', x: nextCamp.camp.x, y: nextCamp.camp.y };
+          c.targetId = '';
+          return;
+        }
+        const gank = this._findGankTarget(c);
+        if (gank) {
+          c._order = { type: 'move', x: gank.x, y: gank.y };
+          c.targetId = '';
+          return;
+        }
+      }
       const camps = CAMPS.filter((k) => k.side === c.team);
       goal = camps[Math.floor(this.t / 9000) % camps.length];
     } else {
@@ -1468,7 +2277,7 @@ export class OfflineSim {
       // Walk out to meet the wave instead of waiting at the tower: follow the front of our wave in this lane, else stage 35% of the way out.
       let front = null;
       for (const u of this.state.units.values()) {
-        if (!u.alive || u.team !== c.team || !u.path || u.path[0].x !== path[0].x || u.path[0].y !== path[0].y) continue;
+        if (!u.alive || u.team !== c.team || !u._path || u._path[0].x !== path[0].x || u._path[0].y !== path[0].y) continue;
         if (!front || dist(u, f) > dist(front, f)) front = u;
       }
       const last = path[path.length - 1];
@@ -1504,7 +2313,8 @@ export class OfflineSim {
           : R.EPICS[src.kind]
             ? { slot: 'epic', kind: 'epic', label: this._entityDisplayName(src) }
             : { slot: 'minion', kind: 'minion', label: R.MINIONS[src.kind] ? 'Sprint Minions' : this._entityDisplayName(src) };
-      this._damage(target, hm ? raw * hm.mul : raw, src, false, false, 'physical', atkMeta);
+      const shotTrue = !!(isTower && !target.champ);
+      this._damage(target, hm ? raw * hm.mul : raw, src, false, shotTrue, shotTrue ? 'true' : 'physical', atkMeta);
       if (src.champ) B1.onBasic(this, src, target); // batch 1: Bleed stacks, Tumble bonus, Crunch Counter
       if (src.champ) B2.b2Post(this, src, target, raw, hm); // batch 2: empowered slow / pierce, Router bounce
     };
@@ -1521,9 +2331,12 @@ export class OfflineSim {
     if (src?.isBot && target?.champ && !target?.isBot && this._botCfg.botDmgMul < 1) raw *= this._botCfg.botDmgMul;
     if (src?.champ && target.champ && !byPet) src._lastChampHit = { id: target.id, t: this.t };
     const isMagic = dmgType === 'magic';
+    const plateBonus = (target.kind === 'tower' && target.tier === 1 && target.platesActive && this._matchMs() < R.TURRET_PLATE_END_MS)
+      ? (target.platesBroken || 0) * R.TURRET_PLATE_RESIST_PER_LOST
+      : 0;
     let resist = isMagic
-      ? (target.champ ? (target.mr || 30) : target.kind === 'dummy' ? (target.mr || 40) : target.kind === 'tower' ? R.TOWER.armor : target.kind === 'core' ? R.CORE.armor : 0)
-      : (target.champ ? target.armor : target.kind === 'dummy' ? (target.armor || 40) : target.kind === 'tower' ? R.TOWER.armor : target.kind === 'core' ? R.CORE.armor : 0);
+      ? (target.champ ? (target.mr || 30) : target.kind === 'dummy' ? (target.mr || 40) : target.kind === 'tower' ? (R.TOWER.armor + plateBonus) : target.kind === 'core' ? R.CORE.armor : 0)
+      : (target.champ ? target.armor : target.kind === 'dummy' ? (target.armor || 40) : target.kind === 'tower' ? (R.TOWER.armor + plateBonus) : target.kind === 'core' ? R.CORE.armor : target.kind === 'siege_bot' ? (R.CI_BOT.armor || 25) : 0);
     if (!isMagic && target.champ && (target._tankUntil || 0) > this.t) resist += (target._tankStacks || 0) * 3;
     const shred = (target.champ && (target._auditUntil || 0) > this.t) ? 0.15 : 0;
     const pen = src?.champ ? (isMagic ? (src._mrPen || 0) : (src._armorPen || 0)) : 0;
@@ -1539,11 +2352,11 @@ export class OfflineSim {
       const crunch = (this.t - (this.state.startedAt || 0)) >= R.CRUNCH_MS;
       if (crunch) {
         dmg *= R.CRUNCH_STRUCT_MUL;
-      } else {
+      } else if (!meta?.bypassBackdoor) {
         const bdR2 = R.BACKDOOR_RADIUS * R.BACKDOOR_RADIUS;
         let hasMinion = false;
         for (const u of this.state.units.values()) {
-          if (!u.alive || u.team === target.team || u.team === 'neutral' || !R.MINIONS[u.kind]) continue;
+          if (!u.alive || u.team === target.team || u.team === 'neutral' || (!R.MINIONS[u.kind] && u.kind !== 'siege_bot')) continue;
           const dx = u.x - target.x, dy = u.y - target.y;
           if (dx * dx + dy * dy <= bdR2) { hasMinion = true; break; }
         }
@@ -1706,6 +2519,8 @@ export class OfflineSim {
     if (totalEffective > 0) {
       const attacker = this._resolveOwner(src);
       if (target.champ) {
+        target._lastDamagedAt = this.t;
+        target.lastDamagedAt = this.t;
         if (target._stats) target._stats.dmgTaken += totalEffective;
         if (attacker && attacker.champ && attacker.team !== target.team && attacker._stats) {
           attacker._stats.dmgChamps += totalEffective;
@@ -1734,8 +2549,85 @@ export class OfflineSim {
     }
     if (src?.champ && src._ls && !byPet) this._healChamp(src, dmg * src._ls, src, true);
     if (src?.champ) B1.lifesteal(this, src, target, dmg); // Closer: heals from every damage channel
+    if (isStruct(target)) this._checkTurretPlates(target, src);
+    // Release Soul 4s non-reentrant combat proc (adaptive burst + 15% MS for 1.5s)
+    const hitKind = meta?.kind || (byPet ? 'skill' : 'atk');
+    if (totalEffective > 0 && src?.champ && !src.dead && !byPet
+      && target.champ && target.team !== src.team && target.hp > 0 && !target.dead
+      && (hitKind === 'atk' || hitKind === 'skill')
+      && (this._sprintStacks?.[src.team] || 0) >= R.RELEASE_SOUL.stacksRequired
+      && this.t >= (src._soulCdUntil || 0)) {
+      src._soulCdUntil = this.t + R.RELEASE_SOUL.cdMs;
+      src._soulMsUntil = this.t + R.RELEASE_SOUL.msDurMs;
+      src._soulMsOn = true;
+      this._recalc(src, false);
+      const soulMagic = (src.ap || 0) > (src.ad || 0);
+      const soulDmg = Math.round(
+        R.RELEASE_SOUL.baseDmg
+        + R.RELEASE_SOUL.perLevel * Math.max(0, (src.level || 1) - 1)
+        + (soulMagic ? R.RELEASE_SOUL.apRatio * (src.ap || 0) : R.RELEASE_SOUL.adRatio * (src.ad || 0))
+      );
+      this.emit('fx', {
+        k: 'soulProc',
+        sid: src.id,
+        id: target.id,
+        x: Math.round(target.x),
+        y: Math.round(target.y),
+        color: 0xffd700,
+        dmgType: soulMagic ? 'magic' : 'physical',
+      });
+      if (target.hp > 0 && !target.dead) {
+        this._damage(target, soulDmg, src, false, false, soulMagic ? 'magic' : 'physical', {
+          kind: 'soul',
+          slot: 'soul',
+          label: R.RELEASE_SOUL.name,
+        });
+      }
+    }
     if (target.hp <= 0) this._kill(target, src);
     return dmg;
+  }
+
+  _checkTurretPlates(struct, src) {
+    if (!struct || struct.kind !== 'tower' || struct.tier !== 1 || !struct.platesActive) return;
+    const matchMs = this._matchMs();
+    if (matchMs >= R.TURRET_PLATE_END_MS) return;
+    const remaining = R.turretPlatesRemaining(struct, matchMs);
+    const targetBroken = R.TURRET_PLATES - remaining;
+    const atkTeam = ENEMY[struct.team];
+    while ((struct.platesBroken || 0) < targetBroken) {
+      struct.platesBroken = (struct.platesBroken || 0) + 1;
+      const platesLeft = R.TURRET_PLATES - struct.platesBroken;
+      const eligible = [];
+      this.state.champions.forEach((c) => {
+        if (!c.dead && c.team === atkTeam && dist(c, struct) <= R.TURRET_PLATE_SHARE_RADIUS) eligible.push(c);
+      });
+      if (!eligible.length) {
+        const killer = this._resolveOwner(src);
+        if (killer && !killer.dead && killer.team === atkTeam) eligible.push(killer);
+      }
+      const share = eligible.length ? Math.round(R.TURRET_PLATE_GOLD / eligible.length) : 0;
+      for (const c of eligible) {
+        c.gold += share;
+        if (c.id === this.localId) {
+          this.emit('gold', { n: share, x: Math.round(struct.x), y: Math.round(struct.y) });
+        }
+      }
+      this.emit('fx', {
+        k: 'plateBreak',
+        id: struct.id,
+        x: Math.round(struct.x),
+        y: Math.round(struct.y),
+        team: struct.team,
+        remaining: platesLeft,
+        plates: platesLeft,
+        gold: share,
+      });
+      this.emit('feed', {
+        text: `${this._teamLabel(atkTeam)} cracked a Firewall Plate (${String(struct.lane || '').toUpperCase()} T1, ${platesLeft}/${R.TURRET_PLATES} left)`,
+        color: '#ffd23f',
+      });
+    }
   }
 
   _kill(target, src) {
@@ -1881,8 +2773,43 @@ export class OfflineSim {
         if (target.kind === 'deadline') {
           const tm = killer.team === 'blue' ? 'Blue' : 'Red';
           st[`buff${tm}`] = 'deadline'; st[`buff${tm}Until`] = this.t + R.EPICS.deadline.buff.ms;
+          this.emit('announce', { cue: 'deadline', title: `${R.EPICS.deadline.title} taken!`, sub: R.EPICS.deadline.reward, color: '#ffd700', team: killer.team, big: true });
+        } else if (target.kind === 'golden') {
+          const prev = this._sprintStacks[killer.team] || 0;
+          const next = Math.min(R.SPRINT_MAX_STACKS, prev + 1);
+          this._sprintStacks[killer.team] = next;
+          this._syncObjectives();
+          st.champions.forEach((c) => {
+            if (c.team !== killer.team) return;
+            this._recalc(c, false);
+            if (next >= R.RELEASE_SOUL.stacksRequired) {
+              const parts = c.buffs ? c.buffs.split(',') : [];
+              if (!parts.includes(R.RELEASE_SOUL.id)) {
+                parts.push(R.RELEASE_SOUL.id);
+                c.buffs = parts.join(',');
+              }
+            }
+          });
+          const tier = R.SPRINT_TIERS[Math.max(0, next - 1)];
+          const tierSub = tier ? `Sprint Stack ${next}/${R.SPRINT_MAX_STACKS}: ${tier.name} (${tier.short})` : R.EPICS.golden.reward;
+          this.emit('announce', { cue: 'golden', title: `${R.EPICS.golden.title} taken!`, sub: tierSub, color: '#ffd700', team: killer.team, big: true });
+          if (prev < R.RELEASE_SOUL.stacksRequired && next >= R.RELEASE_SOUL.stacksRequired) {
+            this.emit('announce', {
+              title: `${this._teamLabel(killer.team).toUpperCase()} UNLOCKED RELEASE SOUL`,
+              sub: 'Hotfix Regen + permanent 4s adaptive combat burst & +15% MS',
+              color: '#ffd700',
+              team: killer.team,
+              big: true,
+              cue: 'release_soul',
+            });
+          }
+        } else if (target.kind === 'herald') {
+          this._heraldUp = false;
+          this._heraldDone = true;
+          this._heraldAt = 0;
+          this._syncObjectives();
+          this._deploySiegeBot(killer.team, killer);
         }
-        this.emit('announce', { cue: target.kind === 'deadline' ? 'deadline' : 'golden', title: `${R.EPICS[target.kind].title} taken!`, sub: R.EPICS[target.kind].reward, color: '#ffd700', team: killer.team, big: true });
       } else {
         const kAugs = killer.augments || [];
         const minionBonus = (kAugs.includes('efficient_farming') && R.MINIONS[target.kind]) ? 5 : 0;
@@ -1915,9 +2842,16 @@ export class OfflineSim {
       }
     }
     if (R.EPICS[target.kind]) {
-      const at = this.t + R.EPICS[target.kind].respawnMs;
-      if (target.kind === 'golden') st.epicGoldenAt = at; else st.epicDeadlineAt = at;
-      this._timers.push([at, () => this._spawnEpic(target.kind)]);
+      if (target.kind === 'golden') {
+        st.epicGoldenAt = this.t + R.EPICS.golden.respawnMs;
+      } else if (target.kind === 'deadline') {
+        st.epicDeadlineAt = this.t + R.EPICS.deadline.respawnMs;
+      } else if (target.kind === 'herald') {
+        this._heraldUp = false;
+        this._heraldDone = true;
+        this._heraldAt = 0;
+        this._syncObjectives();
+      }
     } else if (target.campId) {
       const campId = target.campId;
       const left = [...st.units.values()].some((u) => u.alive && u.campId === campId);
@@ -3662,14 +4596,42 @@ export class OfflineSim {
         for (let i = 0; i < count; i++) {
           const an = base + (count > 1 ? (i / (count - 1) - 0.5) * spread : 0), ux = Math.cos(an), uy = Math.sin(an);
           fx({ k: 'proj', sid: c.id, slot, x: Math.round(c.x), y: Math.round(c.y), dx: ux, dy: uy, speed: sk.speed, range: sk.range, width: sk.width, color: sk.color, boomerang: !!sk.boomerang });
-          const x1 = c.x + ux * sk.range, y1 = c.y + uy * sk.range;
+          const startX = c.x, startY = c.y;
+          const speed = Math.max(100, sk.speed || 1000);
+          const halfW = (sk.width || 56) * 0.5;
+          const x1 = startX + ux * sk.range, y1 = startY + uy * sk.range;
           const fwD = B1.absorbProjectile(this, c, sk, ux, uy, x1, y1, sk.dmg ? amt(sk.dmg) : 0); // Mod firewall: shots stop at the first enemy wall
-          const hits = enemies((e) => !hitSet.has(e.id) && (!sk.champOnly || this._champTargetOk(e)) && distToSeg(e.x, e.y, c.x, c.y, x1, y1) <= sk.width / 2 + this._radius(e))
-            .map((e) => ({ e, d: (e.x - c.x) * ux + (e.y - c.y) * uy })).filter((h) => h.d > 0 && h.d <= fwD).sort((a, b) => a.d - b.d);
+          const effLen = Math.min(sk.range, fwD);
+          const endX = startX + ux * effLen, endY = startY + uy * effLen;
+          this._activeProjs.push({
+            id: `pr_${++this._uid}`,
+            x: startX,
+            y: startY,
+            startX,
+            startY,
+            dx: ux,
+            dy: uy,
+            speed,
+            left: effLen,
+            half: halfW,
+            team: c.team,
+            owner: c.id,
+            endAt: this.t + (effLen / speed) * 1000,
+          });
+          const hits = enemies((e) => !hitSet.has(e.id) && (!sk.champOnly || this._champTargetOk(e)) && distToSeg(e.x, e.y, startX, startY, x1, y1) <= halfW + this._radius(e))
+            .map((e) => ({ e, d: (e.x - startX) * ux + (e.y - startY) * uy })).filter((h) => h.d > 0 && h.d <= fwD).sort((a, b) => a.d - b.d);
           const pierceOut = !!(sk.pierce || sk.boomerang);
           for (const h of pierceOut ? hits : hits.slice(0, 1)) {
             hitSet.add(h.e.id); // one cast = one shared hit set (a fan hits each target once)
-            this._timers.push([t + (h.d / sk.speed) * 1000, () => hit(h.e, 0, from)]);
+            const targetRef = h.e;
+            this._timers.push([this.t + (h.d / speed) * 1000, () => {
+              if (!this._alive(targetRef)) return;
+              if (targetRef.champ) {
+                const corridorDist = distToSeg(targetRef.x, targetRef.y, startX, startY, endX, endY);
+                if (corridorDist > halfW + CHAMP_RADIUS + 12) return;
+              }
+              hit(targetRef, 0, from);
+            }]);
           }
           if (sk.boomerang) {
             const retAt = t + (sk.range / sk.speed) * 1000;
@@ -4039,7 +5001,7 @@ export class OfflineSim {
       case 'smite': {
         const e = this._ent(m.id);
         const monster = !!e && !e.champ && e.alive && e.team === 'neutral' && (!!e.campId || !!R.EPICS[e.kind]);
-        const minion = !!e && !e.champ && e.alive && !!R.MINIONS[e.kind] && e.team !== c.team;
+        const minion = !!e && !e.champ && e.alive && (!!R.MINIONS[e.kind] || e.kind === 'siege_bot') && e.team !== c.team;
         if (!(monster || minion) || e.kind === 'pet' || dist(c, e) > sp.range + this._radius(e)) return false;
         fx(e.x, e.y);
         this._damage(e, lvAmt(sp.dmg), c, false, true, 'true', { slot: 'spell', kind: 'skill', label: 'Kill -9' });

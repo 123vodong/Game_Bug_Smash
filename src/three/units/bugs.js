@@ -536,3 +536,187 @@ export function towerGeos() {
 
   return { body, ledBay, crystal, ring, cbody, ccrystal, cRings, rubble, smoke };
 }
+
+/**
+ * Sculpted Cyber-Office CI Runner ('herald') neutral epic boss:
+ * armored glowing cyan-amber CI/CD bulldozer chassis, dual tracked tread pods,
+ * rotating dorsal build-gear core, wide hazard-amber plow blade, and twin forward ramming prongs.
+ */
+export function buildCIRunnerGeometry() {
+  const SLATE_DARK = 0x1e293b;
+  const SLATE_MID = 0x334155;
+  const TREAD = 0x0f172a;
+  const PLOW_AMBER = 0xff9800;
+  const PLOW_STEEL = 0xcbd5e1;
+  const CYAN_CORE = 0x38e8ff;
+  const AMBER_GLOW = 0xffcf40;
+
+  const parts = [
+    // Lower armored belly chassis & beveled 4U cyber-server main hull
+    chamferBox(0.76, 0.22, 0.90, 0, 0.24, -0.04, SLATE_DARK, 0.06),
+    chamferBox(0.82, 0.34, 0.82, 0, 0.50, -0.06, SLATE_MID, 0.08),
+    chamferBox(0.64, 0.26, 0.34, 0, 0.54, -0.44, SLATE_DARK, 0.06), // rear radiator cowling
+
+    // Dorsal CI/CD server deck collar & build-gear containment socket centered at (0, y, 0)
+    cyl(0.32, 0.37, 0.08, 0, 0.70, 0, INK, 12),
+    torus(0.31, 0.024, 0, 0.74, 0, STEEL, 6, 16, Math.PI / 2, 0, 0),
+    // Continuously rotating toothed CI build-gear ring + glowing cyan pipeline crystal (aFx.z = -3.2)
+    torus(0.24, 0.036, 0, 0.79, 0, PLOW_AMBER, 6, 16, Math.PI / 2, 0, 0, 0, 0.72, -3.2),
+    oct(0.145, 1.0, 1.38, 1.0, 0, 0.85, 0, CYAN_CORE, 0, 1.48, -3.2),
+    torus(0.17, 0.016, 0, 0.92, 0, CYAN_CORE, 5, 14, Math.PI / 2, 0, 0, 0, 1.25, -4.8),
+
+    // Armored front optical brow & glowing cyan-amber CI status visor
+    chamferBox(0.60, 0.13, 0.16, 0, 0.53, 0.36, TREAD, 0.03),
+    chamferBox(0.46, 0.058, 0.06, 0, 0.53, 0.43, AMBER_GLOW, 0.014, 0, 1.35),
+    sp(0.038, 0.19, 0.53, 0.44, CYAN_CORE, 0, 1.45),
+    sp(0.038, -0.19, 0.53, 0.44, CYAN_CORE, 0, 1.45),
+
+    // Center reinforced angled bulldozer plow blade + hardened steel lower cutting lip
+    chamferBox(0.76, 0.36, 0.14, 0, 0.25, 0.54, PLOW_AMBER, 0.04),
+    chamferBox(0.84, 0.075, 0.18, 0, 0.08, 0.59, PLOW_STEEL, 0.025),
+    // Angled left & right plow wing cheeks (beveled, swept forward)
+    chamferBox(0.32, 0.34, 0.12, 0, 0, 0, PLOW_AMBER, 0.035).rotateY(-0.46).translate(0.46, 0.24, 0.48),
+    chamferBox(0.32, 0.34, 0.12, 0, 0, 0, PLOW_AMBER, 0.035).rotateY(0.46).translate(-0.46, 0.24, 0.48),
+    chamferBox(0.28, 0.065, 0.13, 0, 0, 0, PLOW_STEEL, 0.02).rotateY(-0.46).translate(0.47, 0.08, 0.50),
+    chamferBox(0.28, 0.065, 0.13, 0, 0, 0, PLOW_STEEL, 0.02).rotateY(0.46).translate(-0.47, 0.08, 0.50),
+    // Hazard diagonal dark chevrons across center plow
+    bx(0.07, 0.22, 0.03, -0.16, 0.26, 0.615, INK),
+    bx(0.07, 0.22, 0.03, 0.0, 0.26, 0.615, INK),
+    bx(0.07, 0.22, 0.03, 0.16, 0.26, 0.615, INK),
+
+    // Dual hydraulic piston rams linking chassis to plow blade
+    limb(0.24, 0.38, 0.32, 0.28, 0.30, 0.50, 0.038, STEEL),
+    limb(-0.24, 0.38, 0.32, -0.28, 0.30, 0.50, 0.038, STEEL),
+    limb(0.24, 0.20, 0.34, 0.28, 0.16, 0.50, 0.032, COPPER),
+    limb(-0.24, 0.20, 0.34, -0.28, 0.16, 0.50, 0.032, COPPER),
+
+    // Twin forward piercing ramming prongs with glowing cyan-amber kinetic collars
+    cone(0.072, 0.34, 0.33, 0.24, 0.76, PLOW_STEEL, 6, Math.PI / 2, 0, 0),
+    cone(0.072, 0.34, -0.33, 0.24, 0.76, PLOW_STEEL, 6, Math.PI / 2, 0, 0),
+    torus(0.072, 0.018, 0.33, 0.24, 0.64, CYAN_CORE, 5, 10, 0, 0, 0, 0, 1.35),
+    torus(0.072, 0.018, -0.33, 0.24, 0.64, CYAN_CORE, 5, 10, 0, 0, 0, 0, 1.35),
+    torus(0.056, 0.015, 0.33, 0.24, 0.73, AMBER_GLOW, 5, 10, 0, 0, 0, 0, 1.25),
+    torus(0.056, 0.015, -0.33, 0.24, 0.73, AMBER_GLOW, 5, 10, 0, 0, 0, 0, 1.25),
+  ];
+
+  // 8 spinning radial teeth on the dorsal CI/CD build-gear core
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    parts.push(
+      chamferBox(0.085, 0.068, 0.085, 0, 0, 0, PLOW_AMBER, 0.016, 0, 0.72, -3.2)
+        .translate(0, 0.79, 0.275)
+        .rotateY(a),
+    );
+  }
+
+  // Dual heavy tracked tread pods, drive rollers, fenders, exhaust stacks, and blinking side server LEDs
+  for (const s of [-1, 1]) {
+    parts.push(
+      chamferBox(0.24, 0.26, 0.96, s * 0.49, 0.16, -0.04, TREAD, 0.05),
+      chamferBox(0.27, 0.065, 1.00, s * 0.49, 0.32, -0.04, SLATE_MID, 0.03),
+      // Rear vertical exhaust stack + glowing amber thermal vent ring
+      cyl(0.048, 0.062, 0.34, s * 0.26, 0.74, -0.46, DARK, 8, -0.22, 0, s * 0.08),
+      torus(0.052, 0.014, s * 0.28, 0.89, -0.50, PLOW_AMBER, 5, 10, Math.PI / 2 - 0.22, 0, 0, 0, 1.15),
+    );
+    for (const rz of [-0.34, 0, 0.34]) {
+      parts.push(
+        cyl(0.115, 0.115, 0.27, s * 0.49, 0.12, rz - 0.04, INK, 10, 0, 0, Math.PI / 2),
+        cyl(0.052, 0.052, 0.285, s * 0.49, 0.12, rz - 0.04, STEEL, 8, 0, 0, Math.PI / 2),
+      );
+    }
+    for (let i = 0; i < 3; i++) {
+      const lz = -0.24 + i * 0.22;
+      parts.push(
+        bx(0.03, 0.14, 0.14, s * 0.42, 0.50, lz, RACK_DARK),
+        sp(0.022, s * 0.435, 0.53, lz, i === 1 ? CYAN_CORE : AMBER_GLOW, 0, -1.05, 0, i * 1.9 + (s > 0 ? 0.8 : 2.6)),
+      );
+    }
+  }
+
+  return bakeAO(merge(parts), 0, 1.02, 0.56);
+}
+
+/**
+ * Sculpted team-colored Cyber-Office CI Siege Bot ('siege_bot'):
+ * server-ram bulldozer with white team-tinted armor crown & status visor (tinted via instanceColor),
+ * heavy tread pods, forward glowing V-plow ram, twin turbo thrusters, and blinking deploy beacon.
+ */
+export function buildSiegeBotGeometry() {
+  const SLATE_DARK = 0x1e293b;
+  const SLATE_MID = 0x334155;
+  const TREAD = 0x0f172a;
+  const PLOW_STEEL = 0xd8e2f0;
+  const HAZARD_AMBER = 0xffb020;
+
+  const parts = [
+    // Lower armored server chassis & team-tinted upper armored hood cowl (0xffffff = team color)
+    chamferBox(0.74, 0.22, 0.88, 0, 0.24, -0.04, SLATE_DARK, 0.06),
+    chamferBox(0.78, 0.30, 0.78, 0, 0.48, -0.06, SLATE_MID, 0.07),
+    chamferBox(0.68, 0.11, 0.66, 0, 0.67, -0.05, 0xffffff, 0.05),
+    chamferBox(0.58, 0.24, 0.30, 0, 0.50, -0.44, SLATE_DARK, 0.05),
+
+    // Front optical visor housing + glowing team-colored status visor bar
+    chamferBox(0.56, 0.12, 0.14, 0, 0.52, 0.34, TREAD, 0.03),
+    chamferBox(0.44, 0.056, 0.06, 0, 0.52, 0.41, 0xffffff, 0.014, 0, 1.38),
+
+    // Dorsal blinking deploy beacon mast + spinning telemetry halo centered at (0, y, 0)
+    cyl(0.09, 0.13, 0.08, 0, 0.75, 0, DARK, 8),
+    cyl(0.032, 0.042, 0.26, 0, 0.90, 0, STEEL, 8),
+    torus(0.11, 0.018, 0, 0.94, 0, 0xffffff, 5, 14, Math.PI / 2, 0, 0, 0, 1.05, -5.0),
+    oct(0.095, 1.0, 1.35, 1.0, 0, 1.08, 0, 0xffffff, 0, -1.65, 0, 1.8),
+
+    // Forward V-shaped glowing server-ram plow + hardened steel cutting edge + glowing kinetic bumper
+    chamferBox(0.66, 0.36, 0.15, 0, 0.25, 0.55, 0xffffff, 0.04),
+    chamferBox(0.78, 0.075, 0.18, 0, 0.08, 0.60, PLOW_STEEL, 0.025),
+    chamferBox(0.56, 0.048, 0.06, 0, 0.26, 0.64, 0xffffff, 0.012, 0, 1.35),
+    chamferBox(0.32, 0.34, 0.12, 0, 0, 0, SLATE_MID, 0.035).rotateY(-0.52).translate(0.43, 0.24, 0.47),
+    chamferBox(0.32, 0.34, 0.12, 0, 0, 0, SLATE_MID, 0.035).rotateY(0.52).translate(-0.43, 0.24, 0.47),
+    chamferBox(0.24, 0.052, 0.06, 0, 0, 0, HAZARD_AMBER, 0.012, 0, 1.15).rotateY(-0.52).translate(0.44, 0.35, 0.51),
+    chamferBox(0.24, 0.052, 0.06, 0, 0, 0, HAZARD_AMBER, 0.012, 0, 1.15).rotateY(0.52).translate(-0.44, 0.35, 0.51),
+
+    // Heavy twin hydraulic charge rams & front steel ram spikes
+    limb(0.22, 0.37, 0.31, 0.26, 0.29, 0.50, 0.036, STEEL),
+    limb(-0.22, 0.37, 0.31, -0.26, 0.29, 0.50, 0.036, STEEL),
+    cone(0.065, 0.28, 0.28, 0.22, 0.74, PLOW_STEEL, 6, Math.PI / 2, 0, 0),
+    cone(0.065, 0.28, -0.28, 0.22, 0.74, PLOW_STEEL, 6, Math.PI / 2, 0, 0),
+  ];
+
+  // Dual tracked tread pods, team-tinted fenders, and twin rear turbo charge thrusters
+  for (const s of [-1, 1]) {
+    parts.push(
+      chamferBox(0.23, 0.25, 0.94, s * 0.47, 0.15, -0.04, TREAD, 0.05),
+      chamferBox(0.26, 0.06, 0.96, s * 0.47, 0.30, -0.04, 0xffffff, 0.03),
+      // Rear charge booster nozzle + glowing team thruster core
+      cyl(0.075, 0.105, 0.20, s * 0.22, 0.42, -0.58, DARK, 10, Math.PI / 2, 0, 0),
+      sp(0.062, s * 0.22, 0.42, -0.66, 0xffffff, 0, 1.32),
+    );
+    for (const rz of [-0.32, 0, 0.32]) {
+      parts.push(
+        cyl(0.11, 0.11, 0.26, s * 0.47, 0.115, rz - 0.04, INK, 10, 0, 0, Math.PI / 2),
+        cyl(0.048, 0.048, 0.275, s * 0.47, 0.115, rz - 0.04, STEEL, 8, 0, 0, Math.PI / 2),
+      );
+    }
+    for (let i = 0; i < 2; i++) {
+      const lz = -0.16 + i * 0.26;
+      parts.push(
+        bx(0.03, 0.13, 0.16, s * 0.40, 0.48, lz, RACK_DARK),
+        bx(0.035, 0.03, 0.11, s * 0.405, 0.51, lz, 0xffffff, 0, -0.95, 0, i * 2.1 + (s > 0 ? 0.5 : 3.2)),
+      );
+    }
+  }
+
+  return bakeAO(merge(parts), 0, 1.15, 0.56);
+}
+
+/** Lazy geometry builder map for objective / special unit kinds (zero unused GPU buffers). */
+export const UNIT_GEO_BUILDERS = Object.freeze({
+  herald: buildCIRunnerGeometry,
+  siege_bot: buildSiegeBotGeometry,
+  ciRunner: buildCIRunnerGeometry,
+});
+
+/** Build a sculpted BufferGeometry by unit kind if registered, else null. */
+export function buildUnitGeometry(kind) {
+  const fn = UNIT_GEO_BUILDERS[kind];
+  return typeof fn === 'function' ? fn() : null;
+}

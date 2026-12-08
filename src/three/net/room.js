@@ -12,7 +12,7 @@ import { getPid, saveMatch, loadMatch, clearMatch, joinError, CLOSE_TAKEN_OVER, 
 
 const RECONNECT_EVERY_MS = 2000, ATTEMPT_MS = 5000, DEFAULT_GRACE_S = 30;
 // Same list as TeamModeScene MSG_TYPES / RoomSource (SimSource.js); keep in sync.
-const TYPES = ['welcome', 'time', 'atk', 'fx', 'feed', 'announce', 'gold', 'chat', 'chatHistory', 'vote', 'voteEnd', 'voteDeny', 'rank', 'dummyDps', 'story', 'ping', 'deathRecap', 'matchStats', 'shopUndo'];
+const TYPES = ['welcome', 'time', 'atk', 'fx', 'feed', 'announce', 'gold', 'chat', 'chatHistory', 'vote', 'voteEnd', 'voteDeny', 'rank', 'dummyDps', 'story', 'ping', 'deathRecap', 'matchStats', 'shopUndo', 'emote', 'draftModeDeny', 'banDeny', 'pickDeny'];
 
 export function teamServerUrl() {
   const loc = window.location;

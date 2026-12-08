@@ -9,13 +9,22 @@
 import { CHAMPIONS } from '../../../shared/moba/champions.js';
 import { ITEMS } from '../../../shared/moba/items.js';
 import { TEAM_INFO } from '../../../shared/moba/rules.js';
+import {
+  computeMatchGrade,
+  masteryLevelForPoints,
+  GRADE_STYLE,
+  laneToRoleTag,
+  roleTagToLane,
+  parseDraftJson,
+  normalizeDraftMode,
+} from '../../../shared/moba/progression.js';
 import { Progress } from '../../core/Progress.js';
 import { SaveManager } from '../../core/SaveManager.js';
 import { AudioManager } from '../../core/AudioManager.js';
 import { HATS, hatProgress, isHatUnlocked } from '../../data/cosmetics.js';
 import { esc } from './tooltip.js';
 import { hudIconHtml, statIconHtml, itemIconHtml, teamIconHtml } from './shop.js';
-import { champCrestSvg } from './select-icons.js';
+import * as SelectIcons from './select-icons.js';
 
 const toArr = (a) => (!a ? [] : Array.isArray(a) ? a : Array.from(a));
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
@@ -29,6 +38,88 @@ const score = (r) => kda(r) * 10 + r.kills * 2 + (r.gold || 0) / 400 + r.cs / 25
 
 const STAR_FILLED_CH = String.fromCharCode(0x2605);
 const STAR_EMPTY_CH = String.fromCharCode(0x2606);
+const ROMAN_LV = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII'];
+const ROLE_COLOR = { top: '#f59e0b', jg: '#22c55e', mid: '#a855f7', bot: '#38bdf8', sup: '#f472b6' };
+
+function champCrestSvg(champId, size = 44) {
+  return SelectIcons.champCrestSvg(champId, size);
+}
+
+function fallbackMasteryCrestSvg(level, size = 32) {
+  const lv = Math.max(1, Math.min(7, Math.floor(Number(level) || 1)));
+  const s = Math.max(16, Math.round(Number(size) || 32));
+  const pal = lv >= 7
+    ? { rim: '#ff3ef2', inner: '#ffe394', core: '#5ef2e6', bg: '#190b24' }
+    : lv === 6
+      ? { rim: '#d946ef', inner: '#f5b841', core: '#f0abfc', bg: '#160c22' }
+      : lv === 5
+        ? { rim: '#f5b841', inner: '#ffe394', core: '#0ac8b9', bg: '#1b160a' }
+        : lv === 4
+          ? { rim: '#0ac8b9', inner: '#d4aa4f', core: '#5ef2e6', bg: '#091b1f' }
+          : lv === 3
+            ? { rim: '#cbd5e1', inner: '#94a3b8', core: '#e2e8f0', bg: '#101824' }
+            : lv === 2
+              ? { rim: '#c99c6b', inner: '#a17445', core: '#e6c299', bg: '#17120c' }
+              : { rim: '#b07d4f', inner: '#7c5330', core: '#d4a373', bg: '#140f0a' };
+  const wings = lv >= 4
+    ? `<polygon points="8,24 2,18 5,32 2,42 10,38" fill="${pal.rim}" fill-opacity="0.82"/>`
+      + `<polygon points="56,24 62,18 59,32 62,42 54,38" fill="${pal.rim}" fill-opacity="0.82"/>`
+    : '';
+  const crown = lv >= 6
+    ? `<polygon points="32,2 37,10 32,8 27,10" fill="${pal.inner}"/>`
+      + `<polygon points="22,8 27,12 24,14" fill="${pal.core}"/>`
+      + `<polygon points="42,8 37,12 40,14" fill="${pal.core}"/>`
+    : '';
+  const pipW = 5;
+  const startX = 32 - ((lv - 1) * pipW) / 2;
+  let pips = '';
+  for (let i = 0; i < lv; i++) {
+    pips += `<circle cx="${(startX + i * pipW).toFixed(1)}" cy="54.5" r="1.7" fill="${pal.core}"/>`;
+  }
+  return `<svg viewBox="0 0 64 64" width="${s}" height="${s}" fill="none" aria-hidden="true" style="display:block;flex-shrink:0">`
+    + wings + crown
+    + `<polygon points="32,8 52,19 52,43 32,56 12,43 12,19" fill="${pal.bg}" stroke="${pal.rim}" stroke-width="2.4"/>`
+    + `<polygon points="32,12 48,21 48,41 32,51 16,41 16,21" fill="${pal.rim}" fill-opacity="0.14" stroke="${pal.inner}" stroke-width="1.3"/>`
+    + `<polygon points="32,18 41,31 32,44 23,31" fill="${pal.core}" fill-opacity="0.16"/>`
+    + `<text x="32" y="33" text-anchor="middle" dominant-baseline="central" fill="#f8fafc" font-family="'Segoe UI',system-ui,sans-serif" font-weight="800" font-size="${lv === 7 ? 15 : 17}">${ROMAN_LV[lv] || 'I'}</text>`
+    + pips
+    + `</svg>`;
+}
+
+function masteryCrestHtml(level, size = 32) {
+  if (typeof SelectIcons.masteryCrestSvg === 'function') {
+    return SelectIcons.masteryCrestSvg(level, size);
+  }
+  return fallbackMasteryCrestSvg(level, size);
+}
+
+function roleTagBadgeHtml(roleTag, size = 12) {
+  const tag = laneToRoleTag(roleTag) || 'mid';
+  if (typeof SelectIcons.roleIconHtml === 'function') {
+    return `<span class="ep-role" style="--rc:${ROLE_COLOR[tag] || '#94a3b8'}">${SelectIcons.roleIconHtml(tag, size)}<span>${tag.toUpperCase()}</span></span>`;
+  }
+  if (typeof SelectIcons.roleBadgeHtml === 'function') {
+    return SelectIcons.roleBadgeHtml(tag, { size });
+  }
+  const lane = roleTagToLane(tag) || 'mid';
+  const ic = typeof SelectIcons.laneIconHtml === 'function' ? SelectIcons.laneIconHtml(lane, size) : '';
+  return `<span class="ep-role" style="--rc:${ROLE_COLOR[tag] || '#94a3b8'}">${ic}<span>${tag.toUpperCase()}</span></span>`;
+}
+
+function buildMenuExitHref() {
+  try {
+    const qs = new URLSearchParams(location.search);
+    const next = new URLSearchParams();
+    next.set('scene', 'menu');
+    const r = qs.get('renderer');
+    if (r === '2d' || r === '3d') next.set('renderer', r);
+    const srv = qs.get('server');
+    if (srv) next.set('server', srv);
+    return `${location.pathname}?${next.toString()}`;
+  } catch (_) {
+    return `${location.pathname}?scene=menu`;
+  }
+}
 
 function renderStarText(raw) {
   const s = String(raw || '');
@@ -85,6 +176,61 @@ const END_CSS = `
   display:inline-flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;
   padding:4px 14px;font-size:13px;color:#ffd23f;
   border:1px solid #c89b3c;border-radius:4px;background:rgba(42,34,8,.85);
+}
+#bsh-root .end-prog{
+  margin:2px 0 6px;padding:7px 12px;
+  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  background:linear-gradient(90deg,rgba(9,18,29,.94),rgba(13,26,40,.92));
+  border:1px solid rgba(72,114,132,.46);border-radius:5px;text-align:left;
+}
+#bsh-root .ep-grade-wrap{display:flex;align-items:center;gap:9px;min-width:0}
+#bsh-root .ep-grade{
+  min-width:46px;height:36px;padding:0 10px;border-radius:4px;
+  display:inline-flex;align-items:center;justify-content:center;
+  font:900 20px/1 "Segoe UI",system-ui,sans-serif;letter-spacing:.03em;
+  border:1.5px solid var(--gb,#f0d58a);color:var(--gc,#f0d58a);background:var(--gbg,rgba(240,213,138,.18));
+  box-shadow:0 0 12px rgba(0,0,0,.35);
+}
+#bsh-root .ep-gmeta{display:flex;flex-direction:column;gap:3px}
+#bsh-root .ep-glabel{
+  display:inline-flex;align-items:center;gap:6px;
+  font:800 10.5px/1 Consolas,monospace;letter-spacing:.09em;color:#8ea3b0;text-transform:uppercase;
+}
+#bsh-root .ep-score{font:700 12px/1 Consolas,monospace;color:#e6f1fa;font-variant-numeric:tabular-nums}
+#bsh-root .ep-role{
+  display:inline-flex;align-items:center;gap:3px;padding:1px 5px;border-radius:3px;
+  font:800 10px/1 Consolas,monospace;color:var(--rc,#94a3b8);
+  border:1px solid color-mix(in srgb,var(--rc,#94a3b8) 55%,transparent);
+  background:color-mix(in srgb,var(--rc,#94a3b8) 14%,transparent);
+}
+#bsh-root .ep-mast-wrap{
+  flex:1 1 240px;display:flex;align-items:center;gap:9px;min-width:210px;
+}
+#bsh-root .ep-mbody{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+#bsh-root .ep-mhead{
+  display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;
+  font:800 12px/1.1 "Segoe UI",system-ui,sans-serif;color:#f2f6fa;
+}
+#bsh-root .ep-mhead small{font:700 11px/1 Consolas,monospace;color:#93b0c4}
+#bsh-root .ep-mbar{
+  height:7px;border-radius:4px;overflow:hidden;
+  background:rgba(4,9,16,.92);border:1px solid rgba(72,114,132,.36);
+}
+#bsh-root .ep-mfill{
+  height:100%;border-radius:3px;
+  background:linear-gradient(90deg,#0ac8b9,#f0d58a);
+  transition:width .35s ease;
+}
+#bsh-root .ep-xp-wrap{display:flex;align-items:center;gap:7px;flex-wrap:wrap;justify-content:flex-end}
+#bsh-root .ep-xp{
+  display:inline-flex;align-items:center;gap:4px;padding:4px 9px;border-radius:4px;
+  font:800 12px/1 Consolas,monospace;color:#5ef2e6;
+  background:rgba(10,200,185,.14);border:1px solid rgba(10,200,185,.45);
+}
+#bsh-root .ep-promo{
+  display:inline-flex;align-items:center;gap:4px;padding:4px 9px;border-radius:4px;
+  font:800 11px/1 Consolas,monospace;letter-spacing:.05em;color:#ffe394;
+  background:rgba(245,184,65,.18);border:1px solid #f5b841;
 }
 #bsh-root .end-tabs{
   display:flex;align-items:center;justify-content:center;gap:6px;
@@ -246,6 +392,136 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
   let open = false, endedSince = 0, cached = null, rank = null, statsPayload = null;
   let activeTab = 'summary', activeMetric = 'dmgChamps';
   let disposed = false, fired = false, counted = false, gains = { missions: [], hats: [] }, subLine = '';
+  let matchRecorded = false, recordedResult = null, recordedKey = '', fallbackRecordTimer = 0, endedSalt = 0;
+
+  function clearFallbackTimer() {
+    if (fallbackRecordTimer) {
+      clearTimeout(fallbackRecordTimer);
+      fallbackRecordTimer = 0;
+    }
+  }
+
+  function safeReadMastery(champId) {
+    try {
+      if (typeof SaveManager.getChampMastery === 'function') {
+        const cur = SaveManager.getChampMastery(champId);
+        if (cur && Number.isFinite(cur.level)) return cur;
+      }
+      const raw = SaveManager.load?.()?.champMastery?.[champId];
+      const pts = Math.max(0, Math.floor(Number(raw?.points) || 0));
+      return {
+        points: pts,
+        games: Math.max(0, Math.floor(Number(raw?.games) || 0)),
+        wins: Math.max(0, Math.floor(Number(raw?.wins) || 0)),
+        bestGrade: typeof raw?.bestGrade === 'string' ? raw.bestGrade : '',
+        sCount: Math.max(0, Math.floor(Number(raw?.sCount) || 0)),
+        ...masteryLevelForPoints(pts),
+      };
+    } catch (_) {
+      return { points: 0, games: 0, wins: 0, bestGrade: '', sCount: 0, ...masteryLevelForPoints(0) };
+    }
+  }
+
+  function buildMatchProgressionRecord(p, stats) {
+    if (!p || p.spectator || p.sandbox || !p.winner || !p.myTeam) return null;
+    const me = p.rows.find((r) => r.isMe);
+    if (!me) return null;
+    const rows = Array.isArray(stats?.rows) ? stats.rows : [];
+    const meStats = rows.find((r) => r && String(r.id) === String(me.id)) || null;
+    let teamDmgChamps = 0;
+    for (const r of rows) {
+      if (r && r.team === me.team) teamDmgChamps += Math.max(0, Number(r.dmgChamps) || 0);
+    }
+    const role = laneToRoleTag(
+      meStats?.role
+      || p.draftRoles?.[me.id]
+      || CHAMPIONS[me.champ]?.lane
+      || SaveManager.getPreferredRole?.()
+      || 'mid',
+    ) || 'mid';
+    const win = p.winner === p.myTeam;
+    const rawStatsMatchId = typeof stats?.matchId === 'string' ? stats.matchId.trim() : '';
+    const matchId = rawStatsMatchId
+      || `${source.room?.roomId || source.kind || 'offline'}:${p.startedAt || endedSalt || 0}:${source.localId || me.id || 'me'}`;
+    const base = {
+      matchId,
+      ts: Date.now(),
+      mode: p.practice ? 'practice' : (p.custom ? 'custom' : 'quick'),
+      custom: !!p.custom,
+      draftMode: normalizeDraftMode(stats?.draftMode || p.draftMode),
+      practice: !!p.practice,
+      win,
+      winReason: p.reason || 'core',
+      champ: me.champ || '',
+      role,
+      level: me.level || 1,
+      kills: me.kills | 0,
+      deaths: me.deaths | 0,
+      assists: me.assists | 0,
+      cs: me.cs | 0,
+      gold: me.gold | 0,
+      durationMs: p.dur || 0,
+      dmgChamps: Math.round(Math.max(0, Number(meStats?.dmgChamps) || 0)),
+      teamDmgChamps: Math.round(teamDmgChamps),
+      dmgStructs: Math.round(Math.max(0, Number(meStats?.dmgStructs) || 0)),
+      wardsPlaced: Math.round(Math.max(0, Number(meStats?.wardsPlaced) || 0)),
+      items: Array.from({ length: 6 }, (_, i) => String(me.items?.[i] || '')),
+      spells: [String(me.spells?.[0] || ''), String(me.spells?.[1] || '')],
+      augments: Array.isArray(me.augments) ? me.augments.slice(0, 6) : [],
+      blueKills: p.blueKills | 0,
+      redKills: p.redKills | 0,
+    };
+    const gradeRes = computeMatchGrade(base);
+    return {
+      ...base,
+      grade: gradeRes.grade,
+      score: gradeRes.score,
+      masteryXp: gradeRes.masteryXp,
+    };
+  }
+
+  function recordMatchProgressionOnce(p, stats) {
+    if (!p || p.spectator || p.sandbox || !p.winner || !p.myTeam) return null;
+    const record = buildMatchProgressionRecord(p, stats);
+    if (!record) return null;
+    const dedupKey = `${record.matchId}:${p.startedAt || endedSalt}:${record.champ}`;
+    if (matchRecorded && recordedKey === dedupKey) return recordedResult;
+    matchRecorded = true;
+    recordedKey = dedupKey;
+    clearFallbackTimer();
+
+    let res = null;
+    try {
+      if (typeof SaveManager.recordMatchProgression === 'function') {
+        res = SaveManager.recordMatchProgression(record);
+      } else if (typeof SaveManager.recordMatch === 'function') {
+        res = SaveManager.recordMatch(record);
+      }
+    } catch (e) {
+      console.warn('[endscreen] recordMatchProgression failed:', e?.message);
+    }
+
+    if (!res || !res.grade) {
+      const cur = safeReadMastery(record.champ);
+      const nextPts = (cur.points || 0) + record.masteryXp;
+      const lvl = masteryLevelForPoints(nextPts);
+      res = {
+        added: false,
+        duplicate: false,
+        record,
+        grade: { grade: record.grade, score: record.score, masteryXp: record.masteryXp },
+        mastery: {
+          ...cur,
+          ...lvl,
+          points: nextPts,
+          prevLevel: cur.level || 1,
+          leveledUp: lvl.level > (cur.level || 1),
+        },
+      };
+    }
+    recordedResult = res;
+    return res;
+  }
 
   const offRank = source.on ? source.on('rank', (m) => {
     if (disposed) return;
@@ -256,7 +532,10 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
   const offStats = source.on ? source.on('matchStats', (m) => {
     if (disposed || !m || !Array.isArray(m.rows)) return;
     statsPayload = m;
-    if (open && cached) paint();
+    if (open && cached) {
+      if (m.final && !matchRecorded) recordMatchProgressionOnce(cached, m);
+      paint();
+    }
   }) : null;
 
   const call = (name, fallback) => {
@@ -300,8 +579,9 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
     const champ = me ? CHAMPIONS[me.champ] : null;
     const mins = p.dur ? ` | ${fmt(p.dur)}` : '';
     const mine = me ? ` | ${champ ? champ.name : 'me'} ${me.kills}/${me.deaths}/${me.assists} (${kdaStr(me)} KDA) | ${me.cs} CS` : '';
+    const gradeTag = recordedResult?.grade?.grade ? ` | Grade ${recordedResult.grade.grade}` : '';
     const rsn = p.reason === 'rollback' ? ' (rollback)' : p.reason === 'abandon' ? ' (abandoned)' : '';
-    return `Bug Smash 5v5: ${word}${rsn}${p.practice ? ' (practice)' : ''} | [Startup] ${kills.blue} vs ${kills.red} [Enterprise]${mine}${mins} -- ${location.origin}${location.pathname}`;
+    return `Bug Smash 5v5: ${word}${rsn}${p.practice ? ' (practice)' : ''} | [Startup] ${kills.blue} vs ${kills.red} [Enterprise]${mine}${gradeTag}${mins} -- ${location.origin}${location.pathname}`;
   }
 
   async function copyResult(btn) {
@@ -354,35 +634,113 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
     }
     const tgt = e.target.closest('[data-a]'); if (!tgt) return;
     if (tgt.dataset.a === 'again') { AudioManager.uiClick?.(); call('onPlayAgain', () => location.reload()); }
-    else if (tgt.dataset.a === 'exit') { AudioManager.uiClick?.(); call('onExit', () => { location.href = location.pathname + '?scene=menu&renderer=3d'; }); }
+    else if (tgt.dataset.a === 'exit') { AudioManager.uiClick?.(); call('onExit', () => { location.href = buildMenuExitHref(); }); }
     else if (tgt.dataset.a === 'copy') copyResult(tgt);
     else if (tgt.dataset.a === 'hide') { AudioManager.uiClick?.(); box.hidden = true; box.classList.add('min'); }
   });
 
   function collect(st, srvNow) {
     const rows = [], seen = new Set(), me = source.localId;
+    const draft = parseDraftJson(st.draftJson);
     const add = (c, id) => {
       if (seen.has(id)) return;
       seen.add(id);
+      const augs = typeof c.augmentsCsv === 'string'
+        ? c.augmentsCsv.split(',').map((x) => x.trim()).filter(Boolean)
+        : [];
       rows.push({
         id, team: c.team, name: c.name || id, champ: c.champ,
         level: c.level | 0, kills: c.kills | 0, deaths: c.deaths | 0, assists: c.assists | 0,
-        cs: c.cs | 0, gold: c.gold | 0, items: toArr(c.items), isBot: !!c.isBot, isMe: id === me,
+        cs: c.cs | 0, gold: c.gold | 0, items: toArr(c.items),
+        spells: [c.spellD || '', c.spellF || ''],
+        augments: augs,
+        isBot: !!c.isBot, isMe: id === me,
       });
     };
     st.champions.forEach(add);
-    if (st.scores && st.scores.forEach) st.scores.forEach((c, id) => { if (!seen.has(id)) add({ ...c, items: [], gold: 0 }, id); });
+    if (st.scores && st.scores.forEach) st.scores.forEach((c, id) => { if (!seen.has(id)) add({ ...c, items: toArr(c.items), gold: 0 }, id); });
     let mvp = null, best = -Infinity;
-    for (const r of rows) { const s = score(r); if (s > best) { best = s; mvp = r; } }
+    let blueKills = 0, redKills = 0;
+    for (const r of rows) {
+      const s = score(r);
+      if (s > best) { best = s; mvp = r; }
+      if (r.team === 'blue') blueKills += (r.kills | 0);
+      else if (r.team === 'red') redKills += (r.kills | 0);
+    }
     const mine = st.champions && st.champions.get ? st.champions.get(me) : null;
     const spectator = !!source.isSpectator || !mine;
     const myTeam = spectator ? '' : mine.team;
     return {
       rows, mvp: mvp && mvp.id, myTeam, spectator,
+      myChamp: mine?.champ || '',
       winner: st.winner, reason: String(st.winReason || ''),
+      startedAt: Number(st.startedAt) || 0,
       dur: st.startedAt ? Math.max(0, srvNow - st.startedAt) : 0,
       practice: source.kind === 'offline',
+      sandbox: !!(source.sim && source.sim.sandbox),
+      custom: !!st.custom,
+      draftMode: normalizeDraftMode(st.draftMode),
+      draftRoles: draft.roles || {},
+      blueKills: Number.isFinite(Number(st.blueKills)) ? (st.blueKills | 0) : blueKills,
+      redKills: Number.isFinite(Number(st.redKills)) ? (st.redKills | 0) : redKills,
     };
+  }
+
+  function buildProgressionHeaderHtml(p) {
+    if (!p || p.spectator || p.sandbox) return '';
+    const me = p.rows.find((r) => r.isMe);
+    if (!me) return '';
+
+    let gradeObj = recordedResult?.grade || null;
+    let masteryObj = recordedResult?.mastery || null;
+    let roleTag = recordedResult?.record?.role || '';
+
+    if (!gradeObj || !masteryObj) {
+      const previewRec = buildMatchProgressionRecord(p, statsPayload);
+      if (!previewRec) return '';
+      roleTag = previewRec.role;
+      gradeObj = { grade: previewRec.grade, score: previewRec.score, masteryXp: previewRec.masteryXp };
+      const cur = safeReadMastery(previewRec.champ);
+      const projectedPts = (cur.points || 0) + previewRec.masteryXp;
+      const lvl = masteryLevelForPoints(projectedPts);
+      masteryObj = {
+        ...cur,
+        ...lvl,
+        points: projectedPts,
+        prevLevel: cur.level || 1,
+        leveledUp: lvl.level > (cur.level || 1),
+      };
+    }
+
+    const gKey = GRADE_STYLE[gradeObj.grade] ? gradeObj.grade : 'B';
+    const gs = GRADE_STYLE[gKey];
+    const champDef = CHAMPIONS[me.champ];
+    const champName = champDef?.name || me.champ || 'Champion';
+    const pct = Math.round(Math.max(0, Math.min(1, Number(masteryObj.progress) || 0)) * 100);
+    const ptsText = masteryObj.next != null
+      ? `${(masteryObj.current || 0).toLocaleString('en-US')} / ${masteryObj.next.toLocaleString('en-US')} PTS`
+      : `${(masteryObj.current || 0).toLocaleString('en-US')} PTS · MAX TIER`;
+    const promoHtml = masteryObj.leveledUp
+      ? `<span class="ep-promo">${hudIconHtml('rankUp', 13, '#52e07a')}<span>PROMOTED TO ${esc(String(masteryObj.title || '').toUpperCase())}</span></span>`
+      : '';
+
+    return `<div class="end-prog">`
+      + `<div class="ep-grade-wrap">`
+      + `<div class="ep-grade" style="--gc:${gs.css};--gbg:${gs.bg};--gb:${gs.border}">${esc(gKey)}</div>`
+      + `<div class="ep-gmeta">`
+      + `<div class="ep-glabel"><span>PERFORMANCE</span>${roleTagBadgeHtml(roleTag, 11)}</div>`
+      + `<div class="ep-score">SCORE ${gradeObj.score | 0}/100</div>`
+      + `</div></div>`
+      + `<div class="ep-mast-wrap">`
+      + `${masteryCrestHtml(masteryObj.level, 34)}`
+      + `<div class="ep-mbody">`
+      + `<div class="ep-mhead"><span>${esc(champName)} · Lv ${masteryObj.level} ${esc(masteryObj.title)}</span><small>${esc(ptsText)}</small></div>`
+      + `<div class="ep-mbar"><div class="ep-mfill" style="width:${pct}%"></div></div>`
+      + `</div></div>`
+      + `<div class="ep-xp-wrap">`
+      + `<span class="ep-xp">${hudIconHtml('sparkle', 13, '#5ef2e6')}<span>+${gradeObj.masteryXp | 0} XP</span></span>`
+      + promoHtml
+      + `</div></div>`;
   }
 
   function buildShiftHtml(p) {
@@ -567,6 +925,7 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
       + `<div class="end-t">${titleHtml}</div>`
       + `<div class="end-s">${teamIconHtml(p.winner, 15)}<span>${esc(info.name || '')} pushed to production · ${fmt(p.dur)} · ${esc(subLine)}</span></div>`
       + (mvp ? `<div class="end-mvp">${hudIconHtml('star', 14, '#f0d58a')}<span>MVP:</span> ${champCrestSvg(mvp.champ, 22)} <b>${esc(mvp.name)}</b> <span>${mvp.kills}/${mvp.deaths}/${mvp.assists} (${kdaStr(mvp)} KDA)</span> · ${hudIconHtml('bug', 13, '#f0d58a')}<span>${mvp.cs}</span></div>` : '')
+      + buildProgressionHeaderHtml(p)
       + `<div class="end-tabs" role="tablist">`
       + `<button type="button" class="end-tab${activeTab === 'summary' ? ' on' : ''}" data-tab="summary">${hudIconHtml('trophy', 13)}<span>SUMMARY</span></button>`
       + `<button type="button" class="end-tab${activeTab === 'charts' ? ' on' : ''}" data-tab="charts">${hudIconHtml('chart', 13)}<span>TELEMETRY CHARTS</span></button>`
@@ -581,12 +940,27 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
   }
 
   function openWith(st, srvNow) {
+    if (!endedSalt) endedSalt = Date.now();
     cached = collect(st, srvNow);
     if (!counted) {
       counted = true;
       gains = cached.spectator ? { missions: [], hats: [] } : recordProgress(cached);
     }
-    if (!statsPayload || !statsPayload.final) {
+    if (!cached.spectator && !cached.sandbox && !matchRecorded) {
+      if (statsPayload && statsPayload.final) {
+        recordMatchProgressionOnce(cached, statsPayload);
+      } else {
+        try { source.send?.('statsReq', {}); } catch (_) { /* closed */ }
+        clearFallbackTimer();
+        fallbackRecordTimer = setTimeout(() => {
+          fallbackRecordTimer = 0;
+          if (!disposed && open && cached && !matchRecorded) {
+            recordMatchProgressionOnce(cached, statsPayload);
+            paint();
+          }
+        }, 1200);
+      }
+    } else if (!statsPayload || !statsPayload.final) {
       try { source.send?.('statsReq', {}); } catch (_) { /* closed */ }
     }
     open = true;
@@ -602,9 +976,13 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
           open = false; box.hidden = true; endedSince = 0; cached = null; fired = false;
           counted = false; gains = { missions: [], hats: [] }; subLine = '';
           activeTab = 'summary'; activeMetric = 'dmgChamps';
+          matchRecorded = false; recordedResult = null; recordedKey = ''; endedSalt = 0;
+          clearFallbackTimer();
           box.classList.remove('min');
         } else {
           endedSince = 0;
+          matchRecorded = false; recordedResult = null; recordedKey = ''; endedSalt = 0;
+          clearFallbackTimer();
         }
         return;
       }
@@ -616,6 +994,7 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
     hide() { open = false; box.hidden = true; },
     dispose() {
       disposed = true;
+      clearFallbackTimer();
       try { offRank && offRank(); } catch (_) { /* ignore */ }
       try { offStats && offStats(); } catch (_) { /* ignore */ }
       box.remove();

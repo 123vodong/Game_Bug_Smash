@@ -4,25 +4,49 @@
 // Drawn through zero-allocation InstancedMesh batches (geometry in bugs.js, LED/glow animation in geo.js patchFx).
 // Pooled overlays (range rings, targeting laser beams, invulnerable hex-firewall domes) mount in vfxRootGroup.
 import * as THREE from 'three';
-import { TOWER, CORE } from '../../../shared/moba/rules.js';
+import {
+  TOWER, CORE, TURRET_PLATES, TURRET_PLATE_END_MS, turretPlatesRemaining,
+} from '../../../shared/moba/rules.js';
 import { S, TEAM_COL } from '../world/ground.js';
 
 const _c = new THREE.Color();
 const _bodyCol = new THREE.Color();
 const _charCol = new THREE.Color(0x3a404e);
+const _plateGoldCol = new THREE.Color(0xffcf40);
+const _plateGlowCol = new THREE.Color(0xffe066);
 const _vA = new THREE.Vector3();
 const _vB = new THREE.Vector3();
 const _vDir = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
+const _plateHpOpts = { plates: 0, maxHp: 0 };
 
 const RANGE_WARN_PAD = 320;
 const OVERLAY_CULL_DIST = 26;
 const OVERLAY_CULL_DIST_SQ = OVERLAY_CULL_DIST * OVERLAY_CULL_DIST;
+const PLATE_FLASH_DUR = 0.48;
 const scenePools = new WeakMap();
+const plateFlashes = new Map();
+const pendingPlateFlashes = [];
 let _structuresLite = false;
 
 export function setStructuresLite(isLite) {
   _structuresLite = !!isLite;
+}
+
+/**
+ * Trigger a brief gold/amber armor-flash on a structure chassis (used on Firewall Plate break).
+ * Accepts either a structure id string or a sim-space coordinate object { x, y }.
+ */
+export function flashStructurePlate(idOrPos, durSec = PLATE_FLASH_DUR) {
+  const dur = Math.max(0.15, Number.isFinite(durSec) ? durSec : PLATE_FLASH_DUR);
+  if (typeof idOrPos === 'string' && idOrPos) {
+    plateFlashes.set(idOrPos, Math.max(plateFlashes.get(idOrPos) || 0, dur));
+    return;
+  }
+  if (idOrPos && Number.isFinite(idOrPos.x) && Number.isFinite(idOrPos.y)) {
+    if (pendingPlateFlashes.length >= 8) pendingPlateFlashes.shift();
+    pendingPlateFlashes.push({ x: idOrPos.x, y: idOrPos.y, dur });
+  }
 }
 
 const RING_VERT = `
@@ -151,6 +175,7 @@ function getOverlayPool(overlayRoot) {
       beams: [],
       domes: [],
       turretYaw: new Map(),
+      lastPlates: new Map(),
       ri: 0,
       bi: 0,
       di: 0,
@@ -182,6 +207,9 @@ export function disposeStructures(overlayRoot) {
   p.domeGeo.dispose();
   p.domeLiteGeo.dispose();
   p.turretYaw.clear();
+  p.lastPlates.clear();
+  plateFlashes.clear();
+  pendingPlateFlashes.length = 0;
   if (p.group.parent) p.group.parent.remove(p.group);
   scenePools.delete(overlayRoot);
 }
@@ -429,8 +457,30 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
   const pool = getOverlayPool(overlayRoot);
   const isLite = (opts && opts.lite !== undefined) ? !!opts.lite : _structuresLite;
   const hideBars = !!(opts && opts.hideBars);
-  const myId = (typeof window !== 'undefined' && window.__three && window.__three.source && window.__three.source.localId) || null;
+  const src = (typeof window !== 'undefined' && window.__three && window.__three.source) || null;
+  const myId = (src && src.localId) || null;
   const me = myId && st.champions && st.champions.get ? st.champions.get(myId) : null;
+  const srvNow = (opts && Number.isFinite(opts.srvNow))
+    ? opts.srvNow
+    : (src && typeof src.srvNow === 'function' ? src.srvNow() : Date.now());
+  const matchMs = (opts && Number.isFinite(opts.matchMs))
+    ? opts.matchMs
+    : (st.startedAt > 0 ? Math.max(0, srvNow - st.startedAt) : 0);
+
+  if (pendingPlateFlashes.length > 0) {
+    for (let i = 0; i < pendingPlateFlashes.length; i++) {
+      const pf = pendingPlateFlashes[i];
+      let bestId = null;
+      let bestD = 180;
+      st.structures.forEach((s, key) => {
+        if (!s || s.kind === 'core' || s.alive === false) return;
+        const d = Math.hypot((s.x || 0) - pf.x, (s.y || 0) - pf.y);
+        if (d < bestD) { bestD = d; bestId = s.id || key; }
+      });
+      if (bestId) plateFlashes.set(bestId, Math.max(plateFlashes.get(bestId) || 0, pf.dur));
+    }
+    pendingPlateFlashes.length = 0;
+  }
 
   let camX = 0;
   let camZ = 0;
@@ -461,11 +511,36 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
     if (f > 0) flashes.set(id, Math.max(0, f - dt));
     const fl = f / 0.14;
 
+    const platesLeft = dead ? 0 : turretPlatesRemaining(s, matchMs);
+    const platesActive = platesLeft > 0;
+    if (pool) {
+      if (!dead && s.kind === 'tower' && s.tier === 1 && matchMs < TURRET_PLATE_END_MS) {
+        const prevPlates = pool.lastPlates.get(id);
+        if (prevPlates !== undefined && platesLeft < prevPlates) {
+          plateFlashes.set(id, Math.max(plateFlashes.get(id) || 0, PLATE_FLASH_DUR));
+        }
+        pool.lastPlates.set(id, platesLeft);
+      } else {
+        pool.lastPlates.delete(id);
+      }
+    }
+
+    let pfLeft = plateFlashes.get(id) || 0;
+    if (pfLeft > 0) {
+      const nextPf = pfLeft - dt;
+      if (nextPf <= 0) plateFlashes.delete(id);
+      else plateFlashes.set(id, nextPf);
+    }
+    const pf = pfLeft > 0 ? Math.min(1, pfLeft / PLATE_FLASH_DUR) : 0;
+
     const baseBodyHex = s.team === 'blue' ? 0xa4c6ff : 0xffaeb8;
     _bodyCol.setHex(baseBodyHex);
     if (!dead && hpRatio < 0.60) {
       const charAmt = ((0.60 - hpRatio) / 0.60) * 0.34;
       _bodyCol.lerp(_charCol, charAmt);
+    }
+    if (!dead && pf > 0) {
+      _bodyCol.lerp(_plateGoldCol, pf * 0.78);
     }
 
     // Resolve live attack target (if any) once so both optical turret head and targeting laser share it
@@ -540,7 +615,10 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
           const strobe = 1.02 + 0.34 * (0.5 + 0.5 * Math.sin(t * 14.0 + seed));
           _c.setHex(0xff3642).multiplyScalar(strobe);
         }
-        b.tLedBay.add(x, 0, z, 0, 1.0, 1.0, 1.0, _c, fl * 0.5, tiltPitch, tiltRoll);
+        if (pf > 0) {
+          _c.lerp(_plateGlowCol, pf * 0.88).multiplyScalar(1 + 0.42 * pf);
+        }
+        b.tLedBay.add(x, 0, z, 0, 1.0, 1.0, 1.0, _c, Math.max(fl * 0.5, pf * 0.35), tiltPitch, tiltRoll);
       }
 
       // Articulated top optical turret/dish head: smoothly yaws toward active target or patrols lane approach
@@ -570,6 +648,9 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
 
       // Continuously rotating cooling-dish stabilizer ring
       _c.set(col).multiplyScalar(s.invulnerable ? 0.30 : tgt ? (1.18 + 0.16 * pulse) : 0.74);
+      if (pf > 0) {
+        _c.lerp(_plateGoldCol, pf * 0.90).multiplyScalar(1 + 0.55 * pf);
+      }
       b.tRing.add(x, 0, z, t * 1.65 + seed, 1.0, 1.0, 1.0, _c, 0, tiltPitch, tiltRoll);
 
       // Progressive exhaust smoke & chassis sparks at 50% and 25% HP thresholds (skipped on lite or off-screen)
@@ -582,15 +663,18 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
       }
     }
 
-    if (!dead && nearCam && !hideBars && hp && s.hp < s.maxHp) {
+    if (!dead && nearCam && !hideBars && hp && !s.invulnerable && (s.hp < s.maxHp || platesActive)) {
+      _plateHpOpts.maxHp = s.maxHp || 0;
+      _plateHpOpts.plates = platesActive ? TURRET_PLATES : 0;
       hp.add(
         x,
         isCore ? 4.3 : 5.3,
         z,
         isCore ? 2.4 : 1.8,
-        0.13,
+        platesActive ? 0.155 : 0.13,
         hpRatio,
         s.team === myTeam ? cols.ally : cols.foe,
+        platesActive ? _plateHpOpts : null,
       );
     }
 

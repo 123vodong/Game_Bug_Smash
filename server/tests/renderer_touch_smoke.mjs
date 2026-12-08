@@ -1,0 +1,347 @@
+// server/tests/renderer_touch_smoke.mjs — automated smoke tests for Spec 4:
+// RendererPref capability/fallback/crash-guard resolution, attackMove objectivePriority
+// ('structure' / 'minion') parity on TeamRoom & OfflineSim, and client transport allowlist parity.
+// Run: node server/tests/renderer_touch_smoke.mjs
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { FOUNTAIN } from '../../shared/moba/map.js';
+import {
+  resolveRendererMode,
+  getRendererPref,
+  setRendererPref,
+  markBootStart,
+  markBootOk,
+  consumeFallbackToastReason,
+  buildRendererSwitchUrl,
+} from '../../src/core/RendererPref.js';
+import { TeamRoom } from '../rooms/TeamRoom.js';
+import { OfflineSim } from '../../src/entities/moba/OfflineSim.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+const REAL_DATE_NOW = Date.now;
+let fakeNow = 1_760_400_000_000;
+Date.now = () => fakeNow;
+const advance = (ms) => { fakeNow += ms; return fakeNow; };
+
+const origLog = console.log;
+console.log = (...args) => {
+  if (typeof args[0] === 'string' && args[0].startsWith('[TeamRoom]')) return;
+  origLog(...args);
+};
+
+function makeMemStorage() {
+  const m = new Map();
+  return {
+    getItem(k) { return m.has(k) ? m.get(k) : null; },
+    setItem(k, v) { m.set(k, String(v)); },
+    removeItem(k) { m.delete(k); },
+    clear() { m.clear(); },
+  };
+}
+
+function makeMockDocument({ webgl2 = true, maxTextureSize = 4096, renderer = 'ANGLE (NVIDIA GeForce RTX 3080 Direct3D11)', failMajorCaveat = false } = {}) {
+  let lostCount = 0;
+  const doc = {
+    createElement(tag) {
+      if (tag !== 'canvas') return {};
+      return {
+        width: 0,
+        height: 0,
+        getContext(kind, attrs) {
+          if (kind !== 'webgl2' || !webgl2) return null;
+          if (failMajorCaveat && attrs && attrs.failIfMajorPerformanceCaveat) return null;
+          return {
+            MAX_TEXTURE_SIZE: 0x0D33,
+            getParameter(p) {
+              if (p === 0x0D33) return maxTextureSize;
+              if (p === 0x9246) return renderer;
+              return null;
+            },
+            getExtension(name) {
+              if (name === 'WEBGL_debug_renderer_info') return { UNMASKED_RENDERER_WEBGL: 0x9246 };
+              if (name === 'WEBGL_lose_context') return { loseContext() { lostCount++; } };
+              return null;
+            },
+          };
+        },
+      };
+    },
+    getLostCount: () => lostCount,
+  };
+  return doc;
+}
+
+function makeHeadlessRoom(options = {}) {
+  const room = new TeamRoom();
+  const handlers = {};
+  room.roomId = `touch_${Math.floor(Math.random() * 1e6)}`;
+  room.clients = [];
+  room.broadcast = () => {};
+  room.setSimulationInterval = () => {};
+  room.lock = async () => {};
+  room.unlock = async () => {};
+  room.disconnect = async () => {};
+  room.setMetadata = async () => {};
+  room.onMessage = (type, cb) => { handlers[type] = cb; return () => {}; };
+  room.allowReconnection = () => ({ then() { return this; }, catch() { return this; }, reject() {} });
+  room.onCreate(options);
+
+  function addClient(sessionId, joinOpts = {}) {
+    const auth = room.onAuth(null, joinOpts);
+    const client = { sessionId, auth, userData: {}, view: null, sent: [], send() {} };
+    room.clients.push(client);
+    room.onJoin(client, joinOpts);
+    return client;
+  }
+
+  function startPlaying(now = fakeNow) {
+    if (room.state.phase === 'room' || room.state.phase === 'lobby') room._startSelect(now);
+    if (room.state.phase === 'select') room._startLoading(now);
+    if (room.state.phase === 'loading') room._startPlaying();
+    room.bots.paused = true;
+  }
+
+  return { room, handlers, addClient, startPlaying };
+}
+
+try {
+  // =========================================================================
+  // 1. RendererPref.js with mocked global location / storage / document
+  // =========================================================================
+  {
+    const savedDesc = {
+      location: Object.getOwnPropertyDescriptor(globalThis, 'location'),
+      localStorage: Object.getOwnPropertyDescriptor(globalThis, 'localStorage'),
+      sessionStorage: Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage'),
+      document: Object.getOwnPropertyDescriptor(globalThis, 'document'),
+    };
+    const setGlobal = (name, value) => {
+      Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+    };
+    const restoreGlobals = () => {
+      for (const [k, d] of Object.entries(savedDesc)) {
+        if (d) Object.defineProperty(globalThis, k, d);
+        else delete globalThis[k];
+      }
+    };
+
+    try {
+      const ls = makeMemStorage();
+      const ss = makeMemStorage();
+      const loc = { origin: 'https://game.example', pathname: '/', search: '', hash: '' };
+      setGlobal('localStorage', ls);
+      setGlobal('sessionStorage', ss);
+      setGlobal('location', loc);
+
+      // 1a. URL overrides take highest precedence
+      setGlobal('document', makeMockDocument({ webgl2: true }));
+      setRendererPref('3d');
+      loc.search = '?renderer=2d&scene=team';
+      assert.deepEqual(
+        { mode: resolveRendererMode().mode, reason: resolveRendererMode().reason },
+        { mode: '2d', reason: 'url' },
+        '?renderer=2d overrides saved 3d'
+      );
+
+      setGlobal('document', makeMockDocument({ webgl2: false }));
+      setRendererPref('2d');
+      loc.search = '?renderer=3d';
+      assert.deepEqual(
+        { mode: resolveRendererMode().mode, reason: resolveRendererMode().reason },
+        { mode: '3d', reason: 'url' },
+        '?renderer=3d overrides saved 2d and missing webgl2'
+      );
+
+      // 1b. Default 'auto' with capable WebGL2 -> '3d' ('auto_webgl2') and context disposed
+      ls.clear(); ss.clear(); loc.search = '';
+      const goodDoc = makeMockDocument({ webgl2: true, maxTextureSize: 4096, renderer: 'ANGLE (NVIDIA RTX 4070)' });
+      setGlobal('document', goodDoc);
+      assert.equal(getRendererPref(), 'auto');
+      const rGood = resolveRendererMode();
+      assert.equal(rGood.mode, '3d');
+      assert.equal(rGood.reason, 'auto_webgl2');
+      assert.equal(goodDoc.getLostCount(), 1, 'WebGL2 probe immediately loses throwaway context');
+
+      // 1c. Default 'auto' with no WebGL2 -> '2d' ('fallback_no_webgl2')
+      ls.clear(); ss.clear(); loc.search = '';
+      setGlobal('document', makeMockDocument({ webgl2: false }));
+      const rNoGl = resolveRendererMode();
+      assert.equal(rNoGl.mode, '2d');
+      assert.equal(rNoGl.reason, 'fallback_no_webgl2');
+
+      // 1d. Default 'auto' with SwiftShader / llvmpipe software renderers -> '2d' ('fallback_software')
+      for (const sw of ['Google SwiftShader', 'llvmpipe (LLVM 15.0.7, 256 bits)']) {
+        ls.clear(); ss.clear(); loc.search = '';
+        setGlobal('document', makeMockDocument({ webgl2: true, renderer: sw }));
+        const rSw = resolveRendererMode();
+        assert.equal(rSw.mode, '2d', `${sw} falls back to 2d`);
+        assert.equal(rSw.reason, 'fallback_software', `${sw} reports fallback_software`);
+      }
+
+      // 1e. Crash-guard: markBootStart without markBootOk trips 'fallback_crashed'
+      ls.clear(); ss.clear(); loc.search = '';
+      setGlobal('document', makeMockDocument({ webgl2: true }));
+      markBootStart();
+      const rCrash = resolveRendererMode();
+      assert.equal(rCrash.mode, '2d');
+      assert.equal(rCrash.reason, 'fallback_crashed');
+      assert.equal(consumeFallbackToastReason(rCrash.reason), 'fallback_crashed', 'fallback toast triggers once');
+      assert.equal(consumeFallbackToastReason(rCrash.reason), null, 'fallback toast suppressed on repeat');
+
+      // Healthy boot clears crash-guard
+      markBootStart();
+      markBootOk();
+      const rRecovered = resolveRendererMode();
+      assert.equal(rRecovered.mode, '3d');
+      assert.equal(rRecovered.reason, 'auto_webgl2');
+
+      // 1f. Saved '2d' and '3d' respected when no URL override
+      ss.clear(); loc.search = '';
+      setGlobal('document', makeMockDocument({ webgl2: true }));
+      setRendererPref('2d');
+      const rSaved2d = resolveRendererMode();
+      assert.equal(rSaved2d.mode, '2d');
+      assert.equal(rSaved2d.reason, 'saved');
+
+      setGlobal('document', makeMockDocument({ webgl2: false }));
+      setRendererPref('3d');
+      const rSaved3d = resolveRendererMode();
+      assert.equal(rSaved3d.mode, '3d');
+      assert.equal(rSaved3d.reason, 'saved');
+
+      // Clean switch URL strips stale renderer param while keeping other query params
+      const cleanUrl = buildRendererSwitchUrl('2d', 'https://game.example/play?renderer=3d&scene=team&touch=1');
+      assert.equal(cleanUrl, 'https://game.example/play?scene=team&touch=1');
+    } finally {
+      restoreGlobals();
+    }
+  }
+
+  // =========================================================================
+  // 2. attackMove objectivePriority ('structure' / 'minion') — TeamRoom + OfflineSim
+  // =========================================================================
+  {
+    // 2a. TeamRoom
+    const h = makeHeadlessRoom({ custom: true, name: 'TouchDev', roomName: 'ObjPrioRoom' });
+    const { room } = h;
+    h.addClient('b1', { name: 'TouchDev', champ: 'pixel', autoLock: true });
+    h.startPlaying();
+
+    for (const c of room.champs.values()) { const f = FOUNTAIN[c.team]; c.x = f.x; c.y = f.y; }
+    const me = room.champs.get('b1');
+    const redChamp = [...room.champs.values()].find((c) => c.team === 'red');
+    const redTw = room.structs.get('red_mid_1');
+    assert.ok(redTw && redTw.alive && !redTw.invulnerable);
+
+    // Place me in range of red_mid_1 (radius 70), redChamp (closest to cursor), and enemy minion
+    me.range = 480;
+    me.x = redTw.x - 360;
+    me.y = redTw.y;
+    redChamp.x = me.x + 120; redChamp.y = me.y;
+    const minId = 'u_prio_min';
+    room.units.set(minId, {
+      id: minId, etype: 'unit', utype: 'minion', team: 'red', kind: 'melee',
+      x: me.x + 200, y: me.y, radius: 22, hp: 400, maxHp: 400, alive: true, resetting: false,
+      armor: 0, hitSeq: 0, bush: '', s: { x: me.x + 200, y: me.y, hp: 400, maxHp: 400, alive: true, hit_seq: 0 },
+    });
+    room._updateBushes();
+
+    // objectivePriority: 'structure' picks tower over closer champion & minion
+    advance(100);
+    me.atkReadyAt = 0;
+    assert.equal(room._doOrder(me.id, {
+      type: 'attackMove', x: redChamp.x, y: redChamp.y, cursorTarget: true, objectivePriority: 'structure',
+    }), true);
+    room._champAct(me, 50, fakeNow);
+    assert.equal(me.atkTarget, redTw.id, 'TeamRoom: objectivePriority=structure targets tower over closer champ/minion');
+
+    // objectivePriority: 'minion' picks minion over closer champion & tower
+    advance(100);
+    me.atkReadyAt = 0;
+    assert.equal(room._doOrder(me.id, {
+      type: 'attackMove', x: redChamp.x, y: redChamp.y, cursorTarget: true, objectivePriority: 'minion',
+    }), true);
+    room._champAct(me, 50, fakeNow);
+    assert.equal(me.atkTarget, minId, 'TeamRoom: objectivePriority=minion targets minion over closer champ/tower');
+
+    // Default (no objectivePriority) picks redChamp closest to cursor
+    advance(100);
+    me.atkReadyAt = 0;
+    assert.equal(room._doOrder(me.id, {
+      type: 'attackMove', x: redChamp.x, y: redChamp.y, cursorTarget: true,
+    }), true);
+    room._champAct(me, 50, fakeNow);
+    assert.equal(me.atkTarget, redChamp.id, 'TeamRoom: default attackMove picks champion nearest cursor');
+    room.onDispose();
+
+    // 2b. OfflineSim
+    const sim = new OfflineSim({
+      champ: 'pixel',
+      name: 'LocalTouch',
+      emit: () => {},
+      lobbyMs: 0,
+      sandbox: false,
+    });
+    sim.receive('startNow');
+    for (const c of sim.state.champions.values()) { const f = FOUNTAIN[c.team]; c.x = f.x; c.y = f.y; }
+    const oMe = sim.state.champions.get(sim.localId);
+    const oRed = [...sim.state.champions.values()].find((c) => c.team === 'red');
+    const oTw = sim.state.structures.get('red_mid_1');
+
+    oMe.range = 480;
+    oMe.x = oTw.x - 360;
+    oMe.y = oTw.y;
+    oRed.x = oMe.x + 120; oRed.y = oMe.y;
+    const oMinId = sim._addUnit({ team: 'red', kind: 'melee', x: oMe.x + 200, y: oMe.y, hp: 400 });
+    sim._updateBushes();
+
+    sim.receive('order', { type: 'attackMove', x: oRed.x, y: oRed.y, cursorTarget: true, objectivePriority: 'structure' });
+    assert.equal(sim._acquireAttackMove(oMe, oMe.attackMove).inRange?.id, oTw.id, 'OfflineSim: objectivePriority=structure picks tower');
+
+    sim.receive('order', { type: 'attackMove', x: oRed.x, y: oRed.y, cursorTarget: true, objectivePriority: 'minion' });
+    assert.equal(sim._acquireAttackMove(oMe, oMe.attackMove).inRange?.id, oMinId, 'OfflineSim: objectivePriority=minion picks minion');
+
+    sim.receive('order', { type: 'attackMove', x: oRed.x, y: oRed.y, cursorTarget: true });
+    assert.equal(sim._acquireAttackMove(oMe, oMe.attackMove).inRange?.id, oRed.id, 'OfflineSim: default attackMove picks champion');
+  }
+
+  // =========================================================================
+  // 3. Transport Allowlist Parity (SimSource.js, room.js, TeamModeScene.js)
+  // =========================================================================
+  {
+    const REQUIRED_TYPES = [
+      'emote',
+      'draftModeDeny',
+      'banDeny',
+      'pickDeny',
+      'shopUndo',
+      'ping',
+      'deathRecap',
+      'matchStats',
+    ];
+    const targets = [
+      { rel: 'src/three/core/SimSource.js', re: /const\s+types\s*=\s*\[([^\]]+)\]/ },
+      { rel: 'src/three/net/room.js', re: /const\s+TYPES\s*=\s*\[([^\]]+)\]/ },
+      { rel: 'src/scenes/TeamModeScene.js', re: /const\s+MSG_TYPES\s*=\s*\[([^\]]+)\]/ },
+    ];
+
+    for (const { rel, re } of targets) {
+      const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      const m = src.match(re);
+      assert.ok(m, `${rel}: could not locate transport allowlist array`);
+      const items = [...m[1].matchAll(/['"]([^'"]+)['"]/g)].map((x) => x[1]);
+      const set = new Set(items);
+      const missing = REQUIRED_TYPES.filter((t) => !set.has(t));
+      assert.deepEqual(missing, [], `${rel}: transport allowlist missing required message types: ${missing.join(', ')}`);
+    }
+  }
+} finally {
+  Date.now = REAL_DATE_NOW;
+  console.log = origLog;
+}
+
+console.log('renderer_touch_smoke: all checks passed');

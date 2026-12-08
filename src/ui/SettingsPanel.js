@@ -1,18 +1,35 @@
-// SettingsPanel — volume, mute, screen shake, flashes, Team FX quality, "replay tutorials",
-// a controls card per mode, and About/credits. Opens from the menu (SETTINGS / about link)
-// and can be opened from any scene (e.g. a pause card):
+// SettingsPanel — volume, mute, screen shake, flashes, Team FX quality, Renderer mode,
+// "replay tutorials", a controls card per mode, and About/credits. Opens from the menu
+// (SETTINGS / about link) and can be opened from any scene (e.g. a pause card):
 //
 //   import { SettingsPanel } from '../ui/SettingsPanel.js';
 //   SettingsPanel.open(this, { tab: 'controls', onClose: () => … });   // tab: settings|controls|about
 //
-// Everything persists immediately (SaveManager settings / `muted` / bugsmash.team.fx).
+// Everything persists immediately (SaveManager settings / `muted` / bugsmash.team.fx / bs.renderer).
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import { SaveManager } from '../core/SaveManager.js';
 import { AudioManager } from '../core/AudioManager.js';
 import { fxPrefsChanged } from '../core/FxPrefs.js';
+import {
+  getRendererPref,
+  setRendererPref,
+  probeWebGL2Capability,
+  buildRendererSwitchUrl,
+} from '../core/RendererPref.js';
 import { getLang, setLang, t } from '../core/I18n.js';
 import { Modal, NEON, FONT_HEAD, FONT_MONO, label, toggle, slider, segmented, button, tabs, toast } from './panelKit.js';
 
 const isTouch = () => (('ontouchstart' in window) || (navigator.maxTouchPoints > 0));
+
+function tr(key, fallback, vars = null) {
+  const s = t(key, vars);
+  if (s && s !== key) return s;
+  let out = fallback;
+  if (vars && typeof vars === 'object') {
+    for (const [k, v] of Object.entries(vars)) out = out.replaceAll(`{${k}}`, String(v));
+  }
+  return out;
+}
 
 // Controls per mode (kept in sync with each scene's own hint line).
 const CONTROLS = {
@@ -39,7 +56,7 @@ const CONTROLS = {
     keys: [
       ['Right/left-click', 'move · click enemy = attack'], ['Q W E R', 'skills at cursor'],
       ['D F', 'summoner spells'], ['SPACE', 'attack nearest'], ['B', 'recall'],
-      ['P', 'shop'], ['C', 'info'], ['TAB', 'scores'],
+      ['P', 'shop'], ['C', 'info'], ['TAB', 'scores'], ['Ctrl+6', 'mastery emote'],
     ],
     touch: [['Joystick', 'move'], ['⚔', 'attack'], ['Skill / D F', 'auto-aim'], ['🏠 🛒 ℹ', 'recall · shop · info']],
   },
@@ -60,7 +77,7 @@ export const SettingsPanel = {
   /** Open the panel. Returns the Modal. */
   open(scene, { tab = 'settings', onClose } = {}) {
     let activeTab = tab;
-    const m = new Modal(scene, { w: 960, h: 620, title: t('set.title'), accent: NEON.teal, onClose });
+    const m = new Modal(scene, { w: 960, h: 660, title: t('set.title'), accent: NEON.teal, onClose });
     const content = scene.add.container(0, 0);
     m.body.add(content);
     const renderTab = (id) => {
@@ -107,45 +124,69 @@ function buildSettings(scene, c, m, onLangRefresh) {
     }));
   };
 
-  let y = -168;
+  let y = -186;
   // 2x2 audio bus mixer: Master, SFX, Music, Announcer
   addBusSlider(-colW / 2, -175, y, t('set.volume'), 'master', 'volume', s.volume, 0.8, 'sfx');
   addBusSlider(20, 235, y, 'SFX', 'sfx', 'sfxVolume', s.sfxVolume, 1.0, 'sfx');
-  y += 50;
+  y += 48;
   addBusSlider(-colW / 2, -175, y, 'Music', 'music', 'musicVolume', s.musicVolume, 0.55, 'music');
   addBusSlider(20, 235, y, 'Announcer', 'announcer', 'announcerVolume', s.announcerVolume, 0.9, 'announcer');
-  y += 52;
+  y += 50;
   const mute = toggle(scene, 0, y, colW, t('set.sound'), !SaveManager.isMuted(), (on) => {
     SaveManager.setMuted(!on); AudioManager.setMuted(!on);
     if (on) AudioManager.volumePreview();
   }, { sub: t('set.soundSub') });
   c.add(mute);
-  y += 54;
+  y += 50;
   c.add(toggle(scene, 0, y, colW, t('set.shake'), s.shake, (on) => {
     SaveManager.setSettings({ shake: on }); fxPrefsChanged();
     if (on) scene.cameras.main.shake(160, 0.006);
   }, { sub: t('set.shakeSub') }));
-  y += 54;
+  y += 50;
   c.add(toggle(scene, 0, y, colW, t('set.flashes'), s.flashes, (on) => {
     SaveManager.setSettings({ flashes: on }); fxPrefsChanged();
   }, { sub: t('set.flashesSub') }));
-  y += 56;
+  y += 52;
   c.add(label(scene, -colW / 2, y - 9, t('set.fx'), { fontSize: 18 }).setOrigin(0, 0.5));
   c.add(label(scene, -colW / 2, y + 13, t('set.fxSub'), { fontSize: 12, color: '#8fa8b8' }).setOrigin(0, 0.5));
-  c.add(segmented(scene, colW / 2 - 165, y, 104, 38, [
+  c.add(segmented(scene, colW / 2 - 165, y, 104, 36, [
     { id: 'auto', text: 'AUTO' }, { id: 'high', text: 'HIGH' }, { id: 'low', text: 'LOW' },
   ], SaveManager.getTeamFx(), (id) => SaveManager.setTeamFx(id), NEON.teal));
-  y += 58;
+  y += 54;
+  c.add(label(scene, -colW / 2, y - 9, tr('set.renderer', 'Renderer'), { fontSize: 18 }).setOrigin(0, 0.5));
+  c.add(label(scene, -colW / 2, y + 13, tr('set.rendererSub', 'Auto uses 3D on WebGL2 devices; 2D for older GPUs'), { fontSize: 12, color: '#8fa8b8' }).setOrigin(0, 0.5));
+  const modeLabels = {
+    auto: tr('set.renderer.auto', 'AUTO (3D)'),
+    '3d': tr('set.renderer.3d', '3D'),
+    '2d': tr('set.renderer.2d', '2D'),
+  };
+  c.add(segmented(scene, colW / 2 - 170, y, 108, 36, [
+    { id: 'auto', text: modeLabels.auto },
+    { id: '3d', text: modeLabels['3d'] },
+    { id: '2d', text: modeLabels['2d'] },
+  ], getRendererPref(), (id) => {
+    const saved = setRendererPref(id);
+    const modeText = modeLabels[saved] || saved.toUpperCase();
+    const shouldReload3d = saved === '3d' || (saved === 'auto' && probeWebGL2Capability().supported);
+    if (shouldReload3d) {
+      toast(scene, tr('set.renderer.reloadToast', 'Switching to {mode} renderer... reloading', { mode: modeText }), '#00d9ff');
+      const nextUrl = buildRendererSwitchUrl(saved);
+      setTimeout(() => { window.location.assign(nextUrl); }, 650);
+    } else {
+      toast(scene, tr('set.renderer.savedToast', 'Renderer preference saved: {mode}', { mode: modeText }), '#7ed957');
+    }
+  }, NEON.cyan));
+  y += 54;
   c.add(label(scene, -colW / 2, y - 9, t('set.lang'), { fontSize: 18 }).setOrigin(0, 0.5));
   c.add(label(scene, -colW / 2, y + 13, t('set.langSub'), { fontSize: 12, color: '#8fa8b8' }).setOrigin(0, 0.5));
-  c.add(segmented(scene, colW / 2 - 110, y, 104, 38, [
+  c.add(segmented(scene, colW / 2 - 110, y, 104, 36, [
     { id: 'en', text: 'ENGLISH' }, { id: 'vi', text: 'TIẾNG VIỆT' },
   ], getLang(), (id) => {
     setLang(id);
     AudioManager.uiClick?.();
     onLangRefresh?.();
   }, NEON.cyan));
-  y += 60;
+  y += 58;
   c.add(button(scene, -colW / 2 + 150, y, 300, 44, t('set.replay'), {
     color: NEON.yellow, fontSize: 15,
     onClick: () => {

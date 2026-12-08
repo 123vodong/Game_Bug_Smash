@@ -12,6 +12,7 @@ import { t, onLangChange } from '../../core/I18n.js';
 import { esc } from './tooltip.js';
 import { hudIconHtml, statIconHtml, itemIconHtml, teamIconHtml } from './shop.js';
 import { champCrestSvg, spellIconHtml } from './select-icons.js';
+import { augmentIconHtml } from './augment-spell-icons.js';
 
 const toArr = (a) => (!a ? [] : Array.isArray(a) ? a : Array.from(a));
 const LANE_ORDER = ['top', 'jungle', 'mid', 'bot', 'support'];
@@ -48,12 +49,10 @@ const BOARD_CSS = `
 #bsh-root .sbr .nm b { display: inline-flex; max-width: 100%; }
 #bsh-root .sbr .nm .sbr-name-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #bsh-root .sbr .nm .sub { gap: 3px; flex-wrap: nowrap; }
-#bsh-root .sbr-sp { display: inline-flex; align-items: center; vertical-align: middle; }
+#bsh-root .sbr-sp { display: inline-flex; align-items: center; vertical-align: middle; line-height: 0; border-radius: 3px; overflow: hidden; }
 #bsh-root .sbr-aug {
-  display: inline-flex; align-items: center; gap: 1px;
-  padding: 0 3px; border-radius: 2px;
-  font: 800 9px/1.2 Consolas, monospace;
-  color: var(--ac, #f0d58a);
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; border-radius: 3px; line-height: 0; overflow: hidden;
   background: rgba(6,11,18,.82);
   border: 1px solid color-mix(in srgb, var(--ac, #f0d58a) 55%, transparent);
 }
@@ -198,15 +197,14 @@ export function createScoreboard({ root, source }) {
         const rk = !c.isBot && c.rank ? ` · ${esc(c.rank)}` : '';
         const spHtml = [c.spellD, c.spellF]
           .filter((sid) => sid && SPELLS[sid])
-          .map((sid) => `<span class="sbr-sp" title="${esc(SPELLS[sid].name)}">${spellIconHtml(sid, 14)}</span>`)
+          .map((sid) => `<span class="sbr-sp" title="${esc(SPELLS[sid].name)}">${spellIconHtml(sid, 16)}</span>`)
           .join('');
         const augHtml = augs
           .filter((a) => a && AUGMENTS[a])
           .map((a) => {
             const ag = AUGMENTS[a];
             const col = hexColor(RARITY_COLOR?.[ag.rarity], '#f0d58a');
-            const tier = String(ag.rarity || 'c').slice(0, 1).toUpperCase();
-            return `<span class="sbr-aug" style="--ac:${col}" title="${esc(ag.name)} (${esc(ag.rarity || 'common')})">${hudIconHtml('sparkle', 13, col)}<span>${tier}</span></span>`;
+            return `<span class="sbr-aug" style="--ac:${col}" title="${esc(ag.name)} (${esc(ag.rarity || 'common')})">${augmentIconHtml(a, 18)}</span>`;
           })
           .join('');
         const deadSub = c.dead ? ` · ${hudIconHtml('skull', 11, '#ff5e5e')}` : '';
