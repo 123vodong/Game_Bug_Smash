@@ -8,15 +8,17 @@ void main(){ vU = position.xz; vB = iB; vC = iC; float c = cos(iA.w), s = sin(iA
   vec2 p = vec2(position.x * iB.x, position.z * iB.y); p = vec2(p.x * c - p.y * s, p.x * s + p.y * c);
   gl_Position = projectionMatrix * viewMatrix * vec4(iA.x + p.x, iA.y, iA.z + p.y, 1.0); }`;
 // iB = (sx, sz, age01 (-1 = persistent), type); iC = (rgb, alpha)
-const FRAG = `varying vec2 vU; varying vec4 vB; varying vec4 vC;
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
+const FRAG = `precision highp float;
+varying vec2 vU; varying vec4 vB; varying vec4 vC;
 float band(float d, float c, float w){ return 1.0 - smoothstep(w * 0.5, w, abs(d - c)); }
 void main(){
   float t = vB.z, ty = vB.w, d = length(vU); if (d > 1.0 && ty != 3.0) discard;
-  float f = t < 0.0 ? 0.0 : t, inv = 1.0 - f, a = 0.0, core = 0.0; float ang = atan(vU.y, vU.x);
+  float f = t < 0.0 ? 0.0 : t, inv = 1.0 - f, a = 0.0, core = 0.0; float ang = (d > 0.0001) ? atan(vU.y, vU.x) : 0.0;
   if (ty < 0.5) { float R = t < 0.0 ? 0.9 : mix(0.3, 1.0, 1.0 - inv * inv); a = band(d, R, 0.16 * inv + 0.05) * (t < 0.0 ? 1.0 : inv) + band(d, R * 0.82, 0.05) * 0.45 * inv; }
-  else if (ty < 1.5) { a = pow(1.0 - d, 1.4) * (t < 0.0 ? 1.0 : inv * inv); core = pow(1.0 - d, 4.0); }
-  else if (ty < 2.5) { float R = mix(0.35, 1.0, 1.0 - inv * inv); float sp = pow(abs(cos(ang * 4.0)), 10.0) * smoothstep(R, R * 0.2, d); a = (sp * 1.4 + pow(1.0 - d, 3.0) * 0.6) * inv; core = sp; }
-  else if (ty < 3.5) { float u = vU.x * 0.5 + 0.5; if (u < 0.0 || u > 1.0) discard; float w = 1.0 - abs(vU.y); a = pow(u, 1.6) * w * w * (t < 0.0 ? 1.0 : inv); core = pow(u, 6.0) * w * w * w; }
+  else if (ty < 1.5) { float rd = max(0.0001, 1.0 - d); a = pow(rd, 1.4) * (t < 0.0 ? 1.0 : inv * inv); core = pow(rd, 4.0); }
+  else if (ty < 2.5) { float R = mix(0.35, 1.0, 1.0 - inv * inv); float sp = pow(max(0.0001, abs(cos(ang * 4.0))), 10.0) * smoothstep(R, R * 0.2, d); a = (sp * 1.4 + pow(max(0.0001, 1.0 - d), 3.0) * 0.6) * inv; core = sp; }
+  else if (ty < 3.5) { float u = vU.x * 0.5 + 0.5; if (u < 0.0 || u > 1.0) discard; float w = max(0.0, 1.0 - abs(vU.y)); float ug = max(0.0001, u); a = pow(ug, 1.6) * w * w * (t < 0.0 ? 1.0 : inv); core = pow(ug, 6.0) * w * w * w; }
   else if (ty < 4.5) { float arm = max(1.0 - smoothstep(0.12, 0.24, abs(vU.x)) * step(abs(vU.y), 1.0), 0.0) * (1.0 - smoothstep(0.5, 1.0, abs(vU.y)));
     float arm2 = (1.0 - smoothstep(0.12, 0.24, abs(vU.y))) * (1.0 - smoothstep(0.5, 1.0, abs(vU.x))); a = max(arm, arm2) * (t < 0.0 ? 1.0 : inv); core = a * a; }
   else if (ty < 5.5) { float hx = max(abs(vU.x) * 0.866 + abs(vU.y) * 0.5, abs(vU.y)); float R = t < 0.0 ? 0.9 : mix(0.6, 1.0, 1.0 - inv * inv); a = (band(hx, R, 0.12) + 0.18 * step(hx, R)) * (t < 0.0 ? 1.0 : inv); }

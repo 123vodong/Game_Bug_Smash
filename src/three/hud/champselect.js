@@ -1,190 +1,1945 @@
-// src/three/hud/champselect.js — 3D champion select + loading screen (same rules as src/scenes/TeamSelectScene.js).
-// Author: Duke Nguyen
+// src/three/hud/champselect.js — 3D Draft Champion Select & 5v5 Matchup Loading Screen.
+// Author: Duke Nguyen <duc.nguyen@onethesis.com>
 //
-// createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeave, spells })
-//   snap() -> { phase:'select'|'loading', selectEndsAt, loadingEndsAt, now, rows:[{id,team,champ,locked,name,isBot,spellD,spellF}] }
-//   onPick(champId) / onLock() / onSpells(d, f) — the caller owns the transport (room.send or LocalDraft).
-// Rules mirrored from 2D: a champion a TEAMMATE hovers or locked cannot be taken (enemy duplicates are fine), allies' hovers are
-// visible, enemies only show once locked, picks are throttled above PICK_RATE_MS, Enter locks in, arrows browse.
+// createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeave, spells }) -> { update(), destroy() }
+//   snap() -> { phase:'select'|'loading', selectEndsAt, loadingEndsAt, now, rows:[{id,team,champ,locked,name,isBot,spellD,spellF,hat?}] }
+//   onPick(champId) / onLock() / onSpells(d, f) / onLeave() — caller owns the transport (room.send or LocalDraft).
+//
+// Draft rules:
+// - Teammates' hovers & locks are visible and block duplicate picks; enemy duplicates are allowed.
+// - Enemies remain hidden ("Picking..." / "Hovering...") until locked in.
+// - Picks are rate-throttled above PICK_RATE_MS with optimistic local selection and server-echoed auto-lock.
+// - Persistent DOM scaffold: mounted once and patched in-place so scrollTop, search focus, and spell popover never reset.
+
 import { CHAMPIONS, CHAMPION_IDS, ROLE_ORDER, isChampionId } from '../../../shared/moba/champions.js';
-import { SPELLS, SPELL_IDS, DEFAULT_SPELLS, validSpellPair } from '../../../shared/moba/spells.js';
+import { SPELLS, SPELL_IDS, DEFAULT_SPELLS, ROLE_SPELLS, validSpellPair, isSpellId } from '../../../shared/moba/spells.js';
 import { TEAM_INFO, TEAM_SIZE, SELECT_MS, LOADING_MS, PICK_RATE_MS } from '../../../shared/moba/rules.js';
 import { tText } from '../../core/I18n.js';
+import { AudioManager } from '../../core/AudioManager.js';
+import { UI_ICONS, champCrestSvg, spellIconHtml, laneIconHtml } from './select-icons.js';
+import { createChampStage3D } from './champ-stage3d.js';
 
 const SEND_GAP_MS = PICK_RATE_MS + 30;
 const OPTIMISTIC_MS = 900;
-const ORDER = [...CHAMPION_IDS].sort((a, b) => (ROLE_ORDER.indexOf(CHAMPIONS[a].lane) - ROLE_ORDER.indexOf(CHAMPIONS[b].lane)) || (CHAMPION_IDS.indexOf(a) - CHAMPION_IDS.indexOf(b)));
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const css = `
-.bscs{position:fixed;inset:0;z-index:9500;display:flex;flex-direction:column;gap:10px;padding:14px;box-sizing:border-box;background:radial-gradient(circle at 50% 0,#132c2d 0,#05090c 62%);color:#eee9da;font:14px "Segoe UI",system-ui,sans-serif;overflow:hidden}
-.bscs *{box-sizing:border-box}
-.bscs-top{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
-.bscs-top h1{margin:0;font-size:24px;letter-spacing:.06em}
-.bscs-cd{font-size:26px;font-weight:800;color:#ffd23f;min-width:70px}
-.bscs-sub{color:#8fa0c4;font-size:13px}
-.bscs-msg{color:#ffb347;font-size:13px;min-height:18px}
-.bscs-main{flex:1;min-height:0;display:grid;grid-template-columns:230px 1fr 230px;gap:12px}
-.bscs-col{display:flex;flex-direction:column;gap:8px;overflow:auto}
-.bscs-slot{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:4px;background:#0a171a;border:1px solid #3f5652;border-left:4px solid var(--tc)}
-.bscs-slot.me{border-color:#ffd23f;border-left-color:#ffd23f}
-.bscs-slot.lk{background:linear-gradient(145deg,#19383a,#0a171a)}
-.bscs-slot .em{font-size:26px;width:34px;text-align:center}
-.bscs-slot small{display:block;color:#8fa0c4}
-.bscs-mid{display:flex;flex-direction:column;gap:8px;min-height:0}
-.bscs-chips{display:flex;gap:6px;flex-wrap:wrap}
-.bscs-chip{padding:6px 12px;border-radius:2px;border:1px solid #3b5552;background:#091518;color:#95aaa5;font-size:12px;font-weight:700;cursor:pointer}
-.bscs-chip.on{border-color:#c89b3c;background:#34331f;color:#fff3c7}
-.bscs-grid{flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:6px;align-content:start}
-.bscs-c{padding:8px;border-radius:4px;background:linear-gradient(145deg,#102629,#071013);border:1px solid #3f5652;cursor:pointer;text-align:center;color:#eee9da}
-.bscs-c:hover{border-color:#0ac8b9}
-.bscs-c .e{font-size:28px;display:block}
-.bscs-c .n{font-weight:700;font-size:13px;display:block}
-.bscs-c .r{color:#8fa0c4;font-size:11px}
-.bscs-c.mine{border-color:#f0d58a;box-shadow:inset 0 0 0 1px #f0d58a}
-.bscs-c.locked{border-color:#7ed957;background:linear-gradient(145deg,#1d3d24,#08140c)}
-.bscs-c.taken,.bscs-c.off{opacity:.38;cursor:not-allowed}
-.bscs-det{padding:10px 12px;border-radius:2px;background:linear-gradient(145deg,#102629,#071013);border:1px solid #80672f;box-shadow:inset 3px 0 0 #c89b3c;max-height:34vh;overflow:auto}
-.bscs-det .sk{display:inline-flex;align-items:center;gap:6px;margin:6px 8px 0 0;padding:5px 10px;border-radius:2px;background:#0a171a;border:1px solid #3f5652;font-size:12px}
-.bscs-det .sk b{color:#f0d58a}
-.bscs-det p{margin:4px 0 0;color:#b8c4c0;font-size:12px}
-.bscs-bot{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.bscs-bot select{padding:7px 9px;background:#091518;color:#eee9da;border:1px solid #5e5438;border-radius:2px}
-.bscs-btn{padding:12px 22px;border:1px solid #c89b3c;border-radius:4px;background:linear-gradient(155deg,#254631,#101b16);color:#f5edcf;font-weight:800;font-size:15px;letter-spacing:.05em;cursor:pointer}
-.bscs-btn:hover:not(:disabled){filter:brightness(1.15)}
-.bscs-btn:disabled{opacity:.45;cursor:not-allowed}
-.bscs-ghost{padding:8px 14px;border:1px solid #80672f;border-radius:2px;background:#091518;color:#c8b878;font-weight:700;cursor:pointer}
-.bscs-bar{height:10px;border-radius:5px;background:#0a171a;border:1px solid #3f5652;overflow:hidden}
-.bscs-bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#0ac8b9,#7ed957)}
-@media (max-width:900px){.bscs-main{grid-template-columns:1fr}.bscs-col{flex-direction:row;overflow-x:auto}}
+const SPELL_EDIT_HOLD_MS = 800;
+const SPELL_STORAGE_KEY = 'bugsmash.team.spells';
+const SKILL_SLOTS = ['q', 'w', 'e', 'r'];
+const LANE_FILTERS = ['all', ...ROLE_ORDER];
+
+const ORDER = [...CHAMPION_IDS].sort(
+  (a, b) => (ROLE_ORDER.indexOf(CHAMPIONS[a].lane) - ROLE_ORDER.indexOf(CHAMPIONS[b].lane))
+    || (CHAMPION_IDS.indexOf(a) - CHAMPION_IDS.indexOf(b))
+);
+
+const LANE_COLORS = {
+  top: '#f59e0b',
+  jungle: '#22c55e',
+  mid: '#a855f7',
+  bot: '#38bdf8',
+  support: '#f472b6',
+};
+
+const LOADING_TIPS = [
+  'Tip: Never deploy on Friday without Alt+Tab ready to cross walls.',
+  'Tip: kill -9 secures river epics and heals you when terminating neutral bugs.',
+  'Tip: Spend gold in the Office Supply Store while waiting for respawn.',
+  'Tip: Recall (B) to the break room before a major deadline fight.',
+  'Tip: Watch the minimap for Golden Bug and THE DEADLINE spawn timers.',
+  'Tip: Hold Space in-match to focus the nearest enemy champion or tower.',
+  'Tip: Escalate cuts enemy healing by 50% — ideal against sustain supports.',
+];
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[c]));
+
+function hexCss(num, fallback = '#0ac8b9') {
+  if (!Number.isFinite(num)) return fallback;
+  return '#' + ((num >>> 0) & 0xffffff).toString(16).padStart(6, '0');
+}
+
+function resizeSvg(svg, size) {
+  const s = Math.max(10, Math.round(Number(size) || 16));
+  return svg
+    .replace(/width="[^"]*"/, `width="${s}"`)
+    .replace(/height="[^"]*"/, `height="${s}"`);
+}
+
+function fmtCountdown(ms) {
+  const sec = Math.max(0, Math.ceil(ms / 1000));
+  const m = Math.floor(sec / 60);
+  const r = sec % 60;
+  return `${m}:${String(r).padStart(2, '0')}`;
+}
+
+function normPct(val, lo, hi) {
+  if (!Number.isFinite(val)) return 20;
+  const t = (val - lo) / Math.max(1, hi - lo);
+  return Math.round(Math.max(14, Math.min(100, t * 100)));
+}
+
+function mysteryCrestSvg(size = 40, accent = '#3b5263') {
+  const s = Math.max(20, Math.round(Number(size) || 40));
+  return `<svg viewBox="0 0 64 64" width="${s}" height="${s}" fill="none" aria-hidden="true" style="display:block;flex-shrink:0">`
+    + `<polygon points="32,2.5 57.5,17.2 57.5,46.8 32,61.5 6.5,46.8 6.5,17.2" fill="#060c14" stroke="#223442" stroke-width="2.2"/>`
+    + `<polygon points="32,5.6 54.8,18.8 54.8,45.2 32,58.4 9.2,45.2 9.2,18.8" fill="#0b141d" stroke="${accent}" stroke-width="1.5" stroke-dasharray="4 3"/>`
+    + `<path d="M26.8 26.2C26.8 23.1 29.1 21 32.1 21C35.2 21 37.4 23 37.4 25.8C37.4 28.2 35.9 29.4 33.9 30.8C32.5 31.8 32 32.7 32 34.8" stroke="#7d95a8" stroke-width="2.6" stroke-linecap="round"/>`
+    + `<circle cx="32" cy="40.8" r="1.9" fill="#7d95a8"/>`
+    + `</svg>`;
+}
+
+function loadStoredSpells() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SPELL_STORAGE_KEY) || 'null');
+    if (Array.isArray(parsed) && validSpellPair(parsed[0], parsed[1])) return [parsed[0], parsed[1]];
+  } catch (_) { /* ignore storage errors */ }
+  return null;
+}
+
+function saveStoredSpells(pair) {
+  try {
+    localStorage.setItem(SPELL_STORAGE_KEY, JSON.stringify(pair));
+  } catch (_) { /* ignore storage errors */ }
+}
+
+function setText(el, val) {
+  if (el && el._t !== val) {
+    el._t = val;
+    el.textContent = val;
+  }
+}
+
+function setHtml(el, val) {
+  if (el && el._h !== val) {
+    el._h = val;
+    el.innerHTML = val;
+  }
+}
+
+function setHidden(el, hide) {
+  if (el && el.hidden !== !!hide) el.hidden = !!hide;
+}
+
+const CSS = `
+.bscs{
+  position:fixed;inset:0;z-index:9500;overflow:hidden;
+  background:#060b12;color:#e9f1f5;
+  font:13px/1.35 "Segoe UI",system-ui,-apple-system,sans-serif;
+  user-select:none;-webkit-user-select:none;
+  padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);
+}
+.bscs *,.bscs *::before,.bscs *::after{box-sizing:border-box}
+.bscs [hidden]{display:none !important}
+.bscs button,.bscs input{font:inherit;color:inherit}
+
+/* Full-bleed 3D turntable stage + atmospheric framing vignette */
+.bscs-stage{position:absolute;inset:0;z-index:0}
+.bscs-vignette{
+  position:absolute;inset:0;z-index:0;pointer-events:none;
+  background:
+    radial-gradient(ellipse 56% 52% at 50% 42%, rgba(6,11,18,0) 0%, rgba(6,11,18,0.28) 65%, rgba(4,8,14,0.82) 100%),
+    linear-gradient(180deg, rgba(5,10,16,0.72) 0%, rgba(5,10,16,0) 16%, rgba(5,10,16,0) 68%, rgba(5,10,16,0.86) 100%);
+}
+
+/* Main non-blocking UI shell */
+.bscs-ui{
+  position:relative;z-index:1;width:100%;height:100%;
+  display:flex;flex-direction:column;pointer-events:none;
+}
+
+/* Top Command Header */
+.bscs-top{
+  position:relative;height:58px;flex:0 0 58px;pointer-events:auto;
+  display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px;
+  padding:0 16px;
+  background:rgba(7,13,21,0.88);
+  border-bottom:1px solid rgba(72,114,132,0.34);
+  backdrop-filter:blur(10px);
+  z-index:10;
+}
+.bscs-top-l{display:flex;align-items:center;gap:10px;min-width:0}
+.bscs-phase-pill{
+  display:inline-flex;align-items:center;gap:7px;flex-shrink:0;
+  padding:5px 10px;border-radius:3px;
+  background:rgba(10,200,185,0.12);border:1px solid rgba(10,200,185,0.42);
+  color:#9ef6ee;font-size:11px;font-weight:800;letter-spacing:0.1em;text-transform:uppercase;
+}
+.bscs-phase-pill .dot{
+  width:7px;height:7px;border-radius:50%;background:#0ac8b9;
+  box-shadow:0 0 8px #0ac8b9;animation:bscsPulse 1.6s ease-in-out infinite;
+}
+.bscs-phase-pill.is-locked{
+  background:rgba(126,217,87,0.14);border-color:rgba(126,217,87,0.5);color:#bdf5a0;
+}
+.bscs-phase-pill.is-locked .dot{background:#7ed957;box-shadow:0 0 8px #7ed957;animation:none}
+.bscs-phase-pill.is-loading{
+  background:rgba(240,213,138,0.14);border-color:rgba(240,213,138,0.48);color:#f7e4ac;
+}
+.bscs-phase-pill.is-loading .dot{background:#f0d58a;box-shadow:0 0 8px #f0d58a}
+
+.bscs-ready-pill{
+  display:inline-flex;align-items:center;gap:5px;flex-shrink:0;
+  padding:4px 9px;border-radius:3px;
+  background:rgba(15,27,39,0.8);border:1px solid rgba(90,126,144,0.32);
+  color:#a8c0cf;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;
+}
+.bscs-ready-pill svg{color:#c89b3c}
+.bscs-msg{
+  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:12px;color:#93adbd;
+}
+.bscs-msg.is-err{color:#ff847c;font-weight:700}
+
+.bscs-top-c{display:flex;align-items:center;justify-content:center}
+.bscs-cd{
+  min-width:86px;text-align:center;
+  font-size:28px;font-weight:900;letter-spacing:0.06em;
+  font-variant-numeric:tabular-nums;color:#f5e6bd;
+  text-shadow:0 0 14px rgba(240,213,138,0.32);
+  transition:color 0.2s ease;
+}
+.bscs-cd.urgent{
+  color:#ff5e5e;text-shadow:0 0 16px rgba(255,94,94,0.65);
+  animation:bscsUrgent 0.75s ease-in-out infinite;
+}
+
+.bscs-top-r{display:flex;align-items:center;justify-content:flex-end;gap:10px}
+.bscs-leave{
+  display:inline-flex;align-items:center;gap:6px;
+  height:36px;padding:0 13px;border-radius:3px;cursor:pointer;
+  background:rgba(15,24,34,0.82);border:1px solid rgba(155,127,68,0.45);
+  color:#d9c896;font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;
+  transition:border-color 0.15s,background 0.15s,color 0.15s;
+}
+.bscs-leave:hover{border-color:#f0d58a;background:rgba(36,46,56,0.92);color:#fff}
+
+.bscs-cd-rail{
+  position:absolute;left:0;right:0;bottom:-1px;height:3px;
+  background:rgba(20,38,50,0.9);overflow:hidden;pointer-events:none;
+}
+.bscs-cd-fill{
+  height:100%;width:100%;
+  background:linear-gradient(90deg,#0ac8b9 0%,#f0d58a 100%);
+  box-shadow:0 0 10px rgba(10,200,185,0.6);
+  transition:width 0.18s linear,background 0.2s ease;
+}
+.bscs-cd-fill.urgent{
+  background:linear-gradient(90deg,#ff3b5c 0%,#ff8c42 100%);
+  box-shadow:0 0 12px rgba(255,68,92,0.8);
+}
+
+/* Main 3-column Draft Workspace */
+.bscs-draft{
+  flex:1;min-height:0;
+  display:grid;grid-template-columns:248px minmax(0,1fr) 248px;
+  gap:12px;padding:10px 12px 12px;
+  pointer-events:none;
+}
+
+/* Ally & Enemy Team Columns */
+.bscs-col{
+  display:flex;flex-direction:column;gap:8px;min-height:0;
+  pointer-events:auto;
+  padding:10px;border-radius:5px;
+  background:rgba(7,13,21,0.78);
+  border:1px solid rgba(68,108,126,0.28);
+  backdrop-filter:blur(8px);
+  align-self:start;max-height:100%;overflow:auto;
+}
+.bscs-col.ally{border-top:2px solid #39c2ff}
+.bscs-col.enemy{border-top:2px solid #ff5e5e}
+.bscs-col-hdr{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding-bottom:6px;border-bottom:1px solid rgba(76,112,130,0.24);
+  font-size:11px;font-weight:800;letter-spacing:0.1em;text-transform:uppercase;
+}
+.bscs-col-hdr .tag{color:#7c97aa;font-weight:700;letter-spacing:0.04em}
+.bscs-col-list{display:flex;flex-direction:column;gap:7px}
+
+.bscs-slot{
+  display:flex;align-items:center;gap:9px;
+  padding:7px 8px;border-radius:4px;min-height:56px;
+  background:rgba(11,21,31,0.86);
+  border:1px solid rgba(64,98,116,0.34);
+  transition:border-color 0.18s,background 0.18s,box-shadow 0.18s;
+}
+.bscs-slot.mirrored{flex-direction:row-reverse;text-align:right}
+.bscs-slot.is-me{
+  border-color:#c89b3c;
+  background:linear-gradient(135deg,rgba(46,42,24,0.88),rgba(11,21,31,0.92));
+  box-shadow:0 0 0 1px rgba(240,213,138,0.35),inset 0 0 14px rgba(200,155,60,0.14);
+}
+.bscs-slot.is-locked{
+  border-color:rgba(10,200,185,0.52);
+  background:linear-gradient(135deg,rgba(14,38,44,0.9),rgba(9,18,26,0.92));
+}
+.bscs-slot.is-me.is-locked{
+  border-color:#7ed957;
+  box-shadow:0 0 0 1px rgba(126,217,87,0.38),inset 0 0 14px rgba(126,217,87,0.14);
+}
+.bscs-slot.enemy.is-locked{
+  border-color:rgba(255,94,94,0.52);
+  background:linear-gradient(135deg,rgba(44,18,24,0.9),rgba(13,17,25,0.92));
+}
+.bscs-slot-crest{flex-shrink:0;line-height:0}
+.bscs-slot-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.bscs-slot-top{display:flex;align-items:center;gap:5px;min-width:0}
+.bscs-slot.mirrored .bscs-slot-top{flex-direction:row-reverse}
+.bscs-slot-champ{
+  font-size:13px;font-weight:800;color:#eff6fa;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.bscs-slot-champ.is-dim{color:#7892a4;font-weight:600}
+.bscs-slot-st{display:inline-flex;align-items:center;flex-shrink:0;color:#7ed957}
+.bscs-slot.enemy .bscs-slot-st{color:#ff7b7b}
+.bscs-slot-st .hover-dot{
+  width:7px;height:7px;border-radius:50%;background:#0ac8b9;
+  box-shadow:0 0 7px #0ac8b9;animation:bscsPulse 1.3s ease-in-out infinite;
+}
+.bscs-slot.enemy .bscs-slot-st .hover-dot{background:#f59e0b;box-shadow:0 0 7px #f59e0b}
+
+.bscs-slot-sub{
+  display:flex;align-items:center;gap:5px;min-width:0;
+  font-size:11px;color:#839eb0;
+}
+.bscs-slot.mirrored .bscs-slot-sub{flex-direction:row-reverse}
+.bscs-slot-player{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bscs-bot-tag{
+  display:inline-flex;align-items:center;gap:2px;flex-shrink:0;
+  padding:1px 4px;border-radius:2px;
+  background:rgba(76,112,130,0.22);border:1px solid rgba(94,132,150,0.3);
+  color:#9bb5c7;font-size:9px;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;
+}
+.bscs-you-tag{
+  flex-shrink:0;padding:1px 4px;border-radius:2px;
+  background:rgba(200,155,60,0.22);border:1px solid rgba(240,213,138,0.45);
+  color:#f7e4ac;font-size:9px;font-weight:800;letter-spacing:0.06em;
+}
+.bscs-slot-spells{
+  display:flex;flex-direction:column;gap:3px;flex-shrink:0;
+}
+.bscs-mini-sp{
+  width:20px;height:20px;border-radius:3px;
+  display:flex;align-items:center;justify-content:center;
+  background:#071018;border:1px solid rgba(86,120,138,0.42);
+}
+.bscs-mini-sp.empty{opacity:0.28}
+
+/* Center Stage Column */
+.bscs-center{
+  display:flex;flex-direction:column;min-height:0;min-width:0;
+  pointer-events:none;gap:8px;
+}
+
+/* Open 3D Viewport Window */
+.bscs-stage-hud{
+  flex:1;min-height:110px;position:relative;
+  display:flex;flex-direction:column;justify-content:space-between;
+  pointer-events:none;
+}
+.bscs-stage-top{
+  display:flex;align-items:flex-start;justify-content:space-between;gap:10px;
+  pointer-events:none;
+}
+
+/* Hero Identity Overlay (top-left of open stage, non-blocking) */
+.bscs-hero{
+  max-width:300px;padding:10px 12px;border-radius:5px;
+  background:linear-gradient(135deg,rgba(7,14,22,0.82),rgba(7,14,22,0.48));
+  border:1px solid rgba(86,126,144,0.32);
+  backdrop-filter:blur(6px);
+  pointer-events:none;
+}
+.bscs-hero-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.bscs-hero-name{
+  font-size:22px;font-weight:900;letter-spacing:0.06em;text-transform:uppercase;
+  color:#f4f9fc;line-height:1.05;
+}
+.bscs-hero-title{font-size:12px;font-weight:600;color:#f0d58a}
+.bscs-hero-meta{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;
+}
+.bscs-role-pill{
+  display:inline-flex;align-items:center;gap:5px;
+  padding:2px 7px;border-radius:2px;
+  background:rgba(10,200,185,0.14);border:1px solid rgba(10,200,185,0.36);
+  color:#a8f7f0;font-size:10px;font-weight:800;letter-spacing:0.07em;text-transform:uppercase;
+}
+.bscs-type-pill{
+  padding:2px 6px;border-radius:2px;
+  background:rgba(255,255,255,0.06);border:1px solid rgba(130,162,180,0.28);
+  color:#b6cad8;font-size:10px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;
+}
+.bscs-diff{
+  display:inline-flex;align-items:center;gap:3px;
+  font-size:10px;font-weight:700;color:#8aa6b8;letter-spacing:0.05em;text-transform:uppercase;
+}
+.bscs-diff i{
+  display:inline-block;width:9px;height:4px;border-radius:1px;
+  background:rgba(120,152,172,0.28);
+}
+.bscs-diff i.on{background:#f0d58a;box-shadow:0 0 6px rgba(240,213,138,0.5)}
+
+.bscs-stats{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 10px;
+  margin-top:8px;
+}
+.bscs-stat{display:flex;align-items:center;gap:5px;font-size:10px}
+.bscs-stat-ic{color:#7da4ba;display:inline-flex;flex-shrink:0}
+.bscs-stat-lb{width:26px;color:#8faac0;font-weight:700;letter-spacing:0.04em}
+.bscs-stat-bar{
+  flex:1;height:4px;border-radius:2px;background:rgba(24,44,58,0.92);overflow:hidden;
+}
+.bscs-stat-bar i{
+  display:block;height:100%;width:50%;border-radius:2px;
+  background:linear-gradient(90deg,#0ac8b9,#56e8dc);
+  transition:width 0.24s ease;
+}
+.bscs-stat-val{
+  min-width:26px;text-align:right;font-variant-numeric:tabular-nums;
+  font-weight:700;color:#dbeaf2;
+}
+.bscs-hero-blurb{
+  margin:7px 0 0;font-size:11px;color:#99b3c4;line-height:1.32;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}
+
+.bscs-stage-hint{
+  display:inline-flex;align-items:center;gap:5px;
+  padding:5px 9px;border-radius:3px;
+  background:rgba(7,14,22,0.62);border:1px solid rgba(76,112,130,0.24);
+  color:#86a4b8;font-size:11px;font-weight:600;
+  pointer-events:none;
+}
+
+/* Floating Q/W/E/R Interactive Skill Inspector */
+.bscs-skills{
+  pointer-events:auto;
+  display:flex;align-items:center;gap:10px;
+  padding:7px 10px;border-radius:5px;
+  background:rgba(7,14,22,0.84);
+  border:1px solid rgba(82,122,140,0.34);
+  backdrop-filter:blur(8px);
+  max-width:740px;width:100%;margin:0 auto;
+}
+.bscs-sk-keys{display:flex;gap:5px;flex-shrink:0}
+.bscs-sk-btn{
+  width:38px;height:38px;border-radius:4px;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;
+  background:#0a1722;border:1px solid rgba(82,122,140,0.42);
+  color:#9ab6c8;font-size:13px;font-weight:900;letter-spacing:0.04em;
+  transition:border-color 0.14s,background 0.14s,color 0.14s,transform 0.1s;
+}
+.bscs-sk-btn:hover{border-color:#0ac8b9;color:#e6fffd}
+.bscs-sk-btn.on{
+  border-color:#f0d58a;color:#fff6d6;
+  background:linear-gradient(145deg,rgba(78,64,28,0.88),rgba(18,28,36,0.94));
+  box-shadow:0 0 10px rgba(240,213,138,0.28);
+}
+.bscs-sk-btn:active{transform:scale(0.95)}
+.bscs-sk-info{flex:1;min-width:0}
+.bscs-sk-hdr{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.bscs-sk-name{font-size:13px;font-weight:800;color:#f2f8fb}
+.bscs-sk-meta{
+  display:inline-flex;align-items:center;gap:6px;margin-left:auto;
+  font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;
+}
+.bscs-sk-cd{color:#7ee6dc}
+.bscs-sk-mp{color:#6cb6ff}
+.bscs-sk-desc{
+  margin:2px 0 0;font-size:11.5px;color:#a5becf;line-height:1.3;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}
+
+/* Center Bottom Dock: Filters + Roster Grid + Action Shelf */
+.bscs-dock{
+  pointer-events:auto;position:relative;flex-shrink:0;
+  display:flex;flex-direction:column;gap:8px;
+  padding:9px 10px 10px;border-radius:6px;
+  background:rgba(7,13,21,0.88);
+  border:1px solid rgba(82,122,140,0.36);
+  backdrop-filter:blur(10px);
+  box-shadow:0 -8px 28px rgba(0,0,0,0.45);
+}
+
+.bscs-filters{
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+}
+.bscs-lanes{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.bscs-lane-btn{
+  display:inline-flex;align-items:center;gap:5px;
+  height:32px;padding:0 9px;border-radius:3px;cursor:pointer;
+  background:#091520;border:1px solid rgba(68,104,122,0.38);
+  color:#8ca7b8;font-size:11px;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;
+  transition:border-color 0.14s,background 0.14s,color 0.14s;
+}
+.bscs-lane-btn:hover{border-color:#0ac8b9;color:#dcfffb}
+.bscs-lane-btn.on{
+  border-color:#c89b3c;background:rgba(68,58,26,0.68);color:#fff2c6;
+}
+
+.bscs-search-wrap{
+  position:relative;display:flex;align-items:center;
+  flex:1;min-width:130px;max-width:220px;margin-left:auto;
+}
+.bscs-search-ic{
+  position:absolute;left:9px;color:#6f8ea3;pointer-events:none;
+  display:inline-flex;align-items:center;
+}
+.bscs-search{
+  width:100%;height:32px;padding:0 28px 0 30px;border-radius:3px;
+  background:#08121c;border:1px solid rgba(74,110,128,0.42);
+  color:#eef6fa;font-size:12px;outline:none;
+  transition:border-color 0.15s,box-shadow 0.15s;
+}
+.bscs-search::placeholder{color:#5e7c90}
+.bscs-search:focus{border-color:#0ac8b9;box-shadow:0 0 0 1px rgba(10,200,185,0.35)}
+.bscs-search-clr{
+  position:absolute;right:4px;width:24px;height:24px;border:0;border-radius:2px;
+  background:transparent;color:#8ba7ba;cursor:pointer;
+  display:inline-flex;align-items:center;justify-content:center;
+}
+.bscs-search-clr:hover{color:#fff;background:rgba(255,255,255,0.08)}
+
+.bscs-rand{
+  display:inline-flex;align-items:center;gap:5px;flex-shrink:0;
+  height:32px;padding:0 10px;border-radius:3px;cursor:pointer;
+  background:rgba(16,38,48,0.86);border:1px solid rgba(10,200,185,0.42);
+  color:#9ef6ee;font-size:11px;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;
+  transition:border-color 0.14s,background 0.14s,color 0.14s;
+}
+.bscs-rand:hover:not(:disabled){border-color:#5ef8ea;background:rgba(20,56,66,0.92);color:#fff}
+.bscs-rand:disabled{opacity:0.4;cursor:not-allowed}
+
+/* 36-Champion Scrollable Grid */
+.bscs-grid-wrap{position:relative}
+.bscs-grid{
+  max-height:clamp(138px,23vh,215px);overflow-y:auto;overflow-x:hidden;
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(78px,1fr));
+  gap:6px;padding:2px 4px 2px 2px;
+  scrollbar-width:thin;scrollbar-color:rgba(10,200,185,0.45) rgba(7,14,22,0.6);
+}
+.bscs-grid::-webkit-scrollbar{width:6px}
+.bscs-grid::-webkit-scrollbar-track{background:rgba(7,14,22,0.5);border-radius:3px}
+.bscs-grid::-webkit-scrollbar-thumb{background:rgba(10,200,185,0.42);border-radius:3px}
+
+.bscs-card{
+  position:relative;display:flex;flex-direction:column;align-items:center;gap:3px;
+  padding:6px 4px 5px;border-radius:4px;cursor:pointer;
+  background:linear-gradient(155deg,rgba(15,31,43,0.92),rgba(8,16,24,0.95));
+  border:1px solid rgba(64,100,118,0.38);
+  text-align:center;
+  transition:border-color 0.12s,transform 0.1s,background 0.14s,opacity 0.14s;
+}
+.bscs-card:hover:not(.taken):not(.off){
+  border-color:#0ac8b9;background:linear-gradient(155deg,rgba(20,46,58,0.96),rgba(10,22,32,0.96));
+  transform:translateY(-1px);
+}
+.bscs-card-lane{
+  position:absolute;top:5px;right:5px;width:6px;height:6px;border-radius:50%;
+  background:var(--lc,#0ac8b9);opacity:0.85;
+}
+.bscs-card-name{
+  width:100%;font-size:11px;font-weight:700;color:#dce9f2;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.bscs-card.mine{
+  border-color:#f0d58a;
+  background:linear-gradient(155deg,rgba(66,58,28,0.92),rgba(15,24,26,0.96));
+  box-shadow:inset 0 0 0 1px rgba(240,213,138,0.55),0 0 12px rgba(240,213,138,0.22);
+}
+.bscs-card.locked{
+  border-color:#7ed957;
+  background:linear-gradient(155deg,rgba(26,64,36,0.92),rgba(10,24,16,0.96));
+  box-shadow:inset 0 0 0 1px rgba(126,217,87,0.55),0 0 12px rgba(126,217,87,0.25);
+}
+.bscs-card.taken,.bscs-card.off{
+  opacity:0.36;cursor:not-allowed;filter:saturate(0.45);
+}
+.bscs-card-mark{
+  position:absolute;inset:0;display:none;align-items:center;justify-content:center;
+  border-radius:4px;pointer-events:none;
+}
+.bscs-card.taken .bscs-card-mark{
+  display:flex;
+  background:repeating-linear-gradient(-45deg,rgba(8,14,22,0.55) 0 6px,rgba(255,94,94,0.14) 6px 12px);
+  color:#ff847c;
+}
+.bscs-card-chk{
+  position:absolute;top:4px;left:4px;display:none;
+  width:16px;height:16px;border-radius:2px;
+  align-items:center;justify-content:center;
+  background:#225c2d;border:1px solid #7ed957;color:#d6ffca;
+}
+.bscs-card.locked .bscs-card-chk{display:flex}
+
+.bscs-empty{
+  padding:22px 12px;text-align:center;color:#7d9ab0;font-size:12px;
+}
+
+/* Bottom Action Shelf (Spells + Lock In) */
+.bscs-shelf{
+  position:relative;display:flex;align-items:center;justify-content:space-between;
+  gap:10px;padding-top:8px;border-top:1px solid rgba(74,112,130,0.26);
+}
+.bscs-spells{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+
+.bscs-sp-btn{
+  position:relative;display:inline-flex;align-items:center;gap:8px;
+  min-width:118px;height:48px;padding:0 11px 0 8px;border-radius:4px;cursor:pointer;
+  background:linear-gradient(155deg,#102230,#08121b);
+  border:1px solid rgba(94,132,150,0.48);
+  text-align:left;
+  transition:border-color 0.14s,background 0.14s,box-shadow 0.14s;
+}
+.bscs-sp-btn:hover{border-color:#0ac8b9;background:linear-gradient(155deg,#163142,#0a1824)}
+.bscs-sp-btn.is-open{
+  border-color:#f0d58a;
+  box-shadow:0 0 0 1px rgba(240,213,138,0.45),0 0 14px rgba(240,213,138,0.2);
+}
+.bscs-sp-icbox{
+  position:relative;width:32px;height:32px;border-radius:3px;flex-shrink:0;
+  display:flex;align-items:center;justify-content:center;
+  background:#060e16;border:1px solid rgba(90,126,144,0.42);
+}
+.bscs-sp-key{
+  position:absolute;bottom:-4px;right:-4px;
+  width:16px;height:16px;border-radius:2px;
+  display:flex;align-items:center;justify-content:center;
+  background:#112332;border:1px solid #c89b3c;
+  color:#f7e4ac;font-size:10px;font-weight:900;line-height:1;
+}
+.bscs-sp-txt{display:flex;flex-direction:column;min-width:0}
+.bscs-sp-nm{
+  font-size:12px;font-weight:800;color:#eef6fa;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.bscs-sp-cd{font-size:10px;font-weight:700;color:#82a1b5;font-variant-numeric:tabular-nums}
+
+.bscs-sp-util{
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  min-width:44px;height:48px;padding:0 10px;border-radius:4px;cursor:pointer;
+  background:#0a1824;border:1px solid rgba(78,116,134,0.42);
+  color:#a8c5d6;font-size:11px;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;
+  transition:border-color 0.14s,background 0.14s,color 0.14s;
+}
+.bscs-sp-util:hover{border-color:#0ac8b9;color:#e6fffd;background:#12293a}
+.bscs-sp-util.is-rec{border-color:rgba(200,155,60,0.45);color:#f0d58a}
+.bscs-sp-util.is-rec:hover{border-color:#f0d58a;color:#fff6d6;background:rgba(66,56,24,0.6)}
+
+/* Anchored Obsidian-Glass Spell Popover Grid */
+.bscs-sp-pop{
+  position:absolute;left:0;bottom:calc(100% + 10px);z-index:45;
+  width:min(540px,100%);
+  padding:10px;border-radius:6px;
+  background:rgba(7,13,22,0.96);
+  border:1px solid rgba(200,155,60,0.62);
+  box-shadow:0 14px 40px rgba(0,0,0,0.72),0 0 0 1px rgba(10,200,185,0.18);
+  pointer-events:auto;
+}
+.bscs-sp-pop-hdr{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding-bottom:8px;margin-bottom:8px;
+  border-bottom:1px solid rgba(76,112,130,0.3);
+}
+.bscs-sp-pop-title{
+  font-size:12px;font-weight:900;letter-spacing:0.08em;text-transform:uppercase;color:#f5e4b3;
+}
+.bscs-sp-pop-sub{font-size:11px;color:#82a1b5;margin-left:auto}
+.bscs-sp-pop-x{
+  width:28px;height:28px;border-radius:3px;border:1px solid rgba(84,120,138,0.38);
+  background:#0b1824;color:#9eb9ca;cursor:pointer;
+  display:inline-flex;align-items:center;justify-content:center;
+}
+.bscs-sp-pop-x:hover{border-color:#f0d58a;color:#fff}
+
+.bscs-sp-grid{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;
+}
+.bscs-sp-opt{
+  display:flex;align-items:flex-start;gap:9px;
+  padding:8px 9px;border-radius:4px;cursor:pointer;text-align:left;
+  background:linear-gradient(155deg,rgba(14,29,41,0.92),rgba(8,16,25,0.95));
+  border:1px solid rgba(68,104,122,0.42);
+  transition:border-color 0.14s,background 0.14s;
+}
+.bscs-sp-opt:hover{border-color:#0ac8b9;background:linear-gradient(155deg,rgba(19,43,56,0.96),rgba(10,22,32,0.96))}
+.bscs-sp-opt.is-active{
+  border-color:#7ed957;background:linear-gradient(155deg,rgba(24,56,34,0.92),rgba(10,22,16,0.96));
+}
+.bscs-sp-opt.is-other{
+  border-color:rgba(240,213,138,0.58);background:linear-gradient(155deg,rgba(56,48,22,0.88),rgba(12,20,26,0.96));
+}
+.bscs-sp-opt-ic{
+  width:38px;height:38px;border-radius:4px;flex-shrink:0;
+  display:flex;align-items:center;justify-content:center;
+  background:#060e16;border:1px solid rgba(84,120,138,0.4);
+}
+.bscs-sp-opt-body{flex:1;min-width:0}
+.bscs-sp-opt-top{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.bscs-sp-opt-nm{font-size:12.5px;font-weight:800;color:#f1f8fb}
+.bscs-sp-opt-cd{font-size:10.5px;font-weight:700;color:#7ee6dc;font-variant-numeric:tabular-nums;margin-left:auto}
+.bscs-sp-opt-desc{margin:3px 0 0;font-size:11px;color:#9bb6c7;line-height:1.28}
+.bscs-sp-badges{display:flex;gap:4px;margin-top:4px;flex-wrap:wrap}
+.bscs-sp-tag{
+  display:none;padding:1px 5px;border-radius:2px;
+  font-size:9px;font-weight:800;letter-spacing:0.07em;text-transform:uppercase;
+}
+.bscs-sp-tag.t-act{background:rgba(126,217,87,0.22);border:1px solid rgba(126,217,87,0.58);color:#c4f8a9}
+.bscs-sp-tag.t-swp{background:rgba(240,213,138,0.22);border:1px solid rgba(240,213,138,0.58);color:#fce9b0}
+.bscs-sp-tag.t-rec{background:rgba(10,200,185,0.2);border:1px solid rgba(10,200,185,0.52);color:#9bf7ef}
+.bscs-sp-opt.is-active .t-act{display:inline-block}
+.bscs-sp-opt.is-other .t-swp{display:inline-block}
+.bscs-sp-opt.is-rec .t-rec{display:inline-block}
+
+/* Lock In CTA */
+.bscs-lock{
+  display:inline-flex;align-items:center;justify-content:center;gap:9px;
+  min-width:176px;height:48px;padding:0 22px;border-radius:4px;cursor:pointer;
+  background:linear-gradient(150deg,#256341 0%,#143828 52%,#3a3519 100%);
+  border:1px solid #d9b04e;
+  color:#fff8dc;font-size:15px;font-weight:900;letter-spacing:0.09em;text-transform:uppercase;
+  box-shadow:0 4px 18px rgba(24,78,48,0.45),inset 0 1px 0 rgba(255,244,196,0.3);
+  transition:filter 0.14s,transform 0.1s,border-color 0.15s,background 0.2s;
+}
+.bscs-lock:hover:not(:disabled){
+  filter:brightness(1.16);border-color:#ffe394;
+}
+.bscs-lock:active:not(:disabled){transform:scale(0.98)}
+.bscs-lock:disabled{opacity:0.42;cursor:not-allowed;filter:saturate(0.45)}
+.bscs-lock.is-locked{
+  opacity:1;filter:none;cursor:default;
+  background:linear-gradient(150deg,#1a4d2c,#0e2919);
+  border-color:#7ed957;color:#c9fcb4;
+  box-shadow:0 0 18px rgba(126,217,87,0.28);
+}
+.bscs-lock-kbd{
+  padding:2px 5px;border-radius:2px;
+  background:rgba(0,0,0,0.34);border:1px solid rgba(255,240,180,0.32);
+  font-size:10px;font-weight:800;letter-spacing:0.05em;color:#f5dfa0;
+}
+
+/* 5v5 Matchup Loading Screen */
+.bscs-load{
+  position:absolute;left:0;right:0;top:58px;bottom:0;z-index:5;
+  pointer-events:auto;overflow:auto;
+  display:flex;align-items:center;justify-content:center;padding:18px 20px;
+  background:radial-gradient(ellipse 80% 70% at 50% 50%,rgba(12,26,38,0.84) 0%,rgba(5,9,15,0.96) 75%);
+  backdrop-filter:blur(10px);
+}
+.bscs-load-inner{
+  width:min(1180px,100%);display:flex;flex-direction:column;gap:18px;
+}
+.bscs-load-team{display:flex;flex-direction:column;gap:8px}
+.bscs-load-thdr{
+  display:flex;align-items:center;justify-content:space-between;
+  font-size:12px;font-weight:900;letter-spacing:0.12em;text-transform:uppercase;
+}
+.bscs-load-row{
+  display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;
+}
+.bscs-mcard{
+  display:flex;flex-direction:column;align-items:center;gap:6px;
+  padding:14px 10px 12px;border-radius:5px;text-align:center;
+  background:linear-gradient(160deg,rgba(13,26,38,0.92),rgba(7,14,22,0.96));
+  border:1px solid rgba(72,112,130,0.38);
+  border-top:3px solid var(--tc,#39c2ff);
+}
+.bscs-mcard.is-me{
+  border-color:#d9b04e;border-top-color:#f0d58a;
+  box-shadow:0 0 18px rgba(240,213,138,0.22);
+}
+.bscs-mcard-cname{font-size:15px;font-weight:900;color:#f4f9fc;letter-spacing:0.03em}
+.bscs-mcard-role{
+  display:inline-flex;align-items:center;gap:4px;
+  font-size:10.5px;font-weight:700;color:#8eb0c4;text-transform:uppercase;letter-spacing:0.05em;
+}
+.bscs-mcard-pname{
+  font-size:12px;color:#b8cddb;max-width:100%;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.bscs-mcard-sps{display:flex;align-items:center;gap:6px;margin-top:2px}
+
+.bscs-load-mid{
+  display:flex;flex-direction:column;align-items:center;gap:10px;
+  padding:14px 18px;border-radius:6px;
+  background:rgba(7,14,23,0.88);border:1px solid rgba(200,155,60,0.42);
+}
+.bscs-vs-row{
+  display:flex;align-items:center;justify-content:center;gap:18px;width:100%;
+}
+.bscs-vs-side{font-size:14px;font-weight:900;letter-spacing:0.12em;text-transform:uppercase}
+.bscs-vs-badge{
+  padding:4px 14px;border-radius:3px;
+  background:linear-gradient(135deg,rgba(200,155,60,0.28),rgba(10,200,185,0.2));
+  border:1px solid #d9b04e;color:#fff2c6;
+  font-size:18px;font-weight:900;letter-spacing:0.14em;
+}
+.bscs-prog-row{display:flex;align-items:center;gap:12px;width:min(680px,100%)}
+.bscs-prog-track{
+  flex:1;height:10px;border-radius:5px;overflow:hidden;
+  background:#071018;border:1px solid rgba(82,122,140,0.45);
+}
+.bscs-prog-fill{
+  height:100%;width:4%;
+  background:linear-gradient(90deg,#39c2ff 0%,#0ac8b9 55%,#7ed957 100%);
+  box-shadow:0 0 12px rgba(10,200,185,0.6);
+  transition:width 0.14s linear;
+}
+.bscs-prog-pct{
+  min-width:46px;text-align:right;font-size:14px;font-weight:900;
+  color:#f5e4b3;font-variant-numeric:tabular-nums;
+}
+.bscs-load-tip{
+  font-size:12px;color:#93b0c2;text-align:center;max-width:660px;
+}
+
+@keyframes bscsPulse{
+  0%,100%{opacity:1;transform:scale(1)}
+  50%{opacity:0.42;transform:scale(0.84)}
+}
+@keyframes bscsUrgent{
+  0%,100%{transform:scale(1)}
+  50%{transform:scale(1.08)}
+}
+
+/* Tablet breakpoint */
+@media (max-width:1080px){
+  .bscs-draft{grid-template-columns:202px minmax(0,1fr) 202px;gap:8px;padding:8px}
+  .bscs-col{padding:7px}
+  .bscs-slot{padding:5px 6px;gap:6px;min-height:50px}
+  .bscs-hero{max-width:248px;padding:8px 10px}
+  .bscs-hero-name{font-size:18px}
+  .bscs-sp-btn{min-width:96px}
+  .bscs-lock{min-width:144px;padding:0 16px;font-size:14px}
+  .bscs-load-row{gap:7px}
+  .bscs-mcard{padding:10px 6px}
+}
+
+/* Mobile / narrow breakpoint */
+@media (max-width:780px){
+  .bscs-top{height:52px;flex:0 0 52px;padding:0 10px;gap:8px}
+  .bscs-ready-pill,.bscs-msg,.bscs-stage-hint,.bscs-lock-kbd,.bscs-hero-blurb{display:none}
+  .bscs-cd{font-size:22px;min-width:64px}
+  .bscs-draft{
+    display:flex;flex-direction:column;gap:6px;padding:6px 8px 8px;overflow:hidden;
+  }
+  .bscs-col{
+    width:100%;max-height:none;padding:5px 6px;overflow:hidden;flex-shrink:0;
+  }
+  .bscs-col-hdr{display:none}
+  .bscs-col-list{flex-direction:row;overflow-x:auto;gap:5px;scrollbar-width:none}
+  .bscs-col-list::-webkit-scrollbar{display:none}
+  .bscs-slot,.bscs-slot.mirrored{
+    flex-direction:row;text-align:left;min-height:42px;padding:4px 7px;flex:0 0 auto;min-width:128px;
+  }
+  .bscs-slot.mirrored .bscs-slot-top,.bscs-slot.mirrored .bscs-slot-sub{flex-direction:row}
+  .bscs-slot-spells{flex-direction:row}
+  .bscs-center{flex:1;min-height:0;order:2}
+  .bscs-col.ally{order:1}
+  .bscs-col.enemy{order:3}
+  .bscs-stage-hud{min-height:76px}
+  .bscs-hero{max-width:210px;padding:6px 8px}
+  .bscs-hero-name{font-size:16px}
+  .bscs-stats{display:none}
+  .bscs-skills{padding:5px 7px;gap:7px}
+  .bscs-sk-btn{width:34px;height:34px;font-size:12px}
+  .bscs-sk-desc{-webkit-line-clamp:1}
+  .bscs-dock{padding:7px}
+  .bscs-lane-btn span.lb{display:none}
+  .bscs-search-wrap{min-width:100px;max-width:none}
+  .bscs-grid{max-height:clamp(112px,21vh,168px);grid-template-columns:repeat(auto-fill,minmax(70px,1fr))}
+  .bscs-shelf{flex-wrap:wrap;gap:6px}
+  .bscs-spells{flex:1;min-width:0}
+  .bscs-sp-btn{min-width:48px;padding:0 7px}
+  .bscs-sp-txt{display:none}
+  .bscs-lock{flex:1;min-width:120px}
+  .bscs-sp-pop{width:100%}
+  .bscs-sp-grid{grid-template-columns:1fr}
+  .bscs-load{top:52px;padding:12px 10px;align-items:flex-start}
+  .bscs-load-row{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+}
 `;
 
 export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeave, spells = DEFAULT_SPELLS }) {
-  const style = document.createElement('style'); style.textContent = css;
-  const root = document.createElement('div'); root.className = 'bscs'; root.tabIndex = -1;
-  document.head.appendChild(style); document.body.appendChild(root);
-  let filter = 'all', spellSel = [...spells], sig = '', local = null, lastSend = 0, queued = '', queueTimer = 0, flash = '', flashAt = 0, view = null, dead = false, want = null;
+  const style = document.createElement('style');
+  style.textContent = CSS;
+  const root = document.createElement('div');
+  root.className = 'bscs';
+  root.tabIndex = -1;
+  document.head.appendChild(style);
+  document.body.appendChild(root);
 
-  const meRow = (s) => s.rows.find((r) => r.id === myId) || null;
+  // Initial spell pair: explicit valid prop -> localStorage -> DEFAULT_SPELLS
+  let spellSel = (Array.isArray(spells) && validSpellPair(spells[0], spells[1]))
+    ? [spells[0], spells[1]]
+    : (loadStoredSpells() || DEFAULT_SPELLS.slice());
+
+  let filter = 'all';
+  let searchQuery = '';
+  let activeSkill = 'q';
+  let popOpen = false;
+  let popSlot = 0; // 0 = D, 1 = F
+
+  let view = null;
+  let dead = false;
+  let local = null;
+  let lastSend = 0;
+  let queued = '';
+  let queueTimer = 0;
+  let want = null;
+  let flash = '';
+  let flashErr = false;
+  let flashAt = 0;
+  let lastSpellEditAt = 0;
+
+  let prevPhase = '';
+  let prevChamp = '';
+  let prevHat = '';
+  let prevLocked = false;
+  let prevFilterKey = '';
+  let prevGridStateKey = '';
+  let prevHeroKey = '';
+  let prevSkillKey = '';
+  let selectTotalMs = SELECT_MS;
+  let loadingTotalMs = LOADING_MS;
+  let loadingTipIdx = Math.floor(Math.random() * LOADING_TIPS.length);
+  let lastTipSwapAt = 0;
+
+  const allySlotCache = new Array(TEAM_SIZE).fill('');
+  const enemySlotCache = new Array(TEAM_SIZE).fill('');
+  const loadBlueCache = new Array(TEAM_SIZE).fill('');
+  const loadRedCache = new Array(TEAM_SIZE).fill('');
+
+  // ---- Mount persistent DOM scaffold ONCE ----
+  root.innerHTML = `
+    <div class="bscs-stage"></div>
+    <div class="bscs-vignette"></div>
+    <div class="bscs-ui">
+      <header class="bscs-top">
+        <div class="bscs-top-l">
+          <div class="bscs-phase-pill" data-el="phase-pill">
+            <span class="dot"></span>
+            <span data-el="phase-txt">DRAFT PICK</span>
+          </div>
+          <div class="bscs-ready-pill" data-el="ready-pill">
+            ${resizeSvg(UI_ICONS.lock, 13)}
+            <span data-el="ready-txt">0 / ${TEAM_SIZE * 2} READY</span>
+          </div>
+          <div class="bscs-msg" data-el="msg">Pick a champion, then LOCK IN</div>
+        </div>
+        <div class="bscs-top-c">
+          <div class="bscs-cd" data-el="cd">0:30</div>
+        </div>
+        <div class="bscs-top-r">
+          <button type="button" class="bscs-leave" data-a="leave">
+            ${resizeSvg(UI_ICONS.back, 14)}
+            <span>LEAVE</span>
+          </button>
+        </div>
+        <div class="bscs-cd-rail"><div class="bscs-cd-fill" data-el="cd-fill"></div></div>
+      </header>
+
+      <div class="bscs-draft" data-el="draft">
+        <aside class="bscs-col ally">
+          <div class="bscs-col-hdr">
+            <span data-el="ally-title" style="color:${TEAM_INFO.blue.css}">ALLY TEAM</span>
+            <span class="tag" data-el="ally-count">0/${TEAM_SIZE}</span>
+          </div>
+          <div class="bscs-col-list" data-el="ally-list"></div>
+        </aside>
+
+        <main class="bscs-center">
+          <div class="bscs-stage-hud">
+            <div class="bscs-stage-top">
+              <div class="bscs-hero" data-el="hero" hidden>
+                <div class="bscs-hero-head">
+                  <div class="bscs-hero-name" data-el="hero-name"></div>
+                  <div class="bscs-hero-title" data-el="hero-title"></div>
+                </div>
+                <div class="bscs-hero-meta">
+                  <span class="bscs-role-pill" data-el="hero-role"></span>
+                  <span class="bscs-type-pill" data-el="hero-range"></span>
+                  <span class="bscs-diff" data-el="hero-diff"></span>
+                </div>
+                <div class="bscs-stats">
+                  <div class="bscs-stat">
+                    <span class="bscs-stat-ic">${resizeSvg(UI_ICONS.shield, 12)}</span>
+                    <span class="bscs-stat-lb">HP</span>
+                    <span class="bscs-stat-bar"><i data-el="st-hp-bar"></i></span>
+                    <span class="bscs-stat-val" data-el="st-hp-val">0</span>
+                  </div>
+                  <div class="bscs-stat">
+                    <span class="bscs-stat-ic">${resizeSvg(UI_ICONS.sword, 12)}</span>
+                    <span class="bscs-stat-lb">DMG</span>
+                    <span class="bscs-stat-bar"><i data-el="st-dmg-bar"></i></span>
+                    <span class="bscs-stat-val" data-el="st-dmg-val">0</span>
+                  </div>
+                  <div class="bscs-stat">
+                    <span class="bscs-stat-ic">${resizeSvg(UI_ICONS.range, 12)}</span>
+                    <span class="bscs-stat-lb">RNG</span>
+                    <span class="bscs-stat-bar"><i data-el="st-rng-bar"></i></span>
+                    <span class="bscs-stat-val" data-el="st-rng-val">0</span>
+                  </div>
+                  <div class="bscs-stat">
+                    <span class="bscs-stat-ic">${resizeSvg(UI_ICONS.speed, 12)}</span>
+                    <span class="bscs-stat-lb">SPD</span>
+                    <span class="bscs-stat-bar"><i data-el="st-spd-bar"></i></span>
+                    <span class="bscs-stat-val" data-el="st-spd-val">0</span>
+                  </div>
+                </div>
+                <p class="bscs-hero-blurb" data-el="hero-blurb"></p>
+              </div>
+              <div class="bscs-stage-hint">
+                ${resizeSvg(UI_ICONS.rotate, 13)}
+                <span>Drag to spin / Click for pose</span>
+              </div>
+            </div>
+
+            <div class="bscs-skills" data-el="skills" hidden>
+              <div class="bscs-sk-keys" data-el="sk-keys">
+                ${SKILL_SLOTS.map((k) => `<button type="button" class="bscs-sk-btn${k === 'q' ? ' on' : ''}" data-a="skill" data-sk="${k}">${k.toUpperCase()}</button>`).join('')}
+              </div>
+              <div class="bscs-sk-info">
+                <div class="bscs-sk-hdr">
+                  <span class="bscs-sk-name" data-el="sk-name"></span>
+                  <span class="bscs-sk-meta">
+                    <span class="bscs-sk-cd" data-el="sk-cd"></span>
+                    <span class="bscs-sk-mp" data-el="sk-mp"></span>
+                  </span>
+                </div>
+                <p class="bscs-sk-desc" data-el="sk-desc"></p>
+              </div>
+            </div>
+          </div>
+
+          <section class="bscs-dock">
+            <div class="bscs-filters">
+              <div class="bscs-lanes" data-el="lanes">
+                ${LANE_FILTERS.map((f) => `<button type="button" class="bscs-lane-btn${f === 'all' ? ' on' : ''}" data-a="filter" data-f="${f}" title="${f.toUpperCase()}">${laneIconHtml(f, 14)}<span class="lb">${f.toUpperCase()}</span></button>`).join('')}
+              </div>
+              <div class="bscs-search-wrap">
+                <span class="bscs-search-ic">${resizeSvg(UI_ICONS.search, 14)}</span>
+                <input id="bscs-search" class="bscs-search" type="text" maxlength="24" autocomplete="off" spellcheck="false" placeholder="Search champion..." aria-label="Search champion">
+                <button type="button" class="bscs-search-clr" data-a="clear-search" title="Clear search" hidden>${resizeSvg(UI_ICONS.close, 13)}</button>
+              </div>
+              <button type="button" class="bscs-rand" data-a="random" data-el="rand-btn" title="Pick random available champion">
+                ${resizeSvg(UI_ICONS.random, 14)}
+                <span>RANDOM</span>
+              </button>
+            </div>
+
+            <div class="bscs-grid-wrap">
+              <div class="bscs-grid" data-el="grid"></div>
+              <div class="bscs-empty" data-el="empty" hidden>No champions match this filter.</div>
+            </div>
+
+            <div class="bscs-shelf">
+              <div class="bscs-spells">
+                <button type="button" class="bscs-sp-btn" data-a="spell-open" data-slot="0" data-el="sp-d" aria-haspopup="dialog" aria-expanded="false">
+                  <span class="bscs-sp-icbox"><span data-el="sp-d-ic"></span><span class="bscs-sp-key">D</span></span>
+                  <span class="bscs-sp-txt">
+                    <span class="bscs-sp-nm" data-el="sp-d-nm"></span>
+                    <span class="bscs-sp-cd" data-el="sp-d-cd"></span>
+                  </span>
+                </button>
+                <button type="button" class="bscs-sp-util" data-a="spell-swap" title="Swap D and F spells" aria-label="Swap D and F spells">
+                  ${resizeSvg(UI_ICONS.swap, 16)}
+                </button>
+                <button type="button" class="bscs-sp-btn" data-a="spell-open" data-slot="1" data-el="sp-f" aria-haspopup="dialog" aria-expanded="false">
+                  <span class="bscs-sp-icbox"><span data-el="sp-f-ic"></span><span class="bscs-sp-key">F</span></span>
+                  <span class="bscs-sp-txt">
+                    <span class="bscs-sp-nm" data-el="sp-f-nm"></span>
+                    <span class="bscs-sp-cd" data-el="sp-f-cd"></span>
+                  </span>
+                </button>
+                <button type="button" class="bscs-sp-util is-rec" data-a="spell-rec" data-el="sp-rec" title="Apply recommended lane spells">
+                  ${resizeSvg(UI_ICONS.spark, 14)}
+                  <span>REC</span>
+                </button>
+              </div>
+
+              <button type="button" class="bscs-lock" data-a="lock" data-el="lock-btn" disabled>
+                <span data-el="lock-ic"></span>
+                <span data-el="lock-txt">LOCK IN</span>
+                <span class="bscs-lock-kbd" data-el="lock-kbd">ENTER</span>
+              </button>
+
+              <div class="bscs-sp-pop" data-el="sp-pop" role="dialog" aria-label="Summoner Spell Selector" hidden>
+                <div class="bscs-sp-pop-hdr">
+                  <span class="bscs-sp-pop-title" data-el="sp-pop-title">SELECT SPELL [D]</span>
+                  <span class="bscs-sp-pop-sub">Pick opposite slot to swap D / F</span>
+                  <button type="button" class="bscs-sp-pop-x" data-a="spell-close" aria-label="Close spell picker">${resizeSvg(UI_ICONS.close, 14)}</button>
+                </div>
+                <div class="bscs-sp-grid" data-el="sp-grid"></div>
+              </div>
+            </div>
+          </section>
+        </main>
+
+        <aside class="bscs-col enemy">
+          <div class="bscs-col-hdr">
+            <span data-el="enemy-title" style="color:${TEAM_INFO.red.css}">ENEMY TEAM</span>
+            <span class="tag" data-el="enemy-count">0/${TEAM_SIZE}</span>
+          </div>
+          <div class="bscs-col-list" data-el="enemy-list"></div>
+        </aside>
+      </div>
+    </div>
+
+    <section class="bscs-load" data-el="load" hidden>
+      <div class="bscs-load-inner">
+        <div class="bscs-load-team blue">
+          <div class="bscs-load-thdr">
+            <span style="color:${TEAM_INFO.blue.css}">${esc(TEAM_INFO.blue.name || 'BLUE TEAM')}</span>
+            <span style="color:#7f9eb2">BLUE SIDE</span>
+          </div>
+          <div class="bscs-load-row" data-el="load-blue"></div>
+        </div>
+
+        <div class="bscs-load-mid">
+          <div class="bscs-vs-row">
+            <span class="bscs-vs-side" style="color:${TEAM_INFO.blue.css}">${esc(TEAM_INFO.blue.name || 'BLUE')}</span>
+            <span class="bscs-vs-badge">VS</span>
+            <span class="bscs-vs-side" style="color:${TEAM_INFO.red.css}">${esc(TEAM_INFO.red.name || 'RED')}</span>
+          </div>
+          <div class="bscs-prog-row">
+            <div class="bscs-prog-track"><div class="bscs-prog-fill" data-el="load-fill"></div></div>
+            <div class="bscs-prog-pct" data-el="load-pct">0%</div>
+          </div>
+          <div class="bscs-load-tip" data-el="load-tip">${esc(LOADING_TIPS[loadingTipIdx])}</div>
+        </div>
+
+        <div class="bscs-load-team red">
+          <div class="bscs-load-thdr">
+            <span style="color:${TEAM_INFO.red.css}">${esc(TEAM_INFO.red.name || 'RED TEAM')}</span>
+            <span style="color:#7f9eb2">RED SIDE</span>
+          </div>
+          <div class="bscs-load-row" data-el="load-red"></div>
+        </div>
+      </div>
+    </section>
+  `;
+
+  // Cache all static element handles once.
+  const q = (name) => root.querySelector(`[data-el="${name}"]`);
+  const els = {
+    stage: root.querySelector('.bscs-stage'),
+    phasePill: q('phase-pill'),
+    phaseTxt: q('phase-txt'),
+    readyTxt: q('ready-txt'),
+    msg: q('msg'),
+    cd: q('cd'),
+    cdFill: q('cd-fill'),
+    draft: q('draft'),
+    allyCol: root.querySelector('.bscs-col.ally'),
+    allyTitle: q('ally-title'),
+    allyCount: q('ally-count'),
+    allyList: q('ally-list'),
+    enemyCol: root.querySelector('.bscs-col.enemy'),
+    enemyTitle: q('enemy-title'),
+    enemyCount: q('enemy-count'),
+    enemyList: q('enemy-list'),
+    hero: q('hero'),
+    heroName: q('hero-name'),
+    heroTitle: q('hero-title'),
+    heroRole: q('hero-role'),
+    heroRange: q('hero-range'),
+    heroDiff: q('hero-diff'),
+    stHpBar: q('st-hp-bar'),
+    stHpVal: q('st-hp-val'),
+    stDmgBar: q('st-dmg-bar'),
+    stDmgVal: q('st-dmg-val'),
+    stRngBar: q('st-rng-bar'),
+    stRngVal: q('st-rng-val'),
+    stSpdBar: q('st-spd-bar'),
+    stSpdVal: q('st-spd-val'),
+    heroBlurb: q('hero-blurb'),
+    skills: q('skills'),
+    skKeys: q('sk-keys'),
+    skName: q('sk-name'),
+    skCd: q('sk-cd'),
+    skMp: q('sk-mp'),
+    skDesc: q('sk-desc'),
+    lanes: q('lanes'),
+    search: root.querySelector('#bscs-search'),
+    searchClr: root.querySelector('[data-a="clear-search"]'),
+    randBtn: q('rand-btn'),
+    grid: q('grid'),
+    empty: q('empty'),
+    spD: q('sp-d'),
+    spDIc: q('sp-d-ic'),
+    spDNm: q('sp-d-nm'),
+    spDCd: q('sp-d-cd'),
+    spF: q('sp-f'),
+    spFIc: q('sp-f-ic'),
+    spFNm: q('sp-f-nm'),
+    spFCd: q('sp-f-cd'),
+    spRec: q('sp-rec'),
+    lockBtn: q('lock-btn'),
+    lockIc: q('lock-ic'),
+    lockTxt: q('lock-txt'),
+    lockKbd: q('lock-kbd'),
+    spPop: q('sp-pop'),
+    spPopTitle: q('sp-pop-title'),
+    spGrid: q('sp-grid'),
+    load: q('load'),
+    loadBlue: q('load-blue'),
+    loadRed: q('load-red'),
+    loadFill: q('load-fill'),
+    loadPct: q('load-pct'),
+    loadTip: q('load-tip'),
+  };
+
+  // Mount full-bleed interactive 3D Turntable Pedestal stage.
+  const stage = createChampStage3D(els.stage, { heroScale: 1.25, team: 'blue' });
+
+  // Pre-mount 5 ally slots + 5 enemy slots.
+  const allySlots = [];
+  const enemySlots = [];
+  for (let i = 0; i < TEAM_SIZE; i++) {
+    const aEl = document.createElement('div');
+    aEl.className = 'bscs-slot ally';
+    els.allyList.appendChild(aEl);
+    allySlots.push(aEl);
+
+    const eEl = document.createElement('div');
+    eEl.className = 'bscs-slot enemy mirrored';
+    els.enemyList.appendChild(eEl);
+    enemySlots.push(eEl);
+  }
+
+  // Pre-mount 5 blue + 5 red matchup cards for the loading screen.
+  const loadBlueCards = [];
+  const loadRedCards = [];
+  for (let i = 0; i < TEAM_SIZE; i++) {
+    const bEl = document.createElement('div');
+    bEl.className = 'bscs-mcard';
+    bEl.style.setProperty('--tc', TEAM_INFO.blue.css);
+    els.loadBlue.appendChild(bEl);
+    loadBlueCards.push(bEl);
+
+    const rEl = document.createElement('div');
+    rEl.className = 'bscs-mcard';
+    rEl.style.setProperty('--tc', TEAM_INFO.red.css);
+    els.loadRed.appendChild(rEl);
+    loadRedCards.push(rEl);
+  }
+
+  // Pre-mount all 36 champion portrait tiles ONCE (filtered via `hidden`, never rebuilt).
+  const cardMap = new Map();
+  const cardSearchIndex = new Map();
+  for (const id of ORDER) {
+    const c = CHAMPIONS[id];
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'bscs-card';
+    btn.dataset.a = 'pick';
+    btn.dataset.id = id;
+    btn.title = `${c.name}${c.title ? ' - ' + c.title : ''}`;
+    btn.style.setProperty('--lc', LANE_COLORS[c.lane] || hexCss(c.color));
+    btn.innerHTML = `<span class="bscs-card-lane"></span>`
+      + `<span class="bscs-card-chk">${resizeSvg(UI_ICONS.check, 11)}</span>`
+      + champCrestSvg(id, 42)
+      + `<span class="bscs-card-name">${esc(c.name)}</span>`
+      + `<span class="bscs-card-mark">${resizeSvg(UI_ICONS.lock, 20)}</span>`;
+    els.grid.appendChild(btn);
+    cardMap.set(id, btn);
+    cardSearchIndex.set(id, `${id} ${c.name || ''} ${c.title || ''} ${c.role || ''} ${c.lane || ''}`.toLowerCase());
+  }
+
+  // Pre-mount all 6 summoner spell option cards inside the anchored popover.
+  const spellOptEls = new Map();
+  for (const id of SPELL_IDS) {
+    const sp = SPELLS[id];
+    const cdLabel = sp.maxCharges > 1 ? `${sp.maxCharges}x / ${sp.cd}s` : `${sp.cd}s`;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'bscs-sp-opt';
+    btn.dataset.a = 'spell-pick';
+    btn.dataset.sp = id;
+    btn.innerHTML = `<span class="bscs-sp-opt-ic">${spellIconHtml(id, 26)}</span>`
+      + `<span class="bscs-sp-opt-body">`
+      + `<span class="bscs-sp-opt-top"><span class="bscs-sp-opt-nm">${esc(sp.name)}</span><span class="bscs-sp-opt-cd">${esc(cdLabel)}</span></span>`
+      + `<p class="bscs-sp-opt-desc">${esc(sp.desc || '')}</p>`
+      + `<span class="bscs-sp-badges"><span class="bscs-sp-tag t-act">ACTIVE</span><span class="bscs-sp-tag t-swp">SWAP</span><span class="bscs-sp-tag t-rec">REC</span></span>`
+      + `</span>`;
+    els.spGrid.appendChild(btn);
+    spellOptEls.set(id, btn);
+  }
+
+  // ---- Draft state helpers ----
+  const meRow = (s) => (s && s.rows ? s.rows.find((r) => r.id === myId) || null : null);
   const myTeam = (s) => meRow(s)?.team || 'blue';
-  const takenByTeammate = (s, champ) => s.rows.some((r) => r.id !== myId && r.team === myTeam(s) && r.champ === champ);
+  const takenByTeammate = (s, champ) => !!s && !!s.rows && s.rows.some((r) => r.id !== myId && r.team === myTeam(s) && r.champ === champ);
+
   const myChamp = (s) => {
     const me = meRow(s);
     if (!me) return '';
     if (!me.locked && local && Date.now() - local.at < OPTIMISTIC_MS && me.champ !== local.champ) return local.champ;
     return me.champ;
   };
-  const say = (m) => { flash = m; flashAt = Date.now(); sig = ''; };
 
+  const say = (m, isErr = false) => {
+    flash = m;
+    flashErr = isErr;
+    flashAt = Date.now();
+    renderStatus();
+  };
+
+  const visible = () => {
+    const qText = searchQuery.trim().toLowerCase();
+    return ORDER.filter((id) => {
+      if (filter !== 'all' && CHAMPIONS[id].lane !== filter) return false;
+      if (qText && !cardSearchIndex.get(id).includes(qText)) return false;
+      return true;
+    });
+  };
+
+  // ---- Throttled pick & lock transport ----
   const sendPick = (id) => {
     const now = Date.now();
     const go = () => { lastSend = Date.now(); queued = ''; onPick(id); };
     if (now - lastSend >= SEND_GAP_MS) { go(); return; }
-    queued = id; clearTimeout(queueTimer);
+    queued = id;
+    clearTimeout(queueTimer);
     queueTimer = setTimeout(() => { if (!dead && queued === id) go(); }, SEND_GAP_MS - (now - lastSend));
   };
+
   const hover = (id) => {
-    const s = view; if (!s || s.phase !== 'select') return;
+    const s = view;
+    if (!s || s.phase !== 'select') return;
     const me = meRow(s);
     if (!me || me.locked || !isChampionId(id)) return;
-    if (takenByTeammate(s, id)) { say('A teammate already has that champion'); return; }
-    local = { champ: id, at: Date.now() }; sig = '';
+    if (takenByTeammate(s, id)) {
+      say('A teammate already has that champion', true);
+      return;
+    }
+    local = { champ: id, at: Date.now() };
+    AudioManager.uiClick?.();
     sendPick(id);
+    render();
   };
+
   const lock = () => {
-    const s = view; if (!s || s.phase !== 'select') return;
-    const me = meRow(s), c = myChamp(s);
+    const s = view;
+    if (!s || s.phase !== 'select') return;
+    const me = meRow(s);
+    const c = myChamp(s);
     if (!me || me.locked || !isChampionId(c)) return;
-    if (takenByTeammate(s, c)) { say('A teammate already has that champion'); return; }
-    if (c !== me.champ) { want = { champ: c, at: Date.now() }; sendPick(c); sig = ''; return; } // the server must echo the hover before the lock
-    onLock(); sig = '';
+    if (takenByTeammate(s, c)) {
+      say('A teammate already has that champion', true);
+      return;
+    }
+    AudioManager.uiClick?.();
+    if (c !== me.champ) {
+      // Server must echo hover before accepting lock.
+      want = { champ: c, at: Date.now() };
+      sendPick(c);
+      render();
+      return;
+    }
+    onLock();
   };
-  const visible = () => ORDER.filter((id) => filter === 'all' || CHAMPIONS[id].lane === filter);
-  const step = (d) => {
-    const s = view; if (!s) return;
-    const list = visible(); if (!list.length) return;
+
+  const randomPick = () => {
+    const s = view;
+    if (!s || s.phase !== 'select') return;
+    const me = meRow(s);
+    if (!me || me.locked) return;
+    const cur = myChamp(s);
+    let pool = visible().filter((id) => !takenByTeammate(s, id) && id !== cur);
+    if (!pool.length) pool = ORDER.filter((id) => !takenByTeammate(s, id) && id !== cur);
+    if (!pool.length) return;
+    const pickId = pool[Math.floor(Math.random() * pool.length)];
+    hover(pickId);
+    const card = cardMap.get(pickId);
+    if (card && !card.hidden) card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  };
+
+  const step = (dir) => {
+    const s = view;
+    if (!s || s.phase !== 'select') return;
+    const list = visible();
+    if (!list.length) return;
     const i = Math.max(0, list.indexOf(myChamp(s)));
     for (let k = 1; k <= list.length; k++) {
-      const id = list[(i + d * k + list.length * k) % list.length];
-      if (!takenByTeammate(s, id)) { hover(id); return; }
+      const id = list[(i + dir * k + list.length * k) % list.length];
+      if (!takenByTeammate(s, id)) {
+        hover(id);
+        const card = cardMap.get(id);
+        if (card) card.scrollIntoView({ block: 'nearest' });
+        return;
+      }
     }
   };
-  const onKey = (e) => {
-    if (dead || e.target.tagName === 'SELECT') return;
-    if (e.key === 'Enter') { lock(); e.preventDefault(); } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { step(1); e.preventDefault(); } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { step(-1); e.preventDefault(); }
-  };
-  window.addEventListener('keydown', onKey);
 
-  root.addEventListener('click', (e) => {
-    const t = e.target.closest('[data-a]'); if (!t) return;
-    const a = t.dataset.a;
-    if (a === 'pick') hover(t.dataset.id);
-    else if (a === 'lock') lock();
-    else if (a === 'leave') onLeave && onLeave();
-    else if (a === 'filter') { filter = t.dataset.f; sig = ''; }
-  });
-  root.addEventListener('change', (e) => {
-    if (e.target.id !== 'bscs-sd' && e.target.id !== 'bscs-sf') return;
-    const d = root.querySelector('#bscs-sd').value, f = root.querySelector('#bscs-sf').value;
-    if (!validSpellPair(d, f)) { say('Pick two different summoner spells'); return; }
-    spellSel = [d, f]; onSpells(d, f);
-  });
+  // ---- Summoner spell picker logic ----
+  function updateSpellButtons() {
+    const dId = isSpellId(spellSel[0]) ? spellSel[0] : DEFAULT_SPELLS[0];
+    const fId = isSpellId(spellSel[1]) ? spellSel[1] : DEFAULT_SPELLS[1];
+    const dSp = SPELLS[dId];
+    const fSp = SPELLS[fId];
+    setHtml(els.spDIc, spellIconHtml(dId, 24));
+    setText(els.spDNm, dSp.name);
+    setText(els.spDCd, `${dSp.cd}s`);
+    setHtml(els.spFIc, spellIconHtml(fId, 24));
+    setText(els.spFNm, fSp.name);
+    setText(els.spFCd, `${fSp.cd}s`);
 
-  const slot = (r, ally, isMe, tc) => {
-    const show = r && isChampionId(isMe ? myChamp(view) : r.champ) && (ally || r.locked);
-    const d = show ? CHAMPIONS[isMe ? myChamp(view) : r.champ] : null;
-    const em = d ? d.emoji : (r && r.champ && !ally ? '…' : '?');
-    const nm = d ? d.name : (r && r.champ && !ally ? 'Hovering…' : 'Picking…');
-    return `<div class="bscs-slot${isMe ? ' me' : ''}${r && r.locked ? ' lk' : ''}" style="--tc:${tc}"><span class="em">${esc(em)}</span><span><b>${esc(nm)}</b>${r && r.locked ? ' 🔒' : ''}<small>${esc(r ? (r.name || r.id) : '')}${r && r.isBot ? ' · bot' : ''}</small></span></div>`;
-  };
+    els.spD.classList.toggle('is-open', popOpen && popSlot === 0);
+    els.spF.classList.toggle('is-open', popOpen && popSlot === 1);
+    els.spD.setAttribute('aria-expanded', String(popOpen && popSlot === 0));
+    els.spF.setAttribute('aria-expanded', String(popOpen && popSlot === 1));
 
+    const champDef = prevChamp && CHAMPIONS[prevChamp] ? CHAMPIONS[prevChamp] : null;
+    const recPair = (champDef && ROLE_SPELLS[champDef.lane]) || DEFAULT_SPELLS;
+    els.spRec.title = `Apply recommended ${champDef ? champDef.lane.toUpperCase() : 'default'} spells: ${SPELLS[recPair[0]].name} + ${SPELLS[recPair[1]].name}`;
+  }
+
+  function updateSpellPopover() {
+    setHidden(els.spPop, !popOpen);
+    if (!popOpen) return;
+    setText(els.spPopTitle, `SELECT SPELL [${popSlot === 0 ? 'D' : 'F'}]`);
+    const curId = spellSel[popSlot];
+    const otherId = spellSel[1 - popSlot];
+    const champDef = prevChamp && CHAMPIONS[prevChamp] ? CHAMPIONS[prevChamp] : null;
+    const recList = champDef && ROLE_SPELLS[champDef.lane] ? ROLE_SPELLS[champDef.lane] : DEFAULT_SPELLS;
+
+    for (const id of SPELL_IDS) {
+      const btn = spellOptEls.get(id);
+      if (!btn) continue;
+      btn.classList.toggle('is-active', id === curId);
+      btn.classList.toggle('is-other', id === otherId);
+      btn.classList.toggle('is-rec', recList.includes(id));
+    }
+  }
+
+  function closePopover() {
+    if (!popOpen) return;
+    popOpen = false;
+    updateSpellButtons();
+    updateSpellPopover();
+  }
+
+  function togglePopover(slotIdx) {
+    if (popOpen && popSlot === slotIdx) {
+      closePopover();
+    } else {
+      popOpen = true;
+      popSlot = slotIdx;
+      updateSpellButtons();
+      updateSpellPopover();
+    }
+    AudioManager.uiClick?.();
+  }
+
+  function commitSpells(d, f) {
+    if (!validSpellPair(d, f)) return;
+    spellSel = [d, f];
+    lastSpellEditAt = Date.now();
+    saveStoredSpells(spellSel);
+    if (onSpells) onSpells(d, f);
+    AudioManager.uiClick?.();
+    updateSpellButtons();
+    if (popOpen) updateSpellPopover();
+    if (view) renderTeamColumns(view);
+  }
+
+  function pickSpell(id) {
+    if (!isSpellId(id)) return;
+    const cur = spellSel[popSlot];
+    const other = spellSel[1 - popSlot];
+    if (id === cur) {
+      AudioManager.uiClick?.();
+      closePopover();
+      return;
+    }
+    if (id === other) {
+      commitSpells(spellSel[1], spellSel[0]);
+    } else if (popSlot === 0) {
+      commitSpells(id, spellSel[1]);
+    } else {
+      commitSpells(spellSel[0], id);
+    }
+    closePopover();
+  }
+
+  // ---- Skill inspector ----
+  function renderSkillStrip(champId) {
+    const d = champId && CHAMPIONS[champId] ? CHAMPIONS[champId] : null;
+    setHidden(els.skills, !d);
+    if (!d) return;
+    const key = `${champId}|${activeSkill}`;
+    if (key === prevSkillKey) return;
+    prevSkillKey = key;
+
+    const sk = d.skills?.[activeSkill] || d.skills?.q;
+    els.skKeys.querySelectorAll('.bscs-sk-btn').forEach((btn) => {
+      btn.classList.toggle('on', btn.dataset.sk === activeSkill);
+    });
+    if (!sk) return;
+
+    const localizedName = tText(`skillName.${champId}.${activeSkill}`, sk.name || activeSkill.toUpperCase());
+    const localizedDesc = tText(`skill.${champId}.${activeSkill}`, sk.desc || '');
+    const cdTxt = Number.isFinite(sk.cd) ? `${sk.cd}s CD` : '';
+    const mpTxt = sk.mana > 0 ? `${sk.mana} MP` : 'NO COST';
+
+    setText(els.skName, `${activeSkill.toUpperCase()} - ${localizedName}`);
+    setText(els.skCd, cdTxt);
+    setText(els.skMp, mpTxt);
+    setText(els.skDesc, localizedDesc);
+    els.skDesc.title = localizedDesc;
+  }
+
+  function selectSkill(slot, playAudio = false) {
+    if (!SKILL_SLOTS.includes(slot)) return;
+    const changed = activeSkill !== slot;
+    activeSkill = slot;
+    if (prevChamp) renderSkillStrip(prevChamp);
+    if (changed || playAudio) stage.triggerPose(slot);
+    if (playAudio) AudioManager.uiClick?.();
+  }
+
+  // ---- Hero identity overlay ----
+  function renderHeroOverlay(champId) {
+    const d = champId && CHAMPIONS[champId] ? CHAMPIONS[champId] : null;
+    setHidden(els.hero, !d);
+    if (!d) return;
+    if (champId === prevHeroKey) return;
+    prevHeroKey = champId;
+
+    setText(els.heroName, d.name || champId);
+    setText(els.heroTitle, d.title || '');
+    setHtml(els.heroRole, `${laneIconHtml(d.lane, 12)}<span>${esc(d.role || '')}${d.lane ? ' / ' + esc(d.lane) : ''}</span>`);
+    setText(els.heroRange, d.ranged ? 'RANGED' : 'MELEE');
+
+    const diff = Math.max(1, Math.min(3, Math.round(d.difficulty || 1)));
+    let diffHtml = '<span>DIFF</span>';
+    for (let i = 1; i <= 3; i++) diffHtml += `<i class="${i <= diff ? 'on' : ''}"></i>`;
+    setHtml(els.heroDiff, diffHtml);
+
+    const b = d.base || {};
+    const hp = Math.round(b.hp || 0);
+    const dmg = Math.round(Math.max(b.ad || 0, b.ap || 0));
+    const rng = Math.round(b.range || 0);
+    const spd = Math.round(b.ms || 0);
+
+    els.stHpBar.style.width = `${normPct(hp, 440, 700)}%`;
+    els.stDmgBar.style.width = `${normPct(dmg, 36, 70)}%`;
+    els.stRngBar.style.width = `${normPct(rng, 80, 540)}%`;
+    els.stSpdBar.style.width = `${normPct(spd, 315, 360)}%`;
+
+    setText(els.stHpVal, String(hp));
+    setText(els.stDmgVal, String(dmg));
+    setText(els.stRngVal, String(rng));
+    setText(els.stSpdVal, String(spd));
+    setText(els.heroBlurb, d.blurb || '');
+  }
+
+  // ---- Team columns (dirty-checked per slot) ----
+  function renderSlot(el, cache, idx, r, isAlly, isMe, champOverride) {
+    const rawChamp = isMe ? champOverride : (r ? r.champ : '');
+    const revealed = !!r && isChampionId(rawChamp) && (isAlly || r.locked);
+    const d = revealed ? CHAMPIONS[rawChamp] : null;
+    const spD = isMe ? spellSel[0] : (revealed && isSpellId(r.spellD) ? r.spellD : '');
+    const spF = isMe ? spellSel[1] : (revealed && isSpellId(r.spellF) ? r.spellF : '');
+    const hovering = !!r && !r.locked && isChampionId(r.champ);
+    const name = r ? (r.name || r.id) : 'Open Slot';
+    const isBot = !!r?.isBot;
+    const locked = !!r?.locked;
+
+    const sig = `${isAlly ? 1 : 0}|${isMe ? 1 : 0}|${locked ? 1 : 0}|${hovering ? 1 : 0}|${revealed ? rawChamp : ''}|${name}|${isBot ? 1 : 0}|${spD}|${spF}`;
+    if (cache[idx] === sig) return;
+    cache[idx] = sig;
+
+    el.classList.toggle('is-me', isMe);
+    el.classList.toggle('is-locked', locked);
+
+    const crest = d
+      ? champCrestSvg(rawChamp, 38)
+      : mysteryCrestSvg(38, isAlly ? '#2c5a74' : '#63333d');
+    const champLabel = d
+      ? d.name
+      : (hovering && !isAlly ? 'Hovering...' : 'Picking...');
+    const statusIcon = locked
+      ? resizeSvg(UI_ICONS.lock, 13)
+      : (hovering || (isMe && isChampionId(champOverride)) ? '<span class="hover-dot"></span>' : '');
+
+    const tagHtml = isMe
+      ? '<span class="bscs-you-tag">YOU</span>'
+      : (isBot ? `<span class="bscs-bot-tag">${resizeSvg(UI_ICONS.bot, 10)}BOT</span>` : '');
+
+    const spHtml = `<div class="bscs-slot-spells">`
+      + `<span class="bscs-mini-sp${spD ? '' : ' empty'}">${spD ? spellIconHtml(spD, 15) : ''}</span>`
+      + `<span class="bscs-mini-sp${spF ? '' : ' empty'}">${spF ? spellIconHtml(spF, 15) : ''}</span>`
+      + `</div>`;
+
+    el.innerHTML = `<div class="bscs-slot-crest">${crest}</div>`
+      + `<div class="bscs-slot-body">`
+      + `<div class="bscs-slot-top"><span class="bscs-slot-champ${d ? '' : ' is-dim'}">${esc(champLabel)}</span><span class="bscs-slot-st">${statusIcon}</span></div>`
+      + `<div class="bscs-slot-sub"><span class="bscs-slot-player">${esc(name)}</span>${tagHtml}</div>`
+      + `</div>`
+      + spHtml;
+  }
+
+  function renderTeamColumns(s) {
+    const team = myTeam(s);
+    const enemy = team === 'blue' ? 'red' : 'blue';
+    const mine = s.rows.filter((r) => r.team === team);
+    const theirs = s.rows.filter((r) => r.team !== team);
+    const curChamp = myChamp(s);
+
+    const allyInfo = TEAM_INFO[team] || TEAM_INFO.blue;
+    const enemyInfo = TEAM_INFO[enemy] || TEAM_INFO.red;
+    els.allyCol.style.borderTopColor = allyInfo.css;
+    els.enemyCol.style.borderTopColor = enemyInfo.css;
+    els.allyTitle.style.color = allyInfo.css;
+    els.enemyTitle.style.color = enemyInfo.css;
+    setText(els.allyTitle, `${allyInfo.name || team} (YOU)`);
+    setText(els.enemyTitle, `${enemyInfo.name || enemy}`);
+    setText(els.allyCount, `${mine.filter((r) => r.locked).length}/${mine.length || TEAM_SIZE}`);
+    setText(els.enemyCount, `${theirs.filter((r) => r.locked).length}/${theirs.length || TEAM_SIZE}`);
+
+    for (let i = 0; i < TEAM_SIZE; i++) {
+      const r = mine[i] || null;
+      renderSlot(allySlots[i], allySlotCache, i, r, true, !!r && r.id === myId, curChamp);
+    }
+    for (let i = 0; i < TEAM_SIZE; i++) {
+      const r = theirs[i] || null;
+      renderSlot(enemySlots[i], enemySlotCache, i, r, false, false, '');
+    }
+  }
+
+  // ---- Roster grid filtering & state patching (NEVER rebuilds DOM / NEVER resets scrollTop) ----
+  function renderGridFilters() {
+    const fKey = `${filter}|${searchQuery}`;
+    if (fKey === prevFilterKey) return;
+    prevFilterKey = fKey;
+
+    els.lanes.querySelectorAll('.bscs-lane-btn').forEach((btn) => {
+      btn.classList.toggle('on', btn.dataset.f === filter);
+    });
+    setHidden(els.searchClr, !searchQuery);
+
+    const qText = searchQuery.trim().toLowerCase();
+    let shown = 0;
+    for (const id of ORDER) {
+      const match = (filter === 'all' || CHAMPIONS[id].lane === filter)
+        && (!qText || cardSearchIndex.get(id).includes(qText));
+      const card = cardMap.get(id);
+      if (card) card.hidden = !match;
+      if (match) shown += 1;
+    }
+    setHidden(els.empty, shown > 0);
+  }
+
+  function renderGridStates(s, champ, locked) {
+    const team = myTeam(s);
+    const takenIds = s.rows
+      .filter((r) => r.id !== myId && r.team === team && isChampionId(r.champ))
+      .map((r) => r.champ);
+    const takenSet = new Set(takenIds);
+    const key = `${champ}|${locked ? 1 : 0}|${takenIds.sort().join(',')}`;
+    if (key === prevGridStateKey) return;
+    prevGridStateKey = key;
+
+    for (const id of ORDER) {
+      const card = cardMap.get(id);
+      if (!card) continue;
+      const isTaken = takenSet.has(id);
+      const isMine = !isTaken && id === champ && !locked;
+      const isLocked = !isTaken && id === champ && locked;
+      const isOff = !isTaken && locked && id !== champ;
+      card.classList.toggle('taken', isTaken);
+      card.classList.toggle('mine', isMine);
+      card.classList.toggle('locked', isLocked);
+      card.classList.toggle('off', isOff);
+      card.setAttribute('aria-pressed', String(isMine || isLocked));
+    }
+  }
+
+  // ---- Status line & header ----
+  function renderStatus() {
+    const s = view;
+    if (!s) return;
+    const picking = s.phase === 'select';
+    const me = meRow(s);
+    const locked = !!me?.locked;
+    const total = s.rows.length || TEAM_SIZE * 2;
+    const lockedN = s.rows.filter((r) => r.locked).length;
+    const hasFlash = flash && Date.now() - flashAt < 2500;
+
+    let text = '';
+    if (hasFlash) {
+      text = flash;
+    } else if (picking) {
+      text = locked
+        ? `Locked in - waiting for teammates (${lockedN}/${total})`
+        : 'Select your champion, configure D / F spells, then LOCK IN';
+    } else {
+      text = 'All champions locked - initializing arena...';
+    }
+    setText(els.msg, text);
+    els.msg.classList.toggle('is-err', !!(hasFlash && flashErr));
+  }
+
+  // ---- 5v5 Matchup Loading Screen ----
+  function renderMatchupCard(el, cache, idx, r) {
+    const isMe = !!r && r.id === myId;
+    const cid = r && isChampionId(r.champ) ? r.champ : '';
+    const d = cid ? CHAMPIONS[cid] : null;
+    const spD = isMe ? spellSel[0] : (r && isSpellId(r.spellD) ? r.spellD : '');
+    const spF = isMe ? spellSel[1] : (r && isSpellId(r.spellF) ? r.spellF : '');
+    const pname = r ? (r.name || r.id) : 'Bot';
+    const isBot = !!r?.isBot;
+
+    const sig = `${isMe ? 1 : 0}|${cid}|${pname}|${isBot ? 1 : 0}|${spD}|${spF}`;
+    if (cache[idx] === sig) return;
+    cache[idx] = sig;
+
+    el.classList.toggle('is-me', isMe);
+    const crest = d ? champCrestSvg(cid, 58) : mysteryCrestSvg(58);
+    const roleHtml = d
+      ? `${laneIconHtml(d.lane, 12)}<span>${esc(d.role || '')}${d.lane ? ' / ' + esc(d.lane) : ''}</span>`
+      : '<span>READY</span>';
+    const tag = isMe
+      ? '<span class="bscs-you-tag">YOU</span>'
+      : (isBot ? `<span class="bscs-bot-tag">${resizeSvg(UI_ICONS.bot, 10)}BOT</span>` : '');
+
+    el.innerHTML = `${crest}`
+      + `<div class="bscs-mcard-cname">${esc(d ? d.name : 'Unknown')}</div>`
+      + `<div class="bscs-mcard-role">${roleHtml}</div>`
+      + `<div class="bscs-mcard-pname">${esc(pname)} ${tag}</div>`
+      + `<div class="bscs-mcard-sps">`
+      + `<span class="bscs-mini-sp${spD ? '' : ' empty'}">${spD ? spellIconHtml(spD, 15) : ''}</span>`
+      + `<span class="bscs-mini-sp${spF ? '' : ' empty'}">${spF ? spellIconHtml(spF, 15) : ''}</span>`
+      + `</div>`;
+  }
+
+  function renderLoadingScreen(s) {
+    const blues = s.rows.filter((r) => r.team === 'blue');
+    const reds = s.rows.filter((r) => r.team === 'red');
+    for (let i = 0; i < TEAM_SIZE; i++) renderMatchupCard(loadBlueCards[i], loadBlueCache, i, blues[i] || null);
+    for (let i = 0; i < TEAM_SIZE; i++) renderMatchupCard(loadRedCards[i], loadRedCache, i, reds[i] || null);
+
+    const rem = Math.max(0, Math.min(loadingTotalMs, (s.loadingEndsAt || 0) - s.now));
+    const frac = 1 - rem / Math.max(1, loadingTotalMs);
+    const pct = Math.max(3, Math.min(100, Math.round(frac * 100)));
+    els.loadFill.style.width = `${pct}%`;
+    setText(els.loadPct, `${pct}%`);
+
+    const nowMs = Date.now();
+    if (nowMs - lastTipSwapAt > 3600) {
+      lastTipSwapAt = nowMs;
+      loadingTipIdx = (loadingTipIdx + 1) % LOADING_TIPS.length;
+      setText(els.loadTip, LOADING_TIPS[loadingTipIdx]);
+    }
+  }
+
+  // ---- Main surgical render ----
   function render() {
     const s = view;
-    const me = meRow(s), team = myTeam(s), enemy = team === 'blue' ? 'red' : 'blue';
-    const mine = s.rows.filter((r) => r.team === team), theirs = s.rows.filter((r) => r.team !== team);
+    if (!s) return;
+
+    const me = meRow(s);
     const picking = s.phase === 'select';
-    const champ = myChamp(s), locked = !!me?.locked;
-    const total = s.rows.length, lockedN = s.rows.filter((r) => r.locked).length;
-    const left = picking ? Math.max(0, Math.min(SELECT_MS, s.selectEndsAt - s.now)) : 0;
-    const key = [s.phase, Math.ceil(left / 1000), lockedN, champ, locked, filter, flash, s.rows.map((r) => `${r.id}:${r.champ}:${r.locked}`).join(',')].join('|');
-    const loadingBar = root.querySelector('.bscs-bar i');
-    if (!picking && loadingBar) { loadingBar.style.width = `${Math.max(1, 100 * (1 - Math.max(0, Math.min(LOADING_MS, s.loadingEndsAt - s.now)) / LOADING_MS))}%`; }
-    if (key === sig) return; sig = key;
-    const d = CHAMPIONS[champ];
-    const sk = d?.skills || {};
-    const cards = visible().map((id) => {
-      const c = CHAMPIONS[id];
-      const st = takenByTeammate(s, id) ? 'taken' : (id === champ ? (locked ? 'locked' : 'mine') : (locked ? 'off' : ''));
-      return `<button class="bscs-c ${st}" data-a="pick" data-id="${esc(id)}" title="${esc(c.title || '')}"><span class="e">${esc(c.emoji || '')}</span><span class="n">${esc(c.name)}${st === 'taken' ? ' ⛔' : ''}</span><span class="r">${esc(c.role || '')}</span></button>`;
-    }).join('');
-    const spellOpt = (id, sel) => `<option value="${id}"${id === sel ? ' selected' : ''}>${esc(SPELLS[id].icon)} ${esc(SPELLS[id].name)}</option>`;
-    const msg = flash && Date.now() - flashAt < 2500 ? flash : (picking ? (locked ? `Locked in · waiting for the others (${lockedN}/${total || TEAM_SIZE * 2})` : 'Pick a champion, then LOCK IN (Enter)') : '');
-    root.innerHTML = `
-      <div class="bscs-top">
-        <h1>${picking ? '🎯 CHAMPION SELECT' : '⏳ LOADING INTO THE OFFICE…'}</h1>
-        ${picking ? `<span class="bscs-cd">0:${String(Math.ceil(left / 1000)).padStart(2, '0')}</span>` : ''}
-        <span class="bscs-sub">🔒 ${lockedN}/${total || TEAM_SIZE * 2} locked</span>
-        <span class="bscs-msg">${esc(msg)}</span>
-        <span style="flex:1"></span>
-        <button class="bscs-ghost" data-a="leave">Leave</button>
-      </div>
-      <div class="bscs-main">
-        <div class="bscs-col"><div class="bscs-sub" style="color:${TEAM_INFO[team].css}">${esc(TEAM_INFO[team].name || team)} (you)</div>${mine.map((r) => slot(r, true, r.id === myId, TEAM_INFO[team].css)).join('')}</div>
-        <div class="bscs-mid">
-          ${picking ? `<div class="bscs-chips">${['all', ...ROLE_ORDER].map((f) => `<button class="bscs-chip${f === filter ? ' on' : ''}" data-a="filter" data-f="${f}">${esc(f.toUpperCase())}</button>`).join('')}</div>
-          <div class="bscs-grid">${cards}</div>` : '<div class="bscs-bar" style="margin-top:20px"><i></i></div>'}
-          ${d ? `<div class="bscs-det"><b style="font-size:17px">${esc(d.emoji || '')} ${esc(d.name)}</b> <span style="color:#ffd23f">${esc(d.title || '')}</span> <span style="color:#7ec8ff;float:right">${esc(d.role || '')}${d.lane ? ' · ' + esc(d.lane) : ''}</span>
-            <div>${[['Q', sk.q], ['W', sk.w], ['E', sk.e], ['R', sk.r]].map(([k, x]) => x ? `<span class="sk" title="${esc(tText(`skill.${champ}.${k.toLowerCase()}`, x.desc || ''))}"><b>${k}</b> ${esc(x.icon || '')} ${esc(x.name || '')}</span>` : '').join('')}</div>
-            <p>${esc(d.blurb || '')}</p></div>` : ''}
-          <div class="bscs-bot">
-            <label>D <select id="bscs-sd">${SPELL_IDS.map((i) => spellOpt(i, spellSel[0])).join('')}</select></label>
-            <label>F <select id="bscs-sf">${SPELL_IDS.map((i) => spellOpt(i, spellSel[1])).join('')}</select></label>
-            <span style="flex:1"></span>
-            ${picking ? `<button class="bscs-btn" data-a="lock" ${(!champ || locked) ? 'disabled' : ''}>${locked ? 'LOCKED ✓' : 'LOCK IN'}</button>` : ''}
-          </div>
-        </div>
-        <div class="bscs-col"><div class="bscs-sub" style="color:${TEAM_INFO[enemy].css}">${esc(TEAM_INFO[enemy].name || enemy)}</div>${theirs.map((r) => slot(r, false, false, TEAM_INFO[enemy].css)).join('')}</div>
-      </div>`;
+    const champ = myChamp(s);
+    const locked = !!me?.locked;
+    const hat = me?.hat || '';
+    const total = s.rows.length || TEAM_SIZE * 2;
+    const lockedN = s.rows.filter((r) => r.locked).length;
+
+    // Phase transitions
+    if (s.phase !== prevPhase) {
+      prevPhase = s.phase;
+      if (picking) {
+        const initRem = Math.max(1000, (s.selectEndsAt || 0) - s.now);
+        selectTotalMs = Math.min(SELECT_MS, Math.max(5000, initRem));
+      } else {
+        closePopover();
+        const initLoad = Math.max(1000, (s.loadingEndsAt || 0) - s.now);
+        loadingTotalMs = Math.max(LOADING_MS, initLoad);
+        lastTipSwapAt = Date.now();
+      }
+    }
+
+    // Sync local spells from server/draft only when no recent local edit is pending.
+    if (me && Date.now() - lastSpellEditAt >= SPELL_EDIT_HOLD_MS && validSpellPair(me.spellD, me.spellF)) {
+      if (spellSel[0] !== me.spellD || spellSel[1] !== me.spellF) {
+        spellSel = [me.spellD, me.spellF];
+        updateSpellButtons();
+        if (popOpen) updateSpellPopover();
+      }
+    }
+
+    // Sync 3D champion stage when hovered/locked champion or hat changes.
+    if (champ !== prevChamp || hat !== prevHat) {
+      prevChamp = champ;
+      prevHat = hat;
+      stage.setChampion(champ, hat);
+      updateSpellButtons();
+      if (popOpen) updateSpellPopover();
+    }
+    if (locked && !prevLocked) {
+      stage.triggerLock();
+      AudioManager.combo?.(1);
+    }
+    prevLocked = locked;
+
+    // Header: phase pill, ready counter, countdown digits & rail (in-place patch).
+    els.phasePill.classList.toggle('is-locked', picking && locked);
+    els.phasePill.classList.toggle('is-loading', !picking);
+    setText(els.phaseTxt, picking ? (locked ? 'LOCKED IN' : 'DRAFT PICK') : 'LOADING MATCH');
+    setText(els.readyTxt, `${lockedN} / ${total} READY`);
+
+    if (picking) {
+      const left = Math.max(0, Math.min(selectTotalMs, (s.selectEndsAt || 0) - s.now));
+      const urgent = left > 0 && left <= 10000;
+      const pct = Math.max(0, Math.min(100, (left / Math.max(1, selectTotalMs)) * 100));
+      setHidden(els.cd, false);
+      setText(els.cd, fmtCountdown(left));
+      els.cd.classList.toggle('urgent', urgent);
+      els.cdFill.style.width = `${pct.toFixed(1)}%`;
+      els.cdFill.classList.toggle('urgent', urgent);
+    } else {
+      setHidden(els.cd, true);
+      els.cd.classList.remove('urgent');
+      els.cdFill.style.width = '100%';
+      els.cdFill.classList.remove('urgent');
+    }
+
+    renderStatus();
+
+    // Toggle draft vs 5v5 matchup loading overlay.
+    setHidden(els.draft, !picking);
+    setHidden(els.load, picking);
+
+    if (!picking) {
+      renderLoadingScreen(s);
+      return;
+    }
+
+    // Patch draft regions surgically.
+    renderTeamColumns(s);
+    renderHeroOverlay(champ);
+    renderSkillStrip(champ);
+    renderGridFilters();
+    renderGridStates(s, champ, locked);
+
+    // Random + Lock In controls
+    els.randBtn.disabled = locked;
+    els.lockBtn.disabled = !isChampionId(champ) || locked;
+    els.lockBtn.classList.toggle('is-locked', locked);
+    setHtml(els.lockIc, locked ? resizeSvg(UI_ICONS.check, 17) : resizeSvg(UI_ICONS.lock, 15));
+    setText(els.lockTxt, locked ? 'LOCKED IN' : 'LOCK IN');
+    setHidden(els.lockKbd, locked);
   }
+
+  // ---- Event listeners (bound once, cleaned up cleanly on destroy) ----
+  const onRootClick = (e) => {
+    const t = e.target.closest('[data-a]');
+    if (!t) return;
+    const a = t.dataset.a;
+    if (a === 'pick') {
+      hover(t.dataset.id);
+    } else if (a === 'lock') {
+      lock();
+    } else if (a === 'leave') {
+      AudioManager.uiClick?.();
+      if (onLeave) onLeave();
+    } else if (a === 'filter') {
+      const next = t.dataset.f || 'all';
+      if (filter !== next) {
+        filter = next;
+        AudioManager.uiClick?.();
+        renderGridFilters();
+      }
+    } else if (a === 'clear-search') {
+      searchQuery = '';
+      els.search.value = '';
+      els.search.focus();
+      renderGridFilters();
+    } else if (a === 'random') {
+      randomPick();
+    } else if (a === 'skill') {
+      selectSkill(t.dataset.sk, true);
+    } else if (a === 'spell-open') {
+      togglePopover(Number(t.dataset.slot) === 1 ? 1 : 0);
+    } else if (a === 'spell-close') {
+      AudioManager.uiClick?.();
+      closePopover();
+    } else if (a === 'spell-pick') {
+      pickSpell(t.dataset.sp);
+    } else if (a === 'spell-swap') {
+      commitSpells(spellSel[1], spellSel[0]);
+    } else if (a === 'spell-rec') {
+      const d = prevChamp && CHAMPIONS[prevChamp] ? CHAMPIONS[prevChamp] : null;
+      const rec = (d && ROLE_SPELLS[d.lane]) || DEFAULT_SPELLS;
+      commitSpells(rec[0], rec[1]);
+      closePopover();
+    }
+  };
+
+  const onSkillHover = (e) => {
+    const btn = e.target.closest('[data-a="skill"]');
+    if (!btn || !els.skKeys.contains(btn)) return;
+    const slot = btn.dataset.sk;
+    if (slot && slot !== activeSkill) selectSkill(slot, false);
+  };
+
+  const onSearchInput = () => {
+    searchQuery = els.search.value;
+    renderGridFilters();
+  };
+
+  const onDocPointerDown = (e) => {
+    if (dead || !popOpen) return;
+    if (e.target.closest('.bscs-sp-pop, [data-a="spell-open"]')) return;
+    closePopover();
+  };
+
+  const onKeyDown = (e) => {
+    if (dead) return;
+    if (e.key === 'Escape') {
+      if (popOpen) {
+        closePopover();
+        e.preventDefault();
+        return;
+      }
+      if (document.activeElement === els.search && searchQuery) {
+        searchQuery = '';
+        els.search.value = '';
+        renderGridFilters();
+        e.preventDefault();
+      }
+      return;
+    }
+
+    const tag = e.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
+    if (popOpen) return;
+
+    if (e.key === 'Enter') {
+      lock();
+      e.preventDefault();
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      step(1);
+      e.preventDefault();
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      step(-1);
+      e.preventDefault();
+    }
+  };
+
+  root.addEventListener('click', onRootClick);
+  els.skKeys.addEventListener('pointerover', onSkillHover);
+  els.search.addEventListener('input', onSearchInput);
+  window.addEventListener('pointerdown', onDocPointerDown);
+  window.addEventListener('keydown', onKeyDown);
+
+  // Paint initial spell buttons immediately.
+  updateSpellButtons();
 
   return {
     update() {
@@ -194,14 +1949,25 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
       if (want) {
         const me = meRow(view);
         if (!me || me.locked || Date.now() - want.at > 3000) want = null;
-        else if (me.champ === want.champ) { want = null; onLock(); }
+        else if (me.champ === want.champ) {
+          want = null;
+          onLock();
+        }
       }
       render();
     },
     destroy() {
-      dead = true; clearTimeout(queueTimer);
-      window.removeEventListener('keydown', onKey);
-      root.remove(); style.remove();
+      if (dead) return;
+      dead = true;
+      clearTimeout(queueTimer);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointerdown', onDocPointerDown);
+      root.removeEventListener('click', onRootClick);
+      els.skKeys.removeEventListener('pointerover', onSkillHover);
+      els.search.removeEventListener('input', onSearchInput);
+      stage.dispose();
+      root.remove();
+      style.remove();
     },
   };
 }

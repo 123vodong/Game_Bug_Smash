@@ -2,7 +2,6 @@
 //   node tools/workflow/wf.mjs serve [port]        board at http://localhost:2799 (reads .claude/workflow/*)
 //   node tools/workflow/wf.mjs hook                Claude Code hook: stdin JSON -> events.jsonl
 //   node tools/workflow/wf.mjs step <id> <todo|doing|done|blocked> "<title>" [owner] [model]
-// Author: Duke Nguyen
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -38,9 +37,16 @@ if (cmd === 'hook') {
       const events = read(EV, '').trim().split('\n').filter(Boolean).slice(-600).map((l) => { try { return JSON.parse(l); } catch (_) { return null; } }).filter(Boolean);
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       res.end(JSON.stringify({ now: Date.now(), plan: JSON.parse(read(PLAN, '{}')), events }));
-    } else { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(PAGE); }
+    } else { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(PAGE.replace('__MODELS__', JSON.stringify(agentModels()))); }
   }).listen(port, () => console.log(`workflow board: http://localhost:${port}`));
 } else console.log('usage: wf.mjs serve|hook|step');
+
+// agent name -> model tier, read from the `model:` line of each .claude/agents/*.md
+function agentModels() {
+  const out = { orchestrator: 'orchestrator' }, ad = path.join(root, '.claude', 'agents');
+  try { for (const f of fs.readdirSync(ad)) { const m = /^model:\s*(\S+)/m.exec(fs.readFileSync(path.join(ad, f), 'utf8')); if (m) out[f.replace(/\.md$/, '')] = m[1]; } } catch (_) { /* no agents dir */ }
+  return out;
+}
 
 const PAGE = `<!doctype html><meta charset=utf-8><title>Workflow board</title><style>
 :root{color-scheme:dark}body{margin:0;font:14px system-ui;background:#0e1116;color:#e6edf3;padding:16px}
@@ -54,7 +60,7 @@ h1{font-size:18px;margin:0 0 12px}h2{font-size:13px;color:#8b98a9;margin:16px 0 
 code{color:#a5b4fc}
 </style><h1>Workflow board <span class=dim id=clock></span></h1><h2>Plan</h2><div class=cols id=plan></div><h2>Agents</h2><div class=agents id=agents></div>
 <script>
-const MODEL={'game-designer':'opus','server-dev':'sonnet','client-dev':'sonnet','code-reviewer':'sonnet','playtester':'haiku','mechanical-dev':'haiku',orchestrator:'orchestrator'};
+const MODEL=__MODELS__;
 const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])),ago=ms=>ms<90e3?Math.round(ms/1e3)+'s':Math.round(ms/6e4)+'m';
 async function tick(){const d=await (await fetch('/data')).json();clock.textContent=new Date(d.now).toLocaleTimeString();
 const col={todo:'To do',doing:'Doing',blocked:'Blocked',done:'Done'};

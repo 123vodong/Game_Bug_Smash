@@ -117,7 +117,16 @@ export function createHud({ source, project, mode, opts = {} }) {
   // medium-size CSS token and deliberately does not use this scale.
   let userScale = 0.7;
   try { const sv = parseFloat(localStorage.getItem(SCALE_KEY)); if (Number.isFinite(sv)) userScale = Math.max(0.7, Math.min(1.25, sv)); } catch (_) { /* ignore */ }
-  const fit = () => { const w = innerWidth, h = innerHeight, compact = w < 900 || matchMedia('(pointer: coarse)').matches || root.classList.contains('bsx-touch'); root.classList.toggle('bsh-compact', compact); const base = compact ? Math.max(0.6, Math.min(1, w / 900, h / 460)) : Math.max(0.72, Math.min(1.3, w / 1280, h / 720)); const hs = Math.max(0.5, Math.min(1.6, base * userScale)); rootEl.style.setProperty('--hs', hs.toFixed(3)); };
+  const fit = () => {
+    const w = innerWidth, h = innerHeight;
+    const fineMouse = !!(window.matchMedia && matchMedia('(hover: hover) and (pointer: fine)').matches);
+    const coarseOnly = !fineMouse && !!(window.matchMedia && matchMedia('(pointer: coarse)').matches);
+    const compact = w < 900 || coarseOnly || root.classList.contains('bsx-touch');
+    root.classList.toggle('bsh-compact', compact);
+    const base = compact ? Math.max(0.6, Math.min(1, w / 900, h / 460)) : Math.max(0.72, Math.min(1.3, w / 1280, h / 720));
+    const hs = Math.max(0.5, Math.min(1.6, base * userScale));
+    rootEl.style.setProperty('--hs', hs.toFixed(3));
+  };
   const scaleBox = el(panel, 'div', 'bsh-scale');
   const bScaleUp = el(scaleBox, 'button', 'bsh-scb', '+'); bScaleUp.title = 'Increase HUD size';
   const bScaleDn = el(scaleBox, 'button', 'bsh-scb', '−'); bScaleDn.title = 'Decrease HUD size';
@@ -140,6 +149,7 @@ export function createHud({ source, project, mode, opts = {} }) {
   const augs = createAugments({ root, source, toast: (m, c, ms) => feeds.toast(m, c, ms) });
   const endScr = createEndScreen({ root, source, hooks: hooksOut, toast: (m, c, ms) => feeds.toast(m, c, ms) });
   const extras = createExtras({ root, source, opts, hudApi: { toast: (m, c) => feeds.toast(m, c), setScoreboard: (on) => sbd.set(on), scoreboardOpen: () => sbd.isOpen(), shop, onExit: () => (hooksOut.onExit ? hooksOut.onExit() : (location.href = location.pathname + '?scene=menu&renderer=3d')) } });
+  fit();
   const modalOpen = () => augs.isOpen() || endScr.isOpen() || extras.pauseOpen();
 
   // ---- Waiting / Lobby phase overlay (online lobby / select / loading) ----

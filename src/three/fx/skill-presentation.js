@@ -9,7 +9,8 @@ const motions = { core: true, spray: true, wave: true, tell: false, flash: true,
 const precision = new Set(['hit', 'cc', 'blink', 'tp', 'rewind', 'shadow', 'obj', 'objEnd', 'knock']);
 const objectEvents = new Set(['obj', 'shadow', 'tether', 'link', 'echo', 'timebox', 'pkg']);
 
-export function createSkillPresentation(scene, source) {
+export function createSkillPresentation(scene, source, opts = {}) {
+  const isUpgraded = typeof opts.isUpgraded === 'function' ? opts.isUpgraded : null;
   const root = new Group();
   root.name = 'skill-presentation';
   scene.add(root);
@@ -23,6 +24,7 @@ export function createSkillPresentation(scene, source) {
 
   function play(actor, slot, event, target) {
     if (!CHAMPIONS[actor?.champ] || !slots.has(slot)) return false;
+    if (isUpgraded && isUpgraded(actor.champ, slot)) return false;
     if (actor.id !== source.localId && [...effects.values()].reduce((sum, layer) => sum + layer.shapes.count, 0) >= 14) return false;
     const previous = recent.get(actor.id);
     const x = event.x ?? event.x1 ?? actor.x;

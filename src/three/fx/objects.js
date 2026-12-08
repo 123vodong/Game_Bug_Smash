@@ -7,7 +7,10 @@
 // Plus `cast()`: signature impact for every skill (feet ring + 1-frame flash + icon glyph + shake scaled to power, ult = big + screen edge flash).
 // Pools only: shapes.js handles (1 instanced draw), small pooled meshes, pooled sprites. No per-frame allocation except Map lookups.
 // Scale: sim px * 0.01, sim y -> scene z.
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import { resolveSkill, parseKitTags } from '../../../shared/moba/champions.js';
+import { createSeededRng } from './vfx-kit/VfxTimeline.js';
+import { createEnergyDomeMaterial, DEPTH_FADE_GLSL, makeDepthUniforms } from './vfx-kit/VfxShaders.js';
 
 const fin = Number.isFinite;
 const WALL_H = 1.0;
@@ -22,9 +25,10 @@ const hasBuff = (buffs, tok) => {
   return s === tok || s.startsWith(tok + ',') || s.endsWith(',' + tok) || s.includes(',' + tok + ',');
 };
 
-export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPIONS, addShake, flair }) {
+export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPIONS, addShake, flair, depthShared = null, atlas = null, rng = null }) {
   const root = new THREE.Group(); root.name = 'fx-objects'; scene.add(root);
-  const tc = new THREE.Color();
+  const tc = new THREE.Color(), whiteCol = new THREE.Color(1, 1, 1);
+  const rngFn = typeof rng === 'function' ? rng : createSeededRng(2026);
   let disposed = false, time = 0, gen = 0;
 
   // ---------- shared geometry / textures ----------
@@ -42,14 +46,93 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
   const hazardTex = mkTex(64, 32, (g, w, h) => { g.fillStyle = '#f2c230'; g.fillRect(0, 0, w, h); g.fillStyle = '#20232b'; for (let x = -h; x < w + h; x += 16) { g.beginPath(); g.moveTo(x, h); g.lineTo(x + 8, h); g.lineTo(x + 8 + h, 0); g.lineTo(x + h, 0); g.fill(); } });
 
   const addMat = (color, opacity, map) => new THREE.MeshBasicMaterial({ color, map: map || null, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+  const makeSoftPlaneMat = (map, opacity, contactWidth = 0.55) => {
+    if (!depthShared) return addMat(0xffffff, opacity, map);
+    return new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      toneMapped: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        ...makeDepthUniforms(depthShared),
+        uMap: { value: map },
+        uColor: { value: new THREE.Color(0xffffff) },
+        uOpacity: { value: opacity },
+        uTime: { value: 0 },
+        uContactWidth: { value: contactWidth },
+      },
+      vertexShader: `varying vec2 vUv;
+        void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: `precision highp float;
+        ${DEPTH_FADE_GLSL}
+        uniform sampler2D uMap;
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        uniform float uTime;
+        uniform float uContactWidth;
+        varying vec2 vUv;
+        void main() {
+          if (uOpacity <= 0.001) discard;
+          vec4 tex = texture2D(uMap, vUv);
+          float depthDiff = getSceneDepthDiff();
+          float softFade = uHasDepth > 0.5 ? smoothstep(0.0, 0.22, depthDiff) : 1.0;
+          float contactRim = (1.0 - smoothstep(0.0, max(0.01, uContactWidth), depthDiff)) * step(0.5, uHasDepth);
+          float scan = 0.92 + 0.08 * sin(vUv.y * 28.0 - uTime * 6.0);
+          vec3 col = uColor * tex.rgb * scan + mix(uColor, vec3(1.0), 0.55) * contactRim * 1.15;
+          float alpha = clamp((tex.a * softFade + contactRim * 0.55) * uOpacity, 0.0, 1.0);
+          if (alpha < 0.005) discard;
+          gl_FragColor = vec4(col, alpha);
+        }`,
+    });
+  };
+  const makeBubbleMat = () => {
+    if (atlas && atlas.noise) {
+      return createEnergyDomeMaterial(atlas.noise, {
+        depthShared,
+        colorBase: '#123e4a',
+        colorRim: '#6cffd6',
+        colorHot: '#f0fffb',
+        fresnelPower: 2.35,
+        contactWidth: 0.55,
+        hdrBoost: 1.35,
+      });
+    }
+    return addMat(0x6cffd6, 0.22);
+  };
+  const setPlaneColor = (mat, col) => {
+    if (mat.uniforms && mat.uniforms.uColor) mat.uniforms.uColor.value.set(col);
+    else if (mat.color) mat.color.set(col);
+  };
+  const setPlaneOpacity = (mat, op) => {
+    if (mat.uniforms && mat.uniforms.uOpacity) mat.uniforms.uOpacity.value = op;
+    else mat.opacity = op;
+  };
+  const setDomeColor = (mat, col) => {
+    if (mat.uniforms && mat.uniforms.uColorRim) {
+      tc.set(col);
+      mat.uniforms.uColorRim.value.copy(tc);
+      mat.uniforms.uColorBase.value.copy(tc).multiplyScalar(0.32);
+      mat.uniforms.uColorHot.value.copy(tc).lerp(whiteCol, 0.65);
+    } else if (mat.color) {
+      mat.color.set(col);
+    }
+  };
+  const setDomeOpacity = (mat, op) => {
+    if (mat.uniforms && mat.uniforms.uOpacity) mat.uniforms.uOpacity.value = Math.min(1, op * 2.2);
+    else mat.opacity = op;
+  };
+  const setMatTime = (mat, t) => {
+    if (mat.uniforms && mat.uniforms.uTime) mat.uniforms.uTime.value = t;
+  };
   const pool = (make) => { const free = []; return { get: () => free.pop() || make(), put: (o) => { o.visible = false; free.push(o); }, free }; };
-  const curtains = pool(() => { const m = new THREE.Mesh(planeUp, addMat(0xffffff, 0.8, curtainTex)); m.renderOrder = 6; m.frustumCulled = false; root.add(m); return m; });
-  const pillars = pool(() => { const m = new THREE.Mesh(planeUp, addMat(0xffffff, 0.8, pillarTex)); m.renderOrder = 6; m.frustumCulled = false; root.add(m); return m; });
+  const curtains = pool(() => { const m = new THREE.Mesh(planeUp, makeSoftPlaneMat(curtainTex, 0.8, 0.55)); m.renderOrder = 6; m.frustumCulled = false; root.add(m); return m; });
+  const pillars = pool(() => { const m = new THREE.Mesh(planeUp, makeSoftPlaneMat(pillarTex, 0.8, 0.6)); m.renderOrder = 6; m.frustumCulled = false; root.add(m); return m; });
   const posts = pool(() => { const m = new THREE.Mesh(postGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })); m.renderOrder = 7; root.add(m); return m; });
   const cones = pool(() => { const m = new THREE.Mesh(coneGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })); m.renderOrder = 7; root.add(m); return m; });
   const cubes = pool(() => { const m = new THREE.Mesh(cubeGeo, new THREE.MeshBasicMaterial({ color: 0xc8a165, toneMapped: false })); m.renderOrder = 8; root.add(m); return m; });
   const orbs = pool(() => { const m = new THREE.Mesh(orbGeo, new THREE.MeshBasicMaterial({ color: 0x6cffd6, toneMapped: false })); m.renderOrder = 9; root.add(m); return m; });
-  const bubbles = pool(() => { const m = new THREE.Mesh(bubbleGeo, addMat(0x6cffd6, 0.22)); m.renderOrder = 8; m.frustumCulled = false; root.add(m); return m; });
+  const bubbles = pool(() => { const m = new THREE.Mesh(bubbleGeo, makeBubbleMat()); m.renderOrder = 8; m.frustumCulled = false; root.add(m); return m; });
   const turretPool = pool(() => {
     const g = new THREE.Group(), base = new THREE.Mesh(baseGeo, new THREE.MeshBasicMaterial({ color: 0x2b3140, toneMapped: false })), body = new THREE.Mesh(bodyGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }));
     const barrel = new THREE.Group(), bm = new THREE.Mesh(barrelGeo, new THREE.MeshBasicMaterial({ color: 0xdfe6ee, toneMapped: false })); barrel.add(bm);
@@ -91,7 +174,7 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
   const MAX_OBJ = 14;
   function curtainFor(rec, A, B, h, thick, color, op) {
     const dx = B.x - A.x, dz = B.y - A.y, L = Math.hypot(dx, dz) * S;
-    const c = curtains.get(); c.visible = true; c.position.set(((A.x + B.x) / 2) * S, 0, ((A.y + B.y) / 2) * S); c.rotation.y = -Math.atan2(dz, dx); c.scale.set(L, h, 1); c.material.color.set(color); c.material.opacity = op; rec.meshes.push(c); rec.pools.push(curtains); return c;
+    const c = curtains.get(); c.visible = true; c.position.set(((A.x + B.x) / 2) * S, 0, ((A.y + B.y) / 2) * S); c.rotation.y = -Math.atan2(dz, dx); c.scale.set(L, h, 1); setPlaneColor(c.material, color); setPlaneOpacity(c.material, op); rec.meshes.push(c); rec.pools.push(curtains); return c;
   }
   function linkPortalPair(rec) {
     if (rec.kind !== 'portal') return;
@@ -145,12 +228,12 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
       rec.col = pCol;
       const R = Math.max(0.9, rec.r * S * 1.25);
       rec.hs.push(shapeP(SH.RING, m.x, m.y, R, pCol), shapeP(SH.HEX, m.x, m.y, R * 0.7, 0xffffff, { alpha: 0.7 }));
-      const p = pillars.get(); p.visible = true; p.position.set(wx, 0, wz); p.scale.set(R * 1.3, 1.7, 1); p.material.color.set(pCol); rec.meshes.push(p); rec.pools.push(pillars); rec.pillar = p;
-      const p2 = pillars.get(); p2.visible = true; p2.position.set(wx, 0, wz); p2.rotation.y = Math.PI / 2; p2.scale.set(R * 1.3, 1.7, 1); p2.material.color.set(pCol); rec.meshes.push(p2); rec.pools.push(pillars); rec.pillar2 = p2;
+      const p = pillars.get(); p.visible = true; p.position.set(wx, 0, wz); p.scale.set(R * 1.3, 1.7, 1); setPlaneColor(p.material, pCol); rec.meshes.push(p); rec.pools.push(pillars); rec.pillar = p;
+      const p2 = pillars.get(); p2.visible = true; p2.position.set(wx, 0, wz); p2.rotation.y = Math.PI / 2; p2.scale.set(R * 1.3, 1.7, 1); setPlaneColor(p2.material, pCol); rec.meshes.push(p2); rec.pools.push(pillars); rec.pillar2 = p2;
     } else if (kind === 'beacon') {
       const R = Math.max(1.0, rec.r * S);
       rec.hs.push(shapeP(SH.RING, m.x, m.y, R, col, { alpha: 0.8 }), shapeP(SH.HEX, m.x, m.y, 0.8, 0xffffff, { alpha: 0.8 }));
-      const p = pillars.get(); p.visible = true; p.position.set(wx, 0, wz); p.rotation.y = 0.7; p.scale.set(1.0, 2.2, 1); p.material.color.set(col); rec.meshes.push(p); rec.pools.push(pillars);
+      const p = pillars.get(); p.visible = true; p.position.set(wx, 0, wz); p.rotation.y = 0.7; p.scale.set(1.0, 2.2, 1); setPlaneColor(p.material, col); rec.meshes.push(p); rec.pools.push(pillars);
     } else { // pin (Lint Q/W/E) and anything else: distinct shape + color + stealth support
       const pinCol = rec.slot === 'q' ? 0xff7675 : rec.slot === 'w' ? 0xd63031 : rec.slot === 'e' ? 0x55efc4 : col;
       rec.col = pinCol;
@@ -171,8 +254,8 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
     if (!rec) return false;
     const pCol = m.access === 'open' ? 0x55efc4 : m.access === 'allies' ? 0x39c2ff : (fin(m.color) ? m.color : rec.col);
     rec.col = pCol;
-    if (rec.pillar) rec.pillar.material.color.set(pCol);
-    if (rec.pillar2) rec.pillar2.material.color.set(pCol);
+    if (rec.pillar) setPlaneColor(rec.pillar.material, pCol);
+    if (rec.pillar2) setPlaneColor(rec.pillar2.material, pCol);
     tc.set(pCol);
     if (rec.hs[0]) { rec.hs[0].r = tc.r; rec.hs[0].g = tc.g; rec.hs[0].b = tc.b; }
     if (rec.pairHs) for (const h of rec.pairHs) if (h) { h.r = tc.r; h.g = tc.g; h.b = tc.b; }
@@ -204,10 +287,10 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
       }
       const allyStealthed = rec.hiddenAfterMs > 0 && ageMs >= rec.hiddenAfterMs && rec.team === mine;
       const k = (rec.left < 0.5 ? rec.left / 0.5 : 1) * (allyStealthed ? 0.55 : 1), pulse = 0.75 + 0.25 * Math.sin(time * 9 + rec.born * 3);
-      if (rec.curtain) rec.curtain.material.opacity = (rec.kind === 'barrier' ? 0.9 : 0.75) * pulse * k;
+      if (rec.curtain) { setPlaneOpacity(rec.curtain.material, (rec.kind === 'barrier' ? 0.9 : 0.75) * pulse * k); setMatTime(rec.curtain.material, time); }
       for (const h of rec.hs) if (h) h.a = k;
-      if (rec.pillar) rec.pillar.material.opacity = 0.8 * pulse * k;
-      if (rec.pillar2) rec.pillar2.material.opacity = 0.8 * pulse * k;
+      if (rec.pillar) { setPlaneOpacity(rec.pillar.material, 0.8 * pulse * k); setMatTime(rec.pillar.material, time); }
+      if (rec.pillar2) { setPlaneOpacity(rec.pillar2.material, 0.8 * pulse * k); setMatTime(rec.pillar2.material, time); }
       if (rec.pairHs) for (const h of rec.pairHs) if (h) h.a = 0.28 * pulse * k;
       if (rec.cone) { rec.cone.position.y = 0.5 + Math.sin(time * 3 + rec.born) * 0.06; rec.cone.rotation.y = time * 1.5; }
       for (let i = 0; i < rec.hs.length; i++) { const h = rec.hs[i]; if (h && h.type === SH.HEX && rec.kind !== 'wall') h.rot = time * (i ? -0.8 : 0.8); }
@@ -219,7 +302,7 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
   function addLive(key, kind, m, color) {
     const old = live.get(key); if (old) dropLive(old); if (live.size >= 24) return;
     const dur = Math.max(0.3, (m.ms || 3000) / 1000);
-    const rec = { key, kind, a: (kind === 'suppress' ? m.tid : null) || m.sid || m.a || null, b: m.to || m.b || null, left: dur, dur, col: color, h1: null, h2: null, h3: null, mesh: null, ph: Math.random() * 6, x: m.x, y: m.y };
+    const rec = { key, kind, a: (kind === 'suppress' ? m.tid : null) || m.sid || m.a || null, b: m.to || m.b || null, left: dur, dur, col: color, h1: null, h2: null, h3: null, mesh: null, ph: rngFn() * 6, x: m.x, y: m.y };
     if (kind === 'tether' || kind === 'link') {
       rec.h1 = shapeP(SH.STREAK, 0, 0, 1, color, { sz: 0.16, z: 0.9, alpha: 0.9 });
       rec.h2 = shapeP(SH.STREAK, 0, 0, 1, color, { sz: 0.16, z: 0.91, alpha: 0.9 });
@@ -424,9 +507,9 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
       r.gen = gen; const wx = c.x * S, wz = c.y * S;
       // shield bubble
       const sv = !hid && c.shield > 0;
-      if (sv && !r.bub) { r.bub = bubbles.get(); r.bub.visible = true; r.bub.material.color.set(colOf(id, c.team, 0x6cffd6)); r.sh = shapeP(SH.HEX, c.x, c.y, 1.0, 0xffffff, { alpha: 0.6 }); }
+      if (sv && !r.bub) { r.bub = bubbles.get(); r.bub.visible = true; setDomeColor(r.bub.material, colOf(id, c.team, 0x6cffd6)); r.sh = shapeP(SH.HEX, c.x, c.y, 1.0, 0xffffff, { alpha: 0.6 }); }
       else if (!sv && r.bub) { bubbles.put(r.bub); r.bub = null; kill(r.sh); r.sh = null; }
-      if (r.bub) { r.bub.position.set(wx, 0.7, wz); const k = 1 + 0.03 * Math.sin(time * 8); r.bub.scale.set(k, k * 1.05, k); r.bub.material.opacity = 0.2 + 0.08 * Math.sin(time * 6); sh.set(r.sh, wx, wz); r.sh.rot = time * 0.5; }
+      if (r.bub) { r.bub.position.set(wx, 0.7, wz); const k = 1 + 0.03 * Math.sin(time * 8); r.bub.scale.set(k, k * 1.05, k); setDomeOpacity(r.bub.material, 0.2 + 0.08 * Math.sin(time * 6)); setMatTime(r.bub.material, time); sh.set(r.sh, wx, wz); r.sh.rot = time * 0.5; }
       // parse buffs only when changed
       if (c.buffs !== r.buffs) {
         r.buffs = c.buffs;
@@ -488,9 +571,9 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
       if (r.silS) { r.silS.position.set(wx, 2.48 + Math.sin(time * 6) * 0.04, wz); r.silS.visible = true; }
       // Spellshield glowing sphere
       const showSS = !hid && r.spellshield;
-      if (showSS && !r.ssBub) { r.ssBub = bubbles.get(); r.ssBub.visible = true; r.ssBub.material.color.set(0x48dbfb); }
+      if (showSS && !r.ssBub) { r.ssBub = bubbles.get(); r.ssBub.visible = true; setDomeColor(r.ssBub.material, 0x48dbfb); }
       else if (!showSS && r.ssBub) { bubbles.put(r.ssBub); r.ssBub = null; }
-      if (r.ssBub) { r.ssBub.position.set(wx, 0.75, wz); const k = 1.12 + 0.04 * Math.sin(time * 9); r.ssBub.scale.set(k, k, k); r.ssBub.material.opacity = 0.24 + 0.08 * Math.sin(time * 7); }
+      if (r.ssBub) { r.ssBub.position.set(wx, 0.75, wz); const k = 1.12 + 0.04 * Math.sin(time * 9); r.ssBub.scale.set(k, k, k); setDomeOpacity(r.ssBub.material, 0.24 + 0.08 * Math.sin(time * 7)); setMatTime(r.ssBub.material, time); }
       // Tester spotted targeting reticle
       const showSp = !hid && r.spotted;
       if (showSp && !r.spRing) {
@@ -542,7 +625,7 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
   }
   const NO_CAST = new Set(['hit', 'shot', 'petatk', 'obj', 'objEnd', 'objHeat', 'objUpd', 'pinBoom', 'trapEnd', 'shadow', 'shadowEnd', 'tether', 'tetherEnd', 'link', 'linkEnd', 'linkShare', 'timebox', 'timeboxEnd', 'echo', 'echoFire', 'charge', 'chargeEnd', 'pkg', 'reload', 'reloadEnd', 'cc', 'ccBlock', 'ccBreak', 'miss', 'suppress', 'suppressEnd', 'gping', 'stance', 'spell']);
   /** every skill cast: unmistakable moment (feet ring in champion colour + 1-frame flash + icon glyph + shake by power; ult = big + edge flash). */
-  function cast(m, col) {
+  function cast(m, col, skipGenericBurst = false) {
     if (!m || !m.sid || !m.slot || NO_CAST.has(m.k)) return;
     const posKey = m.k === 'circle' && fin(m.x, m.y) ? ':' + Math.round(m.x / 80) + ',' + Math.round(m.y / 80) : '';
     const key = m.sid + m.slot + posKey, now = time, last = lastCast.get(key);
@@ -551,15 +634,17 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
     const def = CHAMPIONS[c.champ], stance = c.buffs ? parseKitTags(c.buffs).stance || '' : '';
     const sk = def ? resolveSkill(def, m.slot, stance) : null;
     const ult = m.slot === 'r', color = fin(col) ? col : (sk && fin(sk.color) ? sk.color : 0xffffff);
-    const size = ult ? 3.6 : 2.0, wx = c.x * S, wz = c.y * S, local = m.sid === source.localId;
-    sh.add({ type: SH.FLASH, x: wx, y: wz, z: 0.9, sx: size * 0.7, dur: 0.1, color: 0xffffff, alpha: 1, prio: 1 });
-    sh.add({ type: SH.RING, x: wx, y: wz, sx: size, dur: ult ? 0.8 : 0.45, color, prio: 1 });
-    if (ult) { sh.add({ type: SH.RAYS, x: wx, y: wz, z: 0.6, sx: size * 0.9, dur: 0.6, color, prio: 1 }); sh.add({ type: SH.RING, x: wx, y: wz, sx: size * 1.5, dur: 1.0, delay: 0.1, color: flair ? flair(m.sid) : 0xffffff, alpha: 0.7, prio: 1 }); }
-    // windup marker at the TRUE radius for instant circles (delayed ones already get the router's own windup telegraph)
-    if (m.k === 'circle' && fin(m.x, m.y) && !(m.delay > 40)) tg.tele({ x: m.x, y: m.y, mode: 0, a: Math.max(0.8, (m.r || 100) * S), ext: Math.max(0.8, (m.r || 100) * S) * 1.1, color, delay: ult ? 0.3 : 0.2 });
-    if (sk && sk.icon && icons.length < ICON_MAX && (local || ult || size)) { const s = sprite(sk.icon, color, ult ? 1.5 : 1.0, ult ? 1.5 : 1.0, 96, 96, '64px "Segoe UI Emoji", "Apple Color Emoji", sans-serif'); s.position.set(wx, 2.4, wz); icons.push({ s, t: 0, dur: ult ? 1.0 : 0.7, base: ult ? 1.5 : 1.0 }); }
-    addShake(ult ? (local ? 0.24 : 0.14) : (local ? 0.07 : 0.03));
-    if (ult && local) edgeFlash(color);
+    if (!skipGenericBurst) {
+      const size = ult ? 3.6 : 2.0, wx = c.x * S, wz = c.y * S, local = m.sid === source.localId;
+      sh.add({ type: SH.FLASH, x: wx, y: wz, z: 0.9, sx: size * 0.7, dur: 0.1, color: 0xffffff, alpha: 1, prio: 1 });
+      sh.add({ type: SH.RING, x: wx, y: wz, sx: size, dur: ult ? 0.8 : 0.45, color, prio: 1 });
+      if (ult) { sh.add({ type: SH.RAYS, x: wx, y: wz, z: 0.6, sx: size * 0.9, dur: 0.6, color, prio: 1 }); sh.add({ type: SH.RING, x: wx, y: wz, sx: size * 1.5, dur: 1.0, delay: 0.1, color: flair ? flair(m.sid) : 0xffffff, alpha: 0.7, prio: 1 }); }
+      // windup marker at the TRUE radius for instant circles (delayed ones already get the router's own windup telegraph)
+      if (m.k === 'circle' && fin(m.x, m.y) && !(m.delay > 40)) tg.tele({ x: m.x, y: m.y, mode: 0, a: Math.max(0.8, (m.r || 100) * S), ext: Math.max(0.8, (m.r || 100) * S) * 1.1, color, delay: ult ? 0.3 : 0.2 });
+      if (sk && sk.icon && icons.length < ICON_MAX && (local || ult || size)) { const s = sprite(sk.icon, color, ult ? 1.5 : 1.0, ult ? 1.5 : 1.0, 96, 96, '64px "Segoe UI Emoji", "Apple Color Emoji", sans-serif'); s.position.set(wx, 2.4, wz); icons.push({ s, t: 0, dur: ult ? 1.0 : 0.7, base: ult ? 1.5 : 1.0 }); }
+      addShake(ult ? (local ? 0.24 : 0.14) : (local ? 0.07 : 0.03));
+      if (ult && local) edgeFlash(color);
+    }
     if (sk && sk.mark && m.k === 'circle' && fin(m.x, m.y)) { const st = source.state(); if (st && st.champions) st.champions.forEach((e, k) => { if (e.team !== c.team && !e.dead && Math.hypot(e.x - m.x, e.y - m.y) <= (m.r || 100) + 40) addMark(e.id || k, { tag: sk.mark.tag, max: sk.mark.max || 1, ms: (sk.mark.ms || 5000) / 1000 }, color); }); }
     // clear detonated marks (cache.r -> stale, oncall.q -> paged, lint.r -> nit)
     const detTag = (sk && sk.detonate && sk.detonate.tag) || (sk && sk.resolve && sk.resolve.detonate && sk.resolve.detonate.tag);

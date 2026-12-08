@@ -1,7 +1,7 @@
 // units/proc.js - procedural low-poly characters (no rig, no GLB): robot / round / tall / block. Each limb is ONE merged
 // vertex-coloured geometry (geometry cached per champion, shared by every view); animation = transform swings on 6 pivots.
 // Same body scale as KayKit Rig_Medium (feet y=0, head top ~2.0, +Z = front) so gear.js hats/props/outfits fit the
-// 'head' / 'chest' / 'handslot.r' nodes this rig exposes under the same names.
+// 'head' / 'chest' / 'handslot.r' / 'handslot.l' / 'weapon_tip' nodes this rig exposes under the same names.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
@@ -68,7 +68,7 @@ function buildGeos(champId, kind, pal, variant) {
 export function disposeProc() { for (const o of cache.values()) for (const k of ['torso', 'head', 'armL', 'armR', 'legL', 'legR']) o[k].dispose(); cache.clear(); }
 
 const TMP_E = new THREE.Euler();
-/** Rig with the same surface ChampView needs: .model (Group), .bones {head, chest, 'handslot.r'}, .mats, set(mode), once(kind,dur), update(dt,speed). */
+/** Rig with the same surface ChampView needs: .model (Group), .bones {head, chest, 'handslot.r', 'handslot.l', weapon_tip}, .mats, set(mode), once(kind,dur), update(dt,speed). */
 export class ProcRig {
   constructor(champId, kind, pal, variant) {
     const G = buildGeos(champId, kind, pal, variant), K = G.K;
@@ -80,8 +80,18 @@ export class ProcRig {
     this.armL = mk(G.armL, this.torso, K.shX, K.shY, 0); this.armR = mk(G.armR, this.torso, -K.shX, K.shY, 0);
     this.legL = mk(G.legL, this.hips, 0.22, K.hipY, 0); this.legR = mk(G.legR, this.hips, -0.22, K.hipY, 0);
     const node = (name, parent, x, y, z) => { const n = new THREE.Object3D(); n.name = name; n.position.set(x, y, z); parent.add(n); return n; };
-    this.bones = { head: node('head', this.headG, 0, K.headY, 0), chest: node('chest', this.torso, 0, K.shY - 0.2, 0), 'handslot.r': node('handslot.r', this.armR, 0, -0.55, 0.05) };
-    this.bones['handslot.r'].rotation.x = Math.PI / 2; // KayKit hand slots point the item forward from the fist
+    const handR = node('handslot.r', this.armR, 0, -0.55, 0.05);
+    handR.rotation.x = Math.PI / 2; // KayKit hand slots point the item forward from the fist
+    const handL = node('handslot.l', this.armL, 0, -0.55, 0.05);
+    handL.rotation.x = Math.PI / 2;
+    const weaponTip = node('weapon_tip', handR, 0, 0, 0.48);
+    this.bones = {
+      head: node('head', this.headG, 0, K.headY, 0),
+      chest: node('chest', this.torso, 0, K.shY - 0.2, 0),
+      'handslot.r': handR,
+      'handslot.l': handL,
+      weapon_tip: weaponTip,
+    };
     this.mode = 'Idle'; this.ph = 0; this.t = 0; this.kind = ''; this.kt = 0; this.kd = 0; this.dead = 0; this.lean = 0;
   }
   once(kind, dur) { this.kind = kind; this.kd = dur; this.kt = 0; }

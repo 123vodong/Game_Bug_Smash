@@ -1,47 +1,140 @@
-// Quality presets + auto-reduce, ported from three/main.js (autoReduce, quality block).
-// Pure state machine: the Renderer applies `settings` to the WebGLRenderer / lights.
-export const PRESETS = {
-  // lite: cheap shaders/materials (no normal maps, no point lights, anisotropy 1). particles/flips/teles: pool caps.
-  low: { shadow: 'off', bloom: false, pr: 0.45, lite: true, particles: 250, flips: 8, teles: 6 },
-  med: { shadow: 'low', bloom: false, pr: 1, lite: false, particles: 1500, flips: 50, teles: 20 },
-  high: { shadow: 'medium', bloom: true, pr: 1.5, lite: false, particles: 2500, flips: 70, teles: 28 },
-};
-/** Default quality is ALWAYS low (phones!). ?q=med|high raises it. */
-export function qualityFromUrl() {
-  try { const q = new URLSearchParams(location.search).get('q'); if (q && PRESETS[q]) return q; } catch (_) { /* ignore */ }
-  return 'low';
-}
+// Quality presets + auto-reduce state machine for the Three.js 3D renderer.
+// Pure state machine: Renderer applies `settings` to WebGLRenderer, lights, composer, depth pre-pass, and post-FX.
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
+
 export const IS_MOBILE = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+
+export const PRESETS = {
+  // lite: cheap shaders/materials (no normal maps, no point lights, anisotropy 1). particles/flips/teles/vfxLights: pool caps.
+  high: {
+    shadow: 'medium',
+    bloom: true,
+    composer: true,
+    msaa: 4,
+    depthPass: true,
+    impactMode: 'full',
+    pr: Math.min(typeof devicePixelRatio !== 'undefined' ? devicePixelRatio : 1.5, 2.0),
+    lite: false,
+    particles: 2500,
+    flips: 70,
+    teles: 28,
+    vfxLights: 3,
+  },
+  med: {
+    shadow: 'low',
+    bloom: true,
+    composer: true,
+    msaa: 0,
+    depthPass: false,
+    impactMode: 'lite',
+    pr: Math.min(typeof devicePixelRatio !== 'undefined' ? devicePixelRatio : 1, 1.5),
+    lite: false,
+    particles: 1200,
+    flips: 40,
+    teles: 20,
+    vfxLights: 1,
+  },
+  low: {
+    shadow: 'off',
+    bloom: false,
+    composer: false,
+    msaa: 0,
+    depthPass: false,
+    impactMode: 'off',
+    pr: Math.min(typeof devicePixelRatio !== 'undefined' ? devicePixelRatio : 1, 1.0),
+    lite: true,
+    particles: 400,
+    flips: 16,
+    teles: 10,
+    vfxLights: 0,
+  },
+};
+
+/** Resolve initial quality tier: ?q=low|med|high override, else high (desktop), med (modern mobile), low (low-mem mobile). */
+export function qualityFromUrl() {
+  try {
+    const q = new URLSearchParams(location.search).get('q');
+    if (q && PRESETS[q]) return q;
+  } catch (_) { /* ignore */ }
+  if (!IS_MOBILE) return 'high';
+  const mem = (typeof navigator !== 'undefined' && navigator.deviceMemory) || 4;
+  return mem >= 4 ? 'med' : 'low';
+}
+
 export const SHADOW_SIZE = { off: 0, low: 1024, medium: 2048, high: 4096 };
+
 export class Quality {
-  // opts: {level:'low'|'med'|'high', auto:boolean, onChange(settings, note)}
-  constructor({ level = 'low', auto = true, onChange = null, limitMs = 28 } = {}) {
+  // opts: {level:'low'|'med'|'high', auto:boolean, onChange(settings, note), limitMs:number}
+  constructor({ level = qualityFromUrl(), auto = true, onChange = null, limitMs = 28 } = {}) {
     this.limitMs = limitMs;
     this.level = PRESETS[level] ? level : 'low';
     this.settings = { ...PRESETS[this.level] };
-    this.auto = auto; this.onChange = onChange;
-    this.warm = 0; this.autoStep = 0; this.avgMs = 16; this.note = '';
+    this.auto = auto;
+    this.onChange = onChange;
+    this.warm = 0;
+    this.autoStep = 0;
+    this.avgMs = 16;
+    this.note = '';
   }
+
   set(level) {
     if (!PRESETS[level]) return;
-    this.level = level; this.settings = { ...PRESETS[level] }; this.warm = 0; this.autoStep = 0; this._emit('manual');
+    this.level = level;
+    this.settings = { ...PRESETS[level] };
+    this.warm = 0;
+    this.autoStep = 0;
+    this._emit('manual');
   }
-  patch(p) { Object.assign(this.settings, p); this.auto = false; this._emit('manual'); }
-  _emit(note) { this.note = note; if (this.onChange) this.onChange(this.settings, note); }
+
+  patch(p) {
+    Object.assign(this.settings, p);
+    this.auto = false;
+    this._emit('manual');
+  }
+
+  _emit(note) {
+    this.note = note;
+    if (this.onChange) this.onChange(this.settings, note);
+  }
+
   // update(dtSec, frameMs): call each frame. Avg > limitMs for 1 s (after 1.5 s warm-up) steps down once. Never raises.
+  // Progression: 1. depthPass off -> 2. impactMode full->lite->off -> 3. shadow high->medium->low->off -> 4. pr down -> 5. bloom/composer off.
   update(dtSec, frameMs) {
     this.avgMs = this.avgMs * 0.9 + frameMs * 0.1;
-    this.warm += dtSec; if (!this.auto || this.warm < 1.5) return false;
-    if (this.avgMs > this.limitMs) this.autoStep += dtSec; else this.autoStep = Math.max(0, this.autoStep - dtSec);
+    this.warm += dtSec;
+    if (!this.auto || this.warm < 1.5) return false;
+    if (this.avgMs > this.limitMs) this.autoStep += dtSec;
+    else this.autoStep = Math.max(0, this.autoStep - dtSec);
     if (this.autoStep < 1) return false;
     this.autoStep = 0;
+
     const s = this.settings;
-    if (s.shadow === 'high') s.shadow = 'medium'; else if (s.shadow === 'medium') s.shadow = 'low';
-    else if (s.pr > 0.75) s.pr = Math.max(0.6, s.pr - 0.25);
-    else if (s.pr > 0.4) s.pr = Math.max(0.4, s.pr - 0.1);
-    else if (s.bloom) s.bloom = false;
-    else if (s.shadow !== 'off') s.shadow = 'off';
-    else return false;
-    this._emit('auto-reduced'); return true;
+    const prFloor = IS_MOBILE ? 0.55 : 0.65;
+
+    if (s.depthPass) {
+      s.depthPass = false;
+    } else if (s.impactMode === 'full') {
+      s.impactMode = 'lite';
+    } else if (s.impactMode === 'lite') {
+      s.impactMode = 'off';
+    } else if (s.shadow === 'high') {
+      s.shadow = 'medium';
+    } else if (s.shadow === 'medium') {
+      s.shadow = 'low';
+    } else if (s.shadow === 'low') {
+      s.shadow = 'off';
+    } else if (s.pr > prFloor + 0.001) {
+      const step = s.pr > 1.0 ? 0.25 : 0.15;
+      s.pr = Math.max(prFloor, Math.round((s.pr - step) * 100) / 100);
+    } else if (s.bloom) {
+      s.bloom = false;
+    } else if (s.composer) {
+      s.composer = false;
+    } else {
+      return false;
+    }
+
+    this._emit('auto-reduced');
+    return true;
   }
 }

@@ -21,35 +21,28 @@ Some repository planning documents describe earlier versions of the game. When d
 - Keep work focused to conserve context. Start from the relevant entry point, read only the files needed for the request, and keep edits and updates concise.
 - Keep the client compatible with static hosting: use existing browser APIs and project dependencies; don't add a build system or dependency without a clear need.
 - Preserve the game’s bug-smashing and programmer-office theme.
-- For JavaScript changes `node --check` runs automatically after every Edit/Write (hook `.claude/hooks/check-js.mjs`). Before handing work back run `npm run check` (syntax of every tracked .js plus `server/tests/*`, about 25 s; `node tools/check.mjs --changed` for modified files only).
+- JavaScript syntax is checked automatically after every Edit/Write (hook `.claude/hooks/check-file.mjs`, rules in `tools/syntax.mjs`). Before handing work back run `npm run check` (syntax of every tracked file plus `server/tests/*`; `node tools/check.mjs --changed` for modified files only).
 - Keep verification lightweight. Run a quick relevant smoke check if it can run without starting a server. Leave detailed gameplay and multiplayer testing to the user. Start a server or run a full browser playtest only if the user explicitly requests it.
 - Do not commit, push, or create/merge a pull request unless the user explicitly requests it.
 
 ## Commands
 
-- `npm start` runs the server (port 2567, also serves the client); `PORT=2701 node server/index.js` for a throwaway one.
-- `npm run check` is the single verification command (also run by CI in `.github/workflows/check.yml`).
-- Bot matches without a browser: `node tools/playtest/team_ff.mjs <matches> <minutes> --feature=<champion ids>` (read its header for flags).
-- Workflow board for agent runs: `node tools/workflow/wf.mjs serve` (http://localhost:2799); the orchestrator updates steps with `wf.mjs step <id> <todo|doing|done> "<title>" [owner] [model]`. Its hooks live in the personal `.claude/settings.local.json`, not in the shared settings.
+- `npm start` runs the server (port 2567, it also serves the client); `PORT=2701 node server/index.js` for a throwaway one. Local run and deploy notes: `.claude/context/develop_notes/RUN.md`, `render.yaml`.
+- `npm run check` is the single verification command (CI runs it too, `.github/workflows/check.yml`).
+- Bot matches without a browser: `node tools/playtest/team_ff.mjs <matches> <minutes> --feature=<champion ids>` (read its header comment for flags).
+- Live board for agent runs: `node tools/workflow/wf.mjs serve` (http://localhost:2799); update steps with `wf.mjs step <id> <todo|doing|done> "<title>" [owner] [model]`. Its hooks go in the personal, gitignored `.claude/settings.local.json`.
 
 ## Gotchas
 
-- Git runs with `core.autocrlf=true`: line endings in the working tree never show up in diffs, do not spend effort normalizing them.
-- `server/rooms/TeamRoom.js` (about 4000 lines) and `src/entities/moba/OfflineSim.js` (about 3300 lines) are too big to read whole: grep for the function or fx name and read the region. Each kit system has its own module in `server/game/moba/` (Kits, Objects, Rewind, Cc, Bleed, ...).
-- Server and offline sim must stay in parity: a rule change in `server/game/moba/` needs its twin in `OfflineSim.js` or `OfflineBatch*.js`, and the same fx fields.
-- `shared/moba/champions.js` is the single source of champion data and a merge hotspot; parallel work inserts above the `@@NEW_*_B<n>_END` markers.
-- Adding or reworking a champion touches about 25 files: use the `add-champion` skill instead of rediscovering them.
-- No Colyseus schema changes for kits: state rides `TeamChamp.buffs` tags (`kit:<key>:<value>`, `cc:<tag>`) and `fx` messages.
-- The deployed server pulls `develop` every 2 minutes (cron on the Dell box) and serves static files with a 4 hour browser cache, so players need a hard reload to see client changes.
+- Git runs with `core.autocrlf=true`: line endings of working files never show in diffs; do not normalize them.
+- Several files are too big to read whole (`server/rooms/TeamRoom.js` about 4000 lines, `src/entities/moba/OfflineSim.js` about 3400, `src/scenes/TeamModeScene.js` about 3300): grep for the function or fx name and read the region. Each kit system has its own module in `server/game/moba/`.
+- Server and offline sim must stay in parity: a rule change in `server/game/moba/` needs its twin in `src/entities/moba/OfflineSim.js` or `OfflineBatch*.js`, with the same fx fields.
+- `shared/moba/champions.js` is the single source of champion data and a merge hotspot: parallel work inserts above the `@@NEW_*_B<n>_END` markers.
+- Kit state is not a Colyseus schema change: it rides `TeamChamp.buffs` tags (`kit:<key>:<value>`, `cc:<tag>`) and `fx` messages.
+- Adding or reworking a champion touches about 25 files across server, offline sim, 2D, 3D and translations: use the `add-champion` skill.
+- Deployed copy (owner knowledge, not in the repo): the Dell box pulls `develop` every 2 minutes and serves static files with a 4 hour browser cache, so players need a hard reload to see client changes.
 - Windows: use `python` (not `python3`) and set `PYTHONIOENCODING=utf-8` when printing non-ASCII.
 
 ## Subagents and model tiers
 
-The main session is the orchestrator: it decides, briefs, reads reports and verifies. Delegate by tier (each agent file sets its own `model:`):
-
-- `mechanical-dev` (Haiku): fully specified table rows, per-champion VFX rows, i18n strings, renames. Never engine logic.
-- `server-dev`, `client-dev`, `code-reviewer` (Sonnet): engine, client and review work.
-- `game-designer` (Opus): design notes and task breakdowns.
-- `playtester` (Haiku): runs scripted sessions and reports with evidence.
-
-Keep briefs short: point to files and contracts (for example a spec under `docs/superpowers/specs/`) instead of pasting them, name the files each agent may touch, and ask for a report under 120 words. Agents do not leave new test files in the repo, never commit or push, and parallel agents must own disjoint files.
+The main session orchestrates: it decides, briefs, reads reports and verifies. Delegate by tier (each agent file sets its own `model:`): `mechanical-dev` (haiku) for fully specified table rows, strings and renames; `server-dev`, `client-dev` and `code-reviewer` (sonnet) for logic and review; `game-designer` (opus) for design and task breakdowns; `playtester` (haiku) for scripted sessions. Briefs are short and point to files or a contract (for example a spec under `docs/superpowers/specs/`) instead of pasting them; each agent names the files it may touch (disjoint between parallel agents); reports stay under 120 words; agents leave no stray test files and never commit or push.

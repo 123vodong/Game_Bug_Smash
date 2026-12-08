@@ -2143,10 +2143,36 @@ export class OfflineSim {
   // ── Lint resolve ──
   _resolve(ctx) {
     const { c } = ctx, sk = ctx.getSk(), rp = sk.resolve;
-    for (const o of this._objs.filter((x) => x.owner === c.id && x.kind === 'pin' && x.group === rp.group)) {
-      this.emit('fx', { k: 'pinBoom', oid: o.oid, r: Math.round(o.r * rp.radiusMul) });
+    // Array order strictly preserves placement order: P1 -> P2 -> P3 -> P4 -> P5.
+    const pins = this._objs.filter((x) => x.owner === c.id && x.kind === 'pin' && x.group === rp.group);
+    if (!pins.length) return;
+    for (let i = 0; i < pins.length; i++) {
+      const o = pins[i];
+      this.emit('fx', { k: 'pinBoom', oid: o.oid, sid: c.id, slot: 'r', x: Math.round(o.x), y: Math.round(o.y), r: Math.round(o.r * rp.radiusMul), idx: i, total: pins.length });
       this._pinTrigger(o, { radiusMul: rp.radiusMul, dmgMul: rp.dmgMul, detonate: rp.detonate });
       this._objRemove(o, true);
+    }
+    // Sequential electric chain along consecutive pin pairs in placement order: (1->2), (2->3), (3->4), (4->5).
+    if (pins.length >= 2 && rp.chainWidth > 0) {
+      const qSk = CHAMPIONS[c.champ]?.skills?.q;
+      const halfW = rp.chainWidth * 0.5;
+      const arcSk = {
+        dmg: qSk?.dmg || { base: 55, perLevel: 12, ap: 0.45 },
+        color: sk.color,
+        ...(rp.chainSlow ? { slow: rp.chainSlow } : {}),
+        ...(qSk?.mark ? { mark: qSk.mark } : {}),
+      };
+      for (let i = 0; i < pins.length - 1; i++) {
+        const a = pins[i], b = pins[i + 1];
+        this.emit('fx', {
+          k: 'zap', sid: c.id, slot: 'r', style: 'resolveChain',
+          x0: Math.round(a.x), y0: Math.round(a.y), x1: Math.round(b.x), y1: Math.round(b.y),
+          w: rp.chainWidth, idx: i, total: pins.length - 1, color: sk.color,
+        });
+        for (const e of this._foesOf(c.team, (f) => distToSeg(f.x, f.y, a.x, a.y, b.x, b.y) <= halfW + this._radius(f) * 0.5)) {
+          this._objHit(c, arcSk, e, rp.chainDmgMul || 0.8, rp.detonate || null);
+        }
+      }
     }
   }
 
