@@ -293,7 +293,7 @@ export class StorySim extends OfflineSim {
     const sp = u._spec;
     if (u._phase === 1 && u.hp <= u.maxHp * (sp.phase2Pct || 0.5)) {
       u._phase = 2;
-      const mul = u.kind === 'boss_deadline' ? 1.25 : (u.kind === 'boss_ci' ? 1.24 : (u.kind === 'boss_architect' ? 1.22 : 1.18));
+      const mul = u.kind === 'boss_deadline' || u.kind === 'boss_zero_day' ? 1.25 : (u.kind === 'boss_ci' ? 1.24 : (u.kind === 'boss_architect' ? 1.22 : 1.18));
       sp.speed = Math.round((sp.speed || 170) * mul);
       u.slowUntil = 0;
       u.slowPct = 0;
@@ -645,6 +645,109 @@ export class StorySim extends OfflineSim {
       return;
     }
 
+    if (u.kind === 'boss_zero_day') {
+      const col = p2 ? 0xe879f9 : 0xc084fc;
+      if (idx === 0) {
+        // SQL INJECTION: directional fan beams + targeted exploit blast
+        const baseAng = Math.atan2(target.y - u.y, target.x - u.x);
+        const offsets = p2 ? [-0.52, 0, 0.52] : [-0.36, 0.36];
+        for (const off of offsets) {
+          const ang = baseAng + off;
+          const len = p2 ? 720 : 680;
+          this._queueBossTelegraph(u, {
+            ability: 'SQL INJECTION',
+            shape: 'line',
+            x: u.x,
+            y: u.y,
+            tx: u.x + Math.cos(ang) * len,
+            ty: u.y + Math.sin(ang) * len,
+            len,
+            w: p2 ? 112 : 104,
+            delayMs: p2 ? 780 : 840,
+            dmg: p2 ? 145 : 130,
+            slowPct: 0.4,
+            slowMs: 1300,
+            stunMs: p2 ? 450 : 0,
+            color: col,
+          });
+        }
+        const bx = target.x, by = target.y;
+        const fireBlast = () => {
+          if (!u.alive) return;
+          this._queueBossTelegraph(u, {
+            ability: 'EXPLOIT BLAST',
+            shape: 'circle',
+            x: bx,
+            y: by,
+            tx: bx,
+            ty: by,
+            r: p2 ? 195 : 175,
+            delayMs: p2 ? 780 : 920,
+            dmg: p2 ? 140 : 125,
+            slowPct: 0.35,
+            slowMs: 1200,
+            color: col,
+          });
+        };
+        if (p2) this._timers.push([this.t + 240, fireBlast]);
+        else fireBlast();
+        u._castAt = this.t + (p2 ? 3700 : 4600);
+        return;
+      }
+      // KERNEL PANIC: concentric donut rings + bug_heisen / bug_memory adds
+      const close = dist(u, target) <= 250;
+      const cx = close ? u.x : target.x, cy = close ? u.y : target.y;
+      this._queueBossTelegraph(u, {
+        ability: 'KERNEL PANIC',
+        shape: 'donut',
+        x: cx,
+        y: cy,
+        tx: cx,
+        ty: cy,
+        rInner: 150,
+        r: 300,
+        delayMs: 860,
+        dmg: p2 ? 150 : 140,
+        slowPct: 0.45,
+        slowMs: 1400,
+        color: col,
+      });
+      if (p2) {
+        this._timers.push([this.t + 340, () => {
+          if (!u.alive) return;
+          this._queueBossTelegraph(u, {
+            ability: 'KERNEL PANIC II',
+            shape: 'donut',
+            x: cx,
+            y: cy,
+            tx: cx,
+            ty: cy,
+            rInner: 280,
+            r: 420,
+            delayMs: 800,
+            dmg: 150,
+            stunMs: 500,
+            color: 0xe879f9,
+          });
+        }]);
+      }
+      let aliveAdds = 0;
+      this.state.units.forEach((o) => { if (o.alive && o._from === u.id) aliveAdds++; });
+      const wantAdds = p2 ? 2 : 1;
+      const spawnN = Math.min(wantAdds, BOSS_ADD_CAP - aliveAdds);
+      const addKinds = ['bug_heisen', 'bug_memory'];
+      for (let i = 0; i < spawnN; i++) {
+        const a = (Math.PI * 0.45) + i * Math.PI + (Math.random() - 0.5) * 0.5;
+        const q = this.nav.nearestFree(u.x + Math.cos(a) * 150, u.y + Math.sin(a) * 150, 22);
+        const id = this._addStoryUnit(addKinds[i % addKinds.length], q.x, q.y, u._room, null);
+        const add = this.state.units.get(id);
+        add._from = u.id; add._aggro = target.id;
+        this.emit('fx', { k: 'circle', x: Math.round(q.x), y: Math.round(q.y), r: 65, delay: 0, color: col });
+      }
+      u._castAt = this.t + (p2 ? 4100 : 4900);
+      return;
+    }
+
     // boss_deadline
     if (idx === 0) {
       const close = dist(u, target) <= 240;
@@ -989,7 +1092,7 @@ export class StorySim extends OfflineSim {
       this.emit('gold', { n: p.amount || 50, x: Math.round(p.x), y: Math.round(p.y) });
     } else if (p.kind === 'keycard') {
       const key = String(p.key || 'blue');
-      const keyCol = key === 'red' ? '#ff5e5e' : (key === 'gold' ? '#ffd23f' : '#39c2ff');
+      const keyCol = key === 'red' ? '#ff5e5e' : (key === 'gold' ? '#ffd23f' : (key === 'purple' ? '#c084fc' : '#39c2ff'));
       this.story.keys.add(key);
       this.emit('announce', { title: `${key.toUpperCase()} KEYCARD`, sub: 'Opens the matching door', color: keyCol });
       this._say(this.floor.script?.keycard);

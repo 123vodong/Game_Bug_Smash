@@ -46,6 +46,12 @@ export const STORY_BUGS = {
     gold: 460, xp: 740, size: 98, boss: true, phase2Pct: 0.5,
     phase2Label: 'DEPLOY ROLLBACK', phase2Color: 0xffd23f, color: 0xff5252, external: true,
   },
+  boss_zero_day: {
+    sprite: 'story-boss-zero-day', name: 'ZERO-DAY AUDITOR', title: 'SecOps Breach',
+    hp: 4400, dmg: 58, atkMs: 1100, range: 295, speed: 198, aggro: 740, leash: 1450,
+    gold: 540, xp: 860, size: 100, boss: true, phase2Pct: 0.5,
+    phase2Label: 'KERNEL PANIC', phase2Color: 0xe879f9, color: 0xc084fc, external: true,
+  },
 };
 
 registerUnitKinds(STORY_BUGS);
@@ -316,5 +322,40 @@ export function ensureStoryTextures(scene) {
     ctx.fillRect(26, base - 24, W - 52, 8);
     ctx.fillStyle = '#090d16'; ctx.font = 'bold 8px Consolas, monospace'; ctx.textAlign = 'center';
     ctx.fillText('CI FAIL', cx, base - 17);
+  });
+
+  // ZERO-DAY AUDITOR: obsidian-violet security monolith + rotating hex halo + twin exploit pods.
+  makeCanvas(scene, 'story-boss-zero-day', 96, 128, (ctx, W, H) => {
+    const cx = W / 2, base = H - 12;
+    ctx.fillStyle = 'rgba(192,132,252,0.28)';
+    ctx.beginPath(); ctx.ellipse(cx, base - 4, 42, 12, 0, 0, Math.PI * 2); ctx.fill();
+    // Floating violet hex-ring halo
+    ctx.strokeStyle = '#e879f9'; ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 - Math.PI / 6;
+      const px = cx + Math.cos(a) * 34, py = 46 + Math.sin(a) * 24;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath(); ctx.stroke();
+    // Obsidian security monolith chassis
+    const grd = ctx.createLinearGradient(cx, 12, cx, base - 8);
+    grd.addColorStop(0, '#36155a'); grd.addColorStop(1, '#10061e');
+    ctx.fillStyle = grd;
+    ctx.beginPath();
+    ctx.moveTo(cx, 10); ctx.lineTo(cx + 22, 26); ctx.lineTo(cx + 24, base - 10);
+    ctx.lineTo(cx - 24, base - 10); ctx.lineTo(cx - 22, 26); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#c084fc'; ctx.lineWidth = 2.8; ctx.stroke();
+    // Twin exploit emitter pods
+    for (const px of [14, W - 14]) {
+      ctx.fillStyle = '#1f0b38'; ctx.fillRect(px - 6, 62, 12, 22);
+      ctx.strokeStyle = '#e879f9'; ctx.lineWidth = 1.8; ctx.strokeRect(px - 6, 62, 12, 22);
+      ctx.fillStyle = '#39e8ff'; ctx.fillRect(px - 2, 68, 4, 10);
+    }
+    // 0-DAY crimson-magenta visor
+    ctx.fillStyle = '#090312'; ctx.fillRect(cx - 17, 40, 34, 18);
+    ctx.strokeStyle = '#e879f9'; ctx.lineWidth = 1.8; ctx.strokeRect(cx - 17, 40, 34, 18);
+    ctx.fillStyle = '#f0abfc'; ctx.font = 'bold 9px Consolas, monospace'; ctx.textAlign = 'center';
+    ctx.fillText('0-DAY', cx, 52);
   });
 }

@@ -8,8 +8,24 @@ import * as THREE from 'three';
 import { paint, merge, bx } from '../units/geo.js';
 import { S } from '../world/ground.js';
 
-const GLOW = { coffee: 0xc8864a, gold: 0xffd23f, keycard: 0x39c2ff, keycard_red: 0xff3b5c, keycard_gold: 0xffd23f, note: 0xfff27a };
-const SPARKLE_TINT = { coffee: 0xf2b572, gold: 0xffe066, keycard: 0x5ee0ff, keycard_red: 0xff6e89, keycard_gold: 0xffe680, note: 0xfff69e };
+const GLOW = {
+  coffee: 0xc8864a,
+  gold: 0xffd23f,
+  keycard: 0x39c2ff,
+  keycard_red: 0xff3b5c,
+  keycard_gold: 0xffd23f,
+  keycard_purple: 0xc084fc,
+  note: 0xfff27a,
+};
+const SPARKLE_TINT = {
+  coffee: 0xf2b572,
+  gold: 0xffe066,
+  keycard: 0x5ee0ff,
+  keycard_red: 0xff6e89,
+  keycard_gold: 0xffe680,
+  keycard_purple: 0xe879f9,
+  note: 0xfff69e,
+};
 const MAGNET_RANGE_PX = 200;
 const MAX_TETHER_SLOTS = 24;
 const MAX_SPARKLES = 48;
@@ -19,6 +35,7 @@ function visualKey(kind, keyName) {
   if (kind !== 'keycard') return kind;
   if (keyName === 'red') return 'keycard_red';
   if (keyName === 'gold') return 'keycard_gold';
+  if (keyName === 'purple') return 'keycard_purple';
   return 'keycard';
 }
 
@@ -58,6 +75,7 @@ function kindGeos() {
     keycard: mkKeycard(0x2a7fd8, 0x39c2ff, 0x0b1e3a),
     keycard_red: mkKeycard(0xd82848, 0xff5270, 0x3a0b16),
     keycard_gold: mkKeycard(0xd89f1c, 0xffe066, 0x382608),
+    keycard_purple: mkKeycard(0x7c3aed, 0xe879f9, 0x260c42),
     note: merge([
       bx(0.42, 0.03, 0.42, 0, 0.05, 0, 0xfff27a, 0.35),
       bx(0.3, 0.032, 0.02, 0, 0.055, -0.08, 0x8a7a1a),

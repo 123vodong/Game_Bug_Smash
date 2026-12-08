@@ -20,6 +20,7 @@ import { StorySim } from '../../src/story2/StorySim.js';
 import f1 from '../../src/story2/floors/f1.js';
 import f2 from '../../src/story2/floors/f2.js';
 import f3 from '../../src/story2/floors/f3.js';
+import f4 from '../../src/story2/floors/f4.js';
 
 function ptSegDist2(px, py, x1, y1, x2, y2) {
   const vx = x2 - x1, vy = y2 - y1, l2 = vx * vx + vy * vy;
@@ -524,4 +525,50 @@ for (const cid of corridorWalks) {
   assert.ok(Math.hypot(pipeOpen[pipeOpen.length - 1].x - f3.exit.x, pipeOpen[pipeOpen.length - 1].y - f3.exit.y) < 5, 'Unlocked d_pipeline must restore route to Floor 3 exit');
 }
 
-console.log(`nav_passability_smoke: OK (minGap=${minGap.toFixed(1)}px, 50/50 gaps, ${aroundCornerChecks} around-corner checks, concaveSnags=${concaveSnags}/${concaveTotal}, Mover+OfflineSim+Attach+Barrier+Story2(F1+F2+F3) verified)`);
+// ── Test 12: Story Mode 2.0 f4.js (3F QA Lab / Zero-Day Audit Vault) reachability & doors ──
+{
+  assert.equal(f4.id, 'f4', 'f4.id must be f4');
+  assert.equal(f4.rooms.length, 7, 'f4 must declare 7 rooms');
+  assert.equal(f4.exit?.guardRoom, 'auditvault', 'f4.exit.guardRoom must be auditvault');
+  for (const rm of f4.rooms) {
+    assert.ok(Array.isArray(rm.sign) && rm.sign.length === 3, `f4 room ${rm.id} must define sign:[l1,l2,col]`);
+  }
+  const f4Nav = createNav({ walls: f4.walls, w: f4.w, h: f4.h });
+  const centers = f4.rooms.map((rm) => ({ id: rm.id, x: rm.rect[0] + rm.rect[2] * 0.5, y: rm.rect[1] + rm.rect[3] * 0.5 }));
+  const corridor = centers.find((c) => c.id === 'stresshall');
+  const quarantine = centers.find((c) => c.id === 'quarantine');
+  const auditvault = centers.find((c) => c.id === 'auditvault');
+  assert.ok(corridor && quarantine && auditvault, 'f4 must have stresshall, quarantine, and auditvault');
+
+  assert.equal(f4Nav.isBlocked(f4.spawn.x, f4.spawn.y, CHAMP_RADIUS), false, 'f4 spawn must be walkable');
+  assert.equal(f4Nav.isBlocked(f4.breakRoom.x, f4.breakRoom.y, CHAMP_RADIUS), false, 'f4 breakRoom must be walkable');
+  assert.equal(f4Nav.isBlocked(f4.exit.x, f4.exit.y, CHAMP_RADIUS), false, 'f4 exit must be walkable');
+
+  for (const rm of centers) {
+    const p = f4Nav.findPath(corridor.x, corridor.y, rm.x, rm.y, CHAMP_RADIUS);
+    const end = p[p.length - 1];
+    assert.ok(Math.hypot(end.x - rm.x, end.y - rm.y) < 5, `f4 room ${rm.id} unreachable from stresshall`);
+  }
+  const pExit = f4Nav.findPath(f4.spawn.x, f4.spawn.y, f4.exit.x, f4.exit.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(pExit[pExit.length - 1].x - f4.exit.x, pExit[pExit.length - 1].y - f4.exit.y) < 5, 'f4 exit must be reachable from spawn when doors open');
+
+  const dQuar = f4.doors.find((d) => d.id === 'd_quarantine' && d.kind === 'lockin');
+  const dVault = f4.doors.find((d) => d.id === 'd_auditvault' && d.kind === 'keycard' && d.key === 'purple');
+  assert.ok(dQuar && dVault, 'f4 must define lockin d_quarantine and purple keycard d_auditvault');
+
+  f4Nav.setDynamic(dQuar.id, { kind: 'seg', x1: dQuar.x1, y1: dQuar.y1, x2: dQuar.x2, y2: dQuar.y2, w: 60 });
+  const quarClosed = f4Nav.findPath(corridor.x, corridor.y, quarantine.x, quarantine.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(quarClosed[quarClosed.length - 1].x - quarantine.x, quarClosed[quarClosed.length - 1].y - quarantine.y) > 200, 'Closed d_quarantine must block route into Quarantine Vault');
+  f4Nav.setDynamic(dQuar.id, null);
+  const quarOpen = f4Nav.findPath(corridor.x, corridor.y, quarantine.x, quarantine.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(quarOpen[quarOpen.length - 1].x - quarantine.x, quarOpen[quarOpen.length - 1].y - quarantine.y) < 5, 'Reopened d_quarantine must restore route into Quarantine Vault');
+
+  f4Nav.setDynamic(dVault.id, { kind: 'seg', x1: dVault.x1, y1: dVault.y1, x2: dVault.x2, y2: dVault.y2, w: 60 });
+  const vaultClosed = f4Nav.findPath(corridor.x, corridor.y, auditvault.x, auditvault.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(vaultClosed[vaultClosed.length - 1].x - auditvault.x, vaultClosed[vaultClosed.length - 1].y - auditvault.y) > 200, 'Locked d_auditvault must block route into Audit Vault');
+  f4Nav.setDynamic(dVault.id, null);
+  const vaultOpen = f4Nav.findPath(corridor.x, corridor.y, f4.exit.x, f4.exit.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(vaultOpen[vaultOpen.length - 1].x - f4.exit.x, vaultOpen[vaultOpen.length - 1].y - f4.exit.y) < 5, 'Unlocked d_auditvault must restore route to Floor 4 exit');
+}
+
+console.log(`nav_passability_smoke: OK (minGap=${minGap.toFixed(1)}px, 50/50 gaps, ${aroundCornerChecks} around-corner checks, concaveSnags=${concaveSnags}/${concaveTotal}, Mover+OfflineSim+Attach+Barrier+Story2(F1+F2+F3+F4) verified)`);

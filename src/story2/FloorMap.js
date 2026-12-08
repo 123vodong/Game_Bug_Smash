@@ -12,10 +12,10 @@ import { D, FONT, MONO, depthAt } from '../entities/moba/mobaGfx.js';
 
 const ROOM_FILL = { calm: 0x1c2333, infested: 0x2a1e26, nest: 0x2e1a20, break: 0x18291f, keycard: 0x1a2340, arena: 0x2b1b2e };
 const ROOM_EDGE = { calm: 0x33405c, infested: 0x5a3040, nest: 0x6a2c3a, break: 0x2f6a45, keycard: 0x2f4f8a, arena: 0x6a3a7a };
-const ROOM_ICON = { nest: '🐞', break: '☕', keycard: '🔑', infested: '🪲', arena: '⚔️', calm: '' };
+const ROOM_ICON = { nest: '[NEST]', break: '[CAF]', keycard: '[KEY]', infested: '[BUG]', arena: '[BOSS]', calm: '' };
 const DOOR_COL = { lockin: 0xff5e5e, keycard: 0x39c2ff, boss: 0xffd23f, auto: 0x9fdcff };
-const KEY_COL = { blue: 0x39c2ff, red: 0xff5e5e, gold: 0xffd23f };
-const PROPS = ['🖨️', '🗄️', '📦', '🪑', '🖥️', '📚', '🧯', '🗃️'];   // never pickup look-alikes (☕ 💰 🔑 📝)
+const KEY_COL = { blue: 0x39c2ff, red: 0xff5e5e, gold: 0xffd23f, purple: 0xc084fc };
+const PROPS = ['PRN', 'DB', 'BOX', 'DSK', 'CRT', 'DOC', 'LOG', 'SRV'];
 
 function rng(seed) {
   let s = seed >>> 0;
@@ -178,8 +178,8 @@ export class FloorMap {
     }
     const f = this.floor.breakRoom;
     if (f) {
-      s.add.text(f.x, f.y - 10, '⛲', { fontSize: 72 }).setOrigin(0.5).setDepth(D.decor);
-      s.add.text(f.x, f.y + 120, 'BREAK ROOM · heal · shop (P) · respawn', {
+      s.add.text(f.x, f.y - 10, '[BASE]', { fontFamily: FONT, fontSize: 34, color: '#7ed957', stroke: '#000', strokeThickness: 6 }).setOrigin(0.5).setDepth(D.decor);
+      s.add.text(f.x, f.y + 120, 'BREAK ROOM \u00b7 heal \u00b7 shop (P) \u00b7 respawn', {
         fontFamily: FONT, fontSize: 20, color: '#7ed957', stroke: '#000', strokeThickness: 5,
       }).setOrigin(0.5).setAlpha(0.85).setDepth(D.decor);
     }
@@ -194,7 +194,7 @@ export class FloorMap {
       const [x, y, w, h] = r.rect;
       const px = x + 120 + rand() * (w - 240), py = y + 140 + rand() * (h - 260);
       if (nav.isBlocked(px, py, 110)) continue;
-      s.add.text(px, py, PROPS[Math.floor(rand() * PROPS.length)], { fontSize: 38 }).setOrigin(0.5).setAlpha(0.35).setDepth(D.decor);
+      s.add.text(px, py, PROPS[Math.floor(rand() * PROPS.length)], { fontFamily: MONO, fontSize: 18, color: '#7f93b0' }).setOrigin(0.5).setAlpha(0.35).setDepth(D.decor);
       placed++;
     }
   }
@@ -225,7 +225,7 @@ export class FloorMap {
       g.lineStyle(10, col, d.kind === 'auto' ? 0.25 : 0.35); g.lineBetween(d.x1, d.y1, d.x2, d.y2);
       g.fillStyle(col, 0.5);
       g.fillRect(d.x1 - 10 - (uy ? 10 : 0), d.y1 - 10, 20, 20); g.fillRect(d.x2 - 10, d.y2 - 10, 20, 20);
-      icon.setText(d.kind === 'keycard' ? '🔓' : '');
+      icon.setText(d.kind === 'keycard' ? '[OPEN]' : '');
       if (!instant && icon.text) this.scene.tweens.add({ targets: icon, alpha: { from: 1, to: 0 }, delay: 1500, duration: 600 });
     } else {
       icon.setAlpha(1);
@@ -235,7 +235,7 @@ export class FloorMap {
       g.fillRect(Math.min(d.x1, d.x2), Math.min(d.y1, d.y2) - H + 6, Math.abs(d.x2 - d.x1) || 46, 14);
       g.lineStyle(4, col, 1); g.strokeRect(Math.min(d.x1, d.x2) - 4, Math.min(d.y1, d.y2) - H, Math.abs(d.x2 - d.x1) + 8 || 54, H + 30);
       for (let t = 40; t < len - 20; t += 60) { g.fillStyle(col, 0.35); g.fillRect(d.x1 + ux * t - 4, d.y1 + uy * t - H + 28, 8, 26); }
-      icon.setText(state === 'locked' ? '🔒' : '⛔');
+      icon.setText(state === 'locked' ? '[LOCKED]' : '[SEALED]');
       if (!instant) {
         this.scene.tweens.add({ targets: icon, scale: { from: 1.8, to: 1 }, duration: 260, ease: 'Back.easeOut' });
       }
@@ -248,7 +248,7 @@ export class FloorMap {
     const s = this.scene;
     const ring = s.add.circle(ex.x, ex.y, ex.r, 0xffd23f, 0.12).setStrokeStyle(6, 0xffd23f, 0.8).setDepth(D.ground);
     s.tweens.add({ targets: ring, alpha: { from: 0.5, to: 1 }, duration: 900, yoyo: true, repeat: -1 });
-    s.add.text(ex.x, ex.y - 10, '🪜', { fontSize: 76 }).setOrigin(0.5).setDepth(D.decor);
+    s.add.text(ex.x, ex.y - 10, '[UP]', { fontFamily: FONT, fontSize: 38, color: '#ffd23f', stroke: '#000', strokeThickness: 6 }).setOrigin(0.5).setDepth(D.decor);
     s.add.text(ex.x, ex.y + ex.r + 14, ex.label || 'STAIRS UP', {
       fontFamily: FONT, fontSize: 22, color: '#ffd23f', stroke: '#000', strokeThickness: 5,
     }).setOrigin(0.5, 0).setDepth(D.decor);

@@ -55,6 +55,7 @@ import { StorySim } from '../../src/story2/StorySim.js';
 import F1 from '../../src/story2/floors/f1.js';
 import F2 from '../../src/story2/floors/f2.js';
 import F3 from '../../src/story2/floors/f3.js';
+import F4 from '../../src/story2/floors/f4.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
@@ -439,8 +440,8 @@ try {
   // 4. 3D Story Mode 2.0 Multi-Phase Bosses & Zero-Emoji Hygiene
   // =========================================================================
   {
-    // Verify 5 boss definitions + Floor 2/3 bestiary in STORY_BUGS
-    for (const kind of ['boss_pm', 'boss_legacy', 'boss_deadline', 'boss_architect', 'boss_ci']) {
+    // Verify 6 boss definitions + Floor 2/3/4 bestiary in STORY_BUGS
+    for (const kind of ['boss_pm', 'boss_legacy', 'boss_deadline', 'boss_architect', 'boss_ci', 'boss_zero_day']) {
       const def = STORY_BUGS[kind];
       assert.ok(def && def.boss === true, `STORY_BUGS.${kind} has boss: true`);
       assert.equal(def.phase2Pct, 0.5, `STORY_BUGS.${kind}.phase2Pct === 0.5`);
@@ -449,11 +450,14 @@ try {
     assert.ok(STORY_BUGS.bug_memory && STORY_BUGS.bug_heisen, 'STORY_BUGS defines bug_memory and bug_heisen');
     assert.equal(STORY_FLOORS.find((f) => f.id === 'f2')?.ready, true, 'catalog marks f2 as ready');
     assert.equal(STORY_FLOORS.find((f) => f.id === 'f3')?.ready, true, 'catalog marks f3 as ready');
+    assert.equal(STORY_FLOORS.find((f) => f.id === 'f4')?.ready, true, 'catalog marks f4 as ready');
     assert.equal(nextStoryFloorAfter('f1'), 'f2', 'nextStoryFloorAfter(f1) === f2');
     assert.equal(nextStoryFloorAfter('f2'), 'f3', 'nextStoryFloorAfter(f2) === f3');
-    assert.equal(nextStoryFloorAfter('f3'), null, 'nextStoryFloorAfter(f3) === null');
+    assert.equal(nextStoryFloorAfter('f3'), 'f4', 'nextStoryFloorAfter(f3) === f4');
+    assert.equal(nextStoryFloorAfter('f4'), null, 'nextStoryFloorAfter(f4) === null');
     assert.equal(nextStoryFloor({ f1: { clears: 1 } }).id, 'f2', 'nextStoryFloor advances to f2 after clearing f1');
     assert.equal(nextStoryFloor({ f1: { clears: 1 }, f2: { clears: 1 } }).id, 'f3', 'nextStoryFloor advances to f3 after clearing f2');
+    assert.equal(nextStoryFloor({ f1: { clears: 1 }, f2: { clears: 1 }, f3: { clears: 1 } }).id, 'f4', 'nextStoryFloor advances to f4 after clearing f3');
     assert.equal(F1.nests?.[0]?.spawnsBoss?.kind, 'boss_legacy', 'F1 server nest spawns boss_legacy');
     assert.equal(F1.nests?.[0]?.spawnsBoss?.drops?.key, 'blue', 'F1 boss_legacy drops blue keycard');
     assert.ok(F1.bosses?.some((b) => b.kind === 'boss_pm' && b.room === 'office'), 'F1 defines boss_pm in office');
@@ -701,10 +705,96 @@ try {
     const f3Cleared = f3Events.find((e) => e.type === 'story' && e.m?.k === 'cleared');
     assert.ok(f3Cleared && f3Cleared.m.floorId === 'f3' && f3Cleared.m.carryOver?.level === 8, 'F3 cleared event emits floorId and carryOver');
 
-    // Zero raw Unicode emojis across all Spec D + Story Floor 2/3 files
+    // Floor 4 (f4): f3 -> f4 carryOver, Quarantine Vault Purple Keycard drop, Audit Vault guardRoom, boss_zero_day P1/P2 & cleared floorId
+    const f4Events = [];
+    const f4World = makeWorld({
+      id: F4.id, w: F4.w, h: F4.h, bushes: F4.bushes, doors: F4.doors || [],
+      fountain: { blue: F4.breakRoom },
+      walls: F4.walls.map((w, i) => ({ ...w, id: w.id || `${F4.id}_w${i}` })),
+    });
+    const f4Sim = new StorySim({
+      floor: F4,
+      world: f4World,
+      champ: 'dev',
+      name: 'Intern',
+      carryOver: { level: 10, gold: 3100, items: ['rgb_keyboard', 'standing_desk', 'vpn_hoodie'] },
+      emit: (type, m) => f4Events.push({ type, m }),
+    });
+    f4Sim.receive('hello');
+    f4Sim.update(50);
+
+    const me4 = f4Sim.state.champions.get(f4Sim.localId);
+    assert.equal(me4.level, 10, 'F4 StorySim honors carryOver level above startLevel');
+    assert.equal(me4.gold, 3100, 'F4 StorySim honors carryOver gold above startGold');
+    assert.equal(me4.items[0], 'rgb_keyboard');
+    assert.equal(me4.items[2], 'vpn_hoodie');
+
+    const quarNest = [...f4Sim.state.units.values()].find((u) => u.alive && u.kind === 'nest' && u._room === 'quarantine');
+    assert.ok(quarNest, 'F4 Quarantine Vault nest exists');
+    f4Sim._kill(quarNest, me4);
+    const purpleKey = f4Sim.story.pickups.find((p) => !p.taken && p.kind === 'keycard' && p.key === 'purple');
+    assert.ok(purpleKey, 'Destroying Quarantine Vault nest drops purple keycard');
+    me4.x = purpleKey.x; me4.y = purpleKey.y;
+    advance(50); f4Sim.update(50);
+    assert.equal(f4Sim.story.keys.has('purple'), true, 'Player picks up purple keycard');
+    assert.ok(
+      f4Events.some((e) => e.type === 'announce' && e.m?.title === 'PURPLE KEYCARD' && e.m?.color === '#c084fc'),
+      'Purple keycard pickup emits violet announce banner',
+    );
+    const vaultDoor = f4Sim.story.doors.find((d) => d.id === 'd_auditvault');
+    assert.equal(vaultDoor.state, 'locked', 'd_auditvault starts locked');
+    me4.x = (vaultDoor.x1 + vaultDoor.x2) / 2; me4.y = vaultDoor.y1 + 120;
+    advance(50); f4Sim.update(50);
+    assert.equal(vaultDoor.state, 'open', 'Purple keycard opens d_auditvault');
+
+    const zdBoss = [...f4Sim.state.units.values()].find((u) => u.alive && u.kind === 'boss_zero_day' && u._room === 'auditvault');
+    assert.ok(zdBoss, 'F4 spawns boss_zero_day in auditvault');
+    me4.x = F4.exit.x; me4.y = F4.exit.y;
+    advance(50); f4Sim.update(50);
+    assert.equal(f4Sim.story.cleared, false, 'Exit stays guarded while boss_zero_day lives in auditvault');
+
+    me4.x = zdBoss.x; me4.y = zdBoss.y + 190;
+    me4.hp = 9999; me4.maxHp = 9999;
+    let sawZdSql = false, sawZdSlam = false;
+    for (let i = 0; i < 140; i++) {
+      advance(50);
+      f4Sim.update(50);
+      if (f4Events.some((e) => e.type === 'story' && e.m?.k === 'bossTelegraph' && e.m?.kind === 'boss_zero_day' && e.m?.ability === 'SQL INJECTION')) sawZdSql = true;
+      if (f4Events.some((e) => e.type === 'story' && e.m?.k === 'bossSlam' && e.m?.kind === 'boss_zero_day')) { sawZdSlam = true; break; }
+    }
+    assert.equal(sawZdSql, true, 'boss_zero_day casts SQL INJECTION telegraph');
+    assert.equal(sawZdSlam, true, 'boss_zero_day detonates bossSlam');
+
+    zdBoss.hp = Math.floor(zdBoss.maxHp * 0.4);
+    let sawZdP2 = false, sawZdPanic = false;
+    for (let i = 0; i < 200; i++) {
+      advance(50);
+      f4Sim.update(50);
+      if (f4Events.some((e) => e.type === 'story' && e.m?.k === 'bossPhase' && e.m?.kind === 'boss_zero_day' && e.m?.phase === 2 && e.m?.label === 'KERNEL PANIC')) sawZdP2 = true;
+      if (f4Events.some((e) => e.type === 'story' && e.m?.k === 'bossTelegraph' && e.m?.kind === 'boss_zero_day' && e.m?.ability === 'KERNEL PANIC')) sawZdPanic = true;
+      if (sawZdP2 && sawZdPanic) break;
+    }
+    assert.equal(sawZdP2, true, 'boss_zero_day transitions to Phase 2 KERNEL PANIC below 50% HP');
+    assert.equal(sawZdPanic, true, 'boss_zero_day casts KERNEL PANIC concentric donut');
+    assert.ok(
+      [...f4Sim.state.units.values()].some((u) => u.alive && (u.kind === 'bug_heisen' || u.kind === 'bug_memory') && u._from === zdBoss.id),
+      'boss_zero_day KERNEL PANIC spawns bug_heisen/bug_memory adds',
+    );
+
+    f4Sim._kill(zdBoss, me4);
+    assert.ok(f4Events.some((e) => e.type === 'story' && e.m?.k === 'bossDown' && e.m?.kind === 'boss_zero_day'), 'killing boss_zero_day emits bossDown');
+    me4.x = F4.exit.x; me4.y = F4.exit.y;
+    advance(50); f4Sim.update(50);
+    assert.equal(f4Sim.story.cleared, true, 'F4 clears once boss_zero_day is defeated and player reaches exit');
+    const f4Cleared = f4Events.find((e) => e.type === 'story' && e.m?.k === 'cleared');
+    assert.ok(f4Cleared && f4Cleared.m.floorId === 'f4' && f4Cleared.m.carryOver?.level === 10, 'F4 cleared event emits floorId and carryOver');
+
+    // Zero raw Unicode emojis across all Spec D + Story Floor 2/3/4 files
     const cleanFiles = [
       'src/story2/floors/f2.js',
       'src/story2/floors/f3.js',
+      'src/story2/floors/f4.js',
+      'src/story2/FloorMap.js',
       'src/story2/catalog.js',
       'src/story2/bugs.js',
       'src/story2/StorySim.js',

@@ -8,7 +8,8 @@ export const STORY_FLOORS = [
     pitch: 'Brave the Cubicle Maze, clear the QA Lab nest for the red keycard, and defeat THE ARCHITECT in the War Room.' },
   { id: 'f3', n: 3, name: '2F', sub: 'Meeting Room Maze', clock: '10:00 PM', ready: true,
     pitch: 'Survive the Meeting Room Maze, smash the Staging Sandbox nest for the gold keycard, and defeat THE BROKEN PIPELINE.' },
-  { id: 'f4', n: 4, name: '3F', sub: 'QA Lab', clock: '11:00 PM', ready: false },
+  { id: 'f4', n: 4, name: '3F', sub: 'QA Lab', clock: '11:00 PM', ready: true,
+    pitch: 'Breach the Fuzzing Chamber, clear Quarantine Vault for the purple keycard, and defeat ZERO-DAY AUDITOR.' },
   { id: 'f5', n: 5, name: 'Rooftop', sub: 'Data Center', clock: '11:59 PM', ready: false },
 ];
 

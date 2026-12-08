@@ -23,13 +23,14 @@ import { ensureStoryTextures } from './bugs.js';
 import F1 from './floors/f1.js';
 import F2 from './floors/f2.js';
 import F3 from './floors/f3.js';
+import F4 from './floors/f4.js';
 
-export const FLOORS = { f1: F1, f2: F2, f3: F3 };
+export const FLOORS = { f1: F1, f2: F2, f3: F3, f4: F4 };
 const UI_DEPTH = 57;
 const TYPE_MS = 22, HOLD_MS = 2300;
 const PICKUP_TAG = { coffee: 'CAF', gold: '+G', keycard: 'KEY', note: 'DOC' };
 const PICKUP_GLOW = { coffee: 0xc8864a, gold: 0xffd23f, keycard: 0x39c2ff, note: 0xffffff };
-const KEY_GLOW = { blue: 0x39c2ff, red: 0xff5e5e, gold: 0xffd23f };
+const KEY_GLOW = { blue: 0x39c2ff, red: 0xff5e5e, gold: 0xffd23f, purple: 0xc084fc };
 const SPEAKER = { duck: { icon: 'DUCK', name: 'RUBBER DUCK' }, note: { icon: 'NOTE', name: 'NOTE' } };
 
 export default class StoryWorldScene extends TeamModeScene {
@@ -293,7 +294,7 @@ export default class StoryWorldScene extends TeamModeScene {
     const best = !rec ? '' : (rec.best ? (rec.clears > 1 ? '  [NEW BEST]' : '') : `  (best ${fmtRunTime(rec.bestMs)})`);
     const nextLine = nextMeta
       ? `Next: Floor ${nextMeta.n} \u00b7 ${nextMeta.name} (${nextMeta.sub})`
-      : 'Next: 3F \u00b7 QA Lab (coming soon)';
+      : 'Next: Rooftop \u00b7 Data Center (coming soon)';
     const lines = [
       `Bugs smashed: ${st.smashed ?? s.smashed ?? 0}`,
       `Time: ${fmtRunTime(st.ms)}${best}`,

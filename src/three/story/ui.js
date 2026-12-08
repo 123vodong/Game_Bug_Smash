@@ -110,11 +110,30 @@ const TESTER_SVG = `<svg viewBox="0 0 36 36" width="52" height="52" fill="none" 
   <path d="M8.5 26.8L10.6 28.8L14.5 24.8" stroke="#52e07a" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>`;
 
+const GUARD_SVG = `<svg viewBox="0 0 36 36" width="52" height="52" fill="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="bsst-grd-bg" x1="3" y1="3" x2="33" y2="33" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22123c"/><stop offset="100%" stop-color="#0b0716"/>
+    </linearGradient>
+    <linearGradient id="bsst-grd-shd" x1="9" y1="8" x2="27" y2="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3a1f66"/><stop offset="100%" stop-color="#180d2d"/>
+    </linearGradient>
+  </defs>
+  <polygon points="18,2 32,9.5 32,26.5 18,34 4,26.5 4,9.5" fill="url(#bsst-grd-bg)" stroke="#c084fc" stroke-width="1.6"/>
+  <path d="M18 7.5L26.5 11.2V18.4C26.5 23.4 22.8 27.3 18 29.2C13.2 27.3 9.5 23.4 9.5 18.4V11.2L18 7.5Z" fill="url(#bsst-grd-shd)" stroke="#c084fc" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M15 16.2V14.4C15 12.7 16.3 11.4 18 11.4C19.7 11.4 21 12.7 21 14.4V16.2" stroke="#39e8ff" stroke-width="1.6" stroke-linecap="round"/>
+  <rect x="13.6" y="16.2" width="8.8" height="6.8" rx="1.6" fill="#0d081c" stroke="#e879f9" stroke-width="1.3"/>
+  <circle cx="18" cy="19.2" r="1.25" fill="#e879f9"/>
+  <path d="M18 20.4V21.7" stroke="#e879f9" stroke-width="1.2" stroke-linecap="round"/>
+  <path d="M12.2 13.4H23.8" stroke="#39e8ff" stroke-width="0.9" stroke-opacity="0.55" stroke-linecap="round"/>
+</svg>`;
+
 const SPEAKER = {
   duck: { svg: RUBBER_DUCK_SVG, name: 'RUBBER DUCK', border: '#ffd23f' },
   note: { svg: STICKY_NOTE_SVG, name: 'STICKY NOTE', border: '#ffe759' },
   barista: { svg: BARISTA_SVG, name: 'BARISTA', border: '#ffb347' },
   tester: { svg: TESTER_SVG, name: 'QA TESTER', border: '#5ef2e6' },
+  guard: { svg: GUARD_SVG, name: 'SECOPS GUARD', border: '#c084fc' },
 };
 
 const BOSS_META = {
@@ -152,6 +171,13 @@ const BOSS_META = {
     color: '#ff5252',
     phase2Label: 'DEPLOY ROLLBACK',
     phase2Color: '#ffd23f',
+  },
+  boss_zero_day: {
+    name: 'ZERO-DAY AUDITOR',
+    title: 'SecOps Breach',
+    color: '#c084fc',
+    phase2Label: 'KERNEL PANIC',
+    phase2Color: '#e879f9',
   },
 };
 
@@ -402,6 +428,10 @@ export function createStoryUi({ source, floor, project, nextFloor = null, onNext
       el.por.innerHTML = TESTER_SVG;
       el.por.style.borderColor = '#5ef2e6';
       setText('nm', d ? `${d.name.toUpperCase()} - ${d.title || 'QA Lead'}` : 'QA TESTER');
+    } else if (n.who === 'guard') {
+      el.por.innerHTML = GUARD_SVG;
+      el.por.style.borderColor = '#c084fc';
+      setText('nm', d ? `${d.name.toUpperCase()} - ${d.title || 'SecOps Lead'}` : 'SECOPS GUARD');
     } else if (d) {
       el.por.innerHTML = champCrestSvg(n.who, 56);
       el.por.style.borderColor = d.color ? '#' + Number(d.color).toString(16).padStart(6, '0') : '#39c2ff';
@@ -692,12 +722,15 @@ export function createStoryUi({ source, floor, project, nextFloor = null, onNext
     if (s.keys && s.keys.size) {
       const keyList = [...s.keys];
       const keyNames = keyList.map((k) => String(k).toUpperCase()).join(', ');
+      const isPurple = keyList.includes('purple');
       const isGold = keyList.includes('gold');
       const isRed = keyList.includes('red');
-      const kCol = isGold ? '#ffd23f' : (isRed ? '#ff4d6d' : '#39c2ff');
+      const kCol = isPurple ? '#c084fc' : (isGold ? '#ffd23f' : (isRed ? '#ff4d6d' : '#39c2ff'));
       setHtml('keys', `${hudIconHtml('unlock', 14, kCol)}<span style="color:${kCol}">${esc(keyNames)} KEY</span>`);
       el.keys.style.borderColor = kCol;
-      el.keys.style.boxShadow = isGold ? '0 0 14px rgba(255,210,63,0.42)' : (isRed ? '0 0 12px rgba(255,77,109,0.35)' : '');
+      el.keys.style.boxShadow = isPurple
+        ? '0 0 14px rgba(192,132,252,0.46)'
+        : (isGold ? '0 0 14px rgba(255,210,63,0.42)' : (isRed ? '0 0 12px rgba(255,77,109,0.35)' : ''));
     } else {
       setHtml('keys', `${hudIconHtml('lock', 14, '#7f8db0')}<span>NO KEY</span>`);
       el.keys.style.borderColor = '';

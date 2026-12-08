@@ -20,13 +20,14 @@ const STEEL = 0x8b98ae;
 const COPPER = 0xb87344;
 const TINT = 0xdddddd;
 
-const BOSS_LOOKS = new Set(['boss_pm', 'boss_legacy', 'boss_deadline', 'boss_architect', 'boss_ci']);
+const BOSS_LOOKS = new Set(['boss_pm', 'boss_legacy', 'boss_deadline', 'boss_architect', 'boss_ci', 'boss_zero_day']);
 const BOSS_ACCENT = {
   boss_pm: 0xb084ff,
   boss_legacy: 0xff9800,
   boss_deadline: 0xff3b3b,
   boss_architect: 0x00d9ff,
   boss_ci: 0xff5252,
+  boss_zero_day: 0xc084fc,
 };
 const BOSS_P2_TINT = {
   boss_pm: 0xe6d4ff,
@@ -34,6 +35,7 @@ const BOSS_P2_TINT = {
   boss_deadline: 0xffc6c6,
   boss_architect: 0xaef6ff,
   boss_ci: 0xffe69c,
+  boss_zero_day: 0xf5c2ff,
 };
 const PICKUP_COLOR = {
   coffee: 0xe6a45c,
@@ -41,6 +43,7 @@ const PICKUP_COLOR = {
   keycard: 0x39c2ff,
   keycard_red: 0xff3b5c,
   keycard_gold: 0xffd23f,
+  keycard_purple: 0xc084fc,
   note: 0xfff27a,
 };
 
@@ -458,6 +461,76 @@ function geos() {
     ...ciP2Nodes,
   ]);
 
+  // ---------------------------------------------------------------------------
+  // Boss 6: boss_zero_day — ZERO-DAY AUDITOR (SecOps Breach, Floor 4)
+  // Obsidian-violet security monolith, rotating hex-ring halo, twin floating
+  // exploit laser emitter pods, CVE ledger slits, and padlock crown crest.
+  // ---------------------------------------------------------------------------
+  const zdHexNodes = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const nx = Math.cos(a) * 0.70;
+    const nz = Math.sin(a) * 0.70;
+    const col = i % 2 === 0 ? 0xc084fc : 0x39e8ff;
+    zdHexNodes.push(
+      chamferBox(0.12, 0.12, 0.12, nx, 1.18, nz, 0x18112b, 0.02, 0, 0.35, -2.4),
+      oct(0.068, 1.0, 1.35, 1.0, nx, 1.30, nz, col, 0, 1.75, -2.4),
+    );
+  }
+  const zdEmitters = [-0.56, 0.56].map((ex) => merge([
+    chamferBox(0.20, 0.30, 0.36, ex, 0.84, 0.02, 0x1e1536, 0.03),
+    bx(0.22, 0.04, 0.34, ex, 0.94, 0.02, 0xc084fc, 0, 1.25),
+    cyl(0.052, 0.065, 0.32, ex, 0.84, 0.24, STEEL, 8, Math.PI / 2, 0, 0),
+    oct(0.078, 0.9, 1.35, 0.9, ex, 0.84, 0.42, 0xe879f9, 0, 1.85),
+    limb(ex > 0 ? 0.32 : -0.32, 0.88, 0, ex, 0.88, 0, 0.032, 0x39e8ff, 0, 1.1),
+  ]));
+  const boss_zero_day = bakeAO(merge([
+    // Floating octagonal obsidian-violet security hover plinth + neon violet halo
+    cyl(0.44, 0.54, 0.14, 0, 0.10, 0, 0x120d1f, 8),
+    torus(0.49, 0.026, 0, 0.18, 0, 0xc084fc, 6, 6, Math.PI / 2, 0, 0, 0, 1.5),
+    // Stepped obsidian-violet monolith chassis
+    chamferBox(0.64, 1.04, 0.38, 0, 0.72, 0, 0x171228, 0.06),
+    chamferBox(0.76, 0.24, 0.44, 0, 1.24, 0, 0x24193d, 0.05),
+    // Vertical glowing violet & cyan firewall traces along monolith corners
+    bx(0.038, 0.98, 0.038, -0.31, 0.72, 0.18, 0xc084fc, 0, 1.55),
+    bx(0.038, 0.98, 0.038, 0.31, 0.72, 0.18, 0xc084fc, 0, 1.55),
+    bx(0.034, 0.98, 0.034, -0.31, 0.72, -0.18, 0x39e8ff, 0, 1.2),
+    bx(0.034, 0.98, 0.034, 0.31, 0.72, -0.18, 0x39e8ff, 0, 1.2),
+    // Blinking CVE audit ledger slits on chest faceplate
+    ...[0.42, 0.58, 0.74, 0.90].map((ly, idx) =>
+      bx(0.36, 0.026, 0.045, 0, ly, 0.20, idx % 2 === 0 ? 0xe879f9 : 0x39e8ff, 0, -1.5, 0, idx * 1.6)),
+    // Recessed black-box security scanner visor + piercing electric magenta slit
+    bx(0.56, 0.14, 0.06, 0, 1.24, 0.22, 0x0b0814),
+    bx(0.46, 0.055, 0.05, 0, 1.24, 0.245, 0xe879f9, 0, 1.85),
+    sp(0.045, 0, 1.24, 0.26, 0x39e8ff, 0, 1.9),
+    // SecOps 0x00 Padlock Crown Crest atop the monolith
+    chamferBox(0.34, 0.24, 0.16, 0, 1.52, 0, 0x2a1b4a, 0.03),
+    torus(0.11, 0.028, 0, 1.68, 0, 0xc084fc, 6, 16, 0, 0, 0, 0, 1.5),
+    bx(0.05, 0.10, 0.18, 0, 1.52, 0, 0xe879f9, 0, 1.8),
+    // Twin floating exploit laser emitters + rotating hexagonal halo ring + 6 CVE nodes
+    ...zdEmitters,
+    torus(0.70, 0.024, 0, 1.18, 0, 0xc084fc, 6, 6, Math.PI / 2, 0, 0, 0, 1.45, -2.4),
+    torus(0.54, 0.016, 0, 0.62, 0, 0x39e8ff, 6, 6, Math.PI / 2, 0, 0, 0, 1.25, -3.2),
+    ...zdHexNodes,
+  ]), 0, 1.86, 0.54);
+
+  // Dedicated Phase 2 Overdrive ring for boss_zero_day (electric magenta KERNEL PANIC)
+  const zdP2Nodes = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const cx = Math.cos(a) * 0.94;
+    const cz = Math.sin(a) * 0.94;
+    zdP2Nodes.push(
+      chamferBox(0.15, 0.15, 0.15, cx, 1.08 + (i % 2 ? 0.18 : -0.16), cz, 0xe879f9, 0.02, 0, 1.95),
+      oct(0.095, 1.0, 1.5, 1.0, cx, 1.08 + (i % 2 ? 0.34 : -0.32), cz, 0xffffff, 0, 2.0),
+    );
+  }
+  const zeroday_p2 = merge([
+    torus(0.94, 0.028, 0, 1.08, 0, 0xe879f9, 6, 6, Math.PI / 2, 0.16, 0, 0, 1.9),
+    torus(0.84, 0.020, 0, 0.64, 0, 0x39e8ff, 6, 6, Math.PI / 2, -0.14, 0, 0, 1.75),
+    ...zdP2Nodes,
+  ]);
+
   // Squash splat left behind: flat green goo + black X (cleaned up after ~1.4 s)
   const splat = merge([
     ell(0.3, 1, 0.1, 1, 0, 0.02, 0, 0x3b8f2b), ell(0.14, 1, 0.1, 1, 0.26, 0.02, 0.1, 0x3b8f2b), ell(0.1, 1, 0.1, 1, -0.24, 0.02, -0.14, 0x3b8f2b),
@@ -466,7 +539,7 @@ function geos() {
 
   return {
     nul, lady, beetle, legacy, race, leak, memory, heis, nest, splat,
-    boss_pm, boss_legacy, boss_deadline, boss_architect, architect_p2, boss_ci, ci_p2,
+    boss_pm, boss_legacy, boss_deadline, boss_architect, architect_p2, boss_ci, ci_p2, boss_zero_day, zeroday_p2,
   };
 }
 
@@ -478,6 +551,7 @@ function lookOf(kind) {
   if (k === 'boss_deadline') return 'boss_deadline';
   if (k === 'boss_architect') return 'boss_architect';
   if (k === 'boss_ci') return 'boss_ci';
+  if (k === 'boss_zero_day') return 'boss_zero_day';
   if (k === 'nest') return 'nest';
   if (/lady/.test(k)) return 'lady';
   if (/legacy/.test(k)) return 'legacy';
@@ -491,7 +565,7 @@ function lookOf(kind) {
 
 const SCALE = {
   nul: 1.25, lady: 1.2, beetle: 1.55, legacy: 1.8, race: 1.3, leak: 1.25, memory: 1.38, heis: 1.3, nest: 1.25,
-  boss_pm: 1.75, boss_legacy: 1.95, boss_deadline: 1.85, boss_architect: 1.92, boss_ci: 1.92,
+  boss_pm: 1.75, boss_legacy: 1.95, boss_deadline: 1.85, boss_architect: 1.92, boss_ci: 1.92, boss_zero_day: 1.94,
 };
 
 // =============================================================================
@@ -940,8 +1014,10 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
   function syncBossPhase2(bossId, look, wx, wz, active) {
     if (disposed) return;
     if (!active) { clearBossAura(bossId); return; }
-    const col = look === 'boss_ci' ? 0xffd23f : (BOSS_ACCENT[look] || 0xff9800);
-    const rad = look === 'boss_legacy' || look === 'boss_architect' || look === 'boss_ci' ? 1.85 : (look === 'boss_deadline' ? 1.75 : 1.55);
+    const col = look === 'boss_ci' ? 0xffd23f : (look === 'boss_zero_day' ? 0xe879f9 : (BOSS_ACCENT[look] || 0xff9800));
+    const rad = (look === 'boss_legacy' || look === 'boss_architect' || look === 'boss_ci' || look === 'boss_zero_day')
+      ? 1.88
+      : (look === 'boss_deadline' ? 1.75 : 1.55);
     const a = acquireBossAura(bossId, col, rad);
     if (a) {
       a.group.position.set(wx, 0, wz);
@@ -1354,7 +1430,7 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
             }
           }
         }
-        const pkVis = m.kind === 'keycard' && (pkKey === 'red' || pkKey === 'gold') ? `keycard_${pkKey}` : m.kind;
+        const pkVis = m.kind === 'keycard' && (pkKey === 'red' || pkKey === 'gold' || pkKey === 'purple') ? `keycard_${pkKey}` : m.kind;
         if (Number.isFinite(px) && Number.isFinite(py)) spawnPickupBurst(px, py, pkVis);
         break;
       }
@@ -1556,6 +1632,8 @@ export function createBugs({ scene, source, vfx = null } = {}) {
     architect_p2: new Batch(scene, g.architect_p2, std({ roughness: 0.22, metalness: 0.55, emissive: 0x0088b8 }), 4, { shadow: false }),
     boss_ci: new Batch(scene, g.boss_ci, std({ roughness: 0.42, metalness: 0.48, emissive: 0x240a0a }), 4),
     ci_p2: new Batch(scene, g.ci_p2, std({ roughness: 0.22, metalness: 0.55, emissive: 0xb8860b }), 4, { shadow: false }),
+    boss_zero_day: new Batch(scene, g.boss_zero_day, std({ roughness: 0.34, metalness: 0.52, emissive: 0x1e0836 }), 4),
+    zeroday_p2: new Batch(scene, g.zeroday_p2, std({ roughness: 0.20, metalness: 0.55, emissive: 0x9c1cb8 }), 4, { shadow: false }),
     splat: new Batch(scene, g.splat, std(), 32, { shadow: false }),
     ghost: new Batch(scene, g.race, ghostMat, 80, { shadow: false }),
     ghostH: new Batch(scene, g.heis, ghostMat, 40, { shadow: false }),
@@ -1676,6 +1754,9 @@ export function createBugs({ scene, source, vfx = null } = {}) {
         } else if (look === 'boss_ci') {
           py = 0.04 + Math.sin(t * (isPhase2 ? 5.2 : 2.8) + e.ph) * 0.045; // industrial gantry rumble
           top = 1.64 * sc + 0.34;
+        } else if (look === 'boss_zero_day') {
+          py = 0.09 + Math.sin(t * (isPhase2 ? 5.0 : 2.7) + e.ph) * 0.065; // levitating obsidian-violet SecOps monolith
+          top = 1.68 * sc + 0.34;
         } else if (look === 'boss_pm') {
           py = moving ? Math.abs(Math.sin(e.ph * 0.85)) * 0.06 : Math.sin(t * 2.4 + e.ph) * 0.02;
           top = 1.50 * sc + 0.30;
@@ -1690,12 +1771,17 @@ export function createBugs({ scene, source, vfx = null } = {}) {
         } else if (look === 'boss_ci' && e.p2Mix > 0.05) {
           const p2Sc = sc * (0.94 + 0.14 * e.p2Mix);
           B.ci_p2.add(px, py, pz, e.yaw - t * 4.8, p2Sc, p2Sc, p2Sc, 0xffe89e, Math.min(1, fl + 0.38 * e.p2Mix));
+        } else if (look === 'boss_zero_day' && e.p2Mix > 0.05) {
+          const p2Sc = sc * (0.94 + 0.14 * e.p2Mix);
+          B.zeroday_p2.add(px, py, pz, e.yaw + t * 5.2, p2Sc, p2Sc, p2Sc, 0xf8c8ff, Math.min(1, fl + 0.38 * e.p2Mix));
         }
         if (vfxRef) vfxRef.syncBossPhase2(id, look, px, pz, isPhase2);
         if (!window.__three?.hud?.hideChampBars) {
           _hpOpts.maxHp = u.maxHp;
           _hpOpts.lag = u.maxHp > 0 ? e.lagHp / u.maxHp : 0;
-          const hpCol = look === 'boss_ci' && isPhase2 ? 0xffd23f : (BOSS_ACCENT[look] || 0xff4f5f);
+          const hpCol = look === 'boss_ci' && isPhase2
+            ? 0xffd23f
+            : (look === 'boss_zero_day' && isPhase2 ? 0xe879f9 : (BOSS_ACCENT[look] || 0xff4f5f));
           hp.add(px, top, pz, 1.35, 0.12, u.maxHp > 0 ? u.hp / u.maxHp : 0, hpCol, _hpOpts);
         }
         return;
