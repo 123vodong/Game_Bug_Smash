@@ -97,11 +97,15 @@ const PERSISTENT_FX = new Set([
   'link', 'linkEnd', 'timebox', 'timeboxEnd', 'echo', 'echoFire', 'charge', 'chargeEnd',
   'suppress', 'suppressEnd', 'reload', 'reloadEnd', 'zone', 'trapEnd', 'pinBoom',
   'stance', 'pkg', 'cc', 'ccBlock', 'ccBreak', 'arena', 'arenaEnd', 'attach', 'attachEnd',
+  'summon', 'dashChainEnd', 'grappleEnd', 'ricochetEnd', 'flight',
 ]);
 const VFX_CULL_DIST = 2050; // sim px from camera ground center (~20.5 world units; viewport half-span ~11u)
 const NEAR_ULT_SHAKE_DIST = 750; // non-local ultimate micro-shake radius (sim px)
 const SCREEN_FX_COOLDOWN_MS = 550; // prevents full-screen post-FX stacking during rapid combos
-const QUIET = new Set(['chargeEnd', 'shadowEnd', 'objHeat', 'linkShare', 'ccBlock', 'ccBreak', 'pkg', 'tetherEnd', 'linkEnd', 'objEnd', 'pinBoom']);
+const QUIET = new Set([
+  'chargeEnd', 'shadowEnd', 'objHeat', 'linkShare', 'ccBlock', 'ccBreak', 'pkg',
+  'tetherEnd', 'linkEnd', 'objEnd', 'pinBoom', 'dashChainEnd', 'grappleEnd', 'ricochetEnd',
+]);
 const STANCE_COL = { main: 0x5c7cfa, hotfix: 0xff4f8b, feature: 0x39ff9a, mop: 0x39c2ff, bucket: 0xffd23f };
 const CC_COL = { charm: 0xff6ec7, fear: 0x9b59b6, taunt: 0xff3b3b, blind: 0x22283a, disarm: 0xff8c42, stun: 0xffe14a, root: 0xffe14a, airborne: 0xffe14a, poly: 0x35e0c0, ground: 0x9aa7b8 };
 const STYLE_PASSTHROUGH = new Set(['obj', 'tether', 'link', 'shadow', 'echo', 'timebox', 'pkg', 'stance', 'reload', 'deliver', 'pinBoom']);
@@ -804,7 +808,8 @@ export function createFx({
         return;
       }
       if (PERSISTENT_FX.has(m.k)) {
-        try { objects.onFx(m); } catch (_) { /* ignore */ }
+        try { objects.onFx(m.k === 'objEnd' ? { ...m, boom: false, by: '' } : m); } catch (_) { /* ignore */ }
+        try { statusFx.handleOffscreen(m); } catch (_) { /* ignore */ }
       }
       return;
     }

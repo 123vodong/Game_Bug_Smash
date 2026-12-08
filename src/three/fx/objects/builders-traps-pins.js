@@ -10,7 +10,7 @@
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
-const SUPPORTED_KINDS = new Set(['pin', 'ticket', 'trap']);
+const SUPPORTED_KINDS = new Set(['pin', 'ticket', 'trap', 'cv']);
 
 const SUBTYPE_CFG = {
   nit: {
@@ -84,6 +84,18 @@ const SUBTYPE_CFG = {
     metal1: 0.20,
     rough2: 0.24,
     metal2: 0.55,
+  },
+  cv: {
+    color: 0xe0447c,
+    teleColor: 0x38e4ff,
+    emissive1: 0x2a1428,
+    emissive2: 0x0e4d5e,
+    baseEmissive1: 0.36,
+    baseEmissive2: 0.68,
+    rough1: 0.30,
+    metal1: 0.14,
+    rough2: 0.26,
+    metal2: 0.45,
   },
 };
 
@@ -458,6 +470,38 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
     return { g1: cardGeo, g2: beaconGeo };
   }
 
+  // ---------- 7. cv (recruiter) - Floating Glowing Resume Sheet + Team Halo (204 tris, 2 draws) ----------
+  function buildCvGeos() {
+    const pageShape = new THREE.Shape();
+    pageShape.moveTo(-0.20, -0.26);
+    pageShape.lineTo(0.20, -0.26);
+    pageShape.lineTo(0.20, 0.15);
+    pageShape.lineTo(0.10, 0.26);
+    pageShape.lineTo(-0.20, 0.26);
+    pageShape.closePath();
+
+    const sheet = makeBeveledExtrude(pageShape, 0.028, 0.010, 0xf8fafc, 0, 0, 0);
+    const fold = makeBox(0.105, 0.105, 0.044, 0.142, 0.200, 0, 0xe2e8f0, 0, 0, 0.785);
+    const topBanner = makeBox(0.27, 0.072, 0.056, -0.055, 0.190, 0, 0xe0447c);
+    const avatar = makeBox(0.088, 0.088, 0.060, -0.115, 0.065, 0, 0xffd23f);
+    const line1 = makeBox(0.17, 0.026, 0.058, 0.055, 0.090, 0, 0x334155);
+    const line2 = makeBox(0.15, 0.026, 0.058, 0.045, 0.032, 0, 0x334155);
+    const skillBar = makeBox(0.30, 0.034, 0.058, 0.0, -0.065, 0, 0x38e4ff);
+    const line3 = makeBox(0.24, 0.026, 0.058, -0.03, -0.155, 0, 0x475569);
+    const sheetGeo = bakeVerticalAO(mergeParts([sheet, fold, topBanner, avatar, line1, line2, skillBar, line3]), -0.28, 0.28, 0.78, 1.0);
+
+    const haloParts = [makeWaveRing(0.28, 0.36, 12, 0, 0, 0.028, 0x38e4ff)];
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      const pip = prim.oct(0.046, 0).clone();
+      pip.scale(1.0, 0.55, 1.0);
+      pip.translate(Math.cos(a) * 0.33, 0.045, Math.sin(a) * 0.33);
+      haloParts.push(paintGeo(pip, 0xffd23f));
+    }
+    const haloGeo = mergeParts(haloParts);
+    return { g1: sheetGeo, g2: haloGeo };
+  }
+
   const GEOS = {
     nit: buildNitGeos(),
     block: buildBlockGeos(),
@@ -465,6 +509,7 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
     exhibit: buildExhibitGeos(),
     flag: buildFlagGeos(),
     ticket: buildTicketGeos(),
+    cv: buildCvGeos(),
   };
   // All init-time merged trap/pin geometries are built; release scratch templates immediately.
   prim.dispose();
@@ -568,6 +613,11 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
       } else if (subtype === 'ticket') {
         m1.position.y = 0.44;
         m2.position.y = 0.90;
+      } else if (subtype === 'cv') {
+        m1.rotation.order = 'YXZ';
+        m1.position.y = 0.50;
+        m1.rotation.x = -0.24;
+        m2.renderOrder = 5;
       }
 
       group.add(m1, m2);
@@ -612,6 +662,7 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
   pools.exhibit = makePool('exhibit');
   pools.flag = makePool('flag');
   pools.ticket = makePool('ticket');
+  pools.cv = makePool('cv');
 
   // ---------- subtype resolution ----------
   const resolveSubtype = (rec, m, ownerChamp) => {
@@ -620,6 +671,7 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
     const slot = (m && m.slot) || (rec && rec.slot) || '';
     const champ = ownerChamp || '';
 
+    if (kind === 'cv' || pin === 'cv') return 'cv';
     if (kind === 'ticket' || pin === 'ticket' || champ === 'ticket') return 'ticket';
     if (pin === 'exhibit' || champ === 'lex') return 'exhibit';
     if (pin === 'flag' || champ === 'mod') return 'flag';
@@ -647,12 +699,30 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
   };
 
   // ---------- tailored detonation flourishes ----------
-  const emitDetonation = (st) => {
+  const emitDetonation = (st, by = '') => {
     if (!sh) return;
     const wx = st.wx;
     const wz = st.wz;
     const r = Math.max(1.2, st.radius * 1.55);
     const sub = st.subtype;
+
+    if (sub === 'cv') {
+      if (by === 'deny') {
+        // Enemy stomped/shredded CV pickup
+        sh.add({ type: SH.FLASH, x: wx, y: wz, z: 0.56, sx: 1.55, dur: 0.24, color: 0xffe3ea, prio: 1 });
+        sh.add({ type: SH.RING, x: wx, y: wz, z: 0.12, sx: r * 1.05, dur: 0.36, color: 0xff3b5c, prio: 1 });
+        sh.add({ type: SH.STREAK, x: wx, y: wz, z: 0.54, rot: 0.785, sx: r * 0.70, sz: 0.16, dur: 0.32, color: 0xe0447c, prio: 1 });
+        sh.add({ type: SH.STREAK, x: wx, y: wz, z: 0.55, rot: -0.785, sx: r * 0.70, sz: 0.16, dur: 0.32, color: 0xe0447c, prio: 1 });
+        sh.add({ type: SH.BLOT, x: wx, y: wz, z: 0.09, sx: r * 0.58, dur: 0.38, color: 0xff5e7e, alpha: 0.78, prio: 1 });
+      } else {
+        // Recruiter collected CV pickup (heal + CDR emerald-gold flourish)
+        sh.add({ type: SH.FLASH, x: wx, y: wz, z: 0.58, sx: 1.65, dur: 0.26, color: 0xfff8cc, prio: 1 });
+        sh.add({ type: SH.PLUS, x: wx, y: wz, z: 0.24, sx: r * 0.84, dur: 0.38, color: 0x52e07a, prio: 1 });
+        sh.add({ type: SH.RING, x: wx, y: wz, z: 0.12, sx: r * 1.12, dur: 0.40, color: 0x38e4ff, prio: 1 });
+        sh.add({ type: SH.RAYS, x: wx, y: wz, z: 0.18, sx: r * 0.94, dur: 0.36, color: 0xffd23f, prio: 1 });
+      }
+      return;
+    }
 
     if (sub === 'nit') {
       sh.add({ type: SH.FLASH, x: wx, y: wz, z: 0.55, sx: 1.55, dur: 0.24, color: 0xfff0f0, prio: 1 });
@@ -711,7 +781,7 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
     // Reset transforms & materials
     st.m1.scale.set(1, 1, 1);
     st.m2.scale.set(1, 1, 1);
-    st.m1.rotation.set(0, 0, subtype === 'nit' ? 0.18 : 0);
+    st.m1.rotation.set(subtype === 'cv' ? -0.24 : 0, 0, subtype === 'nit' ? 0.18 : 0);
     st.m2.rotation.set(0, 0, 0);
     if (subtype === 'nit') st.m1.position.set(0, 0.12, 0);
     else if (subtype === 'block') st.m2.position.set(0, 0.64, 0);
@@ -720,6 +790,8 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
     else if (subtype === 'ticket') {
       st.m1.position.set(0, 0.44, 0);
       st.m2.position.set(0, 0.90, 0);
+    } else if (subtype === 'cv') {
+      st.m1.position.set(0, 0.50, 0);
     }
 
     applyMeshVisual(st.slot1.active, 1.0, cfg.baseEmissive1);
@@ -758,6 +830,10 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
     } else if (subtype === 'ticket') {
       addPersistentShape(st.hs, SH.RING, m.x, m.y, Math.max(0.55, radius * 0.80), 0x38d9f5, 0.80, 0.08);
       addPersistentShape(st.hs, SH.HEX, m.x, m.y, Math.max(0.40, radius * 0.56), 0xffca3a, 0.64, 0.07);
+    } else if (subtype === 'cv') {
+      const teamRingCol = rec.team === 'red' ? 0xff7aa2 : 0x38e4ff;
+      addPersistentShape(st.hs, SH.RING, m.x, m.y, Math.max(0.46, radius * 0.68), teamRingCol, 0.80, 0.08);
+      addPersistentShape(st.hs, SH.HEX, m.x, m.y, Math.max(0.36, radius * 0.50), 0xffd23f, 0.60, 0.07);
     }
 
     rec._tp = st;
@@ -817,6 +893,13 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
       m1.rotation.y = time * 0.78 + ph;
       m2.position.y = 0.90 + Math.sin(time * 2.7 + ph + 0.65) * 0.075;
       m2.rotation.y = -time * 2.65 + ph;
+    } else if (sub === 'cv') {
+      m1.position.y = 0.50 + Math.sin(time * 3.2 + ph) * 0.068;
+      m1.rotation.y = time * 1.15 + ph;
+      m1.rotation.x = -0.24;
+      m2.rotation.y = -time * 1.35 + ph;
+      const rs = 1.0 + 0.05 * Math.sin(time * 4.4 + ph);
+      m2.scale.set(rs, 1.0, rs);
     }
 
     const hs = st.hs;
@@ -853,12 +936,13 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
     }
   }
 
-  function release(rec, boom) {
+  function release(rec, boom, by = '') {
     const st = rec && rec._tp;
     if (!st || st.released) return;
     st.released = true;
 
-    if (boom) emitDetonation(st);
+    const triggerBurst = boom || (st.subtype === 'cv' && (by === 'take' || by === 'deny'));
+    if (triggerBurst) emitDetonation(st, by);
     killShapes(st.hs);
     if (rec.tid) {
       if (tg) tg.end(rec.tid);
@@ -906,6 +990,7 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
     pools.exhibit.free.length = 0;
     pools.flag.free.length = 0;
     pools.ticket.free.length = 0;
+    pools.cv.free.length = 0;
 
     if (ownCache) resCache.dispose();
   }

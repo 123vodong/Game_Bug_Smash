@@ -9,6 +9,10 @@ import { Kits } from '../game/moba/Kits.js';
 import { Objects } from '../game/moba/Objects.js';
 import { Rewind } from '../game/moba/Rewind.js';
 import { Cc } from '../game/moba/Cc.js';
+import { Cv } from '../game/moba/Cv.js';
+import { Chain } from '../game/moba/Chain.js';
+import { Grapple } from '../game/moba/Grapple.js';
+import { Ricochet } from '../game/moba/Ricochet.js';
 
 const fx = [];
 const room = {
@@ -21,12 +25,25 @@ const room = {
   _addShield() {}, _addBuff() {}, _applyCC() {}, _knockback() {},
   _teleport(e, x, y) { e.x = x; e.y = y; },
   _dealDamage(src, t, raw) { t.hp -= raw; t.dmgTaken = (t.dmgTaken || 0) + raw; return raw; },
+  _skillTarget(ch, aim, champOnly, range) {
+    if (aim?.id && room.champs.has(aim.id)) return room.champs.get(aim.id);
+    for (const c of room.champs.values()) {
+      if (!c.dead && c.team !== ch.team && Math.hypot(c.x - ch.x, c.y - ch.y) <= range + 100) return c;
+    }
+    return null;
+  },
+  arena: { clip: (x0, y0, x1, y1) => ({ hit: false, x: x1, y: y1 }) },
+  roster3: { onLand() {}, reset() {} },
 };
 room.cc = new Cc(room);
 room.skills = new SkillEngine(room);
 room.kits = new Kits(room);
 room.objects = new Objects(room);
 room.rewind = new Rewind(room);
+room.cv = new Cv(room);
+room.chain = new Chain(room);
+room.grapple = new Grapple(room);
+room.ricochet = new Ricochet(room);
 
 let n = 0;
 function champ(key, team, x, y) {
@@ -164,5 +181,99 @@ const T0 = 1_000_000;
   assert.ok(foe23.dmgTaken > 0, 'enemy between P2 and P3 is shocked');
   assert.equal(foeSkip.dmgTaken, 0, 'enemy on skipped diagonal P1->P3 is NOT shocked');
   room.objects.clear(true);
+}
+
+// 8. Round 15 FX payload contracts: ccBlock, summon (Clip W), cv (take/deny), and *End (dashChainEnd, grappleEnd, ricochetEnd)
+{
+  // 8a. ccBlock (spell shield + hard-CC immune)
+  const src = champ('wire', 'blue', 2200, 2200);
+  const tgt = champ('dev', 'red', 2300, 2200);
+  tgt._spellShieldUntil = T0 + 3000;
+  let fx0 = fx.length;
+  assert.equal(room.cc.apply(tgt, 'charm', { ms: 1000 }, T0, src), false, 'spell shield blocks charm');
+  const blkShield = fx.slice(fx0).find((e) => e.k === 'ccBlock' && e.why === 'shield');
+  assert.ok(blkShield && blkShield.id === tgt.id && blkShield.type === 'charm', 'ccBlock shield payload verified');
+
+  tgt._ccImmuneUntil = T0 + 3000;
+  fx0 = fx.length;
+  assert.equal(room.cc.apply(tgt, 'airborne', { ms: 800 }, T0, src), false, 'immune blocks airborne');
+  const blkImm = fx.slice(fx0).find((e) => e.k === 'ccBlock' && e.why === 'immune');
+  assert.ok(blkImm && blkImm.id === tgt.id && blkImm.type === 'airborne', 'ccBlock immune payload verified');
+
+  // 8b. summon (Clip W Ring Light aura)
+  const clip = champ('clip', 'blue', 2400, 2400);
+  fx0 = fx.length;
+  assert.equal(room.rewind.summon(clip, 'w', clip.def.skills.w, aimAt(2650, 2400), T0), true, 'Clip W summon succeeds');
+  const sumEv = fx.slice(fx0).find((e) => e.k === 'summon');
+  assert.ok(sumEv && sumEv.sid === clip.id && sumEv.kind === 'light' && sumEv.r > 0 && sumEv.ms > 0 && room.units.has(sumEv.id), 'summon payload includes id/kind/r/ms/color and unit');
+  room.rewind.removeDrone(clip, true);
+
+  // 8c. Recruiter CV Resume drop + take + deny
+  const rec = champ('recruiter', 'blue', 3800, 3800);
+  const foe = champ('stack', 'red', 4300, 3800);
+  rec.hp = 600;
+  rec.cd.q = T0 + 8000;
+  fx0 = fx.length;
+  room.cv.drop(rec, 1, 3800, 3800, T0);
+  const cvObj1 = fx.slice(fx0).find((e) => e.k === 'obj' && e.kind === 'cv');
+  assert.ok(cvObj1 && cvObj1.sid === rec.id && cvObj1.team === 'blue' && cvObj1.ms > 0, 'cv obj spawn payload verified');
+  fx0 = fx.length;
+  room.cv.tick(T0 + 200);
+  const cvTake = fx.slice(fx0).find((e) => e.k === 'objEnd' && e.oid === cvObj1.oid);
+  assert.ok(cvTake && cvTake.by === 'take' && cvTake.id === rec.id, 'cv take objEnd payload verified');
+  assert.ok(rec.hp > 600 && rec.cd.q < T0 + 8000, 'cv take heals and reduces cooldown');
+
+  fx0 = fx.length;
+  room.cv.drop(rec, 1, foe.x, foe.y, T0 + 300);
+  const cvObj2 = fx.slice(fx0).find((e) => e.k === 'obj' && e.kind === 'cv');
+  assert.ok(cvObj2, 'second cv dropped at enemy position');
+  fx0 = fx.length;
+  room.cv.tick(T0 + 600);
+  const cvDeny = fx.slice(fx0).find((e) => e.k === 'objEnd' && e.oid === cvObj2.oid);
+  assert.ok(cvDeny && cvDeny.by === 'deny' && cvDeny.id === foe.id, 'cv deny objEnd payload verified');
+  room.cv.clear();
+
+  // 8d. dashChainEnd (Closer Q)
+  const closer = champ('closer', 'blue', 2600, 2600);
+  closer.cd.q = T0 + 6000;
+  fx0 = fx.length;
+  room.chain.start(closer, 'q', closer.def.skills.q, T0);
+  assert.ok(fx.slice(fx0).some((e) => e.k === 'dashChain' && e.sid === closer.id && e.step === 1), 'dashChain start emitted');
+  room.chain.tick(T0 + closer.def.skills.q.recast.ms + 50);
+  const dcEnd = fx.slice(fx0).find((e) => e.k === 'dashChainEnd' && e.sid === closer.id);
+  assert.ok(dcEnd && dcEnd.why === 'expire', 'dashChainEnd expire payload verified');
+
+  // 8e. grappleEnd (Cabler Q)
+  const cabler = champ('cabler', 'blue', 2800, 2600);
+  cabler._grapple = { mode: 'anchor', pts: [{ x: 2800, y: 2600 }], seg: 0, hookUntil: T0, speed: 900, hit: new Set() };
+  fx0 = fx.length;
+  room.grapple.end(cabler, 'done');
+  const gEndDone = fx.slice(fx0).find((e) => e.k === 'grappleEnd' && e.sid === cabler.id);
+  assert.ok(gEndDone && gEndDone.why === 'done', 'grappleEnd done payload verified');
+  cabler._grapple = { mode: 'anchor', pts: [{ x: 2800, y: 2600 }], seg: 0, hookUntil: T0, speed: 900, hit: new Set() };
+  fx0 = fx.length;
+  room.grapple.reset(cabler);
+  const gEndCancel = fx.slice(fx0).find((e) => e.k === 'grappleEnd' && e.sid === cabler.id);
+  assert.ok(gEndCancel && gEndCancel.why === 'cancel', 'grappleEnd cancel payload verified');
+
+  // 8f. ricochetEnd (Viral R: blocked by spell shield + done)
+  const viral = champ('viral', 'blue', 3100, 2600);
+  const vTgt = champ('pixel', 'red', 3300, 2600);
+  vTgt._spellShieldUntil = T0 + 3000;
+  viral.cd.r = T0 + 40000;
+  fx0 = fx.length;
+  assert.equal(room.ricochet.cast(viral, 'r', viral.def.skills.r, { x: vTgt.x, y: vTgt.y, id: vTgt.id }, T0), true);
+  const rEndBlk = fx.slice(fx0).find((e) => e.k === 'ricochetEnd' && e.sid === viral.id);
+  assert.ok(rEndBlk && rEndBlk.why === 'blocked', 'ricochetEnd blocked payload verified');
+
+  vTgt._spellShieldUntil = 0;
+  viral.cd.r = T0 + 40000;
+  fx0 = fx.length;
+  assert.equal(room.ricochet.cast(viral, 'r', viral.def.skills.r, { x: vTgt.x, y: vTgt.y, id: vTgt.id }, T0 + 100), true);
+  assert.ok(fx.slice(fx0).some((e) => e.k === 'ricochet' && e.sid === viral.id), 'ricochet start emitted');
+  assert.ok(fx.slice(fx0).some((e) => e.k === 'ricochetHop' && e.sid === viral.id && e.tid === vTgt.id), 'ricochetHop emitted');
+  room.ricochet.end(viral, 'done', T0 + 250);
+  const rEndDone = fx.slice(fx0).find((e) => e.k === 'ricochetEnd' && e.sid === viral.id);
+  assert.ok(rEndDone && rEndDone.why === 'done', 'ricochetEnd done payload verified');
 }
 console.log('kits smoke: all checks passed');

@@ -41,6 +41,9 @@ const SKILL_FX = new Set([
   'buff', 'heal', 'obj', 'serve', 'deliver', 'rewind', 'spell', 'stance', 'cc', 'pinBoom',
   'suppress', 'echoFire', 'timeboxEnd', 'revive', 'untarget', 'gping', 'tether', 'link',
   'shadow', 'arena', 'attach', 'reloadEnd',
+  'verdict', 'grapple', 'grappleMiss', 'ricochet', 'ricochetHop', 'flight', 'rush', 'budget',
+  'dashChain', 'hop', 'step', 'crunchHit', 'track', 'deny', 'ccBlock', 'objHit', 'ticketUse',
+  'arenaPulse', 'arenaEnd', 'summon', 'growth',
 ]);
 
 async function opt(path, names) {
@@ -1193,13 +1196,35 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
         if (m.k === 'augProc') {
           return;
         }
+        if (m.k === 'plateBreak') {
+          sfx('plateBreak', 120, () => AudioManager.plateBreak?.(sp));
+          return;
+        }
+        if (m.k === 'releaseSoul' || m.k === 'soulProc') {
+          sfx(m.k, m.k === 'releaseSoul' ? 240 : 180, () => AudioManager.releaseSoul?.(sp));
+          return;
+        }
+        if (m.k === 'siegeRam' || m.k === 'heraldSlam') {
+          sfx('heraldSlam', 180, () => (m.k === 'siegeRam' ? AudioManager.siegeRam?.(sp) : AudioManager.heraldSlam?.(sp)));
+          return;
+        }
+        if (m.k === 'heraldCharge') {
+          sfx('heraldCharge', 220, () => AudioManager.heraldCharge?.(sp));
+          return;
+        }
+        if (m.k === 'heraldSpawn') {
+          sfx('heraldSpawn', 250, () => AudioManager.heraldSpawn?.(sp));
+          return;
+        }
         if (!SKILL_FX.has(m.k)) return;
 
         let key = isLocal ? 'cast_me' : 'cast_near';
         let minMs = isLocal ? 85 : 160;
         if (m.slot === 'r') { key = 'ult'; minMs = 200; }
-        else if (m.k === 'cc') { key = 'cc'; minMs = 150; }
-        else if (m.k === 'pinBoom') { key = 'pin'; minMs = 70; }
+        else if (m.k === 'cc' || m.k === 'ccBlock') { key = 'cc'; minMs = 150; }
+        else if (m.k === 'pinBoom' || m.k === 'ricochetHop') { key = m.k; minMs = 70; }
+        else if (m.k === 'arenaPulse' || m.k === 'objHit' || m.k === 'step' || m.k === 'crunchHit') { key = m.k; minMs = 110; }
+        else if (m.k === 'deny' || m.k === 'track') { key = m.k; minMs = 140; }
         sfx(key, minMs, () => {
           if (AudioManager.champSkill) {
             AudioManager.champSkill({

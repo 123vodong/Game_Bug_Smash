@@ -773,10 +773,14 @@ function playSkillKind(kind, fam, ccType, wall, spatial) {
       return true;
 
     case 'obj':
-    case 'summon':
       S.noiseBurst({ durMs: 26, gain: 0.065, filterType: 'highpass', f0: 2500, q: 2.0, pink: false, attackMs: 1, spatial });
       S.sweep(260 * j, 540 * j, 115, 'triangle', 0.052, spatial, 14, 3);
       S.tone(784 * j, 115, 'sine', 0.042, 4, spatial, 45);
+      return true;
+
+    case 'summon':
+      S.whoosh({ f0: 620, f1: 2800, q: 3.0, durMs: 140, gain: 0.044, pink: true, spatial });
+      S.digital({ notes: [659.3 * j, 987.8 * j, 1318.5 * j], stepMs: 28, durMs: 130, type: 'sine', gain: 0.052, spatial });
       return true;
 
     case 'pinBoom':
@@ -842,6 +846,116 @@ function playSkillKind(kind, fam, ccType, wall, spatial) {
       S.tone(1100, 32, 'square', 0.032, 1, spatial, 4);
       S.noiseBurst({ durMs: 22, gain: 0.065, filterType: 'bandpass', f0: 2600, f1: 1550, q: 4.5, pink: false, attackMs: 1, spatial, delayMs: 54 });
       S.tone(1520, 42, 'triangle', 0.042, 2, spatial, 58);
+      return true;
+
+    case 'verdict':
+      S.heavySlam({ subF0: 148 * j, subF1: 36, durMs: 230, gain: 0.092, spatial });
+      S.metallicCrack({ f0: 2350 * j, f1: 920, durMs: 85, gain: 0.072, spatial, delayMs: 10 });
+      S.digital({ notes: [440 * j, 659.3 * j, 880 * j], stepMs: 26, durMs: 160, type: 'triangle', gain: 0.048, delayMs: 36, spatial });
+      return true;
+
+    case 'grapple':
+      S.whoosh({ f0: 520 * j, f1: 3100 * j, q: 2.8, durMs: 135, gain: 0.066, pink: false, spatial });
+      S.metallicCrack({ f0: 2700 * j, f1: 1200, durMs: 52, gain: 0.068, spatial, delayMs: 24 });
+      S.sweep(720 * j, 340 * j, 85, 'triangle', 0.044, spatial, 28, 2);
+      return true;
+
+    case 'grappleMiss':
+      S.whoosh({ f0: 1950 * j, f1: 420 * j, q: 2.2, durMs: 115, gain: 0.046, pink: true, spatial });
+      S.sweep(460 * j, 190 * j, 95, 'triangle', 0.036, spatial, 14, 3);
+      return true;
+
+    case 'ricochet':
+      S.whoosh({ f0: 760 * j, f1: 3200 * j, q: 3.2, durMs: 110, gain: 0.056, pink: false, spatial });
+      S.sweep(880 * j, 1680 * j, 90, 'sine', 0.048, spatial, 6, 2);
+      return true;
+
+    case 'ricochetHop':
+      S.metallicCrack({ f0: 3100 * j, f1: 1850, durMs: 38, gain: 0.052, spatial });
+      S.tone(1480 * j, 68, 'sine', 0.046, 2, spatial, 8);
+      return true;
+
+    case 'flight':
+      S.whoosh({ f0: 320 * j, f1: 2700 * j, q: 2.0, durMs: 240, gain: 0.068, pink: true, spatial });
+      S.powerSwell({ f0: 220 * j, f1: 680 * j, durMs: 220, gain: 0.052, spatial });
+      return true;
+
+    case 'rush':
+      S.whoosh({ f0: 380 * j, f1: 2600 * j, q: 2.4, durMs: 170, gain: 0.068, pink: true, spatial });
+      S.sweep(290 * j, 740 * j, 150, 'triangle', 0.048, spatial, 6, 4);
+      return true;
+
+    case 'budget':
+      S.digital({ notes: [987.8 * j, 1318.5 * j, 1568 * j], stepMs: 32, durMs: 120, type: 'triangle', gain: 0.056, spatial });
+      S.tone(523.3 * j, 85, 'sine', 0.036, 3, spatial, 12);
+      return true;
+
+    case 'dashChain':
+      S.slash({ pitch: 1.15 * j, bright: 1.2, durMs: 120, gain: 0.072, spatial });
+      S.whoosh({ f0: 540 * j, f1: 3000 * j, q: 2.6, durMs: 110, gain: 0.056, pink: true, spatial });
+      return true;
+
+    case 'hop':
+      S.sweep(340 * j, 820 * j, 95, 'sine', 0.048, spatial, 0, 2);
+      S.whoosh({ f0: 520 * j, f1: 1950 * j, q: 2.5, durMs: 90, gain: 0.042, pink: true, spatial });
+      return true;
+
+    case 'step':
+      S.whoosh({ f0: 780 * j, f1: 2200 * j, q: 2.8, durMs: 68, gain: 0.038, pink: true, spatial });
+      S.tone(920 * j, 42, 'triangle', 0.03, 1, spatial, 4);
+      return true;
+
+    case 'crunchHit':
+      S.heavySlam({ subF0: 132 * j, subF1: 42, durMs: 145, gain: 0.082, spatial });
+      S.metallicCrack({ f0: 1950 * j, f1: 720, durMs: 55, gain: 0.062, spatial, delayMs: 6 });
+      return true;
+
+    case 'track':
+      S.digital({ notes: [1174.7 * j, 1568 * j], stepMs: 42, durMs: 95, type: 'sine', gain: 0.046, spatial });
+      return true;
+
+    case 'deny':
+      S.digital({ notes: [311.1 * j, 233.1 * j], stepMs: 48, durMs: 90, type: 'triangle', gain: 0.048, spatial });
+      return true;
+
+    case 'ccBlock':
+      S.metallicCrack({ f0: 2900 * j, f1: 1600, durMs: 60, gain: 0.068, spatial });
+      S.tone(1760 * j, 115, 'sine', 0.048, 2, spatial, 14);
+      return true;
+
+    case 'objHit':
+      S.metallicCrack({ f0: 1750 * j, f1: 680, durMs: 48, gain: 0.056, spatial });
+      S.sweep(360 * j, 150, 62, 'triangle', 0.042, spatial, 4, 2);
+      return true;
+
+    case 'ticketUse':
+      S.noiseBurst({ durMs: 28, gain: 0.058, filterType: 'bandpass', f0: 1800, f1: 840, q: 3.0, pink: false, attackMs: 1, spatial });
+      S.digital({ notes: [784 * j, 1046.5 * j], stepMs: 36, durMs: 110, type: 'triangle', gain: 0.048, delayMs: 22, spatial });
+      return true;
+
+    case 'arenaPulse':
+      S.sweep(240 * j, 96, 130, 'triangle', 0.048, spatial, 0, 4);
+      S.zap({ f0: 1650 * j, f1: 480, durMs: 90, gain: 0.038, spatial, delayMs: 8 });
+      return true;
+
+    case 'arenaEnd':
+      S.sweep(620 * j, 140, 210, 'sine', 0.05, spatial, 0, 6);
+      S.whoosh({ f0: 1600, f1: 320, q: 2.4, durMs: 190, gain: 0.044, pink: true, spatial });
+      return true;
+
+    case 'growth':
+      S.digital({ notes: [523.3 * j, 659.3 * j, 987.8 * j], stepMs: 34, durMs: 135, type: 'sine', gain: 0.048, spatial });
+      return true;
+
+    case 'heraldCharge':
+      S.powerSwell({ f0: 110 * j, f1: 340 * j, durMs: 280, gain: 0.072, spatial });
+      S.whoosh({ f0: 220, f1: 1450, q: 2.2, durMs: 250, gain: 0.055, pink: true, spatial });
+      return true;
+
+    case 'heraldSpawn':
+      S.powerSwell({ f0: 150 * j, f1: 520 * j, durMs: 260, gain: 0.07, spatial });
+      S.digital({ notes: [392, 523.3, 784], stepMs: 42, durMs: 180, type: 'triangle', gain: 0.054, delayMs: 65, spatial });
+      S.metallicCrack({ f0: 2100, f1: 860, durMs: 65, gain: 0.06, spatial, delayMs: 110 });
       return true;
 
     default:
@@ -1386,6 +1500,16 @@ export const AudioManager = {
   /** Spec alias for siegeRam(spatial). */
   heraldSlam(spatial = null) {
     this.siegeRam(spatial);
+  },
+  /** CI Runner turret-charge rev-up cue. */
+  heraldCharge(spatial = null) {
+    if (!isAudible(spatial) || throttled('heraldCharge', 220)) return;
+    playSkillKind('heraldCharge', 'heavy', '', false, spatial);
+  },
+  /** CI Runner deployment / spawn mechanical fanfare. */
+  heraldSpawn(spatial = null) {
+    if (!isAudible(spatial) || throttled('heraldSpawn', 250)) return;
+    playSkillKind('heraldSpawn', 'heavy', '', false, spatial);
   },
   trapTrigger(spatial = null) {
     if (!isAudible(spatial) || throttled('trap', 60)) return;
