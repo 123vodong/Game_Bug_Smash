@@ -1,19 +1,22 @@
 // Kit objects + signature cast impact (3D parity with the 2D MobaFx LIVE objects / V6 fx).
-// Renders every persistent kit object with a real 3D presence at the TRUE sim size/position:
-//   laser wall / barrier (vertical curtain + posts + ground beam), portal pair, beacon, pins (cone + true-radius border),
-//   turret (themed mesh + barrel aims at 'shot' + heat tint + range pulse), barricade, ward/CCTV ring+LED, pet ring,
-//   Zero shadow clone (dark silhouette + violet edge glow, tether to owner, flashes when owner acts), tether/link beams,
-//   timebox/echo/charge/package rings, stance aura (rotating hex + name glyph), marks (floating stack glyph), shield bubble.
-// Plus `cast()`: signature impact for every skill (feet ring + 1-frame flash + icon glyph + shake scaled to power, ult = big + screen edge flash).
-// Pools only: shapes.js handles (1 instanced draw), small pooled meshes, pooled sprites. No per-frame allocation except Map lookups.
+// Renders every persistent kit object with bespoke sculpted 3D builder modules at TRUE sim size/position:
+//   walls / barriers / guides / firewalls / paired portals / beacons (builders-walls-portals.js),
+//   pins / traps / support tickets (builders-traps-pins.js),
+//   turrets / barricades / CCTV wards / pets / Zero shadow clone / Courier package (builders-turrets-units.js),
+//   tethers / links / timeboxes / echoes / suppress cages / reload rings / charge cones / zone plinths (builders-tethers-auras.js),
+//   plus champion-attached shield bubbles, stance auras, marks, orbiting orbs, barista mix, and `cast()` signature impact.
+// Pools only: shapes.js handles (1 instanced draw), sculpted builder pools, pooled sprites. No per-frame allocation except Map lookups.
 // Scale: sim px * 0.01, sim y -> scene z.
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import { resolveSkill, parseKitTags } from '../../../shared/moba/champions.js';
 import { createSeededRng } from './vfx-kit/VfxTimeline.js';
-import { createEnergyDomeMaterial, DEPTH_FADE_GLSL, makeDepthUniforms } from './vfx-kit/VfxShaders.js';
+import { createEnergyDomeMaterial } from './vfx-kit/VfxShaders.js';
+import { createWallPortalBuilders } from './objects/builders-walls-portals.js';
+import { createTrapPinBuilders } from './objects/builders-traps-pins.js';
+import { createTurretUnitBuilders } from './objects/builders-turrets-units.js';
+import { createTetherAuraBuilders } from './objects/builders-tethers-auras.js';
 
 const fin = Number.isFinite;
-const WALL_H = 1.0;
 const STANCE_COLORS = {
   'dev.main': 0x5c7cfa, 'dev.hotfix': 0xff4f8b, 'dev.feature': 0x39ff9a,
   'cleaner.mop': 0x39c2ff, 'cleaner.bucket': 0xffd23f,
@@ -25,67 +28,25 @@ const hasBuff = (buffs, tok) => {
   return s === tok || s.startsWith(tok + ',') || s.endsWith(',' + tok) || s.includes(',' + tok + ',');
 };
 
-export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPIONS, addShake, flair, depthShared = null, atlas = null, rng = null }) {
+export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPIONS, addShake, flair, depthShared = null, atlas = null, rng = null, isLite = false }) {
   const root = new THREE.Group(); root.name = 'fx-objects'; scene.add(root);
   const tc = new THREE.Color(), whiteCol = new THREE.Color(1, 1, 1);
   const rngFn = typeof rng === 'function' ? rng : createSeededRng(2026);
   let disposed = false, time = 0, gen = 0;
 
-  // ---------- shared geometry / textures ----------
-  const planeUp = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0);
-  const postGeo = new THREE.CylinderGeometry(0.06, 0.1, 1, 6).translate(0, 0.5, 0);
-  const coneGeo = new THREE.ConeGeometry(0.17, 0.55, 6).rotateX(Math.PI).translate(0, 0.28, 0);
-  const capGeo = new THREE.CapsuleGeometry(0.26, 0.55, 3, 8), headGeo = new THREE.SphereGeometry(0.22, 10, 8), bubbleGeo = new THREE.SphereGeometry(0.85, 14, 10);
-  const baseGeo = new THREE.CylinderGeometry(0.32, 0.4, 0.14, 8), bodyGeo = new THREE.CylinderGeometry(0.2, 0.27, 0.34, 8), barrelGeo = new THREE.BoxGeometry(0.5, 0.1, 0.1).translate(0.25, 0, 0);
-  const crateGeo = new THREE.CylinderGeometry(0.54, 0.62, 0.64, 8), cubeGeo = new THREE.BoxGeometry(0.3, 0.3, 0.3), orbGeo = new THREE.SphereGeometry(0.11, 8, 6);
-  const geos = [planeUp, postGeo, coneGeo, capGeo, headGeo, bubbleGeo, baseGeo, bodyGeo, barrelGeo, crateGeo, cubeGeo, orbGeo];
-  const texs = [];
-  const mkTex = (w, h, draw) => { const cv = document.createElement('canvas'); cv.width = w; cv.height = h; draw(cv.getContext('2d'), w, h); const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; texs.push(t); return t; };
-  const curtainTex = mkTex(8, 64, (g, w, h) => { const gr = g.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.07, 'rgba(255,255,255,0.95)'); gr.addColorStop(0.12, 'rgba(255,255,255,0.3)'); gr.addColorStop(1, 'rgba(255,255,255,0.12)'); g.fillStyle = gr; g.fillRect(0, 0, w, h); });
-  const pillarTex = mkTex(8, 64, (g, w, h) => { const gr = g.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(1, 'rgba(255,255,255,0.85)'); g.fillStyle = gr; g.fillRect(0, 0, w, h); });
-  const hazardTex = mkTex(64, 32, (g, w, h) => { g.fillStyle = '#f2c230'; g.fillRect(0, 0, w, h); g.fillStyle = '#20232b'; for (let x = -h; x < w + h; x += 16) { g.beginPath(); g.moveTo(x, h); g.lineTo(x + 8, h); g.lineTo(x + 8 + h, 0); g.lineTo(x + h, 0); g.fill(); } });
+  // ---------- sculpted deployed-object builder modules ----------
+  const wallPortals = createWallPortalBuilders({ THREE, root, sh, SH, S, depthShared, isLite });
+  const trapPins = createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite });
+  const turretUnits = createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite });
+  const tetherAuras = createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite });
+
+  // ---------- shared geometry / textures for champion attachments ----------
+  const bubbleGeo = new THREE.SphereGeometry(0.85, 14, 10);
+  const orbGeo = new THREE.SphereGeometry(0.11, 8, 6);
+  const geos = [bubbleGeo, orbGeo];
+  const mkTex = (w, h, draw) => { const cv = document.createElement('canvas'); cv.width = w; cv.height = h; draw(cv.getContext('2d'), w, h); const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; return t; };
 
   const addMat = (color, opacity, map) => new THREE.MeshBasicMaterial({ color, map: map || null, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
-  const makeSoftPlaneMat = (map, opacity, contactWidth = 0.55) => {
-    if (!depthShared) return addMat(0xffffff, opacity, map);
-    return new THREE.ShaderMaterial({
-      transparent: true,
-      depthWrite: false,
-      toneMapped: false,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-      uniforms: {
-        ...makeDepthUniforms(depthShared),
-        uMap: { value: map },
-        uColor: { value: new THREE.Color(0xffffff) },
-        uOpacity: { value: opacity },
-        uTime: { value: 0 },
-        uContactWidth: { value: contactWidth },
-      },
-      vertexShader: `varying vec2 vUv;
-        void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-      fragmentShader: `precision highp float;
-        ${DEPTH_FADE_GLSL}
-        uniform sampler2D uMap;
-        uniform vec3 uColor;
-        uniform float uOpacity;
-        uniform float uTime;
-        uniform float uContactWidth;
-        varying vec2 vUv;
-        void main() {
-          if (uOpacity <= 0.001) discard;
-          vec4 tex = texture2D(uMap, vUv);
-          float depthDiff = getSceneDepthDiff();
-          float softFade = uHasDepth > 0.5 ? smoothstep(0.0, 0.22, depthDiff) : 1.0;
-          float contactRim = (1.0 - smoothstep(0.0, max(0.01, uContactWidth), depthDiff)) * step(0.5, uHasDepth);
-          float scan = 0.92 + 0.08 * sin(vUv.y * 28.0 - uTime * 6.0);
-          vec3 col = uColor * tex.rgb * scan + mix(uColor, vec3(1.0), 0.55) * contactRim * 1.15;
-          float alpha = clamp((tex.a * softFade + contactRim * 0.55) * uOpacity, 0.0, 1.0);
-          if (alpha < 0.005) discard;
-          gl_FragColor = vec4(col, alpha);
-        }`,
-    });
-  };
   const makeBubbleMat = () => {
     if (atlas && atlas.noise) {
       return createEnergyDomeMaterial(atlas.noise, {
@@ -99,14 +60,6 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
       });
     }
     return addMat(0x6cffd6, 0.22);
-  };
-  const setPlaneColor = (mat, col) => {
-    if (mat.uniforms && mat.uniforms.uColor) mat.uniforms.uColor.value.set(col);
-    else if (mat.color) mat.color.set(col);
-  };
-  const setPlaneOpacity = (mat, op) => {
-    if (mat.uniforms && mat.uniforms.uOpacity) mat.uniforms.uOpacity.value = op;
-    else mat.opacity = op;
   };
   const setDomeColor = (mat, col) => {
     if (mat.uniforms && mat.uniforms.uColorRim) {
@@ -126,29 +79,8 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
     if (mat.uniforms && mat.uniforms.uTime) mat.uniforms.uTime.value = t;
   };
   const pool = (make) => { const free = []; return { get: () => free.pop() || make(), put: (o) => { o.visible = false; free.push(o); }, free }; };
-  const curtains = pool(() => { const m = new THREE.Mesh(planeUp, makeSoftPlaneMat(curtainTex, 0.8, 0.55)); m.renderOrder = 6; m.frustumCulled = false; root.add(m); return m; });
-  const pillars = pool(() => { const m = new THREE.Mesh(planeUp, makeSoftPlaneMat(pillarTex, 0.8, 0.6)); m.renderOrder = 6; m.frustumCulled = false; root.add(m); return m; });
-  const posts = pool(() => { const m = new THREE.Mesh(postGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })); m.renderOrder = 7; root.add(m); return m; });
-  const cones = pool(() => { const m = new THREE.Mesh(coneGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })); m.renderOrder = 7; root.add(m); return m; });
-  const cubes = pool(() => { const m = new THREE.Mesh(cubeGeo, new THREE.MeshBasicMaterial({ color: 0xc8a165, toneMapped: false })); m.renderOrder = 8; root.add(m); return m; });
   const orbs = pool(() => { const m = new THREE.Mesh(orbGeo, new THREE.MeshBasicMaterial({ color: 0x6cffd6, toneMapped: false })); m.renderOrder = 9; root.add(m); return m; });
   const bubbles = pool(() => { const m = new THREE.Mesh(bubbleGeo, makeBubbleMat()); m.renderOrder = 8; m.frustumCulled = false; root.add(m); return m; });
-  const turretPool = pool(() => {
-    const g = new THREE.Group(), base = new THREE.Mesh(baseGeo, new THREE.MeshBasicMaterial({ color: 0x2b3140, toneMapped: false })), body = new THREE.Mesh(bodyGeo, new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }));
-    const barrel = new THREE.Group(), bm = new THREE.Mesh(barrelGeo, new THREE.MeshBasicMaterial({ color: 0xdfe6ee, toneMapped: false })); barrel.add(bm);
-    base.position.y = 0.07; body.position.y = 0.31; barrel.position.y = 0.42; g.add(base, body, barrel); g.userData = { body, barrel }; root.add(g); return g;
-  });
-  const crates = pool(() => {
-    const g = new THREE.Group();
-    const m = new THREE.Mesh(crateGeo, new THREE.MeshBasicMaterial({ map: hazardTex, toneMapped: false })); m.position.y = 0.32;
-    const cap = new THREE.Mesh(baseGeo, new THREE.MeshBasicMaterial({ color: 0x2b3140, toneMapped: false })); cap.position.y = 0.66; cap.scale.set(1.3, 0.5, 1.3);
-    g.add(m, cap); root.add(g); return g;
-  });
-  const shadows = pool(() => {
-    const g = new THREE.Group(), dark = new THREE.MeshBasicMaterial({ color: 0x120a22, transparent: true, opacity: 0.62, depthWrite: false, toneMapped: false }), glow = addMat(0xb084ff, 0.55); glow.side = THREE.BackSide;
-    for (const [geo, y, s] of [[capGeo, 0.55, 1], [headGeo, 1.2, 1]]) { const a = new THREE.Mesh(geo, dark), b = new THREE.Mesh(geo, glow); a.position.y = b.position.y = y; b.scale.setScalar(1.22 * s); a.renderOrder = 7; b.renderOrder = 8; g.add(a, b); }
-    g.userData = { glow }; root.add(g); return g;
-  });
   const sprites = pool(() => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: false, toneMapped: false })); s.renderOrder = 61; root.add(s); return s; });
   const glyphTex = new Map();
   function glyph(text, color, w = 192, h = 64, font = 'bold 40px "Segoe UI", Arial') {
@@ -156,7 +88,7 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
     if (!t) {
       if (glyphTex.size > 90) { for (const o of glyphTex.values()) o.dispose(); glyphTex.clear(); }
       t = mkTex(w, h, (g) => { g.font = font; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 8; g.strokeStyle = 'rgba(0,0,0,.85)'; g.strokeText(text, w / 2, h / 2 + 2); g.fillStyle = '#' + tc.set(color).getHexString(); g.fillText(text, w / 2, h / 2 + 2); });
-      texs.pop(); glyphTex.set(k, t); // owned by glyphTex (disposed there)
+      glyphTex.set(k, t); // owned by glyphTex (disposed there)
     }
     return t;
   }
@@ -165,110 +97,79 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
   // ---------- helpers ----------
   const myTeam = () => { const me = ent(source.localId); return me ? me.team : 'blue'; };
   const colOf = (id, team, fallback) => { const o = id != null ? ent(id) : null; const d = o && o.champ && CHAMPIONS[o.champ]; return d && fin(d.color) ? d.color : fallback !== undefined ? fallback : team === myTeam() ? 0x5fe36a : 0xff4f5f; };
-  const tint = (mesh, color) => mesh.material.color.set(color);
   const shapeP = (type, x, y, sx, color, o = {}) => sh.add({ type, x: x * S, y: y * S, z: o.z === undefined ? 0.08 : o.z, rot: o.rot || 0, sx, sz: o.sz, color, alpha: o.alpha === undefined ? 1 : o.alpha, dur: o.dur === undefined ? 0 : o.dur, prio: 1 });
   const kill = (h) => { if (h) sh.kill(h); };
 
-  // ---------- fx-message objects (wall / barrier / portal / beacon / pin / zone glyph) ----------
+  // ---------- fx-message objects (wall / barrier / guide / firewall / portal / beacon / pin / ticket / trap) ----------
   const objs = new Map(); // oid -> rec
-  const MAX_OBJ = 14;
-  function curtainFor(rec, A, B, h, thick, color, op) {
-    const dx = B.x - A.x, dz = B.y - A.y, L = Math.hypot(dx, dz) * S;
-    const c = curtains.get(); c.visible = true; c.position.set(((A.x + B.x) / 2) * S, 0, ((A.y + B.y) / 2) * S); c.rotation.y = -Math.atan2(dz, dx); c.scale.set(L, h, 1); setPlaneColor(c.material, color); setPlaneOpacity(c.material, op); rec.meshes.push(c); rec.pools.push(curtains); return c;
-  }
-  function linkPortalPair(rec) {
-    if (rec.kind !== 'portal') return;
-    let mate = null;
-    for (const o of objs.values()) {
-      if (o.oid === rec.oid || o.kind !== 'portal') continue;
-      if ((rec.pair && o.pair === rec.pair) || (!rec.pair && rec.sid && o.sid === rec.sid)) { mate = o; break; }
-    }
-    if (!mate) return;
-    if (mate.pairHs) { for (const h of mate.pairHs) kill(h); mate.pairHs = null; }
-    const dx = (mate.x - rec.x) * S, dz = (mate.y - rec.y) * S, L = Math.hypot(dx, dz), a = Math.atan2(dz, dx);
-    if (L < 0.2) return;
-    const mx = (rec.x + mate.x) * 0.5, my = (rec.y + mate.y) * 0.5;
-    const h1 = shapeP(SH.STREAK, mx, my, L / 2, rec.col, { rot: a, sz: 0.12, z: 0.14, alpha: 0.34 });
-    const h2 = shapeP(SH.STREAK, mx, my, L / 2, rec.col, { rot: a + Math.PI, sz: 0.12, z: 0.14, alpha: 0.34 });
-    rec.pairHs = [h1, h2];
-    rec.mateOid = mate.oid; mate.mateOid = rec.oid;
-  }
+  const MAX_OBJ = 20;
   function addObj(m) {
     if (!fin(m.x, m.y) || !m.oid) return false;
     const old = objs.get(m.oid); if (old) { old.left = Math.max(old.left, (m.ms || 3000) / 1000); return true; }
     if (objs.size >= MAX_OBJ) return false;
     const owner = m.sid ? ent(m.sid) : null;
+    const ownerChamp = (owner && owner.champ) || m.champ || '';
     const team = m.team || (owner && owner.team) || 'blue';
     const col = fin(m.color) ? m.color : colOf(m.sid, team), life = Math.max(1, (m.ms || 6000) / 1000), kind = m.kind || 'pin';
-    const rec = { oid: m.oid, kind, x: m.x, y: m.y, x2: m.x2, y2: m.y2, r: m.r || 70, thick: m.thick || 46, left: life, life, col, hs: [], meshes: [], pools: [], tid: null, curtain: null, pair: m.pair, sid: m.sid, team, slot: m.slot || '', hiddenAfterMs: m.hiddenAfterMs || 0, hid: false, born: time, pairHs: null, mateOid: null };
+    const rec = {
+      oid: m.oid, kind, x: m.x, y: m.y, x2: m.x2, y2: m.y2,
+      r: m.r || 70, thick: m.thick || 46, left: life, life, col,
+      tid: null, pair: m.pair, sid: m.sid, team, slot: m.slot || '',
+      ownerChamp, pin: m.pin || '', access: m.access || m.filter || '',
+      hiddenAfterMs: m.hiddenAfterMs || 0, hid: false, born: time,
+      builder: '',
+    };
+    const useWallPortal = wallPortals.supports(kind);
+    const built = useWallPortal
+      ? wallPortals.build(rec, m, ownerChamp)
+      : trapPins.build(rec, m, ownerChamp);
+    if (!built) return false;
+    rec.builder = useWallPortal ? 'wp' : 'tp';
     const wx = m.x * S, wz = m.y * S;
-    sh.add({ type: SH.FLASH, x: wx, y: wz, z: 0.5, sx: 1.6, dur: 0.14, color: 0xffffff, prio: 1 }); sh.add({ type: SH.RING, x: wx, y: wz, sx: Math.max(1.8, rec.r * S * 2), dur: 0.5, color: col, prio: 1 });
+    sh.add({ type: SH.FLASH, x: wx, y: wz, z: 0.5, sx: 1.6, dur: 0.14, color: 0xffffff, prio: 1 });
+    sh.add({ type: SH.RING, x: wx, y: wz, sx: Math.max(1.8, rec.r * S * 2), dur: 0.5, color: rec.col, prio: 1 });
     addShake(0.04);
-    if (kind === 'wall' || kind === 'barrier') {
-      if (!fin(m.x2, m.y2)) return false;
-      const a = Math.atan2(m.y2 - m.y, m.x2 - m.x), L = Math.hypot(m.x2 - m.x, m.y2 - m.y) * S, mx = ((m.x + m.x2) / 2) * S, mz = ((m.y + m.y2) / 2) * S, w = Math.max(0.2, rec.thick * S * 0.5);
-      const barrier = kind === 'barrier';
-      rec.curtain = curtainFor(rec, { x: m.x, y: m.y }, { x: m.x2, y: m.y2 }, barrier ? 1.25 : WALL_H, rec.thick, col, barrier ? 0.9 : 0.75);
-      rec.hs.push(shapeP(SH.STREAK, mx / S, mz / S, L / 2, col, { rot: a, sz: w, z: 0.1 }), shapeP(SH.STREAK, mx / S, mz / S, L / 2, 0xffffff, { rot: a + Math.PI, sz: w * 0.35, z: 0.11, alpha: 0.9 }));
-      for (const [px, py] of [[m.x, m.y], [m.x2, m.y2]]) {
-        const p = posts.get(); p.visible = true; p.position.set(px * S, 0, py * S); p.scale.set(1, barrier ? 1.4 : 1.2, 1); p.material.color.set(col); rec.meshes.push(p); rec.pools.push(posts);
-        rec.hs.push(shapeP(SH.HEX, px, py, 0.45, 0xffffff, { z: 0.12 }));
-      }
-      if (!barrier && rec.slot === 'q' && owner?.champ === 'pixel') {
-        for (let i = 1; i <= 3; i++) {
-          const t = i / 4, px = m.x + (m.x2 - m.x) * t, py = m.y + (m.y2 - m.y) * t;
-          const tile = cubes.get();
-          tile.visible = true; tile.position.set(px * S, 0.08, py * S); tile.scale.setScalar(0.13);
-          tile.material.color.set(i % 2 ? 0x39c2ff : 0xff4fa3);
-          rec.meshes.push(tile); rec.pools.push(cubes);
+    objs.set(m.oid, rec);
+    if (kind === 'portal') {
+      let mate = null;
+      for (const o of objs.values()) {
+        if (o.oid === rec.oid || o.kind !== 'portal') continue;
+        if ((rec.pair && (o.pair === rec.pair || o.oid === rec.pair || rec.oid === o.pair)) || (o.pair && o.pair === rec.oid) || (!rec.pair && !o.pair && rec.sid && o.sid === rec.sid)) {
+          mate = o;
+          break;
         }
       }
-    } else if (kind === 'portal') {
-      const pCol = m.access === 'open' ? 0x55efc4 : m.access === 'allies' ? 0x39c2ff : col;
-      rec.col = pCol;
-      const R = Math.max(0.9, rec.r * S * 1.25);
-      rec.hs.push(shapeP(SH.RING, m.x, m.y, R, pCol), shapeP(SH.HEX, m.x, m.y, R * 0.7, 0xffffff, { alpha: 0.7 }));
-      const p = pillars.get(); p.visible = true; p.position.set(wx, 0, wz); p.scale.set(R * 1.3, 1.7, 1); setPlaneColor(p.material, pCol); rec.meshes.push(p); rec.pools.push(pillars); rec.pillar = p;
-      const p2 = pillars.get(); p2.visible = true; p2.position.set(wx, 0, wz); p2.rotation.y = Math.PI / 2; p2.scale.set(R * 1.3, 1.7, 1); setPlaneColor(p2.material, pCol); rec.meshes.push(p2); rec.pools.push(pillars); rec.pillar2 = p2;
-    } else if (kind === 'beacon') {
-      const R = Math.max(1.0, rec.r * S);
-      rec.hs.push(shapeP(SH.RING, m.x, m.y, R, col, { alpha: 0.8 }), shapeP(SH.HEX, m.x, m.y, 0.8, 0xffffff, { alpha: 0.8 }));
-      const p = pillars.get(); p.visible = true; p.position.set(wx, 0, wz); p.rotation.y = 0.7; p.scale.set(1.0, 2.2, 1); setPlaneColor(p.material, col); rec.meshes.push(p); rec.pools.push(pillars);
-    } else { // pin (Lint Q/W/E) and anything else: distinct shape + color + stealth support
-      const pinCol = rec.slot === 'q' ? 0xff7675 : rec.slot === 'w' ? 0xd63031 : rec.slot === 'e' ? 0x55efc4 : col;
-      rec.col = pinCol;
-      rec.tid = 'o:' + m.oid; tg.tele({ x: m.x, y: m.y, mode: 1, a: rec.r * S, ext: rec.r * S * 1.1, color: pinCol, life, tid: rec.tid });
-      const c = cones.get(); c.visible = true; c.position.set(wx, 0.5, wz); c.material.color.set(pinCol);
-      if (rec.slot === 'w') { c.scale.set(1.25, 0.9, 1.25); c.rotation.z = 0; }
-      else if (rec.slot === 'e') { c.scale.set(1.05, 1.1, 1.05); c.rotation.z = Math.PI; }
-      else { c.scale.set(1, 1, 1); c.rotation.z = 0; }
-      rec.meshes.push(c); rec.pools.push(cones); rec.cone = c;
-      rec.hs.push(shapeP(rec.slot === 'e' ? SH.PLUS : rec.slot === 'w' ? SH.RING : SH.HEX, m.x, m.y, rec.slot === 'w' ? 0.8 : 0.6, pinCol, { alpha: 0.7 }));
+      if (mate) wallPortals.linkPair(rec, mate);
     }
-    objs.set(m.oid, rec);
-    if (kind === 'portal') linkPortalPair(rec);
     return true;
   }
   function updObj(m) {
     const rec = m && m.oid ? objs.get(m.oid) : null;
     if (!rec) return false;
-    const pCol = m.access === 'open' ? 0x55efc4 : m.access === 'allies' ? 0x39c2ff : (fin(m.color) ? m.color : rec.col);
-    rec.col = pCol;
-    if (rec.pillar) setPlaneColor(rec.pillar.material, pCol);
-    if (rec.pillar2) setPlaneColor(rec.pillar2.material, pCol);
-    tc.set(pCol);
-    if (rec.hs[0]) { rec.hs[0].r = tc.r; rec.hs[0].g = tc.g; rec.hs[0].b = tc.b; }
-    if (rec.pairHs) for (const h of rec.pairHs) if (h) { h.r = tc.r; h.g = tc.g; h.b = tc.b; }
-    sh.add({ type: SH.RING, x: rec.x * S, y: rec.y * S, sx: Math.max(1.2, rec.r * S * 1.4), dur: 0.35, color: pCol, prio: 1 });
+    const nextAccess = m.access || m.filter || '';
+    if (nextAccess) rec.access = nextAccess;
+    if (rec.builder === 'wp') {
+      wallPortals.updateAccess(rec, rec.access, m.color);
+    } else if (fin(m.color)) {
+      rec.col = m.color;
+    }
+    sh.add({ type: SH.RING, x: rec.x * S, y: rec.y * S, sx: Math.max(1.2, rec.r * S * 1.4), dur: 0.35, color: rec.col, prio: 1 });
     return true;
   }
   function dropObj(rec, boom) {
-    if (boom) { sh.add({ type: SH.FLASH, x: rec.x * S, y: rec.y * S, z: 0.6, sx: 1.8, dur: 0.3, color: 0xffffff, prio: 1 }); sh.add({ type: SH.RING, x: rec.x * S, y: rec.y * S, sx: Math.max(1.8, rec.r * S * 1.6), dur: 0.4, color: rec.col, prio: 1 }); addShake(0.08); }
-    for (const h of rec.hs) kill(h);
-    if (rec.pairHs) { for (const h of rec.pairHs) kill(h); rec.pairHs = null; }
-    if (rec.mateOid) { const mate = objs.get(rec.mateOid); if (mate && mate.pairHs) { for (const h of mate.pairHs) kill(h); mate.pairHs = null; } }
-    for (let i = 0; i < rec.meshes.length; i++) rec.pools[i].put(rec.meshes[i]);
-    if (rec.tid) tg.end(rec.tid); objs.delete(rec.oid);
+    if (rec.builder === 'wp') {
+      if (boom) {
+        sh.add({ type: SH.FLASH, x: rec.x * S, y: rec.y * S, z: 0.6, sx: 1.8, dur: 0.3, color: 0xffffff, prio: 1 });
+        sh.add({ type: SH.RING, x: rec.x * S, y: rec.y * S, sx: Math.max(1.8, rec.r * S * 1.6), dur: 0.4, color: rec.col, prio: 1 });
+        addShake(0.08);
+      }
+      wallPortals.release(rec, !!boom);
+    } else {
+      if (boom) addShake(0.08);
+      trapPins.release(rec, !!boom);
+    }
+    if (rec.tid) { tg.end(rec.tid); rec.tid = null; }
+    objs.delete(rec.oid);
   }
   function stepObjs(dt) {
     const mine = myTeam();
@@ -279,119 +180,70 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
       if (enemyStealthed) {
         if (!rec.hid) {
           rec.hid = true;
-          if (rec.tid) { tg.end(rec.tid); rec.tid = null; }
-          if (rec.cone) rec.cone.visible = false;
-          for (const h of rec.hs) if (h) h.a = 0;
+          if (rec.builder === 'wp') wallPortals.update(rec, dt, time, 0, 1);
+          else trapPins.setStealthHidden(rec, true);
         }
         continue;
       }
+      if (rec.hid) {
+        rec.hid = false;
+        if (rec.builder === 'tp') trapPins.setStealthHidden(rec, false);
+      }
       const allyStealthed = rec.hiddenAfterMs > 0 && ageMs >= rec.hiddenAfterMs && rec.team === mine;
       const k = (rec.left < 0.5 ? rec.left / 0.5 : 1) * (allyStealthed ? 0.55 : 1), pulse = 0.75 + 0.25 * Math.sin(time * 9 + rec.born * 3);
-      if (rec.curtain) { setPlaneOpacity(rec.curtain.material, (rec.kind === 'barrier' ? 0.9 : 0.75) * pulse * k); setMatTime(rec.curtain.material, time); }
-      for (const h of rec.hs) if (h) h.a = k;
-      if (rec.pillar) { setPlaneOpacity(rec.pillar.material, 0.8 * pulse * k); setMatTime(rec.pillar.material, time); }
-      if (rec.pillar2) { setPlaneOpacity(rec.pillar2.material, 0.8 * pulse * k); setMatTime(rec.pillar2.material, time); }
-      if (rec.pairHs) for (const h of rec.pairHs) if (h) h.a = 0.28 * pulse * k;
-      if (rec.cone) { rec.cone.position.y = 0.5 + Math.sin(time * 3 + rec.born) * 0.06; rec.cone.rotation.y = time * 1.5; }
-      for (let i = 0; i < rec.hs.length; i++) { const h = rec.hs[i]; if (h && h.type === SH.HEX && rec.kind !== 'wall') h.rot = time * (i ? -0.8 : 0.8); }
+      if (rec.builder === 'wp') wallPortals.update(rec, dt, time, k, pulse);
+      else trapPins.update(rec, dt, time, k, pulse, allyStealthed);
     }
   }
 
-  // ---------- timed live records (tether / link / timebox / echo / charge / suppress / reload / zone glyph) ----------
+  // ---------- timed live records (tether / link / timebox / echo / charge / suppress / reload / zone plinth) ----------
   const live = new Map(); // key -> rec
   function addLive(key, kind, m, color) {
     const old = live.get(key); if (old) dropLive(old); if (live.size >= 24) return;
     const dur = Math.max(0.3, (m.ms || 3000) / 1000);
-    const rec = { key, kind, a: (kind === 'suppress' ? m.tid : null) || m.sid || m.a || null, b: m.to || m.b || null, left: dur, dur, col: color, h1: null, h2: null, h3: null, mesh: null, ph: rngFn() * 6, x: m.x, y: m.y };
-    if (kind === 'tether' || kind === 'link') {
-      rec.h1 = shapeP(SH.STREAK, 0, 0, 1, color, { sz: 0.16, z: 0.9, alpha: 0.9 });
-      rec.h2 = shapeP(SH.STREAK, 0, 0, 1, color, { sz: 0.16, z: 0.91, alpha: 0.9 });
-    } else if (kind === 'suppress') {
-      rec.h1 = shapeP(SH.RING, 0, 0, 1.15, color, { z: 0.14, alpha: 0.95 });
-      rec.h2 = shapeP(SH.STREAK, 0, 0, 0.95, color, { rot: 0.785, sz: 0.14, z: 0.95, alpha: 0.9 });
-      rec.h3 = shapeP(SH.STREAK, 0, 0, 0.95, color, { rot: -0.785, sz: 0.14, z: 0.96, alpha: 0.9 });
-    } else if (kind === 'reload') {
-      rec.h1 = shapeP(SH.RING, 0, 0, 1.35, 0x74c0fc, { z: 0.12, alpha: 0.85 });
-      rec.h2 = shapeP(SH.HEX, 0, 0, 0.85, 0xffd23f, { z: 0.13, alpha: 0.65 });
-    } else if (kind === 'zone') {
-      rec.h1 = shapeP(SH.HEX, m.x, m.y, 0.55, color, { alpha: 0.7 });
-    } else if (kind === 'charge') {
-      rec.h1 = shapeP(SH.RING, 0, 0, 0.6, color, { z: 0.12, alpha: 0.9 });
-      rec.h2 = shapeP(SH.STREAK, 0, 0, 1.2, color, { sz: 0.12, z: 0.65, alpha: 0.8 });
-    } else {
-      rec.h1 = shapeP(kind === 'echo' ? SH.PLUS : SH.RING, 0, 0, 1.35, color, { alpha: 0.9 });
-      rec.h2 = shapeP(SH.HEX, 0, 0, 1.0, color, { alpha: 0.55 });
-    }
+    const aId = (kind === 'suppress' ? m.tid : null) || m.sid || m.a || null;
+    const ownerEnt = (m.sid ? ent(m.sid) : null) || (aId ? ent(aId) : null);
+    const ownerChamp = (ownerEnt && ownerEnt.champ) || m.champ || '';
+    const rec = { key, kind, a: aId, b: m.to || m.b || null, left: dur, dur, col: color, ph: rngFn() * 6, x: m.x, y: m.y, ownerChamp };
+    tetherAuras.acquireLive(rec, m, ownerChamp);
     live.set(key, rec);
   }
-  function dropLive(rec) { kill(rec.h1); kill(rec.h2); kill(rec.h3); if (rec.mesh) cubes.put(rec.mesh); live.delete(rec.key); }
+  function dropLive(rec) { tetherAuras.releaseLive(rec); live.delete(rec.key); }
   const endLive = (key) => { const r = live.get(key); if (r) dropLive(r); };
   function stepLive(dt) {
     for (const rec of live.values()) {
       rec.left -= dt; if (rec.left <= 0 && rec.kind !== 'charge') { dropLive(rec); continue; }
       const A = rec.a ? ent(rec.a) : null;
-      if (rec.kind === 'tether' || rec.kind === 'link') {
-        const B = rec.b ? ent(rec.b) : null; if (!A || !B) { rec.h1 && (rec.h1.a = 0); rec.h2 && (rec.h2.a = 0); continue; }
-        const dx = (B.x - A.x) * S, dz = (B.y - A.y) * S, L = Math.hypot(dx, dz), a = Math.atan2(dz, dx), mx = (A.x + B.x) * 0.5 * S, mz = (A.y + B.y) * 0.5 * S, p = 0.75 + 0.25 * Math.sin(time * 10 + rec.ph);
-        sh.set(rec.h1, mx, mz, 0.9, a); rec.h1.sx = L / 2; rec.h1.a = 0.9 * p;
-        sh.set(rec.h2, mx, mz, 0.91, a + Math.PI); rec.h2.sx = L / 2; rec.h2.a = 0.9 * p;
-      } else if (rec.kind === 'zone') {
-        if (rec.h1) rec.h1.rot = time * 0.7;
-      } else if (rec.kind === 'suppress') {
-        if (!A) continue;
-        const wx = A.x * S, wz = A.y * S, p = 0.75 + 0.25 * Math.sin(time * 14);
-        sh.set(rec.h1, wx, wz, 0.14, time * 1.4); rec.h1.a = p;
-        sh.set(rec.h2, wx, wz, 0.95, 0.785 + Math.sin(time * 8) * 0.08); rec.h2.a = p;
-        sh.set(rec.h3, wx, wz, 0.96, -0.785 - Math.sin(time * 8) * 0.08); rec.h3.a = p;
-      } else if (rec.kind === 'reload') {
-        if (!A) continue;
-        const wx = A.x * S, wz = A.y * S, prog = Math.min(1, Math.max(0, 1 - rec.left / Math.max(0.05, rec.dur)));
-        const inWin = prog >= 0.4 && prog <= 0.6;
-        sh.set(rec.h1, wx, wz, 0.12, time * 2.5); rec.h1.sx = 1.45 - prog * 0.75; rec.h1.a = 0.9;
-        tc.set(inWin ? 0xffd23f : 0x74c0fc); rec.h1.r = tc.r; rec.h1.g = tc.g; rec.h1.b = tc.b;
-        sh.set(rec.h2, wx, wz, 0.13, -time * 2.0); rec.h2.sx = inWin ? 1.15 : 0.75; rec.h2.a = inWin ? 1.0 : 0.35;
-      } else if (rec.kind === 'timebox') {
-        if (!A) continue;
-        const wx = A.x * S, wz = A.y * S, frac = Math.max(0.15, rec.left / Math.max(0.1, rec.dur));
-        sh.set(rec.h1, wx, wz, 0.11, time * 1.5); rec.h1.sx = 0.65 + frac * 0.85; rec.h1.a = 0.9;
-        sh.set(rec.h2, wx, wz, 0.12, -time * 2.2); rec.h2.sx = 1.05; rec.h2.a = 0.65;
-      } else if (rec.kind === 'charge') {
-        if (!A) continue;
-        const wx = A.x * S, wz = A.y * S, elapsed = Math.min(1.5, rec.dur - rec.left), frac = Math.min(1, elapsed / 1.2);
-        sh.set(rec.h1, wx, wz, 0.12, time * 3.0); rec.h1.sx = 0.6 + frac * 0.9; rec.h1.a = 0.65 + 0.35 * Math.sin(time * 16);
-        const ang = fin(A.facing) ? A.facing : 0, len = 1.2 + frac * 2.6;
-        sh.set(rec.h2, wx + Math.cos(ang) * len * 0.5, wz + Math.sin(ang) * len * 0.5, 0.65, ang); rec.h2.sx = len * 0.5; rec.h2.a = 0.5 + frac * 0.45;
-      } else if (A) {
-        sh.set(rec.h1, A.x * S, A.y * S, rec.kind === 'echo' ? 1.9 : 0.1, time * 0.5); rec.h1.a = 0.9;
-        sh.set(rec.h2, A.x * S, A.y * S, 0.11, -time * 1.2); rec.h2.sx = 1.1 + 0.1 * Math.sin(time * 5);
-      }
+      const B = rec.b ? ent(rec.b) : null;
+      tetherAuras.updateLive(rec, A, B, dt, time);
     }
   }
 
   // ---------- Zero shadow clone ----------
-  const shadowsLive = new Map(); // sid -> {g, left, h, hl, flash}
+  const shadowsLive = new Map(); // sid -> {g, left, x, y, ring, hex, tether, flash, col}
   function addShadow(m) {
     if (!m.sid || !fin(m.x, m.y)) return;
     let s = shadowsLive.get(m.sid); if (s) endShadow(m.sid, true);
     if (shadowsLive.size >= 6) return;
-    const g = shadows.get(); g.visible = true; g.position.set(m.x * S, 0, m.y * S); g.scale.setScalar(1);
-    const col = fin(m.color) ? m.color : 0xb084ff; g.userData.glow.color.set(0xb084ff);
-    s = { g, left: Math.max(1, (m.ms || 6000) / 1000), x: m.x, y: m.y, ring: shapeP(SH.RING, m.x, m.y, 1.0, 0xb084ff, { alpha: 0.9 }), hex: shapeP(SH.HEX, m.x, m.y, 0.7, 0x2b1a4a, { alpha: 0.9 }), tether: shapeP(SH.STREAK, 0, 0, 0.5, 0xb084ff, { sz: 0.07, z: 0.7, alpha: 0.6 }), flash: 0, col };
+    const col = fin(m.color) ? m.color : 0xb084ff;
+    const g = turretUnits.acquireShadow(col);
+    g.position.set(m.x * S, 0, m.y * S);
+    s = { g, left: Math.max(1, (m.ms || 6000) / 1000), x: m.x, y: m.y, ring: shapeP(SH.RING, m.x, m.y, 1.0, col, { alpha: 0.9 }), hex: shapeP(SH.HEX, m.x, m.y, 0.7, 0x2b1a4a, { alpha: 0.9 }), tether: shapeP(SH.STREAK, 0, 0, 0.5, col, { sz: 0.07, z: 0.7, alpha: 0.6 }), flash: 0, col };
     shadowsLive.set(m.sid, s);
-    sh.add({ type: SH.FLASH, x: m.x * S, y: m.y * S, z: 0.9, sx: 2.2, dur: 0.16, color: 0xffffff, prio: 1 }); sh.add({ type: SH.RING, x: m.x * S, y: m.y * S, sx: 2.2, dur: 0.5, color: 0xb084ff, prio: 1 });
+    sh.add({ type: SH.FLASH, x: m.x * S, y: m.y * S, z: 0.9, sx: 2.2, dur: 0.16, color: 0xffffff, prio: 1 }); sh.add({ type: SH.RING, x: m.x * S, y: m.y * S, sx: 2.2, dur: 0.5, color: col, prio: 1 });
   }
   function endShadow(sid, quiet) {
     const s = shadowsLive.get(sid); if (!s) return; shadowsLive.delete(sid);
-    if (!quiet) sh.add({ type: SH.RING, x: s.x * S, y: s.y * S, sx: 1.8, dur: 0.45, color: 0xb084ff, prio: 1 });
-    shadows.put(s.g); kill(s.ring); kill(s.hex); kill(s.tether);
+    if (!quiet) sh.add({ type: SH.RING, x: s.x * S, y: s.y * S, sx: 1.8, dur: 0.45, color: s.col, prio: 1 });
+    turretUnits.releaseShadow(s.g); kill(s.ring); kill(s.hex); kill(s.tether);
   }
   function stepShadows(dt) {
     for (const [sid, s] of shadowsLive) {
       s.left -= dt; if (s.left <= 0) { endShadow(sid, false); continue; }
       const o = ent(sid); s.flash = Math.max(0, s.flash - dt * 4);
-      const bob = Math.sin(time * 3 + s.x) * 0.04, k = s.left < 0.6 ? s.left / 0.6 : 1, sc = 1 + s.flash * 0.35;
-      s.g.position.y = 0.05 + bob; s.g.scale.setScalar(sc); s.g.userData.glow.opacity = (0.45 + s.flash * 0.5 + 0.1 * Math.sin(time * 6)) * k; s.g.children[0].material.opacity = 0.62 * k;
-      if (o && fin(o.x, o.y)) s.g.rotation.y = -Math.atan2(o.y - s.y, o.x - s.x) + 1.5708;
+      const k = s.left < 0.6 ? s.left / 0.6 : 1;
+      const yaw = (o && fin(o.x, o.y)) ? -Math.atan2(o.y - s.y, o.x - s.x) + 1.5708 : undefined;
+      turretUnits.updateShadow(s.g, dt, time, s.flash, k, yaw);
       s.hex.rot = time * 0.9; s.ring.a = k; s.hex.a = 0.8 * k;
       if (o && fin(o.x, o.y)) { const dx = (o.x - s.x) * S, dz = (o.y - s.y) * S, L = Math.hypot(dx, dz); sh.set(s.tether, (o.x + s.x) * 0.5 * S, (o.y + s.y) * 0.5 * S, 0.7, Math.atan2(dz, dx)); s.tether.sx = L / 2; s.tether.a = 0.35 * k; }
     }
@@ -404,7 +256,21 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
   if (typeof window !== 'undefined') window.__threeObjHeat = heatOf;
   const angOf = new Map(); // oid -> aim angle
   const kickOf = new Map();
-  function unitPass(st) {
+  function releaseUnitRec(r, withRing) {
+    if (r.kind === 'turret') {
+      turretUnits.releaseTurret(r.g);
+      if (withRing && r.h) sh.add({ type: SH.RING, x: r.h.x, y: r.h.y, sx: 1.4, dur: 0.35, color: r.col, prio: 1 });
+    } else if (r.kind === 'barricade') {
+      turretUnits.releaseBarricade(r.g);
+    } else if (r.kind === 'ward') {
+      turretUnits.releaseWard(r.g);
+    } else if (r.g) {
+      turretUnits.releasePet(r.g);
+    }
+    r.g = null;
+    kill(r.h); kill(r.h2); kill(r.visionH);
+  }
+  function unitPass(st, dt) {
     if (!st.units) return;
     st.units.forEach((u, key) => {
       if (u.alive === false || !fin(u.x, u.y)) return; const k = u.kind;
@@ -414,12 +280,23 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
       const col = colOf(u.owner, u.team);
       if (!r) {
         if (urec.size >= 40) return;
-        r = { id, kind: k === 'obj' ? (u.campId === 'turret' ? 'turret' : 'barricade') : k, g: null, h: null, h2: null, led: null, visionH: null, gen: 0, col };
-        if (r.kind === 'turret') { r.g = turretPool.get(); r.g.visible = true; r.g.userData.body.material.color.set(col); r.h = shapeP(SH.HEX, u.x, u.y, 0.7, col, { alpha: 0.9 }); sh.add({ type: SH.FLASH, x: u.x * S, y: u.y * S, z: 0.5, sx: 1.4, dur: 0.16, color: 0xffffff, prio: 1 }); sh.add({ type: SH.RING, x: u.x * S, y: u.y * S, sx: 1.8, dur: 0.5, color: col, prio: 1 }); }
-        else if (r.kind === 'barricade') { r.g = crates.get(); r.g.visible = true; r.h = shapeP(SH.RING, u.x, u.y, 0.66, col, { alpha: 0.55 }); sh.add({ type: SH.FLASH, x: u.x * S, y: u.y * S, z: 0.5, sx: 1.4, dur: 0.16, color: 0xffffff, prio: 1 }); }
-        else if (r.kind === 'ward') { r.h = shapeP(SH.RING, u.x, u.y, 7.5, col, { z: 0.06, alpha: 0.35 }); r.led = shapeP(SH.FLASH, u.x, u.y, 0.35, 0xff3b3b, { z: 1.05 }); }
-        else {
-          r.h = shapeP(SH.RING, u.x, u.y, 0.8, col, { alpha: 0.8 }); r.h2 = shapeP(SH.HEX, u.x, u.y, 0.5, col, { alpha: 0.5 });
+        r = { id, kind: k === 'obj' ? (u.campId === 'turret' ? 'turret' : 'barricade') : k, g: null, h: null, h2: null, visionH: null, gen: 0, col };
+        if (r.kind === 'turret') {
+          r.g = turretUnits.acquireTurret(col);
+          r.h = shapeP(SH.HEX, u.x, u.y, 0.7, col, { alpha: 0.9 });
+          sh.add({ type: SH.FLASH, x: u.x * S, y: u.y * S, z: 0.5, sx: 1.4, dur: 0.16, color: 0xffffff, prio: 1 });
+          sh.add({ type: SH.RING, x: u.x * S, y: u.y * S, sx: 1.8, dur: 0.5, color: col, prio: 1 });
+        } else if (r.kind === 'barricade') {
+          r.g = turretUnits.acquireBarricade(col);
+          r.h = shapeP(SH.RING, u.x, u.y, 0.66, col, { alpha: 0.55 });
+          sh.add({ type: SH.FLASH, x: u.x * S, y: u.y * S, z: 0.5, sx: 1.4, dur: 0.16, color: 0xffffff, prio: 1 });
+        } else if (r.kind === 'ward') {
+          r.g = turretUnits.acquireWard(col);
+          r.h = shapeP(SH.RING, u.x, u.y, 7.5, col, { z: 0.06, alpha: 0.35 });
+        } else {
+          r.g = turretUnits.acquirePet(owner && owner.champ, col);
+          r.h = shapeP(SH.RING, u.x, u.y, 0.8, col, { alpha: 0.8 });
+          r.h2 = shapeP(SH.HEX, u.x, u.y, 0.5, col, { alpha: 0.5 });
           if (owner && owner.champ === 'tester') r.visionH = shapeP(SH.RING, u.x, u.y, 6.5, 0xff9800, { z: 0.06, alpha: 0.28 });
         }
         urec.set(id, r);
@@ -428,19 +305,24 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
       if (r.h) sh.set(r.h, wx, wz); if (r.h2) sh.set(r.h2, wx, wz); if (r.visionH) sh.set(r.visionH, wx, wz);
       if (r.g) { r.g.position.set(wx, 0, wz); }
       if (r.kind === 'turret') {
-        const ang = angOf.get(id), heat = heatOf.get(id) || 0, ud = r.g.userData, kick = kickOf.get(id) || 0;
-        if (ang !== undefined) ud.barrel.rotation.y = -ang; ud.barrel.position.x = -kick * 0.08;
+        const ang = angOf.get(id), heat = heatOf.get(id) || 0, kick = kickOf.get(id) || 0;
         if (kick > 0) kickOf.set(id, Math.max(0, kick - 0.05));
-        ud.body.material.color.setRGB(1, 1 - heat * 0.07, 1 - heat * 0.09).multiply(tc.set(r.col)).lerp(tc.set(0xff3b1a), heat * 0.06);
+        turretUnits.updateTurret(r.g, dt, time, ang, heat, kick, r.col);
         r.h.a = 0.7 + 0.3 * Math.sin(time * (3 + heat)); r.h.rot = time * 0.6;
-      } else if (r.kind === 'ward') { r.led.a = Math.sin(time * 5) > 0.55 ? 1 : 0.1; r.h.rot = 0; }
-      else if (r.kind === 'barricade') { r.g.rotation.y = 0; }
-      else if (r.h2) { r.h2.rot = time * 1.3; }
+      } else if (r.kind === 'barricade') {
+        turretUnits.updateBarricade(r.g, dt, time, u.maxHp > 0 ? u.hp / u.maxHp : 1);
+      } else if (r.kind === 'ward') {
+        turretUnits.updateWard(r.g, dt, time);
+        r.h.rot = 0;
+      } else {
+        turretUnits.updatePet(r.g, dt, time);
+        if (r.h2) r.h2.rot = time * 1.3;
+      }
     });
     for (const [id, r] of urec) {
       if (r.gen === gen) continue;
-      if (r.kind === 'turret') { turretPool.put(r.g); sh.add({ type: SH.RING, x: r.h.x, y: r.h.y, sx: 1.4, dur: 0.35, color: r.col, prio: 1 }); } else if (r.g) crates.put(r.g);
-      kill(r.h); kill(r.h2); kill(r.led); kill(r.visionH); urec.delete(id); heatOf.delete(id); angOf.delete(id); kickOf.delete(id);
+      releaseUnitRec(r, true);
+      urec.delete(id); heatOf.delete(id); angOf.delete(id); kickOf.delete(id);
     }
   }
 
@@ -477,13 +359,13 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
     m.n = Math.min(spec.max, (m.left > 0 ? m.n : 0) + 1); m.left = spec.ms; m.color = color; m.lastAdd = keyNow; m.tag = spec.tag;
     if (m.spr) m.key = ''; const p = v; sh.add({ type: SH.FLASH, x: p.x * S, y: p.y * S, z: 1.6, sx: 0.9, dur: 0.18, color, prio: 1 });
   }
-  const MARK_GLYPH = { glitch: '❖', vuln: '☠', stale: '⌛', nit: '⚑', paged: '☎' };
+  const MARK_GLYPH = { glitch: '<!>', vuln: '[X]', stale: '[T]', nit: '[!]', paged: '[P]' };
   function stepMarks(dt) {
     for (const [id, m] of marks) {
       m.left -= dt; const e = ent(id);
       if (m.left <= 0 || !e || e.dead || e.alive === false) { if (m.spr) { sprites.put(m.spr); m.spr = null; } marks.delete(id); continue; }
       const key = m.tag + m.n; if (!m.spr) { m.spr = sprites.get(); m.spr.visible = true; m.spr.renderOrder = 61; m.key = ''; }
-      if (m.key !== key) { m.key = key; m.spr.material.map = glyph((MARK_GLYPH[m.tag] || '◆') + (m.n > 1 ? ' x' + m.n : ''), m.color, 160, 64); m.spr.material.needsUpdate = true; m.spr.scale.set(0.9 + (m.n > 1 ? 0.3 : 0), 0.36, 1); }
+      if (m.key !== key) { m.key = key; m.spr.material.map = glyph((MARK_GLYPH[m.tag] || '[*]') + (m.n > 1 ? ' x' + m.n : ''), m.color, 160, 64); m.spr.material.needsUpdate = true; m.spr.scale.set(0.9 + (m.n > 1 ? 0.3 : 0), 0.36, 1); }
       m.spr.position.set(e.x * S, 2.05 + Math.sin(time * 4 + id.length) * 0.05, e.y * S); m.spr.material.opacity = m.left < 0.6 ? m.left / 0.6 : 1;
     }
   }
@@ -492,7 +374,7 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
     if (r.ssBub) bubbles.put(r.ssBub);
     if (r.stS) sprites.put(r.stS);
     if (r.silS) sprites.put(r.silS);
-    if (r.pkgMesh) cubes.put(r.pkgMesh);
+    if (r.pkgMesh) turretUnits.releasePackage(r.pkgMesh);
     for (const o of r.orbs) orbs.put(o);
     for (const o of r.mixOrbs) orbs.put(o);
     kill(r.sh); kill(r.stH); kill(r.spRing); kill(r.spCross); kill(r.haloH); kill(r.recRing); kill(r.recHex);
@@ -559,14 +441,14 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
         o.visible = !hid;
         if (!hid) o.position.set(wx + off, 2.02 + Math.sin(time * 4.5 + i * 1.2) * 0.05, wz);
       }
-      // Rush carried package cube (synced from kit:pkg, hidden when dead/stealthed)
+      // Rush carried package (synced from kit:pkg, hidden when dead/stealthed)
       const showPkg = !hid && r.hasPkg;
-      if (showPkg && !r.pkgMesh) { r.pkgMesh = cubes.get(); r.pkgMesh.visible = true; }
-      else if (!showPkg && r.pkgMesh) { cubes.put(r.pkgMesh); r.pkgMesh = null; }
+      if (showPkg && !r.pkgMesh) { r.pkgMesh = turretUnits.acquirePackage(); }
+      else if (!showPkg && r.pkgMesh) { turretUnits.releasePackage(r.pkgMesh); r.pkgMesh = null; }
       if (r.pkgMesh) { r.pkgMesh.position.set(wx, 1.95 + Math.sin(time * 4) * 0.05, wz); r.pkgMesh.rotation.y = time * 2; }
       // Silenced overhead sprite
       const showSil = !hid && r.silenced;
-      if (showSil && !r.silS) { r.silS = sprite('🔇', 0xff6b6b, 0.72, 0.72, 96, 96, '58px "Segoe UI Emoji", "Apple Color Emoji", sans-serif'); }
+      if (showSil && !r.silS) { r.silS = sprite('MUTE', 0xff6b6b, 1.05, 0.42, 160, 64, 'bold 38px "Segoe UI", Arial'); }
       else if (!showSil && r.silS) { sprites.put(r.silS); r.silS = null; }
       if (r.silS) { r.silS.position.set(wx, 2.48 + Math.sin(time * 6) * 0.04, wz); r.silS.visible = true; }
       // Spellshield glowing sphere
@@ -692,8 +574,8 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
         case 'suppressEnd': endLive('sup:' + (m.tid || m.sid)); return false;
         case 'reload': if (m.sid) addLive('rl:' + m.sid, 'reload', m, 0xffd23f); return false;
         case 'reloadEnd': endLive('rl:' + m.sid); return false;
-        case 'pkg': return true; // carried package cube is synced directly from kit:pkg in champPass (fog/death/stealth safe)
-        case 'zone': if (fin(m.x, m.y) && m.tid) addLive('z:' + m.tid, 'zone', { x: m.x, y: m.y, ms: m.ms || 3000 }, fin(m.color) ? m.color : 0xffffff); return false; // router still draws the true-radius zone
+        case 'pkg': return true; // carried package is synced directly from kit:pkg in champPass (fog/death/stealth safe)
+        case 'zone': if (fin(m.x, m.y) && m.tid) addLive('z:' + m.tid, 'zone', { x: m.x, y: m.y, ms: m.ms || 3000, sid: m.sid, champ: m.champ }, fin(m.color) ? m.color : 0xffffff); return false; // router still draws the true-radius zone
         case 'trapEnd': endLive('z:' + m.tid); return false;
         case 'pinBoom': {
           const r = objs.get(m.oid);
@@ -721,20 +603,39 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
   function update(dt) {
     if (disposed) return; time += dt; gen++;
     const st = source.state();
-    if (st) { unitPass(st); champPass(st); }
+    if (st) { unitPass(st, dt); champPass(st); }
     stepObjs(dt); stepLive(dt); stepShadows(dt); stepMarks(dt); stepIcons(dt);
   }
+  function setQuality(settings) {
+    if (disposed || !settings || typeof settings !== 'object') return;
+    const nextLite = settings.lite !== undefined ? !!settings.lite : settings.lodMode === 'low';
+    wallPortals.setLite(nextLite);
+    trapPins.setLite(nextLite);
+    turretUnits.setLite(nextLite);
+    tetherAuras.setLite(nextLite);
+  }
   return {
-    onFx, cast, update,
+    onFx, cast, update, setQuality,
     getHeat: (oid) => heatOf.get(oid) || 0,
     get count() { return objs.size + live.size + shadowsLive.size + urec.size + marks.size; },
     dispose() {
-      disposed = true; for (const r of [...objs.values()]) dropObj(r, false); for (const r of [...live.values()]) dropLive(r);
+      disposed = true;
+      for (const r of [...objs.values()]) dropObj(r, false);
+      for (const r of [...live.values()]) dropLive(r);
       for (const k of [...shadowsLive.keys()]) endShadow(k, true);
-      for (const r of urec.values()) { kill(r.h); kill(r.h2); kill(r.led); kill(r.visionH); } urec.clear();
-      for (const r of crec.values()) dropChampRec(r); crec.clear();
-      for (const o of glyphTex.values()) o.dispose(); glyphTex.clear(); for (const t of texs) t.dispose(); for (const g of geos) g.dispose();
-      root.traverse((o) => { if (o.material) o.material.dispose(); }); scene.remove(root); if (edge && edge.parentNode) edge.parentNode.removeChild(edge);
+      for (const r of urec.values()) releaseUnitRec(r, false);
+      urec.clear(); heatOf.clear(); angOf.clear(); kickOf.clear();
+      for (const r of crec.values()) dropChampRec(r);
+      crec.clear(); marks.clear(); icons.length = 0;
+      wallPortals.dispose();
+      trapPins.dispose();
+      turretUnits.dispose();
+      tetherAuras.dispose();
+      for (const o of glyphTex.values()) o.dispose(); glyphTex.clear();
+      for (const g of geos) g.dispose();
+      root.traverse((o) => { if (o.material) { if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose()); else o.material.dispose(); } });
+      scene.remove(root);
+      if (edge && edge.parentNode) edge.parentNode.removeChild(edge);
       if (typeof window !== 'undefined' && window.__threeObjHeat === heatOf) delete window.__threeObjHeat;
     },
   };

@@ -12,14 +12,14 @@
 
 This directory is the single source of visual, structural, character-rigging, animation, HUD, audio, and QA specifications for upgrading Bug Smash's opt-in Three.js r160 renderer (`src/three/`) from prototype primitives to cohesive browser-native AAA presentation.
 
-1. **Follow the Phased Build Order (`00` -> `08`):** Establish shared lighting, `RoomEnvironment` IBL, and PBR material discipline before authoring world terrain, structures, character silhouettes, animations, HUD polish, and audio feedback.
+1. **Follow the Phased Build Order (`00` -> `09`):** Establish shared lighting, `RoomEnvironment` IBL, and PBR material discipline before authoring world terrain, structures, character silhouettes, animations, HUD polish, audio feedback, and deployed gameplay objects.
 2. **Eliminate Recolored Box Clones:** Every champion brief under `./champions/<id>.md` MUST conform to its locked body-proportion archetype (`A1_BULWARK` through `A8_MOBILITY_RIDER`) in [`05_CHARACTER_SILHOUETTE_MATRIX.md`](./05_CHARACTER_SILHOUETTE_MATRIX.md) and state-machine contract in [`06_CHARACTER_ANIMATIONS.md`](./06_CHARACTER_ANIMATIONS.md).
 3. **Preserve 100% Phase 1 VFX Socket Parity:** Every character model upgrade MUST expose the exact Unified 6-Socket API (`weapon_tip`, `hand_r`, `hand_l`, `chest`, `head`, `feet`) and Reactive Fresnel Rim (`uRimColor` / `uRimIntensity`, cache key `bs-champ-rim-v1`) so all 36 shipped VFX modules in `src/three/fx/skills/*.js` remain anchored without drift.
 4. **Enforce Programmer-Office Theme & Static Browser Budgets:** Every world prop, structure, bug creep, champion outfit, and HUD vector icon MUST preserve Bug Smash's developer-office bug-smashing identity (`.agents/rules/keep-bug-theme.md`), zero raw text emojis in UI controls, plain ES-module browser compatibility (no build step), and strict triangle/draw-call budgets across `high` / `med` / `low` quality presets.
 
 ---
 
-## Core Architecture Specifications (`00` through `08`)
+## Core Architecture Specifications (`00` through `09`)
 
 | Doc | Specification | Target Code Files | Responsible Skill | Phase |
 | :---: | --- | --- | --- | :---: |
@@ -32,6 +32,7 @@ This directory is the single source of visual, structural, character-rigging, an
 | `06` | [`06_CHARACTER_ANIMATIONS.md`](./06_CHARACTER_ANIMATIONS.md) | `src/three/units/proc.js`, `src/three/units/champions.js`, `src/three/assets/skill-assets.js`, `src/three/hud/champ-stage3d.js` | `threejs-gameplay-systems` + `threejs-aaa-graphics-builder` | Phase 3 (Animation) |
 | `07` | [`07_IN_MATCH_HUD_AND_ICONS.md`](./07_IN_MATCH_HUD_AND_ICONS.md) | `src/three/hud/hud.js`, `src/three/hud/hud-lol.css`, `src/three/hud/minimap.js`, `src/three/hud/nameplates.js`, `src/three/hud/shop.js`, `src/three/hud/select-icons.js`, `src/three/units/hpbars.js`, `src/three/units/icons.js` | `threejs-game-ui-designer` | Phase 4 (UI & HUD) |
 | `08` | [`08_GAME_FEEL_AUDIO_AND_QA_SCORECARD.md`](./08_GAME_FEEL_AUDIO_AND_QA_SCORECARD.md) | `src/three/core/Camera.js`, `src/three/core/Clock.js`, `src/three/practice.js`, `src/systems/AudioManager.js`, `tools/vfx-lab/` | `threejs-gameplay-systems` + `threejs-audio-generator` + `threejs-qa-release` | Phase 5 (Feel & QA) |
+| `09` | [`09_DEPLOYED_OBJECTS_TRAPS_AND_STATUS_VFX.md`](./09_DEPLOYED_OBJECTS_TRAPS_AND_STATUS_VFX.md) | `src/three/fx/objects.js`, `src/three/fx/objects/builders-*.js`, `src/three/fx/statusfx.js`, `src/three/fx/telegraph.js`, `src/three/fx/turret-burst.js` | `threejs-aaa-graphics-builder` + `threejs-aaa-vfx-builder` | Phase 5 (Deployed FX) |
 
 ---
 

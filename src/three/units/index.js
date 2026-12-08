@@ -563,6 +563,7 @@ export function createUnits({
     _structOpts.camX = camX;
     _structOpts.camZ = camZ;
     _structOpts.hasCam = hasCam;
+    _structOpts.hideBars = hideChampBars;
     syncStructures(st, b, hp, flashes, dt, t, team, COLS, overlayRoot, _structOpts);
 
     if (hoverId) {

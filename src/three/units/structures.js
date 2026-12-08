@@ -405,6 +405,7 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
   const overlayRoot = resolveOverlayRoot(b, overlayRootArg);
   const pool = getOverlayPool(overlayRoot);
   const isLite = (opts && opts.lite !== undefined) ? !!opts.lite : _structuresLite;
+  const hideBars = !!(opts && opts.hideBars);
   const myId = (typeof window !== 'undefined' && window.__three && window.__three.source && window.__three.source.localId) || null;
   const me = myId && st.champions && st.champions.get ? st.champions.get(myId) : null;
 
@@ -557,7 +558,7 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
       }
     }
 
-    if (!dead && nearCam && s.hp < s.maxHp) {
+    if (!dead && nearCam && !hideBars && hp && s.hp < s.maxHp) {
       hp.add(
         x,
         isCore ? 4.3 : 5.3,
