@@ -64,6 +64,15 @@ function loadCss() {
 
 const shuffle = (a) => { const b = [...a]; for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; };
 
+// Extra pure-ASCII office dev-tips surfacing newer 3D UX & discovery features.
+const MENU_DISCOVERY_TIPS = [
+  'Press ? or F1 in-match to open the Controls Cheatsheet.',
+  'Open CAREER -> TROPHIES to track all 8 office milestones.',
+  'Death Recap suggests counter-items: click one to jump straight to Shop.',
+  'Hover your Range stat in the 5v5 HUD to project your 3D auto-attack ring.',
+  '3D Champ Select: scroll to zoom the turntable, press Q/W/E/R to preview skills.',
+];
+
 export async function startMenu({ params = new URLSearchParams(location.search), navigate } = {}) {
   loadCss();
   document.getElementById('bs3d-menu')?.remove();
@@ -202,7 +211,7 @@ export async function startMenu({ params = new URLSearchParams(location.search),
   renderBits();
 
   // dev tips: real tips and jokes alternate 1:1, each pool shuffled
-  const pools = { real: shuffle(TIPS_REAL), joke: shuffle(TIPS_DEFAULT) }, idx = { real: 0, joke: 0 };
+  const pools = { real: shuffle([...TIPS_REAL, ...MENU_DISCOVERY_TIPS]), joke: shuffle(TIPS_DEFAULT) }, idx = { real: 0, joke: 0 };
   let useReal = true;
   const renderTip = () => {
     const k = useReal ? 'real' : 'joke'; useReal = !useReal;
