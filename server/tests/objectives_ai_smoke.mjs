@@ -596,6 +596,114 @@ try {
     }
     assert.equal(sim.state.champions.get(sim.localId)._role, 'mid', 'OfflineSim preserves human pixel mid role');
   }
+
+  // =========================================================================
+  // 6. Bot Macro IQ — Emergency Core/Inhibitor Base Defense & Epic Contest/Smite Discipline
+  // =========================================================================
+  {
+    const hMac = makeHeadlessRoom({ custom: true, name: 'MacroLead', roomName: 'MacroRoom', botLevel: 'advanced' });
+    const { room: rMac } = hMac;
+    hMac.addClient('b1', { name: 'MacroLead', champ: 'pixel', autoLock: true });
+    hMac.startPlaying();
+
+    const blueBots = [...rMac.champs.values()].filter((c) => c.team === 'blue' && c.isBot);
+    const redChamp = [...rMac.champs.values()].find((c) => c.team === 'red');
+    assert.ok(blueBots.length >= 2 && redChamp, 'Macro test has blue bots and red champion');
+
+    // 6a. Exposed Deploy Gate Inhibitor defense trigger (even before structure takes damage)
+    for (const tid of ['blue_mid_1', 'blue_mid_2', 'blue_mid_3']) {
+      const s = rMac.structs.get(tid);
+      s.alive = false; s.hp = 0;
+    }
+    rMac._refreshInvulnerability();
+    const blueMidInhib = rMac.structs.get('blue_mid_inhib');
+    assert.equal(blueMidInhib.invulnerable, false, 'blue_mid_inhib unlocked after T1-T3 down');
+    redChamp.x = blueMidInhib.x + 280; redChamp.y = blueMidInhib.y - 280;
+    redChamp.dead = false;
+    rMac._updateBushes();
+    rMac._rebuildGrid();
+    rMac.bots._plan('blue', fakeNow);
+    assert.equal(rMac.bots.plans.blue.defend, 'blue_mid_inhib', 'MobaBots defends exposed Deploy Gate Inhibitor against approaching enemy champion');
+    assert.equal(rMac.bots.plans.blue.defendUrgent, true, 'Exposed Deploy Gate Inhibitor defense marked urgent');
+
+    // 6b. Production Mech ('super') at Core supersedes Inhibitor; near defender attacks mech, far defender recalls fast
+    const blueCore = rMac.structs.get('blue_core');
+    const superMech = rMac._addMinion('red', 'mid', 'super', blueCore.x + 260, blueCore.y - 220, 1, false);
+    rMac._rebuildGrid();
+    rMac.bots._plan('blue', fakeNow);
+    assert.equal(rMac.bots.plans.blue.defend, 'blue_core', 'Core threat supersedes Inhibitor defense');
+    assert.equal(rMac.bots.plans.blue.defendUrgent, true, 'Core threat marked urgent');
+
+    const nearDef = blueBots[0];
+    const nearBrain = rMac.bots.brains.get(nearDef.id);
+    nearDef.x = blueCore.x + 120; nearDef.y = blueCore.y - 120; nearDef.hp = nearDef.maxHp; nearDef.order = null;
+    const nearCtx = rMac.bots._sense(nearDef, fakeNow);
+    assert.equal(rMac.bots._objective(nearBrain, nearDef, nearCtx, fakeNow), true, 'Near defender responds to urgent Core defense');
+    assert.equal(nearDef.order?.type, 'attack', 'Near defender actively attacks threatening Production Mech');
+    assert.equal(nearDef.order?.id, superMech.id, 'Near defender targets the Production Mech directly');
+
+    const farDef = blueBots[1];
+    const farBrain = rMac.bots.brains.get(farDef.id);
+    // Park red champions away from farDef and place farDef in open mid river (>2600px from Core, outside enemy tower range)
+    for (const rc of rMac.champs.values()) { if (rc.team === 'red') { rc.x = FOUNTAIN.red.x; rc.y = FOUNTAIN.red.y; } }
+    farDef.x = 3000; farDef.y = 3000; farDef.hp = farDef.maxHp; farDef.lastDamagedAt = 0; farDef.lastRecallAt = 0; farDef.recallUntil = 0; farDef._attach = null;
+    const farCtx = rMac.bots._sense(farDef, fakeNow);
+    assert.equal(rMac.bots._objective(farBrain, farDef, farCtx, fakeNow), true, 'Far defender responds to urgent Core defense');
+    assert.ok(farDef.recallUntil > fakeNow, 'Far safe defender channels emergency recall to defend Core');
+    assert.equal(farBrain.lastMode, 'defend_recall', 'Far defender records defend_recall mode');
+
+    // Clear super mech & reset recall for epic tests
+    superMech.alive = false; rMac.units.delete(superMech.id);
+    farDef.recallUntil = 0;
+    rMac.bots._plan('blue', fakeNow);
+    assert.equal(rMac.bots.plans.blue.defendUrgent, false, 'Urgent defense clears once threats are eliminated');
+
+    // 6c. Smite Hold Discipline: jungler holds Smite off normal camps when an epic spawns within 25s
+    const blueJg = blueBots.find((c) => c.role === 'jungle') || blueBots[0];
+    const jgBrain = rMac.bots.brains.get(blueJg.id);
+    blueJg.spells = { d: 'flash', f: 'smite' };
+    blueJg.spellCd = { d: 0, f: 0 };
+    rMac._tickCampsAndEpics(advance(40000));
+    const camp = [...rMac.camps.values()].find((cp) => !cp.epic && cp.side === 'blue' && cp.type === 'big');
+    assert.ok(camp, 'Found blue big jungle camp');
+    const campMonster = [...camp.unitIds].map((id) => rMac.units.get(id)).find((u) => u && u.alive && u.kind === 'big');
+    assert.ok(campMonster, 'Found alive blue big camp monster');
+    campMonster.hp = 120; // well within Smite execute threshold
+    blueJg.x = campMonster.x + 80; blueJg.y = campMonster.y;
+    jgBrain.campId = camp.id;
+    rMac.state.epicGoldenAt = fakeNow + 10000; // 10s away (< 25s hold window)
+    rMac._rebuildGrid();
+    rMac.bots._spellUtility(jgBrain, blueJg, rMac.bots._sense(blueJg, fakeNow), fakeNow);
+    assert.equal(blueJg.spellCd.f, 0, 'Jungler holds Smite off normal camp when Golden Bug spawns within 25s');
+
+    // 6d. Active Epic-Pit Contest Rally (overrides epicCooldown) & Smite Execute Steal
+    rMac._spawnEpic('golden', fakeNow);
+    const golden = rMac._epicUnit('golden');
+    assert.ok(golden, 'Golden Bug spawned for contest test');
+    golden.hp = Math.round(golden.maxHp * 0.65);
+    redChamp.x = golden.x + 180; redChamp.y = golden.y;
+    // Place 2 blue allies within contest rally reach so team has vision and numbers
+    blueJg.x = golden.x - 240; blueJg.y = golden.y; blueJg.hp = blueJg.maxHp;
+    nearDef.x = golden.x - 500; nearDef.y = golden.y; nearDef.hp = nearDef.maxHp;
+    rMac.bots.plans.blue.epic = null;
+    rMac.bots.plans.blue.epicCooldownUntil = fakeNow + 20000;
+    rMac._updateBushes();
+    rMac._rebuildGrid();
+    rMac.bots._plan('blue', fakeNow);
+    assert.equal(rMac.bots.plans.blue.epic, 'golden', 'Active enemy epic burn overrides epicCooldownUntil for contest rally');
+    assert.equal(rMac.bots.plans.blue.epicContest, true, 'Epic contest flag is active when enemy is at pit');
+
+    // Drop Golden Bug into Smite lethal range -> _contestEpic executes Smite immediately
+    golden.hp = 180;
+    const campG = rMac.camps.get('golden');
+    if (campG && campG.attackers) campG.attackers.set(redChamp.id, fakeNow);
+    const stole = rMac.bots._contestEpic(jgBrain, blueJg, rMac.bots._sense(blueJg, fakeNow), fakeNow);
+    assert.equal(stole, true, '_contestEpic activates for Smite holder contesting Golden Bug');
+    assert.equal(golden.alive, false, 'Smite-execute discipline immediately secures/steals lethal Golden Bug');
+    assert.ok(blueJg.spellCd.f > fakeNow, 'Smite enters cooldown after executing Golden Bug');
+
+    rMac.onDispose();
+  }
 } finally {
   Date.now = REAL_DATE_NOW;
   console.log = origLog;

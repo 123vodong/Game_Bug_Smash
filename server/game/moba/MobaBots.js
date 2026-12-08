@@ -127,6 +127,8 @@ const SPELL_HEAL_ALLY_HP = 0.2;       // … or for an ally this low in a fight
 const SPELL_BARRIER_HP = 0.32;        // Ctrl+Z when bursted below this
 const SPELL_IGNITE_FOE_HP = 0.45;     // Escalate a killable champion below this
 const SMITE_STEAL_RANGE = 2600;       // smite holders walk this far to contest an epic the enemy is taking
+const SMITE_HOLD_BEFORE_MS = 25000;   // hold Smite off normal camps when an epic spawns within 25s
+const BASE_DEFEND_RECALL_DIST = 2600; // recall home instead of walking across the map during Core/Inhib emergency
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
@@ -153,7 +155,7 @@ export class MobaBots {
     this.k = { ...fb, ...BOT_SKILL[this.skillLevel] };
   }
 
-  _newPlan() { return { epic: null, epicSince: 0, epicCooldownUntil: 0, defend: null, group: null, groupUntil: 0, pingCdUntil: 0 }; }
+  _newPlan() { return { epic: null, epicSince: 0, epicCooldownUntil: 0, epicContest: false, defend: null, defendUrgent: false, group: null, groupUntil: 0, pingCdUntil: 0 }; }
 
   get count() { return this.brains.size; }
   isBot(sid) { return this.brains.has(sid); }
@@ -300,51 +302,118 @@ export class MobaBots {
     const avgLevel = mine.reduce((s, c) => s + c.level, 0) / Math.max(1, mine.length);
     const avgHp = alive.reduce((s, c) => s + hpPct(c), 0) / Math.max(1, alive.length);
 
-    // Defend: one of our structures is being hit with enemy champions next to it.
+    // Emergency Base Defense: prioritize Core and exposed Deploy Gate Inhibitors threatened by Production Mechs or champions.
     plan.defend = null;
-    let bestTier = -1;
-    for (const s of room.structs.values()) {
-      if (s.team !== team || !s.alive || now - s.lastDamagedAt > 3000) continue;
-      let threats = 0;
-      for (const c of room.champs.values()) if (!c.dead && c.team !== team && dist(c, s) < 1200 && room.canSee(team, c, now)) threats++;
-      if (!threats) continue;
-      if (s.tier > bestTier) { bestTier = s.tier; plan.defend = s.id; }
-    }
-    // Super Minion Base Threat check: recall/rotate to intercept Production Mechs approaching our Core.
-    if (!plan.defend) {
-      const ownCore = room.structs.get(`${team}_core`);
-      if (ownCore && ownCore.alive) {
-        const nearCore = room._gridBuilt ? room._unitsNear(ownCore.x, ownCore.y, 1660) : room.units.values();
-        for (const u of nearCore) {
-          if (u.alive && u.team !== team && u.kind === 'super' && dist(u, ownCore) <= 1600) {
-            plan.defend = ownCore.id;
+    plan.defendUrgent = false;
+    const ownCore = room.structs.get(`${team}_core`);
+    if (ownCore && ownCore.alive) {
+      let coreThreat = false;
+      const coreDamaged = now - ownCore.lastDamagedAt <= 3000;
+      const nearCore = room._gridBuilt ? room._unitsNear(ownCore.x, ownCore.y, 1660) : room.units.values();
+      for (const u of nearCore) {
+        if (u.alive && u.team !== team && (u.kind === 'super' || u.kind === 'siege_bot') && dist(u, ownCore) <= 1600) {
+          coreThreat = true;
+          break;
+        }
+      }
+      if (!coreThreat && (!ownCore.invulnerable || coreDamaged)) {
+        for (const c of room.champs.values()) {
+          if (!c.dead && c.team !== team && dist(c, ownCore) <= 1400 && room.canSee(team, c, now)) {
+            coreThreat = true;
             break;
           }
         }
       }
+      if (coreThreat) {
+        plan.defend = ownCore.id;
+        plan.defendUrgent = true;
+      }
+    }
+    if (!plan.defend) {
+      let bestInhib = null;
+      let bestInhibHp = Infinity;
+      for (const lane of LANE_IDS) {
+        const inh = room.structs.get(`${team}_${lane}_inhib`);
+        if (!inh || !inh.alive || inh.invulnerable) continue;
+        let threatened = now - inh.lastDamagedAt <= 3000;
+        if (!threatened) {
+          const nearInh = room._gridBuilt ? room._unitsNear(inh.x, inh.y, 1360) : room.units.values();
+          for (const u of nearInh) {
+            if (u.alive && u.team !== team && (u.kind === 'super' || u.kind === 'siege_bot') && dist(u, inh) <= 1300) {
+              threatened = true;
+              break;
+            }
+          }
+        }
+        if (!threatened) {
+          for (const c of room.champs.values()) {
+            if (!c.dead && c.team !== team && dist(c, inh) <= 1200 && room.canSee(team, c, now)) {
+              threatened = true;
+              break;
+            }
+          }
+        }
+        if (threatened) {
+          const pct = inh.hp / Math.max(1, inh.maxHp);
+          if (pct < bestInhibHp) { bestInhibHp = pct; bestInhib = inh; }
+        }
+      }
+      if (bestInhib) {
+        plan.defend = bestInhib.id;
+        plan.defendUrgent = true;
+      }
+    }
+    // Tower defense: one of our standing towers is taking fire with visible enemy champions or CI Siege Bot next to it.
+    if (!plan.defend) {
+      let bestTier = -1;
+      for (const s of room.structs.values()) {
+        if (s.team !== team || !s.alive || now - s.lastDamagedAt > 3000) continue;
+        let threats = 0;
+        for (const c of room.champs.values()) if (!c.dead && c.team !== team && dist(c, s) < 1200 && room.canSee(team, c, now)) threats++;
+        if (!threats) {
+          const nearS = room._gridBuilt ? room._unitsNear(s.x, s.y, 960) : room.units.values();
+          for (const u of nearS) {
+            if (u.alive && u.team !== team && u.kind === 'siege_bot' && dist(u, s) <= 900) { threats = 1; break; }
+          }
+        }
+        if (!threats) continue;
+        if (s.tier > bestTier) { bestTier = s.tier; plan.defend = s.id; plan.defendUrgent = s.tier >= 3; }
+      }
     }
 
     // River epics (THE DEADLINE, CI Runner, Golden Bug).
-    if (plan.epic && !room._epicUnit(plan.epic)) plan.epic = null;
+    if (plan.epic && !room._epicUnit(plan.epic)) { plan.epic = null; plan.epicContest = false; }
     const activeMinAllies = plan.epic === 'herald' ? HERALD_MIN_ALLIES : EPIC_MIN_ALLIES;
     if (plan.epic && (alive.length < Math.max(1, activeMinAllies - 1) || now - plan.epicSince > EPIC_GIVE_UP_MS)) {
       plan.epic = null;
+      plan.epicContest = false;
       plan.epicCooldownUntil = now + 25000;
     }
-    if (!plan.epic && now >= plan.epicCooldownUntil) {
+    if (plan.epic) {
+      const eu = room._epicUnit(plan.epic);
+      let enemyAtActive = false;
+      if (eu) {
+        for (const c of room.champs.values()) {
+          if (!c.dead && c.team !== team && dist(c, eu) <= 850 && room.canSee(team, c, now)) { enemyAtActive = true; break; }
+        }
+      }
+      plan.epicContest = enemyAtActive;
+    } else if (!plan.defendUrgent) {
+      plan.epicContest = false;
       for (const id of ['deadline', 'herald', 'golden']) {
         const u = room._epicUnit(id);
         if (!u) continue;
-        // Contest trigger: visible enemy inside pit area while we have >= 2 nearby allies or Smite.
+        // Contest trigger: visible enemy inside/near pit area (overrides cooldown when enemy is actively burning the epic).
         let enemyAtPit = false;
         for (const c of room.champs.values()) {
-          if (!c.dead && c.team !== team && dist(c, u) <= 650 && room.canSee(team, c, now)) { enemyAtPit = true; break; }
+          if (!c.dead && c.team !== team && dist(c, u) <= 850 && room.canSee(team, c, now)) { enemyAtPit = true; break; }
         }
-        if (enemyAtPit) {
+        const activeBurn = enemyAtPit && (u.hp < u.maxHp * 0.92 || !!u.target);
+        if (enemyAtPit && (now >= plan.epicCooldownUntil || activeBurn)) {
           let alliesNearPit = 0;
           let hasSmiteNear = false;
           for (const a of alive) {
-            if (dist(a, u) <= 2600) {
+            if (dist(a, u) <= 2800) {
               alliesNearPit++;
               if (this._spellSlot(a, 'smite', now)) hasSmiteNear = true;
             }
@@ -352,9 +421,11 @@ export class MobaBots {
           if (alliesNearPit >= 2 || hasSmiteNear) {
             plan.epic = id;
             plan.epicSince = now;
+            plan.epicContest = true;
             break;
           }
         }
+        if (now < plan.epicCooldownUntil) continue;
         const minLv = id === 'deadline' ? DEADLINE_MIN_AVG_LEVEL : (id === 'herald' ? HERALD_MIN_AVG_LEVEL : GOLDEN_MIN_AVG_LEVEL);
         let minAllies = id === 'herald' ? HERALD_MIN_ALLIES : EPIC_MIN_ALLIES;
         if (id === 'golden' && enemiesAlive <= alive.length) {
@@ -364,6 +435,7 @@ export class MobaBots {
         if (alive.length >= minAllies && alive.length >= enemiesAlive - 1 && avgHp > 0.5 && avgLevel >= minLv) {
           plan.epic = id;
           plan.epicSince = now;
+          plan.epicContest = false;
           break;
         }
       }
@@ -1201,11 +1273,24 @@ export class MobaBots {
       const sp = SPELLS[ch.spells[slot]];
       const dmg = scaledAmount(sp.dmg, ch.level, 0, 0);
       const epicUp = !!(this.room._epicUnit('golden') || this.room._epicUnit('herald') || this.room._epicUnit('deadline'));
+      let epicSoon = false;
+      let checkedSoon = false;
       for (const { e, d } of ctx.monsters) {
         if (e.resetting || d > sp.range + e.radius || e.hp > dmg) continue;
-        // Epics: always (secure / steal). Camps: the big ones being cleared, unless an epic is up (save it).
-        const ok = e.epic || (!epicUp && b.campId === e.campId && (e.kind === 'big' || e.kind === 'medium'));
-        if (ok && this._spell(b, slot, e.x, e.y, e.id)) return;
+        // Epics: execute immediately once lethal (secure / steal).
+        if (e.epic) {
+          if (this._spell(b, slot, e.x, e.y, e.id)) return;
+          continue;
+        }
+        // Normal camps: hold Smite if an epic is live OR spawning within 25s.
+        if (epicUp) continue;
+        if (!checkedSoon) {
+          checkedSoon = true;
+          epicSoon = this._epicSpawningSoon(now, SMITE_HOLD_BEFORE_MS);
+        }
+        if (!epicSoon && b.campId === e.campId && (e.kind === 'big' || e.kind === 'medium')) {
+          if (this._spell(b, slot, e.x, e.y, e.id)) return;
+        }
       }
     }
   }
@@ -1249,25 +1334,61 @@ export class MobaBots {
     if (slot && foeHp < 0.35 && d > ch.range + 100 && d < 1000 && ctx.hp > 0.4) this._spell(b, slot, ch.x, ch.y);
   }
 
-  /** Smite holder + the enemy is on a river epic within reach: walk in and try to steal the last hit. */
+  /** True if Golden Bug, CI Runner, or THE DEADLINE will spawn within `withinMs`. */
+  _epicSpawningSoon(now, withinMs = SMITE_HOLD_BEFORE_MS) {
+    const st = this.room.state;
+    if (!st) return false;
+    if (st.epicGoldenAt > now && st.epicGoldenAt - now <= withinMs) return true;
+    if (st.epicDeadlineAt > now && st.epicDeadlineAt - now <= withinMs) return true;
+    const obj = parseObjectivesState(st);
+    if (!obj.heraldDone && !obj.heraldUp && obj.heraldAt > now && obj.heraldAt - now <= withinMs) return true;
+    return false;
+  }
+
+  /** Smite holder + visible enemy on a river epic within reach: rally in and execute the Smite steal. */
   _contestEpic(b, ch, ctx, now) {
+    if (this.plans[ch.team]?.defendUrgent) return false;
     const slot = this._spellSlot(ch, 'smite', now);
-    if (!slot || ctx.hp < 0.45) return false;
+    if (!slot || ctx.hp < 0.4) return false;
     const room = this.room;
+    const sp = SPELLS[ch.spells[slot]];
+    const smiteDmg = scaledAmount(sp.dmg, ch.level, 0, 0);
     for (const id of ['deadline', 'herald', 'golden']) {
       const u = room._epicUnit(id);
-      if (!u || u.resetting || u.hp > u.maxHp * 0.5 || dist(ch, u) > SMITE_STEAL_RANGE) continue;
+      if (!u || u.resetting || u.hp > u.maxHp * 0.72 || dist(ch, u) > SMITE_STEAL_RANGE) continue;
+      const canSeeEpic = room.canSee(ch.team, u, now);
       const camp = room.camps.get(id);
       let enemyOn = false;
       for (const [cid, at] of camp?.attackers || []) {
         const c = room.champs.get(cid);
-        if (c && !c.dead && c.team !== ch.team && now - at < 3000) enemyOn = true;
+        if (c && !c.dead && c.team !== ch.team && now - at < 3000 && (canSeeEpic || room.canSee(ch.team, c, now))) {
+          enemyOn = true;
+          break;
+        }
+      }
+      if (!enemyOn) {
+        for (const c of room.champs.values()) {
+          if (!c.dead && c.team !== ch.team && dist(c, u) <= 750 && room.canSee(ch.team, c, now)) {
+            enemyOn = true;
+            break;
+          }
+        }
       }
       if (!enemyOn) continue;
-      const range = SPELLS[ch.spells[slot]].range;
       const dd = dist(ch, u) || 1;
-      if (dd > range * 0.8) this._move(b, ch, u.x + (ch.x - u.x) / dd * range * 0.7, u.y + (ch.y - u.y) / dd * range * 0.7);
-      else if (ch.order) this._order(b, { type: 'stop' }); // wait in range for the last hit
+      if (canSeeEpic && dd <= sp.range + u.radius && u.hp <= smiteDmg) {
+        if (this._spell(b, slot, u.x, u.y, u.id)) {
+          b.lastMode = 'steal';
+          return true;
+        }
+      }
+      if (dd > sp.range * 0.8) {
+        this._move(b, ch, u.x + (ch.x - u.x) / dd * sp.range * 0.72, u.y + (ch.y - u.y) / dd * sp.range * 0.72);
+      } else if (canSeeEpic && u.hp <= smiteDmg + ch.ad * 1.5 && dd <= ch.range + u.radius) {
+        this._attack(b, ch, u.id);
+      } else if (ch.order) {
+        this._order(b, { type: 'stop' }); // wait in Smite range for exact execute threshold
+      }
       b.lastMode = 'steal';
       return true;
     }
@@ -1344,10 +1465,12 @@ export class MobaBots {
 
   _recall(b, ch, now) {
     if (ch._attach) return false;
-    if (this.room._doRecall(b.sid) && now >= b.recallChatAt && Math.random() < 0.12) {
+    const ok = !!this.room._doRecall(b.sid);
+    if (ok && now >= b.recallChatAt && Math.random() < 0.12) {
       b.recallChatAt = now + 60000;
       this._say(b.sid, pick(BOT_TEAM_LINES.recall), 0.6);
     }
+    return ok;
   }
 
   /**
@@ -1375,20 +1498,18 @@ export class MobaBots {
   _objective(b, ch, ctx, now) {
     const room = this.room;
     const plan = this.plans[ch.team];
-    if (this._contestEpic(b, ch, ctx, now)) return true;
-    if (plan.defend && ctx.hp > 0.4) {
-      const s = room.structs.get(plan.defend);
-      if (s && s.alive && dist(ch, s) < (plan.group || s.tier >= 3 ? 3400 : DEFEND_RANGE_EARLY)) {
-        const home = FOUNTAIN[ch.team];
-        const d = dist(s, home) || 1;
-        // Stand just behind the structure (between it and our fountain).
-        this._move(b, ch, s.x + (home.x - s.x) / d * 180, s.y + (home.y - s.y) / d * 180);
-        return true;
-      }
+    // 1) Emergency base defense (Core / exposed Deploy Gate Inhibitor) supersedes epic steals.
+    if (plan.defend && plan.defendUrgent && ctx.hp > 0.25) {
+      if (this._defendStructure(b, ch, ctx, plan.defend, true, now)) return true;
     }
-    if (plan.epic && ctx.hp > 0.45) {
+    if (this._contestEpic(b, ch, ctx, now)) return true;
+    if (plan.defend && !plan.defendUrgent && ctx.hp > 0.4) {
+      if (this._defendStructure(b, ch, ctx, plan.defend, false, now)) return true;
+    }
+    if (plan.epic && ctx.hp > (plan.epicContest ? 0.35 : 0.45)) {
       const u = room._epicUnit(plan.epic);
-      if (u && (dist(ch, u) < 4200 || b.role === 'jungle' || b.role === 'support')) {
+      const maxPull = plan.epicContest ? 3800 : 4200;
+      if (u && (dist(ch, u) < maxPull || b.role === 'jungle' || b.role === 'support')) {
         let near = 0, alive = 0;
         for (const c of room.champs.values()) {
           if (c.team !== ch.team || c.dead) continue;
@@ -1396,16 +1517,17 @@ export class MobaBots {
           if (dist(c, u) < 950) near++;
         }
         const needAllies = plan.epic === 'herald' ? HERALD_MIN_ALLIES : EPIC_MIN_ALLIES;
-        const go = near >= Math.min(needAllies, alive) || u.hp < u.maxHp * 0.85 || u.target;
+        const go = near >= Math.min(needAllies, alive) || u.hp < u.maxHp * 0.85 || u.target || (plan.epicContest && near >= 2);
         if (go) {
           this._attack(b, ch, u.id);
           this._farmCasts(b, ch, u, ctx, now, 0.2);
           if (u.kind === 'deadline' || u.kind === 'herald' || hpPct(u) < 0.5) this._offensiveCastsOnUnit(b, ch, u, now);
         } else {
-          // Stage just outside its reach on our side of the river.
+          // Stage just outside its reach on our side of the river (closer when actively contesting).
           const home = FOUNTAIN[ch.team];
           const d = dist(u, home) || 1;
-          this._move(b, ch, u.x + (home.x - u.x) / d * 520, u.y + (home.y - u.y) / d * 520);
+          const stageOff = plan.epicContest ? 340 : 520;
+          this._move(b, ch, u.x + (home.x - u.x) / d * stageOff, u.y + (home.y - u.y) / d * stageOff);
         }
         return true;
       }
@@ -1416,6 +1538,61 @@ export class MobaBots {
       return true;
     }
     return false;
+  }
+
+  /** Route to a threatened Core / Deploy Gate Inhibitor / tower and actively clear Production Mechs & siege waves. */
+  _defendStructure(b, ch, ctx, structId, urgent, now) {
+    const room = this.room;
+    const s = room.structs.get(structId);
+    if (!s || !s.alive) return false;
+    const plan = this.plans[ch.team];
+    const dStruct = dist(ch, s);
+    if (!urgent && dStruct >= (plan.group || s.tier >= 3 ? 3400 : DEFEND_RANGE_EARLY)) return false;
+
+    // Fast emergency recall if far across the map during a Core/Inhibitor siege and currently safe to channel.
+    if (urgent && (s.kind === 'core' || s.kind === 'inhibitor') && dStruct > BASE_DEFEND_RECALL_DIST) {
+      const safeToRecall = !ctx.enemyChamps.some((e) => e.d < 1000)
+        && (now - ch.lastDamagedAt > 2000)
+        && !this._enemyTowerAt(ch.x, ch.y, ch.team, 120);
+      if (safeToRecall && this._recall(b, ch, now)) {
+        b.lastMode = 'defend_recall';
+        return true;
+      }
+    }
+
+    // Once near the structure, actively kill Production Mechs, CI Siege Bots, and siege minions hitting it.
+    if (dStruct <= 1350) {
+      let bestUnit = null;
+      let bestPrio = -1;
+      let bestDist = Infinity;
+      const nearSrc = room._gridBuilt ? room._unitsNear(s.x, s.y, 1260) : room.units.values();
+      for (const u of nearSrc) {
+        if (!u.alive || u.team === ch.team || u.team === 'neutral' || u.utype === 'pet' || u.utype === 'obj') continue;
+        const du = dist(u, s);
+        const prio = u.kind === 'super' ? 3 : u.kind === 'siege_bot' ? 2 : (du <= 750 ? 1 : 0);
+        if (prio === 0 || (prio >= 2 && du > 1200)) continue;
+        if (!room.canSee(ch.team, u, now)) continue;
+        const dc = dist(ch, u);
+        if (prio > bestPrio || (prio === bestPrio && dc < bestDist)) {
+          bestPrio = prio;
+          bestDist = dc;
+          bestUnit = u;
+        }
+      }
+      if (bestUnit) {
+        b.lastMode = 'defend';
+        this._attack(b, ch, bestUnit.id);
+        this._farmCasts(b, ch, bestUnit, ctx, now, urgent ? 0.15 : 0.35);
+        return true;
+      }
+    }
+
+    const home = FOUNTAIN[ch.team];
+    const d = dist(s, home) || 1;
+    // Stand just behind the structure (between it and our fountain) to intercept incoming waves/champions.
+    b.lastMode = 'defend';
+    this._move(b, ch, s.x + (home.x - s.x) / d * 180, s.y + (home.y - s.y) / d * 180);
+    return true;
   }
 
   /** Join a teammate's fight: an ally is trading with enemy champions nearby and we won't be outnumbered there. */

@@ -57,6 +57,8 @@ const MULTI_KILL_META = {
 const PING_BOT_TIERS = new Set(['standard', 'advanced', 'expert']);
 const JUNGLE_CIRCUIT = ['tj_small', 'tj_big', 'tj_medium', 'bj_medium', 'bj_big', 'bj_small'];
 const EPIC_STAGE_BEFORE_MS = 15000;
+const DUMMY_RESIST_STEPS = [0, 50, 100, 150, 200];
+const SPAR_BOT_POOL = ['dev', 'pixel', 'zero', 'guard', 'lex', 'closer', 'wire'];
 const WARD_SPOTS = [
   { id: 'river_top_b',   x: 2524, y: 2620, bush: 'b5',  tag: 'river',      side: 'both' },
   { id: 'river_top_r',   x: 2423, y: 2483, bush: 'b25', tag: 'river',      side: 'both' },
@@ -162,6 +164,9 @@ export class OfflineSim {
     this.noMana = this.sandbox;  // Sandbox practice: 0 mana cost for local player (toggleable)
     this.godMode = this.sandbox; // Sandbox practice: 0 HP damage taken for local player (toggleable)
     this.towersInvuln = false;   // Sandbox practice: toggle structure invulnerability on demand
+    this.dummyResist = { armor: 0, mr: 0 }; // Sandbox practice: Training Dummy AR/MR preset
+    this.sparBotId = '';         // Sandbox practice: live enemy AI sparring champion id
+    this._sparPoolIdx = 0;
     this._uid = 0;
     this._wave = 0;
     this._waveAt = 0;
@@ -302,6 +307,9 @@ export class OfflineSim {
     else if (type === 'setTowerInvuln') { if (this.sandbox) this._setTowerInvuln(m?.enabled); }
     else if (type === 'resetCd') { if (this.sandbox) this._sandboxResetCd(me); }
     else if (type === 'resetDps') { if (this.sandbox) this._sandboxResetDps(); }
+    else if (type === 'setDummyResist') { if (this.sandbox) this._setDummyResist(m); }
+    else if (type === 'spawnSparBot') { if (this.sandbox) this._spawnSparBot(me, m); }
+    else if (type === 'clearSparBot') { if (this.sandbox) this._clearSparBot(); }
   }
 
   _setNoCd(me, enabled) {
@@ -365,8 +373,159 @@ export class OfflineSim {
       physPct: 0,
       magicPct: 0,
       truePct: 0,
+      armor: this.dummyResist?.armor ?? 0,
+      mr: this.dummyResist?.mr ?? 0,
       ts: this.t,
     });
+    return true;
+  }
+
+  _setDummyResist(payload = {}) {
+    const curAr = this.dummyResist?.armor ?? 0;
+    const clampR = (v) => Math.max(0, Math.min(400, Math.round(Number(v) || 0)));
+    let armor;
+    let mr;
+    if (typeof payload === 'number' && Number.isFinite(payload)) {
+      armor = mr = clampR(payload);
+    } else if (payload && (Number.isFinite(payload.armor) || Number.isFinite(payload.mr) || Number.isFinite(payload.resist))) {
+      if (Number.isFinite(payload.resist) && !Number.isFinite(payload.armor) && !Number.isFinite(payload.mr)) {
+        armor = mr = clampR(payload.resist);
+      } else {
+        armor = Number.isFinite(payload.armor) ? clampR(payload.armor) : clampR(payload.mr);
+        mr = Number.isFinite(payload.mr) ? clampR(payload.mr) : armor;
+      }
+    } else {
+      const idx = DUMMY_RESIST_STEPS.findIndex((v) => v > curAr);
+      const next = idx >= 0 ? DUMMY_RESIST_STEPS[idx] : DUMMY_RESIST_STEPS[0];
+      armor = mr = next;
+    }
+    this.dummyResist = { armor, mr };
+    const newMaxHp = Math.round(10000 + ((armor + mr) * 0.5) * 50);
+    let refDummy = null;
+    this.state.units.forEach((u) => {
+      if (!u.alive || u.kind !== 'dummy') return;
+      u.armor = armor;
+      u.mr = mr;
+      u.maxHp = newMaxHp;
+      u.hp = newMaxHp;
+      if (!refDummy) refDummy = u;
+    });
+    const bt = refDummy?._byType || { physical: 0, magic: 0, true: 0 };
+    const sumT = Math.max(1, (bt.physical || 0) + (bt.magic || 0) + (bt.true || 0));
+    const hasHits = (refDummy?._hits || 0) > 0;
+    this.emit('dummyDps', {
+      dummyId: refDummy?.id || '',
+      dmg: 0,
+      total: 0,
+      dps: 0,
+      peakBurst: Math.round(refDummy?._peakBurst3s || 0),
+      sessionTotal: Math.round(refDummy?._sessionTotal || 0),
+      hits: refDummy?._hits || 0,
+      dmgType: 'physical',
+      physPct: hasHits ? Math.round(((bt.physical || 0) / sumT) * 100) : 0,
+      magicPct: hasHits ? Math.round(((bt.magic || 0) / sumT) * 100) : 0,
+      truePct: hasHits ? Math.round(((bt.true || 0) / sumT) * 100) : 0,
+      armor,
+      mr,
+      ts: this.t,
+    });
+    this.emit('feed', { text: `Practice: Dummy Resist AR ${armor} / MR ${mr} (${newMaxHp} HP)`, color: '#a78bfa' });
+    return this.dummyResist;
+  }
+
+  _isSafeSparPos(x, y, friendlyTeam) {
+    if (this.practiceGround) return true;
+    const ownF = this.world.fountain?.[friendlyTeam];
+    if (ownF && Math.hypot(x - ownF.x, y - ownF.y) < R.FOUNTAIN_RADIUS + 120) return false;
+    const minTower = R.TOWER.range + 120;
+    for (const st of this.state.structures.values()) {
+      if (st.alive && st.team === friendlyTeam && st.kind === 'tower') {
+        if (Math.hypot(x - st.x, y - st.y) < minTower) return false;
+      }
+    }
+    return true;
+  }
+
+  _spawnSparBot(me, opts = {}) {
+    if (!me) return null;
+    if (this.sparBotId) this._clearSparBot(true);
+    let champId = opts && typeof opts.champ === 'string' && CHAMPIONS[opts.champ] ? opts.champ : '';
+    if (!champId) {
+      const candidates = SPAR_BOT_POOL.filter((id) => CHAMPIONS[id] && id !== me.champ);
+      const pool = candidates.length ? candidates : Object.keys(CHAMPIONS).filter((id) => id !== me.champ);
+      champId = pool[this._sparPoolIdx % pool.length] || 'dev';
+      this._sparPoolIdx++;
+    }
+    const def = CHAMPIONS[champId];
+    const team = ENEMY[me.team];
+    const fl = Math.hypot(me._mvx || 0, me._mvy || 0);
+    const dx = fl > 0.01 ? me._mvx / fl : 1;
+    const dy = fl > 0.01 ? me._mvy / fl : 0;
+    const raw = this.world.clampToMap(me.x + dx * 320, me.y + dy * 320);
+    let pos = this.nav.nearestFree(raw.x, raw.y, CHAMP_RADIUS);
+    // Keep Spar Bot safely outside friendly fountain and friendly tower fire on 5v5 maps.
+    if (!this._isSafeSparPos(pos.x, pos.y, me.team)) {
+      pos = this.nav.nearestFree(this.world.w * 0.5, this.world.h * 0.5, CHAMP_RADIUS);
+    }
+    const bot = this._addChamp('spar_bot', team, champId, `Spar ${def.name}`, true, def.lane || 'mid');
+    bot._sparBot = true;
+    bot._sparHome = { x: pos.x, y: pos.y };
+    bot.x = pos.x;
+    bot.y = pos.y;
+    const targetLv = Math.max(1, Math.min(R.MAX_LEVEL, me.level || 3));
+    bot.level = targetLv;
+    bot.xp = R.XP_TABLE[targetLv - 1] || 0;
+    bot.ranks = { q: 1, w: 1, e: 1, r: 0 };
+    bot.skillPoints = Math.max(0, targetLv - 3);
+    this._autoSpendSkills(bot);
+    let itemBudget = 0;
+    for (const iid of me.items || []) if (iid && ITEMS[iid]) itemBudget += ITEMS[iid].cost || 0;
+    if (itemBudget > 0 && Array.isArray(def.build)) {
+      let rem = itemBudget;
+      let slot = 0;
+      for (const iid of def.build) {
+        if (slot >= R.INVENTORY_SLOTS) break;
+        const item = ITEMS[iid];
+        if (!item || bot.items.includes(iid) || buyBlocker(bot.items, iid)) continue;
+        if (rem >= item.cost) {
+          bot.items[slot++] = iid;
+          rem -= item.cost;
+        }
+      }
+    }
+    bot.gold = Math.max(0, Math.round(me.gold || 0));
+    this._recalc(bot, true);
+    this._spawnPet(bot);
+    this._placePet(bot);
+    bot._thinkAt = this.t;
+    this.sparBotId = bot.id;
+    this._visC.set(bot.id, bot);
+    this.emit('fx', { k: 'circle', x: Math.round(pos.x), y: Math.round(pos.y), r: 95, delay: 0, color: 0xff5e5e });
+    this.emit('feed', { text: `Practice: spawned Spar AI (${def.name}, Lv ${bot.level})`, color: '#ff7b7b' });
+    return bot;
+  }
+
+  _clearSparBot(silent = false) {
+    const id = this.sparBotId || 'spar_bot';
+    const bot = this.state.champions.get(id);
+    this.sparBotId = '';
+    if (!bot) return false;
+    this._despawnPet(bot);
+    this._kitDown(bot);
+    this._objClearOwner(bot.id);
+    this._traps = this._traps.filter((tp) => {
+      if (tp.ownerId !== bot.id) return true;
+      this.emit('fx', { k: 'trapEnd', tid: tp.tid });
+      return false;
+    });
+    const me = this.state.champions.get(this.localId);
+    if (me) {
+      if (me.targetId === bot.id) me.targetId = '';
+      if (me._order && me._order.id === bot.id) me._order = null;
+    }
+    this.state.champions.delete(bot.id);
+    this._visC.delete(bot.id);
+    if (!silent) this.emit('feed', { text: 'Practice: cleared Spar AI', color: '#ff7b7b' });
     return true;
   }
 
@@ -528,6 +687,9 @@ export class OfflineSim {
     else if (cmd === 'spawnWave') return this._sandboxSpawnWave();
     else if (cmd === 'towerInvuln') return this._setTowerInvuln(a);
     else if (cmd === 'resetDps') return this._sandboxResetDps();
+    else if (cmd === 'setDummyResist') return this._setDummyResist(typeof a === 'object' ? a : (a !== undefined ? { armor: a, mr: b ?? a } : {}));
+    else if (cmd === 'spawnSparBot') return this._spawnSparBot(me, typeof a === 'string' ? { champ: a } : (a || {}));
+    else if (cmd === 'clearSparBot') return this._clearSparBot();
     else if (cmd === 'spell') {
       const K = a?.slot === 'f' ? 'F' : 'D';
       me['cd' + K] = 0; me['_spellCastCd' + K] = 0;
@@ -1694,9 +1856,12 @@ export class OfflineSim {
     const dx = fl > 0.01 ? me._mvx / fl : 1, dy = fl > 0.01 ? me._mvy / fl : 0;
     const raw = this.world.clampToMap(me.x + dx * 240, me.y + dy * 240);
     const pos = this.nav.nearestFree(raw.x, raw.y, CHAMP_RADIUS);
-    const id = this._addUnit({ team: ENEMY[me.team], kind: 'dummy', x: pos.x, y: pos.y, hp: 10000 });
+    const ar = this.dummyResist?.armor ?? 0;
+    const mr = this.dummyResist?.mr ?? 0;
+    const maxHp = Math.round(10000 + ((ar + mr) * 0.5) * 50);
+    const id = this._addUnit({ team: ENEMY[me.team], kind: 'dummy', x: pos.x, y: pos.y, hp: maxHp });
     const d = this.state.units.get(id);
-    if (d) { d.armor = 40; d.mr = 40; d._dmgLog = []; d._lastHitAt = 0; }
+    if (d) { d.armor = ar; d.mr = mr; d._dmgLog = []; d._lastHitAt = 0; }
     this.emit('fx', { k: 'circle', x: Math.round(pos.x), y: Math.round(pos.y), r: 70, delay: 0, color: 0xffd23f });
     return d;
   }
@@ -2513,6 +2678,44 @@ export class OfflineSim {
     const [tMin, tMax] = cfg.think;
     c._thinkAt = this.t + tMin + Math.random() * (tMax - tMin);
     const f = this.world.fountain[c.team];
+    if (c._sparBot) {
+      if (cfg.spellUse) this._botSpells(c);
+      const me = this.state.champions.get(this.localId);
+      const target = (me && !me.dead && me.team !== c.team && !this._hiddenFrom(me, c.team))
+        ? me
+        : this._nearestEnemy(c, 2200, true);
+      if (target && target.champ && this._isSafeSparPos(target.x, target.y, ENEMY[c.team])) {
+        const d = dist(c, target);
+        if (c.hp < c.maxHp * 0.2 && d < 320) {
+          const nx = (c.x - target.x) / Math.max(1, d);
+          const ny = (c.y - target.y) / Math.max(1, d);
+          const raw = this.world.clampToMap(c.x + nx * 260, c.y + ny * 260);
+          const back = this.nav.nearestFree(raw.x, raw.y, CHAMP_RADIUS);
+          c._order = { type: 'move', x: back.x, y: back.y };
+          c.targetId = '';
+          this._botMaintain(c, target);
+          if (Math.random() < cfg.offlineCastProb) this._botCast(c, target);
+          return;
+        }
+        if (d <= c.range + 420) {
+          c._order = { type: 'attack', id: target.id };
+          c.targetId = target.id;
+          this._botStance(c, target);
+          this._botMaintain(c, target);
+          if (Math.random() < Math.max(0.55, cfg.offlineCastProb)) this._botCast(c, target);
+          return;
+        }
+        c._order = { type: 'move', x: target.x, y: target.y };
+        c.targetId = '';
+        return;
+      }
+      const home = c._sparHome || f;
+      if (dist(c, home) > 90) {
+        c._order = { type: 'move', x: home.x, y: home.y };
+        c.targetId = '';
+      }
+      return;
+    }
     if (c.hp < c.maxHp * cfg.retreatHp && dist(c, f) > 900) { c._order = { type: 'move', x: f.x, y: f.y }; c.targetId = ''; return; }
     if (c.hp < c.maxHp * 0.95 && dist(c, f) < R.FOUNTAIN_RADIUS * 0.6) return; // heal up
     if (c._pingDanger) {
@@ -2712,8 +2915,8 @@ export class OfflineSim {
       ? (R.MINIONS.super?.auraArmor || 20)
       : 0;
     let resist = isMagic
-      ? (target.champ ? (target.mr || 30) : target.kind === 'dummy' ? (target.mr || 40) : target.kind === 'tower' ? (R.TOWER.armor + plateBonus) : target.kind === 'inhibitor' ? R.INHIBITOR.armor : target.kind === 'core' ? R.CORE.armor : target.kind === 'super' ? (R.MINIONS.super.mr ?? 0) : 0)
-      : (target.champ ? target.armor : target.kind === 'dummy' ? (target.armor || 40) : target.kind === 'tower' ? (R.TOWER.armor + plateBonus) : target.kind === 'inhibitor' ? R.INHIBITOR.armor : target.kind === 'core' ? R.CORE.armor : target.kind === 'super' ? (R.MINIONS.super.armor || 80) : target.kind === 'siege_bot' ? (R.CI_BOT.armor || 25) : superArmorBonus);
+      ? (target.champ ? (target.mr ?? 30) : target.kind === 'dummy' ? (target.mr ?? 40) : target.kind === 'tower' ? (R.TOWER.armor + plateBonus) : target.kind === 'inhibitor' ? R.INHIBITOR.armor : target.kind === 'core' ? R.CORE.armor : target.kind === 'super' ? (R.MINIONS.super.mr ?? 0) : 0)
+      : (target.champ ? (target.armor ?? 0) : target.kind === 'dummy' ? (target.armor ?? 40) : target.kind === 'tower' ? (R.TOWER.armor + plateBonus) : target.kind === 'inhibitor' ? R.INHIBITOR.armor : target.kind === 'core' ? R.CORE.armor : target.kind === 'super' ? (R.MINIONS.super.armor || 80) : target.kind === 'siege_bot' ? (R.CI_BOT.armor || 25) : superArmorBonus);
     if (!isMagic && target.champ && (target._tankUntil || 0) > this.t) resist += (target._tankStacks || 0) * 3;
     const shred = (target.champ && (target._auditUntil || 0) > this.t) ? 0.15 : 0;
     const pen = src?.champ ? (isMagic ? (src._mrPen || 0) : (src._armorPen || 0)) : 0;
@@ -2939,6 +3142,8 @@ export class OfflineSim {
           physPct: Math.round((bt.physical / sumT) * 100),
           magicPct: Math.round((bt.magic / sumT) * 100),
           truePct: Math.round((bt.true / sumT) * 100),
+          armor: target.armor ?? 0,
+          mr: target.mr ?? 0,
           ts: this.t,
         });
       }
@@ -3107,7 +3312,7 @@ export class OfflineSim {
       target._pingGoal = null; target._pingDanger = null; target._multiCount = 0; target._multiUntil = 0;
       target._ignite = null; target._ghostUntil = 0; target._spMsUntil = 0;
       target.action = 'dead'; target.action_seq++; target.recallUntil = 0;
-      target.respawnAt = this.t + R.respawnMs(target.level);
+      target.respawnAt = this.t + (target._sparBot ? 3000 : R.respawnMs(target.level));
       this._despawnPet(target);
       this._kitDown(target);
       if (target.id === this.localId) {
@@ -3590,8 +3795,28 @@ export class OfflineSim {
   }
 
   _respawn(c) {
-    const f = this.world.fountain[c.team];
-    c.dead = false; c.x = f.x; c.y = f.y; c.hp = c.maxHp; c.mana = c.maxMana; c.action = 'idle'; c.action_seq++;
+    let rx, ry;
+    if (c._sparBot) {
+      const me = this.state.champions.get(this.localId);
+      const anchor = c._sparHome || (me ? this.world.clampToMap(me.x + 300, me.y) : this.world.fountain[c.team]);
+      let pos = this.nav.nearestFree(anchor.x, anchor.y, CHAMP_RADIUS);
+      if (!this._isSafeSparPos(pos.x, pos.y, ENEMY[c.team])) {
+        pos = this.nav.nearestFree(this.world.w * 0.5, this.world.h * 0.5, CHAMP_RADIUS);
+      }
+      rx = pos.x; ry = pos.y;
+      if (me && me.level > c.level) {
+        const diff = me.level - c.level;
+        c.level = me.level;
+        c.xp = R.XP_TABLE[c.level - 1] || c.xp;
+        c.skillPoints = (c.skillPoints || 0) + diff;
+        this._autoSpendSkills(c);
+        this._recalc(c, true);
+      }
+    } else {
+      const f = this.world.fountain[c.team];
+      rx = f.x; ry = f.y;
+    }
+    c.dead = false; c.x = rx; c.y = ry; c.hp = c.maxHp; c.mana = c.maxMana; c.action = 'idle'; c.action_seq++;
     c._nav = null; c._order = null; c.attackMove = null; c.targetId = '';
     c._pingGoal = null; c._pingDanger = null; c._multiCount = 0; c._multiUntil = 0;
     if (c._dmgLedger) c._dmgLedger.length = 0;

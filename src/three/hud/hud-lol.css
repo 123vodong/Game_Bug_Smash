@@ -221,7 +221,9 @@
 .bsh-np.small .nt {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
+  max-width: none;
+  overflow: visible;
   font-size: 11.5px;
   white-space: nowrap;
   text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000;
@@ -689,6 +691,12 @@
   box-shadow: var(--frame-shadow);
   z-index: 60;
 }
+#bsh-root .bsx-sbx .bsx-sb {
+  min-height: 22px;
+  padding: 2px 6px;
+  font-size: 10px;
+  line-height: 1.15;
+}
 #bsh-root.bsx-shop-open .bsx-sbx,
 #bsh-root.bsx-shop-open #bs-dps-meter,
 body.bsx-shop-open #bs-dps-meter,
@@ -696,8 +704,8 @@ body.bsx-shop-open #bs-dps-meter,
 body.bs-story-dlg-open #bsh-root .bsh-kit,
 body.bs-story-dlg-open #bsh-root .bsh-ccrow { display: none !important; }
 #bsh-root.bsx-sandbox .bsh-tip { display: none !important; }
-#bsh-root.bsx-sandbox .bsh-target { top: calc(112px + var(--sa-t)); }
-#bsh-root.bsx-sandbox .bsh-left { top: calc(232px + var(--sa-t)); }
+#bsh-root.bsx-sandbox .bsh-target { top: calc(136px + var(--sa-t)); }
+#bsh-root.bsx-sandbox .bsh-left { top: calc(256px + var(--sa-t)); }
 
 #bsh-root .bsh-death {
   inset: 0;
@@ -3687,4 +3695,63 @@ body.bs-low-fx #bsh-root .bsh-banner.show .bn-plate::after,
     display: none !important;
     animation: none !important;
   }
+}
+
+/* ======================= Practice Tool 3.0 Resist & Spar AI Telemetry Badges ======================= */
+#bs-dps-meter .dps-res {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 6px;
+  padding: 2px 7px;
+  border-radius: 3px;
+  background: rgba(8, 22, 34, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.52);
+  color: #bae6fd;
+  font: 800 10px/1.2 Consolas, "Courier New", monospace;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.05em;
+}
+#bs-dps-meter .dps-res.has-res {
+  background: rgba(34, 20, 62, 0.92);
+  border-color: rgba(167, 139, 250, 0.78);
+  color: #e9d5ff;
+}
+#bsh-root .bsh-np.small .np-resist {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  margin-left: 4px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(6, 16, 28, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.72);
+  color: #bae6fd;
+  font: 800 9.5px/1.05 Consolas, "Courier New", monospace;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.03em;
+  text-shadow: none;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+}
+#bsh-root .bsh-np.small .np-resist.has-res {
+  background: rgba(34, 18, 60, 0.94);
+  border-color: #c084fc;
+  color: #f3e8ff;
+}
+#bsh-root .bsh-np.champ .np-spar {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, rgba(84, 18, 28, 0.95), rgba(32, 8, 14, 0.97));
+  border: 1px solid #ff6b6b;
+  color: #ffe0e0;
+  font: 800 9px/1.05 Consolas, "Courier New", monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  text-shadow: none;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
 }

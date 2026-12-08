@@ -356,7 +356,7 @@ const EXTRAS_CSS = `
 #bs-dps-meter{
   position:fixed;
   left:calc(8px + var(--sa-l, env(safe-area-inset-left, 0px)));
-  bottom:calc(272px + var(--sa-b, env(safe-area-inset-bottom, 0px)));
+  bottom:calc(172px + var(--sa-b, env(safe-area-inset-bottom, 0px)));
   z-index:9380;
   width:236px;
   padding:8px 10px;
@@ -471,23 +471,84 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
     try { input?.applySettings?.(settings); } catch (_) { /* ignore */ }
   }
 
-  // ---------- sandbox toolbar & Practice Tool 2.0 Combat Telemetry ----------
+  // ---------- sandbox toolbar & Practice Tool 3.0 Combat Telemetry ----------
   let sbx = null, sbxTitle = null, dpsEl = null;
   const sbxBtns = {};
+  const RESIST_STEPS = [0, 50, 100, 150, 200];
   let sbxCollapsed = false;
   let dpsOpen = false;
   let dpsSessionTotal = 0, dpsPeakBurst = 0, dpsHits = 0;
-  let dDps = null, dPeak = null, dLast = null, dTot = null;
+  let dummyArmor = 0, dummyMr = 0;
+  let dDps = null, dPeak = null, dLast = null, dTot = null, dRes = null;
   let dMixP = null, dMixM = null, dMixT = null, dLegP = null, dLegM = null, dLegT = null;
   const DPS_FMT = (n) => Math.max(0, Math.round(Number(n) || 0)).toLocaleString('en-US');
   const DPS_COLORS = { physical: '#f59e0b', magic: '#a78bfa', true: '#ffffff' };
   const DPS_TAGS = { physical: 'PHYS', magic: 'MAG', true: 'TRUE' };
+
+  const fireSandbox = (cmd, payload = {}) => {
+    if (typeof opts.onSandbox === 'function') opts.onSandbox(cmd, payload);
+    else send(cmd, payload);
+  };
+
+  function readDummyResist() {
+    if (sim && sim.dummyResist != null) {
+      if (typeof sim.dummyResist === 'object') {
+        const ar = Number(sim.dummyResist.armor);
+        const mr = Number(sim.dummyResist.mr);
+        if (Number.isFinite(ar)) dummyArmor = Math.max(0, Math.round(ar));
+        if (Number.isFinite(mr)) dummyMr = Math.max(0, Math.round(mr));
+      } else if (Number.isFinite(Number(sim.dummyResist))) {
+        const v = Math.max(0, Math.round(Number(sim.dummyResist)));
+        dummyArmor = v;
+        dummyMr = v;
+      }
+    }
+    return { armor: dummyArmor, mr: dummyMr };
+  }
+
+  function hasLiveSparBot() {
+    if (sim && sim.sparBotId) return true;
+    const st = source && source.state ? source.state() : null;
+    if (st && st.champions && typeof st.champions.forEach === 'function') {
+      let found = false;
+      st.champions.forEach((c, key) => {
+        if (!found && c && (c._sparBot || key === 'spar_bot' || c.id === 'spar_bot')) found = true;
+      });
+      return found;
+    }
+    return false;
+  }
+
+  function fmtResistBtnLabel(ar, mr) {
+    const vars = { val: ar, armor: ar, ar, mr };
+    const raw = tr('prac.resist', 'AR/MR: {val}', vars);
+    if (raw.includes(String(ar))) return raw;
+    return `${raw}: ${ar}`;
+  }
+
+  function fmtResistChipLabel(ar, mr) {
+    const vars = { ar, mr, armor: ar, val: ar };
+    const raw = tr('prac.resistChip', 'AR {ar} / MR {mr}', vars);
+    if (raw.includes(String(ar))) return raw;
+    return `${raw} ${ar}/${mr}`;
+  }
+
+  function paintDpsResist(ar, mr) {
+    if (!dRes) return;
+    const a = Math.max(0, Math.round(Number(ar) || 0));
+    const m = Math.max(0, Math.round(Number(mr) || 0));
+    const txt = fmtResistChipLabel(a, m);
+    setHtml(dRes, `${hudIconHtml('shield', 11, a > 0 || m > 0 ? '#a78bfa' : '#38bdf8')}<span>${esc(txt)}</span>`);
+    dRes.classList.toggle('has-res', a > 0 || m > 0);
+  }
 
   function paintDps(m) {
     if (!m || !dpsEl) return;
     const dmg = Math.max(0, Math.round(Number(m.dmg) || 0));
     const total3s = Math.max(0, Math.round(Number(m.total) || 0));
     const dps = Math.max(0, Math.round(Number(m.dps) || 0));
+    if (Number.isFinite(m.armor)) dummyArmor = Math.max(0, Math.round(m.armor));
+    if (Number.isFinite(m.mr)) dummyMr = Math.max(0, Math.round(m.mr));
     if (dmg > 0) {
       dpsSessionTotal += dmg;
       dpsHits += 1;
@@ -519,6 +580,7 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
     setText(dLegP, `P ${pPct}%`);
     setText(dLegM, `M ${mPct}%`);
     setText(dLegT, `T ${tPct}%`);
+    paintDpsResist(dummyArmor, dummyMr);
   }
 
   function setDpsOpen(next) {
@@ -556,6 +618,17 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
       const lbl = tr('prac.dps', 'DPS');
       setText(sbxBtns.dps, dpsOpen ? `${lbl}: ON` : lbl);
       sbxBtns.dps.classList.toggle('on', dpsOpen);
+    }
+    if (sbxBtns.resist) {
+      const { armor, mr } = readDummyResist();
+      setText(sbxBtns.resist, fmtResistBtnLabel(armor, mr));
+      sbxBtns.resist.classList.toggle('on', armor > 0 || mr > 0);
+      paintDpsResist(armor, mr);
+    }
+    if (sbxBtns.spar) {
+      const sparOn = hasLiveSparBot();
+      setText(sbxBtns.spar, sparOn ? tr('prac.sparOff', 'CLEAR SPAR') : tr('prac.sparOn', '+SPAR BOT'));
+      sbxBtns.spar.classList.toggle('on', sparOn);
     }
     if (sim) {
       setText(sbxBtns.cd, `${t('prac.noCd')}: ${sim.noCd ? 'ON' : 'OFF'}`);
@@ -624,6 +697,24 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
     mk(row2, 'herald', tr('prac.herald', 'CI RUNNER'), '#ff9800', () => send('spawnEpic', { kind: 'herald' }), true);
     mk(row2, 'deadline', tr('prac.deadline', 'DEADLINE'), '#ff5e5e', () => send('spawnEpic', { kind: 'deadline' }), true);
     mk(row2, 'dummy', t('prac.dummy'), '#ff8a8a', () => send('spawnDummy', {}));
+    const resistBtn = mk(row2, 'resist', fmtResistBtnLabel(0, 0), '#a78bfa', () => {
+      const { armor } = readDummyResist();
+      const idx = RESIST_STEPS.findIndex((v) => v > armor);
+      const next = idx >= 0 ? RESIST_STEPS[idx] : RESIST_STEPS[0];
+      dummyArmor = next;
+      dummyMr = next;
+      fireSandbox('setDummyResist', { armor: next, mr: next });
+      syncSandboxUi();
+    }, true);
+    resistBtn.dataset.prac3 = '1';
+    resistBtn.dataset.act = 'dummy-resist';
+    const sparBtn = mk(row2, 'spar', tr('prac.sparOn', '+SPAR BOT'), '#ff7b7b', () => {
+      if (hasLiveSparBot()) fireSandbox('clearSparBot', {});
+      else fireSandbox('spawnSparBot', {});
+      syncSandboxUi();
+    }, true);
+    sparBtn.dataset.prac3 = '1';
+    sparBtn.dataset.act = 'spar-bot';
     mk(row2, 'clear', t('prac.clearDummy'), '#ff5e5e', () => { send('clearDummies', {}); resetDpsTelemetry(false); });
 
     // Live Combat Telemetry / DPS Meter widget (#bs-dps-meter)
@@ -639,6 +730,7 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
       + `<button type="button" class="dps-hbtn" data-d="rst">${esc(tr('prac.resetDps', 'RESET'))}</button>`
       + `<button type="button" class="dps-hbtn" data-d="cls" title="Collapse">x</button>`
       + `</span></div>`
+      + `<div class="dps-res" data-d="res"></div>`
       + `<div class="dps-kpi">`
       + `<div class="dps-card"><span class="dps-lbl">DPS</span><span class="dps-big" data-d="dps">0 /s</span></div>`
       + `<div class="dps-card"><span class="dps-lbl">3S PEAK</span><span class="dps-big peak" data-d="peak">0</span></div>`
@@ -649,6 +741,7 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
       + `</div>`
       + `<div class="dps-mix"><i class="m-phys" style="width:0%"></i><i class="m-mag" style="width:0%"></i><i class="m-true" style="width:0%"></i></div>`
       + `<div class="dps-leg"><span data-d="lp">P 0%</span><span data-d="lm">M 0%</span><span data-d="lt">T 0%</span></div>`;
+    dRes = dpsEl.querySelector('[data-d="res"]');
     dDps = dpsEl.querySelector('[data-d="dps"]');
     dPeak = dpsEl.querySelector('[data-d="peak"]');
     dLast = dpsEl.querySelector('[data-d="last"]');
@@ -1626,6 +1719,17 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
         const inv = !!sim.towersInvuln;
         setText(sbxBtns.towers, inv ? tr('prac.towersInvuln', 'TOWERS: INVULN') : tr('prac.towersLive', 'TOWERS: LIVE'));
         sbxBtns.towers.classList.toggle('on', inv);
+      }
+      if (sbxBtns.resist) {
+        const { armor, mr } = readDummyResist();
+        setText(sbxBtns.resist, fmtResistBtnLabel(armor, mr));
+        sbxBtns.resist.classList.toggle('on', armor > 0 || mr > 0);
+        paintDpsResist(armor, mr);
+      }
+      if (sbxBtns.spar) {
+        const sparOn = hasLiveSparBot();
+        setText(sbxBtns.spar, sparOn ? tr('prac.sparOff', 'CLEAR SPAR') : tr('prac.sparOn', '+SPAR BOT'));
+        sbxBtns.spar.classList.toggle('on', sparOn);
       }
     }
     if (me && touchBtns.q) {

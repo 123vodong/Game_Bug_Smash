@@ -6,8 +6,17 @@
 import { CHAMPIONS, parseCcTags, parseKitTags, CC_TYPES } from '../../../shared/moba/champions.js';
 import { RECALL_MS, INHIBITOR, parseInhibitorRespawns, parseBounties } from '../../../shared/moba/rules.js';
 import { hatById } from '../../data/cosmetics.js';
+import { t as trI18n } from '../../core/I18n.js';
 import { hudIconHtml, iconHtml } from './shop.js';
 import { IS_MOBILE } from '../core/Quality.js';
+
+const escHtml = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const trNp = (key, fallback, vars) => {
+  const s = trI18n(key, vars);
+  if (s && s !== key) return s;
+  if (!vars) return fallback;
+  return String(fallback).replace(/\{(\w+)\}/g, (_, k) => (vars[k] == null ? '' : String(vars[k])));
+};
 
 const UNIT_NAMES = {
   dummy: 'Training Dummy', big: 'Memory Leak', medium: 'Stubborn Bug',
@@ -383,15 +392,21 @@ export function createNameplates({ source, project, root }) {
     sCls(p.el, `bsh-np champ ${rel}`);
     sText(p.lv, String(c.level | 0));
 
-    // Vector badge tags (bot / rank crown / hat) - zero emojis, dirty-checked signature
-    const tgSig = `${c.isBot ? 1 : 0}|${c.rank || ''}|${c.hat || ''}`;
+    // Vector badge tags (spar AI / bot / rank crown / hat) - zero emojis, dirty-checked signature
+    const isSpar = !!(c._sparBot || id === 'spar_bot');
+    const sparLabel = isSpar ? trNp('prac.sparBadge', 'SPAR AI') : '';
+    const tgSig = `${isSpar ? 1 : 0}|${sparLabel}|${c.isBot ? 1 : 0}|${c.rank || ''}|${c.hat || ''}`;
     if (p._tgSig !== tgSig) {
       p._tgSig = tgSig;
       const hat = c.hat ? hatById(c.hat) : null;
       let tgHtml = '';
-      if (c.isBot) tgHtml += hudIconHtml('bot', 12, '#8ea3b0');
+      if (isSpar) {
+        tgHtml += `<span class="np-spar">${hudIconHtml('target', 10, '#ff8a8a')}<span>${escHtml(sparLabel)}</span></span>`;
+      } else if (c.isBot) {
+        tgHtml += hudIconHtml('bot', 12, '#8ea3b0');
+      }
       if (c.rank && /Principal|Lead|Staff/i.test(c.rank)) tgHtml += hudIconHtml('crown', 12, '#f0d58a');
-      if (hat && hat.id) tgHtml += `<span class="np-hat" title="${hat.name || ''}">${iconHtml(HAT_SVG_BADGE, 12, 'np-ic', '#0ac8b9')}</span>`;
+      if (hat && hat.id) tgHtml += `<span class="np-hat" title="${escHtml(hat.name || '')}">${iconHtml(HAT_SVG_BADGE, 12, 'np-ic', '#0ac8b9')}</span>`;
       sHtml(p.tg, tgHtml);
       sHid(p.tg, !tgHtml);
     }
@@ -575,6 +590,7 @@ export function createNameplates({ source, project, root }) {
     sCls(p.el, `bsh-np small ${rel}${big ? ' big' : ''}${isEpic ? ' epic' : ''}${isStruct ? ' struct' : ''}${lastHit ? ' exec' : ''}`);
 
     if (isStruct) {
+      if (p._dumSig) { p._dumSig = ''; p.nt._h = undefined; }
       const stSig = `${k}|${e.invulnerable ? 1 : 0}`;
       if (p._stSig !== stSig) {
         p._stSig = stSig;
@@ -584,8 +600,23 @@ export function createNameplates({ source, project, root }) {
         sHtml(p.nt, `${lockIcon}<span>${label}</span>`);
       }
       sHid(p.nt, false);
+    } else if (k === 'dummy') {
+      if (p._stSig) { p._stSig = ''; p.nt._h = undefined; }
+      const ar = Math.max(0, Math.round(Number(e.armor ?? 0)));
+      const mr = Math.max(0, Math.round(Number(e.mr ?? 0)));
+      const rawChip = trNp('prac.resistChip', 'AR {ar} / MR {mr}', { ar, mr, armor: ar, val: ar });
+      const chipTxt = rawChip.includes(String(ar)) ? rawChip : `${rawChip} ${ar}/${mr}`;
+      const dumSig = `${ar}|${mr}|${chipTxt}`;
+      if (p._dumSig !== dumSig) {
+        p._dumSig = dumSig;
+        p.nt._v = undefined;
+        const icCol = ar > 0 || mr > 0 ? '#a78bfa' : '#38bdf8';
+        sHtml(p.nt, `<span>${UNIT_NAMES.dummy}</span><span class="np-resist${ar > 0 || mr > 0 ? ' has-res' : ''}">${hudIconHtml('shield', 10, icCol)}<span>${escHtml(chipTxt)}</span></span>`);
+      }
+      sHid(p.nt, false);
     } else {
       if (p._stSig) { p._stSig = ''; p.nt._h = undefined; }
+      if (p._dumSig) { p._dumSig = ''; p.nt._h = undefined; }
       const name = big ? UNIT_NAMES[k] || '' : '';
       sText(p.nt, name);
       sHid(p.nt, !name);

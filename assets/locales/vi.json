@@ -768,5 +768,10 @@
   "ann.quadra": "H\u1ea0 G\u1ee4C T\u1ee8",
   "ann.penta": "QU\u00c9T S\u1ea0CH NG\u0168 S\u00c1T",
   "ann.shutdown": "CH\u1ea4M D\u1ee8T CHU\u1ed6I",
-  "ann.ace": "QU\u00c9T S\u1ea0CH \u0110\u1ed8I"
+  "ann.ace": "QU\u00c9T S\u1ea0CH \u0110\u1ed8I",
+  "prac.resist": "GI\u00c1P/KP: {val}",
+  "prac.sparOn": "+BOT \u0110\u1ea4U T\u1eacP",
+  "prac.sparOff": "X\u00d3A BOT T\u1eacP",
+  "prac.sparBadge": "BOT T\u1eacP",
+  "prac.resistChip": "GI\u00c1P {ar} / KP {mr}"
 }
