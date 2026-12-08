@@ -1,12 +1,206 @@
-// Themed-VFX kit for per-skill styles. Everything is built from the shared primitives (1 instanced shape draw + 1 Points draw):
-// no textures, no new draw calls, no per-frame allocation (scratch vectors, pooled shapes/particles, counts scaled down on 'lite').
-// All coordinates/sizes in sim px; kit converts to scene units (S = 0.01).
+// Themed-VFX kit for per-skill styles and Phase 1 AAA 3D VFX runtime helpers.
+// Zero per-frame allocations (pre-allocated scratch vectors/objects, pooled shapes/particles/vfxPool),
+// deterministic seeded RNG, bone/socket queries, 5-beat choreography, and optical post-pass hooks.
+// Legacy helpers accept sim px and convert to scene units (S = 0.01); AAA helpers use world Vector3 / toWorld().
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
+import * as THREE from 'three';
+import { createSeededRng, evaluateFiveBeat } from '../vfx-kit/VfxTimeline.js';
+import { parseKitTags } from '../../../../shared/moba/champions.js';
+
+const SOCKET_Y_FALLBACK = {
+  weapon_tip: 0.85,
+  hand_r: 0.78,
+  hand_l: 0.78,
+  chest: 0.85,
+  head: 1.45,
+  feet: 0.04,
+};
+const EMPTY_TAGS = Object.freeze({});
+
 export function createKit(b) {
-  const { sh, parts, SH, S, rnd, mix, lite } = b;
+  const { sh, parts, SH, S, lite } = b;
+  const rng = typeof b.rng === 'function' ? b.rng : createSeededRng(1337);
+  const rnd = typeof b.rnd === 'function'
+    ? b.rnd
+    : (a = 1, b2) => (b2 === undefined ? rng() * a : a + rng() * (b2 - a));
+  const mix = typeof b.mix === 'function'
+    ? b.mix
+    : (a, b2) => (rng() < 0.5 ? a : b2);
   const n = (v) => Math.max(1, Math.round(v * (lite ? 0.55 : 1)));
   const A = { x: 0, y: 0 }, M = { x: 0, y: 0 };
   const fin = Number.isFinite;
-  const k = { ...b, n };
+
+  // Pre-allocated scratch objects for zero-allocation queries
+  const _sockPos = new THREE.Vector3();
+  const _sockDir = new THREE.Vector3(0, 0, 1);
+  const _worldPos = new THREE.Vector3();
+  const _basisOut = { pos: _sockPos, dir: _sockDir };
+  const _beatOut = {
+    beat: 'anticipation',
+    progress: 0,
+    anticipation: 0,
+    telegraph: 0,
+    holdDip: 0,
+    climax: 0,
+    sustain: 0,
+    aftermath: 0,
+    hdrMul: 1,
+    alive: true,
+  };
+  const _impArg = {
+    worldPos: null,
+    camera: null,
+    dur: undefined,
+    washA: undefined,
+    washB: undefined,
+    shockwave: 0,
+    shockDur: undefined,
+    flash: 0,
+    colorWash: 0,
+    chroma: 0,
+    impactFrame: 0,
+    impactDur: undefined,
+    impactMode: undefined,
+    impactAngle: undefined,
+    heatHaze: 0,
+    bubbleDistort: 0,
+    bubbleRadius: 0,
+    blackHoleMass: 0,
+    blackHoleRadius: 0,
+  };
+
+  const k = { ...b, n, rng, rnd, mix };
+
+  /** Read-only entity lookup (champions / units / structures). */
+  k.ent = (id) => (typeof b.ent === 'function' ? b.ent(id) : null);
+
+  /** Parsed kit:* tag map from entity buffs (returns frozen empty object if absent). */
+  k.kitTags = (id) => {
+    const e = k.ent(id);
+    return e && e.buffs ? parseKitTags(e.buffs) : EMPTY_TAGS;
+  };
+
+  /** Zero-alloc sim (x, y) -> Three.js world (x * S, yWorld, y * S). Uses scratch Vector3 if outVec3 omitted. */
+  k.toWorld = (xSim, ySim, yWorld = 0.05, outVec3 = _worldPos) => {
+    outVec3.set((fin(xSim) ? xSim : 0) * S, yWorld, (fin(ySim) ? ySim : 0) * S);
+    return outVec3;
+  };
+
+  /**
+   * Resolves world-space bone/socket position for an entity into outVec3 and returns outVec3.
+   * NOTE: If outVec3 is omitted, writes into an internal scratch THREE.Vector3 (consume immediately).
+   */
+  k.socketPos = (id, socketName = 'weapon_tip', outVec3 = _sockPos) => {
+    if (b.units && typeof b.units.getSocketWorldPos === 'function') {
+      if (b.units.getSocketWorldPos(id, socketName, outVec3)) return outVec3;
+    }
+    const p = b.pos ? b.pos(id) : null;
+    const h = SOCKET_Y_FALLBACK[socketName] !== undefined ? SOCKET_Y_FALLBACK[socketName] : 0.85;
+    if (p && fin(p.x, p.y)) outVec3.set(p.x * S, h, p.y * S);
+    else outVec3.set(0, h, 0);
+    return outVec3;
+  };
+
+  /**
+   * Resolves world-space socket position and unit forward direction.
+   * NOTE: Returns a reused scratch `{ pos, dir }` container; pass explicit outPos/outDir to retain values.
+   */
+  k.socketBasis = (id, socketName = 'weapon_tip', outPos = _sockPos, outDir = _sockDir) => {
+    if (b.units && typeof b.units.getSocketBasis === 'function') {
+      if (b.units.getSocketBasis(id, socketName, outPos, outDir)) {
+        _basisOut.pos = outPos;
+        _basisOut.dir = outDir;
+        return _basisOut;
+      }
+    }
+    k.socketPos(id, socketName, outPos);
+    const e = k.ent(id);
+    const yaw = e && fin(e.yaw) ? e.yaw : (e && fin(e.facing) ? e.facing : 0);
+    const dx = Math.sin(yaw);
+    const dz = Math.cos(yaw);
+    const len = Math.hypot(dx, dz);
+    if (len > 1e-5) outDir.set(dx / len, 0, dz / len);
+    else outDir.set(0, 0, 1);
+    _basisOut.pos = outPos;
+    _basisOut.dir = outDir;
+    return _basisOut;
+  };
+
+  /** Triggers reactive character Fresnel rim pulse on a champion view. */
+  k.pulseRim = (id, colorHex, intensity = 1.4, dur = 0.35) => {
+    if (b.units && typeof b.units.pulseRim === 'function') {
+      b.units.pulseRim(id, colorHex, intensity, dur);
+    }
+  };
+
+  /** Triggers anticipation pull-back / cast recoil impulse on a champion view. */
+  k.recoil = (id, slot, strength = 0.45) => {
+    if (b.units && typeof b.units.triggerCastRecoil === 'function') {
+      b.units.triggerCastRecoil(id, slot, strength);
+    }
+  };
+
+  /** Registers a scrubbable 5-beat parametric AAA effect on the shared VfxPool. */
+  k.spawnEffect = (spec) => (b.vfxPool ? b.vfxPool.spawnEffect(spec) : null);
+
+  /** Direct reference to the shared VfxPool registry (borrowMesh, borrowLightning, borrowTrail, geoLib, stats). */
+  k.vfxPool = b.vfxPool || null;
+
+  /** Evaluates the canonical 5-beat choreography curve at age t (seconds). */
+  k.fiveBeat = (t, spec, out = _beatOut) => evaluateFiveBeat(t, spec, out);
+
+  /** Triggers optical post-processing impulse (shockwave, heat-haze, lensing, wash, impact frame). */
+  k.impactPost = (opts) => {
+    if (!b.impactController || typeof b.impactController.trigger !== 'function' || !opts) return;
+    _impArg.worldPos = opts.worldPos || null;
+    _impArg.camera = opts.camera || (typeof b.getCamera === 'function' ? b.getCamera() : b.camera) || null;
+    _impArg.dur = opts.dur;
+    _impArg.washA = opts.washA;
+    _impArg.washB = opts.washB;
+    _impArg.shockwave = opts.shockwave || 0;
+    _impArg.shockDur = opts.shockDur;
+    _impArg.flash = opts.flash || 0;
+    _impArg.colorWash = opts.colorWash || 0;
+    _impArg.chroma = opts.chroma || 0;
+    _impArg.impactFrame = opts.impactFrame || 0;
+    _impArg.impactDur = opts.impactDur;
+    _impArg.impactMode = opts.impactMode;
+    _impArg.impactAngle = opts.impactAngle;
+    _impArg.heatHaze = opts.heatHaze || 0;
+    _impArg.bubbleDistort = opts.bubbleDistort || 0;
+    _impArg.bubbleRadius = opts.bubbleRadius || 0;
+    _impArg.blackHoleMass = opts.blackHoleMass || 0;
+    _impArg.blackHoleRadius = opts.blackHoleRadius || 0;
+    b.impactController.trigger(_impArg);
+  };
+
+  /** Modulates selective HDR bloom strength briefly during impact climax (no-op when bloom is off). */
+  k.bloomPulse = (peakStrength = 0.48, dur = 0.16) => {
+    if (typeof b.bloomPulse === 'function') b.bloomPulse(peakStrength, dur);
+  };
+
+  /** Triggers a pooled PointLight using sim (xSim, ySim) and world height zWorld. */
+  k.light = (xSim, ySim, zWorld, colorHex, peak = 10, dur = 0.25) => {
+    if (typeof b.lightWorld === 'function') {
+      b.lightWorld(xSim * S, zWorld, ySim * S, colorHex, peak, dur);
+    }
+  };
+
+  /** Triggers a pooled PointLight using direct Three.js world coordinates (wx, wy, wz). */
+  k.lightWorld = (wx, wy, wz, colorHex, peak = 10, dur = 0.25) => {
+    if (typeof b.lightWorld === 'function') {
+      b.lightWorld(wx, wy, wz, colorHex, peak, dur);
+    }
+  };
+
+  /** Adds camera trauma shake (clamped to 0 when reducedMotion is enabled). */
+  k.shake = (amt) => {
+    if (typeof b.addShake === 'function') b.addShake(amt);
+  };
+
+  /** Reference to the authoritative ground telegraph pool (telegraph.js). */
+  k.telegraph = b.tg || null;
+
   /** caster position (scratch object, consume immediately) */
   k.me = (m, o = M) => { const p = b.pos(m.sid); if (p) { o.x = p.x; o.y = p.y; } else if (fin(m.x0) && fin(m.y0)) { o.x = m.x0; o.y = m.y0; } else { o.x = fin(m.x) ? m.x : 0; o.y = fin(m.y) ? m.y : 0; } return o; };
   /** best target point of a message (m.x/y, else m.x1/y1, else caster) */
@@ -27,23 +221,23 @@ export function createKit(b) {
   /** binary glyphs: 0 = small ring, 1 = thin vertical bar (Zero) */
   k.bits = (x, y, r, color, count = 6, dur = 0.7) => {
     for (let i = 0, c = n(count); i < c; i++) {
-      const a = rnd(6.283), d = Math.sqrt(Math.random()) * r, px = x + Math.cos(a) * d, py = y + Math.sin(a) * d, dl = rnd(0.25);
+      const a = rnd(6.283), d = Math.sqrt(rng()) * r, px = x + Math.cos(a) * d, py = y + Math.sin(a) * d, dl = rnd(0.25);
       if (i & 1) shape(SH.RING, px, py, 16, color, { dur, delay: dl, z: 0.3 }); else shape(SH.STREAK, px, py, 18, color, { dur, delay: dl, sz: 4, rot: 1.5708, z: 0.3 });
     }
-    for (let i = 0, c = n(8); i < c; i++) { const a = rnd(6.283), d = Math.sqrt(Math.random()) * r; k.dot(x + Math.cos(a) * d, y + Math.sin(a) * d, 0.2, mix(color, 0xffffff), 0.16, dur, 0, rnd(0.5, 1.5), 0, 0); }
+    for (let i = 0, c = n(8); i < c; i++) { const a = rnd(6.283), d = Math.sqrt(rng()) * r; k.dot(x + Math.cos(a) * d, y + Math.sin(a) * d, 0.2, mix(color, 0xffffff), 0.16, dur, 0, rnd(0.5, 1.5), 0, 0); }
   };
   /** red bug crosshair (Tester): ring + plus + diagonal tick */
   k.cross = (x, y, r, color = 0xff3b3b, dur = 0.55) => { k.ring(x, y, r, color, dur); shape(SH.PLUS, x, y, r * 1.1, color, { dur, alpha: 0.9 }); shape(SH.PLUS, x, y, r * 0.55, 0xffffff, { dur: dur * 0.8, rot: 0.785, alpha: 0.8 }); };
   k.pings = (x, y, r, color, count = 3, gap = 0.12) => { for (let i = 0, c = n(count); i < c; i++) k.ring(x, y, r * (1 - i * 0.18), color, 0.55, i * gap, 1 - i * 0.2); };
-  k.steam = (x, y, r, color, count = 10, rise = 1.4) => { for (let i = 0, c = n(count); i < c; i++) { const a = rnd(6.283), d = Math.sqrt(Math.random()) * r; k.dot(x + Math.cos(a) * d, y + Math.sin(a) * d, 0.1, color, rnd(0.2, 0.34), rnd(0.8, 1.3), rnd(-0.1, 0.1), rise * rnd(0.6, 1.2), 0, 0.6); } };
-  k.drops = (x, y, r, color, count = 8) => { for (let i = 0, c = n(count); i < c; i++) { const a = rnd(6.283), d = Math.sqrt(Math.random()) * r; k.dot(x + Math.cos(a) * d, y + Math.sin(a) * d, rnd(0.9, 1.8), color, rnd(0.12, 0.2), rnd(0.5, 0.8), 0, 0, 0, -9); } };
+  k.steam = (x, y, r, color, count = 10, rise = 1.4) => { for (let i = 0, c = n(count); i < c; i++) { const a = rnd(6.283), d = Math.sqrt(rng()) * r; k.dot(x + Math.cos(a) * d, y + Math.sin(a) * d, 0.1, color, rnd(0.2, 0.34), rnd(0.8, 1.3), rnd(-0.1, 0.1), rise * rnd(0.6, 1.2), 0, 0.6); } };
+  k.drops = (x, y, r, color, count = 8) => { for (let i = 0, c = n(count); i < c; i++) { const a = rnd(6.283), d = Math.sqrt(rng()) * r; k.dot(x + Math.cos(a) * d, y + Math.sin(a) * d, rnd(0.9, 1.8), color, rnd(0.12, 0.2), rnd(0.5, 0.8), 0, 0, 0, -9); } };
   /** stacked block tower (Stack) */
   k.tower = (x, y, color, count = 3, size = 60, delay = 0) => { for (let i = 0; i < count; i++) shape(SH.HEX, x, y, size * (1 - i * 0.1), i & 1 ? 0xb7ff9a : color, { dur: 0.7, delay: delay + i * 0.07, z: 0.1 + i * 0.22 }); };
   /** scatter-plot dots joined by thin lines (Model) */
   k.scatter = (x, y, r, color, c2, count = 8) => {
     let px = 0, py = 0;
     for (let i = 0, c = n(count); i < c; i++) {
-      const a = rnd(6.283), d = Math.sqrt(Math.random()) * r, qx = x + Math.cos(a) * d, qy = y + Math.sin(a) * d; k.dot(qx, qy, 0.25, i & 1 ? color : c2, 0.2, 0.8, 0, rnd(0.2, 0.8), 0, 0);
+      const a = rnd(6.283), d = Math.sqrt(rng()) * r, qx = x + Math.cos(a) * d, qy = y + Math.sin(a) * d; k.dot(qx, qy, 0.25, i & 1 ? color : c2, 0.2, 0.8, 0, rnd(0.2, 0.8), 0, 0);
       if (i > 0 && i < 4) shape(SH.STREAK, (px + qx) / 2, (py + qy) / 2, Math.hypot(qx - px, qy - py) / 2, c2, { rot: Math.atan2(qy - py, qx - px), sz: 4, dur: 0.6, alpha: 0.7, z: 0.25 });
       px = qx; py = qy;
     }
@@ -63,7 +257,7 @@ export function createKit(b) {
   k.flash = (x, y, r, color, dur = 0.35) => shape(SH.FLASH, x, y, r, color, { dur, z: 0.5 });
   k.blot = (x, y, r, color, dur = 0.8) => shape(SH.BLOT, x, y, r, color, { dur });
   k.ticks = (x, y, r, color, count = 8, dur = 0.6) => { for (let i = 0, c = n(count); i < c; i++) { const a = (i / c) * 6.283; shape(SH.STREAK, x + Math.cos(a) * r, y + Math.sin(a) * r, 14, color, { rot: a, sz: 4, dur, z: 0.2 }); } };
-  k.bubbles = (x, y, r, color, count = 8) => { for (let i = 0, c = n(count); i < c; i++) { const a = rnd(6.283), d = Math.sqrt(Math.random()) * r; k.dot(x + Math.cos(a) * d, y + Math.sin(a) * d, 0.1, color, rnd(0.16, 0.3), rnd(0.7, 1.2), 0, rnd(0.5, 1.2), 0, 0.5); } };
+  k.bubbles = (x, y, r, color, count = 8) => { for (let i = 0, c = n(count); i < c; i++) { const a = rnd(6.283), d = Math.sqrt(rng()) * r; k.dot(x + Math.cos(a) * d, y + Math.sin(a) * d, 0.1, color, rnd(0.16, 0.3), rnd(0.7, 1.2), 0, rnd(0.5, 1.2), 0, 0.5); } };
   k.sparks = (x, y, color, count = 8, spd = 3) => { for (let i = 0, c = n(count); i < c; i++) { const a = rnd(6.283), s = rnd(0.4, 1) * spd; k.dot(x, y, 0.5, mix(color, 0xffffff), 0.1, rnd(0.3, 0.5), Math.cos(a) * s, rnd(0.5, 2), Math.sin(a) * s, -6); } };
   return k;
 }

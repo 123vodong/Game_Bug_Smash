@@ -1,26 +1,35 @@
-// Renderer seam (breakdown 3.5). Owns WebGLRenderer + Scene + render loop pieces; delegates to
-// optional sibling modules, loaded lazily with stubs so this file works before they exist.
+// Renderer seam (breakdown 3.5). Owns WebGLRenderer + Scene + 2-pass DepthTexture + HDR EffectComposer pipeline;
+// delegates to optional sibling modules, loaded lazily with stubs so this file works before they exist.
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
 //
 // createRenderer({canvas, source, mode, opts}) -> Renderer (synchronous; module loading is async:
 // await r.ready before relying on world/units. frame() is safe to call earlier, it just draws the scene.)
 //   Renderer { ready:Promise, frame(dtMs), pick(sx,sy)->{ground:{x,y}|null, unitId|null}, project(wx,wy)->{x,y,visible},
-//              setQuality('low'|'med'|'high'), setDoor(id,state), dispose(), info (gl info), scene, camera, modules }
+//              setQuality('low'|'med'|'high'), setDoor(id,state), dispose(), info (gl info), scene, camera, modules, fxDebug }
 // opts: {quality:'low'|'med'|'high', autoQuality:boolean, fixedDt:boolean, onToast(msg), hud:boolean}
 //
 // Sibling module contracts (each default-exported factory OR named export, all optional):
 //   ../world/index.js  createWorld({THREE,scene,source,renderer,quality,mode}) -> {update(ctx), setDoor(id,s), setQuality(settings), sun?, dispose()}
-//   ../units/index.js  createUnits({THREE,scene,source,mode}) -> {sync(state,dtSec,tSec), pick(wx,wy)->id|null, dispose()}
-//   ../fx/router.js    createFx({THREE,scene,source,camera,mode}) -> {update(dtSec), shakeAmt?, setViewport?(hPx,fov), dispose()}
+//   ../units/index.js  createUnits({THREE,scene,vfxRootGroup,source,mode}) -> {sync(state,dtSec,tSec), pick(wx,wy)->id|null, dispose()}
+//   ../fx/router.js    createFx({THREE,scene,rootScene,opaqueGroup,vfxRootGroup,source,camera,units,depthShared,bloomPass,impactPass,impactController,...}) -> {update(dtSec), shakeAmt?, setViewport?(hPx,fov), fxDebug?, dispose()}
 //   ../hud/hud.js      createHud({source,project,mode,opts}) -> {update(ctx), dispose()}   (20 Hz, called by Renderer)
 //   ./Input.js         createInput({canvas,source,pick,project,camera,mode}) -> {update(dtSec), dispose()}
 //   ./Camera.js        createCamera({THREE,canvas,source,mode}) -> {camera, update(dtSec,shake), resize(w,h), dispose()}
 import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { createImpactPostPass, createImpactController, resetImpactPostUniforms } from '../fx/vfx-kit/ImpactPostPass.js';
 import { Quality, SHADOW_SIZE, qualityFromUrl, IS_MOBILE } from './Quality.js';
 import { FrameClock } from './Clock.js';
 import { FOUNTAIN_RADIUS as FOUNTAIN_R } from '../../../shared/moba/rules.js'; // read-only shared rule
 import { AudioManager } from '../../core/AudioManager.js';
 
 const S = 0.01; // sim px -> world units (same scale as the spike: world y maps to scene z)
+const BLOOM_BASE_STRENGTH = 0.32;
+const BLOOM_RADIUS = 0.28;
+const BLOOM_THRESHOLD = 1.06;
 const noop = () => {};
 const CAST_FX = new Set(['proj', 'circle', 'dash', 'blink', 'zone', 'cone', 'line', 'arc', 'tgt', 'buff', 'heal', 'obj', 'serve', 'deliver', 'rewind']);
 const OFFENSIVE_FX = new Set(['proj', 'circle', 'dash', 'zone', 'cone', 'line', 'arc', 'tgt', 'obj', 'serve', 'deliver']);
@@ -54,32 +63,214 @@ function stubCamera({ canvas, source }) {
 }
 
 export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
-  const gl = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, stencil: false, depth: true, precision: 'mediump', powerPreference: 'high-performance' });
+  const gl = new THREE.WebGLRenderer({
+    canvas,
+    antialias: false,
+    alpha: false,
+    stencil: false,
+    depth: true,
+    precision: IS_MOBILE ? 'mediump' : 'highp',
+    powerPreference: 'high-performance',
+  });
+  gl.shadowMap.type = THREE.PCFShadowMap;
+
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x14161c);
+
+  // Explicit scene graph partition: opaque geometry vs depth-sampling VFX/overlays (zero WebGL2 feedback loops)
+  const opaqueGroup = new THREE.Group();
+  opaqueGroup.name = 'opaque-root';
+  scene.add(opaqueGroup);
+
+  const vfxRootGroup = new THREE.Group();
+  vfxRootGroup.name = 'vfx-root';
+  scene.add(vfxRootGroup);
+
   const mods = { world: null, units: null, fx: null, hud: null, input: null, cam: null };
   let disposed = false, hudAcc = 0, camBox = null, quality = null;
+  let bloomUserEnabled = true;
+  let bloomPulseExtra = 0;
+  let bloomPulseRate = 4.0;
+  let reducedMotion = false;
+  let pausedForScreenshot = false;
+
+  const pipeline = { depthEnabled: false, useComposer: false };
   const ndc = new THREE.Vector2(), ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hit = new THREE.Vector3(), v3 = new THREE.Vector3();
+  const drawBuf = new THREE.Vector2(1, 1);
   const clock = new FrameClock({ fixedDtMs: opts.fixedDt ? 100 : 0 });
   const toast = (m) => { try { opts.onToast && opts.onToast(m); } catch (_) { /* ignore */ } };
 
   const sz = { w: 1, h: 1 }; // cached CSS size (updated in resize only: getBoundingClientRect forces layout)
   const size = () => sz;
   const measure = () => { const r = canvas.getBoundingClientRect(); sz.w = Math.max(1, Math.round(r.width || canvas.clientWidth || innerWidth)); sz.h = Math.max(1, Math.round(r.height || canvas.clientHeight || innerHeight)); };
-  const resize = () => {
-    measure(); const { w, h } = sz; gl.setSize(w, h, false);
-    if (camBox) camBox.resize(w, h);
-    if (mods.fx && mods.fx.setViewport) mods.fx.setViewport(h * gl.getPixelRatio(), camBox && camBox.camera.fov);
+
+  // 2-pass WebGL2 FloatType DepthTexture with 1x1 dummy fallback so shaders never bind null
+  const isWebGL2 = !!(gl.capabilities && gl.capabilities.isWebGL2);
+  const dummyDepthTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
+  dummyDepthTex.minFilter = THREE.NearestFilter;
+  dummyDepthTex.magFilter = THREE.NearestFilter;
+  dummyDepthTex.generateMipmaps = false;
+  dummyDepthTex.needsUpdate = true;
+
+  let depthTarget = null;
+  if (isWebGL2) {
+    try {
+      const depthTex = new THREE.DepthTexture(1, 1, THREE.FloatType);
+      depthTex.format = THREE.DepthFormat;
+      depthTex.minFilter = THREE.NearestFilter;
+      depthTex.magFilter = THREE.NearestFilter;
+      depthTex.generateMipmaps = false;
+      depthTarget = new THREE.WebGLRenderTarget(1, 1, {
+        minFilter: THREE.NearestFilter,
+        magFilter: THREE.NearestFilter,
+        depthBuffer: true,
+        stencilBuffer: false,
+        depthTexture: depthTex,
+      });
+      depthTarget.texture.generateMipmaps = false;
+    } catch (e) {
+      console.warn('[Renderer] DepthTexture init failed; falling back to uHasDepth=0', e);
+      depthTarget = null;
+    }
+  }
+
+  const depthShared = {
+    tDepth: { value: depthTarget ? depthTarget.depthTexture : dummyDepthTex },
+    uResolution: { value: new THREE.Vector2(1, 1) },
+    uCameraNear: { value: 1.0 },
+    uCameraFar: { value: 120.0 },
+    uHasDepth: { value: 0.0 },
   };
+
+  camBox = stubCamera({ canvas, source });
+
+  // HalfFloatType MSAA EffectComposer -> RenderPass -> Selective UnrealBloomPass -> OutputPass -> ImpactPostPass
+  let hdrTarget = null;
+  let composer = null;
+  let renderPass = null;
+  let bloomPass = null;
+  let outputPass = null;
+  let impactPass = null;
+  let impactController = null;
+
+  try {
+    hdrTarget = new THREE.WebGLRenderTarget(1, 1, {
+      type: THREE.HalfFloatType,
+      samples: isWebGL2 ? 4 : 0,
+    });
+    composer = new EffectComposer(gl, hdrTarget);
+    renderPass = new RenderPass(scene, camBox.camera);
+    bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), BLOOM_BASE_STRENGTH, BLOOM_RADIUS, BLOOM_THRESHOLD);
+    outputPass = new OutputPass();
+    impactPass = createImpactPostPass(16 / 9);
+    impactController = createImpactController(impactPass);
+    composer.addPass(renderPass);
+    composer.addPass(bloomPass);
+    composer.addPass(outputPass);
+    composer.addPass(impactPass);
+  } catch (e) {
+    console.warn('[Renderer] EffectComposer init failed; falling back to direct gl.render', e);
+    if (hdrTarget) { try { hdrTarget.dispose(); } catch (_) { /* ignore */ } hdrTarget = null; }
+    composer = null;
+    renderPass = null;
+    bloomPass = null;
+    outputPass = null;
+    impactPass = null;
+    impactController = createImpactController(null);
+  }
+
+  const bloomPulse = (peakStrength = 0.55, durSec = 0.18) => {
+    if (!bloomPass) return;
+    const clampedPeak = Math.min(0.65, Math.max(BLOOM_BASE_STRENGTH, peakStrength || 0.55));
+    let extra = clampedPeak - BLOOM_BASE_STRENGTH;
+    if (reducedMotion) extra *= 0.35;
+    if (extra > bloomPulseExtra) {
+      bloomPulseExtra = extra;
+      bloomPulseRate = extra / Math.max(0.05, durSec || 0.18);
+      bloomPass.strength = BLOOM_BASE_STRENGTH + bloomPulseExtra;
+    }
+  };
+
+  const setBloomEnabled = (enabled) => {
+    bloomUserEnabled = !!enabled;
+    if (bloomPass) {
+      bloomPass.enabled = !!(quality && quality.settings.bloom && bloomUserEnabled);
+    }
+  };
+
+  const setReducedMotion = (flag) => {
+    reducedMotion = !!flag;
+    if (impactController) impactController.setReducedMotion(reducedMotion);
+    if (mods.fx && typeof mods.fx.setReducedMotion === 'function') {
+      mods.fx.setReducedMotion(reducedMotion);
+    } else if (mods.fx && mods.fx.fxDebug && typeof mods.fx.fxDebug.setReducedMotion === 'function') {
+      mods.fx.fxDebug.setReducedMotion(reducedMotion);
+    }
+  };
+
+  const setPausedForScreenshot = (flag) => {
+    pausedForScreenshot = !!flag;
+    if (mods.fx && typeof mods.fx.setPausedForScreenshot === 'function') {
+      mods.fx.setPausedForScreenshot(pausedForScreenshot);
+    }
+  };
+
+  const resize = () => {
+    measure();
+    const { w, h } = sz;
+    const pr = gl.getPixelRatio();
+    gl.setSize(w, h, false);
+    if (camBox) camBox.resize(w, h);
+    if (composer) {
+      composer.setPixelRatio(pr);
+      composer.setSize(w, h);
+    }
+    if (bloomPass) {
+      bloomPass.resolution.set(w, h);
+    }
+    gl.getDrawingBufferSize(drawBuf);
+    const dbW = Math.max(1, Math.round(drawBuf.x));
+    const dbH = Math.max(1, Math.round(drawBuf.y));
+    if (depthTarget) {
+      depthTarget.setSize(dbW, dbH);
+    }
+    depthShared.uResolution.value.set(dbW, dbH);
+    if (camBox && camBox.camera) {
+      depthShared.uCameraNear.value = camBox.camera.near;
+      depthShared.uCameraFar.value = camBox.camera.far;
+      if (renderPass) renderPass.camera = camBox.camera;
+    }
+    if (impactPass && impactPass.uniforms && impactPass.uniforms.uAspect) {
+      impactPass.uniforms.uAspect.value = w / Math.max(1, h);
+    }
+    if (mods.fx && mods.fx.setViewport) mods.fx.setViewport(h * pr, camBox && camBox.camera.fov);
+  };
+
   const applyQuality = (s, note) => {
     gl.setPixelRatio(s.pr);
     gl.shadowMap.enabled = SHADOW_SIZE[s.shadow] > 0;
+    pipeline.depthEnabled = !!(s.depthPass && isWebGL2 && depthTarget);
+    depthShared.uHasDepth.value = pipeline.depthEnabled ? 1.0 : 0.0;
+    pipeline.useComposer = !!(s.composer && composer);
+    if (bloomPass) {
+      bloomPass.enabled = !!(s.bloom && bloomUserEnabled);
+    }
+    if (impactController) {
+      impactController.setMode(s.impactMode || 'off');
+    }
     if (mods.world && mods.world.setQuality) mods.world.setQuality(s);
     resize();
-    if (note === 'auto-reduced') toast(`Low FPS: quality reduced (shadow ${s.shadow}, pixel ratio ${s.pr})`);
+    if (note === 'auto-reduced') {
+      toast(`Low FPS: quality reduced (depth ${s.depthPass ? 'on' : 'off'}, impact ${s.impactMode}, shadow ${s.shadow}, pixel ratio ${s.pr})`);
+    }
   };
-  quality = new Quality({ level: opts.quality || qualityFromUrl(), auto: opts.autoQuality !== false && !/[?&]autoq=0/.test(location.search), limitMs: IS_MOBILE ? 42 : 28, onChange: applyQuality });
-  camBox = stubCamera({ canvas, source });
+
+  quality = new Quality({
+    level: opts.quality || qualityFromUrl(),
+    auto: opts.autoQuality !== false && !/[?&]autoq=0/.test(location.search),
+    limitMs: IS_MOBILE ? 42 : 28,
+    onChange: applyQuality,
+  });
   applyQuality(quality.settings, 'init');
   const onResize = () => resize();
   addEventListener('resize', onResize);
@@ -108,11 +299,44 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     ]);
     if (disposed) return;
     const base = { THREE, scene, source, mode, quality: quality.settings };
-    if (cC) { try { const c = cC({ ...base, canvas }); if (c && c.camera) { camBox.dispose(); camBox = c; } } catch (e) { console.warn('[Renderer] Camera', e); } }
-    if (cW) mods.world = guard(() => cW({ ...base, renderer: gl }));
-    if (cU) mods.units = guard(() => cU(base));
-    if (cF) mods.fx = guard(() => cF({ ...base, camera: camBox.camera }));
-    if (mods.fx && mods.fx.setViewport) mods.fx.setViewport(sz.h * gl.getPixelRatio(), camBox.camera.fov);
+    if (cC) {
+      try {
+        const c = cC({ ...base, canvas });
+        if (c && c.camera) {
+          camBox.dispose();
+          camBox = c;
+          if (renderPass) renderPass.camera = camBox.camera;
+        }
+      } catch (e) { console.warn('[Renderer] Camera', e); }
+    }
+    // World mounts on root scene so makeLights() sets scene.fog & scene lights; its meshes sit outside vfxRootGroup.
+    if (cW) mods.world = guard(() => cW({ ...base, scene, opaqueGroup, renderer: gl }));
+    // Units mount opaque bodies on opaqueGroup and world-space overlays (HpBars, ChampIcons, hoverRing) on vfxRootGroup.
+    if (cU) mods.units = guard(() => cU({ ...base, scene: opaqueGroup, rootScene: scene, opaqueGroup, vfxRootGroup }));
+    if (cF) {
+      mods.fx = guard(() => cF({
+        ...base,
+        scene: vfxRootGroup,
+        rootScene: scene,
+        opaqueGroup,
+        vfxRootGroup,
+        camera: camBox.camera,
+        units: mods.units,
+        depthShared,
+        bloomPass,
+        impactPass,
+        impactController,
+        bloomPulse,
+        setBloomEnabled,
+        setReducedMotion,
+        setPausedForScreenshot,
+      }));
+    }
+    if (mods.fx) {
+      if (reducedMotion) setReducedMotion(true);
+      if (pausedForScreenshot) setPausedForScreenshot(true);
+      if (mods.fx.setViewport) mods.fx.setViewport(sz.h * gl.getPixelRatio(), camBox.camera.fov);
+    }
     // Input before HUD: the HUD buttons / minimap call into it.
     if (cI) mods.input = guard(() => cI({ canvas, source, pick, project, camera: camBox.camera, mode }));
     if (cH && opts.hud !== false) mods.hud = guard(() => cH({ source, project, mode, opts: { ...opts, input: mods.input, camera: camBox, setQuality: (q) => quality.set(q), getQuality: () => quality.level } }));
@@ -254,8 +478,42 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
   const ctx = { state: null, srvNow: 0, dtSec: 0, t: 0, camera: null }; // reused every frame (no per-frame allocation)
   const HUD_MS = 100; // HUD DOM updates at <= 10 Hz
 
-  return {
-    ready, scene, modules: mods,
+  const fxDebug = {
+    seed(n) {
+      if (mods.fx && mods.fx.fxDebug && typeof mods.fx.fxDebug.seed === 'function') {
+        return mods.fx.fxDebug.seed(n);
+      }
+    },
+    evaluateAt(t) {
+      if (mods.fx && mods.fx.fxDebug && typeof mods.fx.fxDebug.evaluateAt === 'function') {
+        return mods.fx.fxDebug.evaluateAt(t);
+      }
+    },
+    setPausedForScreenshot,
+    setReducedMotion,
+    setBloomEnabled,
+    bloomPulse,
+    get pipeline() {
+      return {
+        depthEnabled: pipeline.depthEnabled,
+        useComposer: pipeline.useComposer,
+        bloomEnabled: !!(bloomPass && bloomPass.enabled),
+        impactMode: impactController ? impactController.getMode() : 'off',
+        reducedMotion,
+        pausedForScreenshot,
+      };
+    },
+    get impactController() { return impactController; },
+    get depthShared() { return depthShared; },
+    dispose() { rendererApi.dispose(); },
+  };
+
+  if (typeof window !== 'undefined') {
+    window.__three = { ...(window.__three || {}), fxDebug };
+  }
+
+  const rendererApi = {
+    ready, scene, opaqueGroup, vfxRootGroup, depthShared, fxDebug, modules: mods,
     get camera() { return camBox.camera; },
     get info() { return gl.info; },
     get gl() { return gl; },
@@ -264,16 +522,27 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       if (disposed) return;
       const t0 = performance.now();
       const dt = Math.min(opts.fixedDt ? 100 : 50, Math.max(0, dtMs || 0)), dtS = dt / 1000;
-      clock.t += dt;
+      const effectiveDtS = pausedForScreenshot ? 0 : dtS;
+      if (!pausedForScreenshot) clock.t += dt;
       const state = source.state();
       checkPhaseEndSfx(state);
       call(mods.input, 'update', dtS);
-      camBox.update(dtS, (mods.fx && mods.fx.shakeAmt) || 0);
-      ctx.state = state; ctx.srvNow = source.srvNow(); ctx.dtSec = dtS; ctx.t = clock.t / 1000; ctx.camera = camBox.camera;
+      camBox.update(dtS, reducedMotion ? 0 : ((mods.fx && mods.fx.shakeAmt) || 0));
+      ctx.state = state; ctx.srvNow = source.srvNow(); ctx.dtSec = effectiveDtS; ctx.t = clock.t / 1000; ctx.camera = camBox.camera;
       call(mods.world, 'update', ctx);
       const pred = source.kind === 'online' && mods.input ? mods.input.pred : null; // local champion drawn at the predicted position online
-      call(mods.units, 'sync', state, dtS, ctx.t, pred);
-      call(mods.fx, 'update', dtS);
+      call(mods.units, 'sync', state, effectiveDtS, ctx.t, pred);
+      call(mods.fx, 'update', effectiveDtS);
+
+      if (impactController) {
+        impactController.update(effectiveDtS, ctx.t);
+      }
+      if (bloomPulseExtra > 0 && effectiveDtS > 0) {
+        bloomPulseExtra = Math.max(0, bloomPulseExtra - bloomPulseRate * effectiveDtS);
+        if (bloomPulseExtra <= 0.001) bloomPulseExtra = 0;
+        if (bloomPass) bloomPass.strength = BLOOM_BASE_STRENGTH + bloomPulseExtra;
+      }
+
       hudAcc += dt;
       if (hudAcc >= HUD_MS) {
         hudAcc = 0;
@@ -288,8 +557,38 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
             canShop: canShop(me), phase: state && state.phase, hidden: bushHidden(state, me), held: mods.input && mods.input.heldInfo ? mods.input.heldInfo() : null, srvNow: ctx.srvNow, now: Date.now(), myId: source.localId, mode });
         }
       }
-      gl.render(scene, camBox.camera);
-      quality.update(dtS, Math.max(dtMs || 0, performance.now() - t0)); // raw frame interval, like the spike's avgMs
+
+      if (camBox && camBox.camera) {
+        if (renderPass && renderPass.camera !== camBox.camera) renderPass.camera = camBox.camera;
+        depthShared.uCameraNear.value = camBox.camera.near;
+        depthShared.uCameraFar.value = camBox.camera.far;
+      }
+
+      // 2-pass WebGL2 opaque DepthTexture pre-pass (vfxRootGroup hidden to guarantee zero feedback loops)
+      if (pipeline.depthEnabled && depthTarget && depthShared.uHasDepth.value > 0.5) {
+        const prevShadowAuto = gl.shadowMap.autoUpdate;
+        vfxRootGroup.visible = false;
+        gl.shadowMap.autoUpdate = false;
+        try {
+          gl.setRenderTarget(depthTarget);
+          gl.clear(false, true, false);
+          gl.render(scene, camBox.camera);
+        } finally {
+          gl.setRenderTarget(null);
+          gl.shadowMap.autoUpdate = prevShadowAuto;
+          vfxRootGroup.visible = true;
+        }
+      }
+
+      if (pipeline.useComposer && composer) {
+        composer.render();
+      } else {
+        gl.render(scene, camBox.camera);
+      }
+
+      if (!pausedForScreenshot) {
+        quality.update(dtS, Math.max(dtMs || 0, performance.now() - t0)); // raw frame interval, like the spike's avgMs
+      }
     },
     pick, project,
     setQuality(level) { quality.set(level); },
@@ -301,8 +600,27 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       offs.forEach((o) => { try { o(); } catch (_) { /* ignore */ } });
       for (const k of ['input', 'hud', 'fx', 'units', 'world']) call(mods[k], 'dispose');
       if (camBox) camBox.dispose();
+      if (impactPass) {
+        resetImpactPostUniforms(impactPass);
+        if (typeof impactPass.dispose === 'function') impactPass.dispose();
+      }
+      if (outputPass && typeof outputPass.dispose === 'function') outputPass.dispose();
+      if (bloomPass && typeof bloomPass.dispose === 'function') bloomPass.dispose();
+      if (renderPass && typeof renderPass.dispose === 'function') renderPass.dispose();
+      if (composer && typeof composer.dispose === 'function') composer.dispose();
+      if (hdrTarget) hdrTarget.dispose();
+      if (depthTarget) {
+        if (depthTarget.depthTexture) depthTarget.depthTexture.dispose();
+        depthTarget.dispose();
+      }
+      dummyDepthTex.dispose();
+      if (typeof window !== 'undefined' && window.__three && window.__three.fxDebug === fxDebug) {
+        delete window.__three.fxDebug;
+      }
       scene.traverse((o) => { if (o.geometry) o.geometry.dispose(); const m = o.material; if (m) (Array.isArray(m) ? m : [m]).forEach((x) => x.dispose()); });
       gl.dispose();
     },
   };
+
+  return rendererApi;
 }

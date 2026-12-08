@@ -15,6 +15,113 @@ const CHAMP_SCALE = 0.72;
 const TELEPORT_PX = 500; // a one-frame jump bigger than this (respawn, recall, blink) is not "running"
 const STANCE_TINT = { hotfix: 0xffb0d0, feature: 0xb8f5a0, bucket: 0xb0dcff };
 const _tmpCol = new THREE.Color();
+const _tmpBox = new THREE.Box3();
+const _tmpBox2 = new THREE.Box3();
+const _tmpMat = new THREE.Matrix4();
+const _tmpTip = new THREE.Vector3();
+
+export const SOCKET_HEIGHT = {
+  feet: 0.04,
+  chest: 0.85,
+  head: 1.32,
+  hand_r: 0.82,
+  hand_l: 0.82,
+  weapon_tip: 0.92,
+};
+export const SOCKET_FWD = {
+  feet: 0,
+  chest: 0.08,
+  head: 0.04,
+  hand_r: 0.24,
+  hand_l: 0.24,
+  weapon_tip: 0.52,
+};
+export const SOCKET_RIGHT = {
+  feet: 0,
+  chest: 0,
+  head: 0,
+  hand_r: 0.26,
+  hand_l: -0.26,
+  weapon_tip: 0.26,
+};
+
+function captureBone(bones, o) {
+  const n = o.name;
+  if (!n) return;
+  if (n === 'head' || n === 'chest' || n === 'handslot.r' || n === 'handslot.l') {
+    bones[n] = o;
+  } else {
+    const ln = n.toLowerCase();
+    if ((ln === 'head' || ln === 'chest' || ln === 'handslot.r' || ln === 'handslot.l') && !bones[ln]) {
+      bones[ln] = o;
+    }
+  }
+}
+
+function computeLocalTip(obj, out, fallbackX = 0, fallbackY = 0, fallbackZ = 0.55) {
+  out.set(fallbackX, fallbackY, fallbackZ);
+  if (!obj) return out;
+  let bb = null;
+  if (obj.isMesh && obj.geometry) {
+    if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+    bb = obj.geometry.boundingBox;
+  } else {
+    _tmpBox.makeEmpty();
+    obj.updateMatrixWorld(true);
+    _tmpMat.copy(obj.matrixWorld).invert();
+    obj.traverse((child) => {
+      if (!child.isMesh || !child.geometry) return;
+      if (!child.geometry.boundingBox) child.geometry.computeBoundingBox();
+      const cb = child.geometry.boundingBox;
+      if (!cb || cb.isEmpty()) return;
+      _tmpBox2.copy(cb).applyMatrix4(child.matrixWorld).applyMatrix4(_tmpMat);
+      _tmpBox.union(_tmpBox2);
+    });
+    if (!_tmpBox.isEmpty()) bb = _tmpBox;
+  }
+  if (
+    bb &&
+    Number.isFinite(bb.min.x) && Number.isFinite(bb.max.x) &&
+    Number.isFinite(bb.min.y) && Number.isFinite(bb.max.y) &&
+    Number.isFinite(bb.min.z) && Number.isFinite(bb.max.z)
+  ) {
+    const cx = (bb.min.x + bb.max.x) * 0.5;
+    const cy = (bb.min.y + bb.max.y) * 0.5;
+    const cz = (bb.min.z + bb.max.z) * 0.5;
+    const extY = Math.max(0, bb.max.y);
+    const extZ = Math.max(0, bb.max.z);
+    if (extY >= extZ && extY > 0.05) {
+      out.set(cx, bb.max.y, cz);
+    } else if (extZ > 0.05) {
+      out.set(cx, cy, bb.max.z);
+    }
+  }
+  return out;
+}
+
+function patchChampRim(mat, rimUniforms) {
+  if (!mat || !mat.isMeshStandardMaterial) return;
+  mat.customProgramCacheKey = () => 'bs-champ-rim-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uRimColor = rimUniforms.uRimColor;
+    shader.uniforms.uRimIntensity = rimUniforms.uRimIntensity;
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nuniform vec3 uRimColor;\nuniform float uRimIntensity;'
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+if (uRimIntensity > 0.001) {
+  vec3 _rimN = normalize(normal + vec3(1e-5));
+  vec3 _rimV = normalize(vViewPosition + vec3(1e-5));
+  float _rimF = pow(max(0.0001, 1.0 - abs(dot(_rimN, _rimV))), 2.6);
+  totalEmissiveRadiance += uRimColor * (_rimF * uRimIntensity);
+}`
+      );
+  };
+}
 const HAT_EMOJI = Object.fromEntries(HATS.filter((h) => h.id && h.emoji).map((h) => [h.id, h.emoji]));
 const _hatTex = new Map();
 function hatTexture(emoji) {
@@ -156,6 +263,7 @@ export class ChampView {
     if (mop) {
       this.model = SkeletonUtils.clone(mop.scene);
       this.model.traverse(object => {
+        captureBone(bones, object);
         if (!object.isMesh) return;
         object.material = object.material.clone();
         this.mats.push(object.material);
@@ -176,7 +284,7 @@ export class ChampView {
         if (ITEM_NAMES.has(o.name)) o.visible = o.name === left; // the right-hand weapon is replaced by the champion's own prop (gear.js)
         if (!skel && /_Hat$|Helmet$/.test(o.name)) o.visible = false; // base-model headwear is replaced by the champion's own hat
         if (skel && /_Hat$|_Helmet$|_Hood$/.test(o.name)) hasHead = true; // skeleton keeps its own headwear: no gear hat on top
-        if (o.name === 'head' || o.name === 'chest' || o.name === 'handslot.r') bones[o.name] = o;
+        captureBone(bones, o);
         if (o.isMesh) {
           o.castShadow = true; o.receiveShadow = false; o.frustumCulled = false;
           const eyes = /Eyes$/.test(o.name);
@@ -184,12 +292,62 @@ export class ChampView {
         }
       });
     }
+    this._rimUniforms = {
+      uRimColor: { value: new THREE.Color(0xffffff) },
+      uRimIntensity: { value: 0.0 },
+    };
+    this.rimT = 0; this.rimDur = 0; this.rimPeak = 0;
+    for (const m of this.mats) patchChampRim(m, this._rimUniforms);
+    this.sockets = {
+      head: bones.head || null,
+      chest: bones.chest || null,
+      hand_r: bones['handslot.r'] || null,
+      hand_l: bones['handslot.l'] || null,
+      feet: this.root,
+      weapon_tip: null,
+    };
+    this._weaponTipMop = null;
+    this._weaponTipBucket = null;
     this.propMesh = null; this._propBasePos = null; this._propBaseRot = null; this._propAnim = { kind: '', t: 0, dur: 0 };
     for (const [slot, bone] of [['hat', 'head'], ['prop', 'handslot.r'], ['outfit', 'chest']]) {
       if (slot === 'hat' && hasHead) continue;
       const geo = bones[bone] && gearGeometry(c.champ, look, slot); if (!geo) continue;
       const mesh = new THREE.Mesh(geo, gearMaterial()); mesh.castShadow = true; mesh.frustumCulled = false; bones[bone].add(mesh); this.own.push(mesh);
       if (slot === 'prop') { this.propMesh = mesh; this._propBasePos = mesh.position.clone(); this._propBaseRot = mesh.rotation.clone(); }
+    }
+    if (this.mopTool || this.bucketTool) {
+      if (this.mopTool) {
+        const tipMop = new THREE.Object3D();
+        tipMop.name = 'weapon_tip_mop';
+        computeLocalTip(this.mopTool, _tmpTip, 0, 0.65, 0.25);
+        tipMop.position.copy(_tmpTip);
+        this.mopTool.add(tipMop);
+        this._weaponTipMop = tipMop;
+      }
+      if (this.bucketTool) {
+        const tipBucket = new THREE.Object3D();
+        tipBucket.name = 'weapon_tip_bucket';
+        computeLocalTip(this.bucketTool, _tmpTip, 0, 0.35, 0.2);
+        tipBucket.position.copy(_tmpTip);
+        this.bucketTool.add(tipBucket);
+        this._weaponTipBucket = tipBucket;
+      }
+      this.sockets.weapon_tip = this._weaponTipMop || this._weaponTipBucket || null;
+    } else if (this.propMesh) {
+      const tip = new THREE.Object3D();
+      tip.name = 'weapon_tip';
+      computeLocalTip(this.propMesh, _tmpTip, 0, 0, 0.55);
+      tip.position.copy(_tmpTip);
+      this.propMesh.add(tip);
+      this.sockets.weapon_tip = tip;
+    } else if (bones.weapon_tip) {
+      this.sockets.weapon_tip = bones.weapon_tip;
+    } else if (this.sockets.hand_r) {
+      const tip = new THREE.Object3D();
+      tip.name = 'weapon_tip';
+      tip.position.set(0, 0, 0.55);
+      this.sockets.hand_r.add(tip);
+      this.sockets.weapon_tip = tip;
     }
     if (look.vehicle) { // courier scooter under the feet, attached to this.model so it rotates with yaw
       const geo = gearGeometry(c.champ, look, 'vehicle');
@@ -209,6 +367,7 @@ export class ChampView {
     this.mixer = this.rig ? null : new THREE.AnimationMixer(this.model);
     this.clips = mop ? mop.animations : models.clips;
     this.act = {}; this.cur = null; this.busy = 0; this.dead = false; this.flashT = 0; this.atkRecoil = 0;
+    this._recoilDur = 0.16; this._recoilStr = 0; this._recoilMode = 0;
     this.skillPoses = presentation?.poses[c.champ];
     this.skillClips = mop ? null : presentation?.clips;
     this._alpha = 1; this._buffs = ''; this._stanceCol = 0; this._hoverCol = 0;
@@ -292,6 +451,77 @@ export class ChampView {
     this.propMesh.rotation.set(rx, ry, rz);
   }
   flash() { this.flashT = 0.14; }
+  pulseRim(colorHex, intensity = 1.4, durationSec = 0.35) {
+    if (this.dead) return;
+    if (colorHex && colorHex.isColor) this._rimUniforms.uRimColor.value.copy(colorHex);
+    else if (typeof colorHex === 'string') this._rimUniforms.uRimColor.value.set(colorHex);
+    else if (Number.isFinite(colorHex)) this._rimUniforms.uRimColor.value.setHex(colorHex);
+    else this._rimUniforms.uRimColor.value.setHex(0xffffff);
+    const peak = Number.isFinite(intensity) ? Math.max(0, intensity) : 1.4;
+    const dur = Number.isFinite(durationSec) ? Math.max(0.01, durationSec) : 0.35;
+    this.rimPeak = peak;
+    this.rimDur = dur;
+    this.rimT = dur;
+    this._rimUniforms.uRimIntensity.value = peak;
+  }
+  triggerCastRecoil(slot, strength = 0.45) {
+    if (this.dead) return;
+    const s = Number.isFinite(strength) ? THREE.MathUtils.clamp(strength, 0.05, 1.5) : 0.45;
+    const dur = slot === 'r' ? 0.34 : 0.24;
+    this.atkRecoil = dur;
+    this._recoilDur = dur;
+    this._recoilStr = s;
+    this._recoilMode = 1;
+  }
+  _resolveSocketNode(socketName) {
+    const key = socketName || 'chest';
+    if (key === 'weapon_tip' && (this._weaponTipMop || this._weaponTipBucket)) {
+      if (this.bucketTool && this.bucketTool.visible && this._weaponTipBucket) return this._weaponTipBucket;
+      if (this._weaponTipMop) return this._weaponTipMop;
+      return this._weaponTipBucket;
+    }
+    return this.sockets ? this.sockets[key] || null : null;
+  }
+  getSocketWorldPos(socketName, outVec3) {
+    if (!outVec3) return false;
+    const key = socketName || 'chest';
+    const node = this._resolveSocketNode(key);
+    if (node) {
+      node.updateWorldMatrix(true, false);
+      node.getWorldPosition(outVec3);
+      if (key === 'feet') outVec3.y = this.root.position.y + SOCKET_HEIGHT.feet;
+      if (Number.isFinite(outVec3.x) && Number.isFinite(outVec3.y) && Number.isFinite(outVec3.z)) {
+        return true;
+      }
+    }
+    const yaw = Number.isFinite(this.yaw) ? this.yaw : 0;
+    const sinY = Math.sin(yaw);
+    const cosY = Math.cos(yaw);
+    const h = SOCKET_HEIGHT[key] !== undefined ? SOCKET_HEIGHT[key] : SOCKET_HEIGHT.chest;
+    const fwd = SOCKET_FWD[key] || 0;
+    const right = SOCKET_RIGHT[key] || 0;
+    const rx = Number.isFinite(this.root.position.x) ? this.root.position.x : 0;
+    const ry = Number.isFinite(this.root.position.y) ? this.root.position.y : 0;
+    const rz = Number.isFinite(this.root.position.z) ? this.root.position.z : 0;
+    outVec3.set(
+      rx + sinY * fwd - cosY * right,
+      ry + h,
+      rz + cosY * fwd + sinY * right
+    );
+    return true;
+  }
+  getSocketBasis(socketName, outPos, outDir) {
+    const ok = outPos ? this.getSocketWorldPos(socketName, outPos) : true;
+    if (outDir) {
+      const yaw = Number.isFinite(this.yaw) ? this.yaw : 0;
+      const dx = Math.sin(yaw);
+      const dz = Math.cos(yaw);
+      const len = Math.hypot(dx, dz);
+      if (len > 1e-5) outDir.set(dx / len, 0, dz / len);
+      else outDir.set(0, 0, 1);
+    }
+    return ok;
+  }
   attack(tx, ty) {
     if (this.dead) return;
     if (Number.isFinite(tx) && Number.isFinite(ty)) this.faceYaw = Math.atan2(tx - this.px, ty - this.py);
@@ -302,6 +532,9 @@ export class ChampView {
     this.oneShot(clip, 2.0, pKind);
     this._triggerPropAnim(wStyle, 0.32);
     this.atkRecoil = 0.16;
+    this._recoilDur = 0.16;
+    this._recoilStr = 0;
+    this._recoilMode = 0;
   }
   _applyBaseEmissive() {
     if (this._hoverCol) { _tmpCol.setHex(this._hoverCol).multiplyScalar(0.38); for (const m of this.mats) m.emissive.copy(_tmpCol); }
@@ -323,11 +556,23 @@ export class ChampView {
     if (d > 1.5 && !tele) this.faceYaw = Math.atan2(dx, dy);
     if (this.faceYaw !== undefined) { let df = this.faceYaw - this.yaw; df = Math.atan2(Math.sin(df), Math.cos(df)); this.yaw += df * Math.min(1, dt * 14); }
     this.root.position.set(c.x * S, 0, c.y * S); this.model.rotation.y = this.yaw;
-    if (c.dead && !this.dead) { this.dead = true; this.atkRecoil = 0; this.play('Death_A', 0.1, { once: true }); }
-    else if (!c.dead && this.dead) { this.dead = false; this.cur = null; this.busy = 0; this.atkRecoil = 0; this.play('Idle', 0.2); }
+    if (c.dead && !this.dead) { this.dead = true; this.atkRecoil = 0; this._recoilMode = 0; this.rimT = 0; this.rimDur = 0; this.rimPeak = 0; this._rimUniforms.uRimIntensity.value = 0; this.play('Death_A', 0.1, { once: true }); }
+    else if (!c.dead && this.dead) { this.dead = false; this.cur = null; this.busy = 0; this.atkRecoil = 0; this._recoilMode = 0; this.play('Idle', 0.2); }
     if (this.atkRecoil > 0 && !this.dead) {
       this.atkRecoil = Math.max(0, this.atkRecoil - dt);
-      const k = Math.sin((this.atkRecoil / 0.16) * Math.PI) * (this.ranged ? -0.14 : 0.22);
+      const dur = this._recoilDur > 0 ? this._recoilDur : 0.16;
+      let k;
+      if (this._recoilMode === 1) {
+        const p = 1 - this.atkRecoil / dur;
+        const dir = this.ranged ? -1 : 1;
+        if (p < 0.38) {
+          k = -Math.sin((p / 0.38) * Math.PI) * 0.24 * this._recoilStr * dir;
+        } else {
+          k = Math.sin(((p - 0.38) / 0.62) * Math.PI) * 0.34 * this._recoilStr * dir;
+        }
+      } else {
+        k = Math.sin((this.atkRecoil / dur) * Math.PI) * (this.ranged ? -0.14 : 0.22);
+      }
       this.model.position.x = Math.sin(this.yaw) * k;
       this.model.position.z = Math.cos(this.yaw) * k;
     } else if (this.model.position.x !== 0 || this.model.position.z !== 0) {
@@ -338,6 +583,9 @@ export class ChampView {
     const bucket = this.mopTool && (c._stance || parseKitTags(c.buffs).stance) === 'bucket';
     if (this.mopTool) this.mopTool.visible = !bucket;
     if (this.bucketTool) this.bucketTool.visible = bucket;
+    if (this._weaponTipMop || this._weaponTipBucket) {
+      this.sockets.weapon_tip = (bucket && this._weaponTipBucket) ? this._weaponTipBucket : (this._weaponTipMop || this._weaponTipBucket);
+    }
     if (!this.dead) {
       if (c.action_seq !== this.seq) {
         this.seq = c.action_seq; const slot = c.action;
@@ -416,6 +664,16 @@ export class ChampView {
       } else {
         const k = Math.max(0, this.flashT / 0.14) * 0.9;
         for (const m of this.mats) m.emissive.setRGB(k, k * 0.8, k * 0.7);
+      }
+    }
+    if (this.rimT > 0) {
+      this.rimT = Math.max(0, this.rimT - dt);
+      const frac = this.rimDur > 0 ? this.rimT / this.rimDur : 0;
+      this._rimUniforms.uRimIntensity.value = this.dead ? 0 : this.rimPeak * frac * frac;
+      if (this.rimT <= 0) {
+        this.rimDur = 0;
+        this.rimPeak = 0;
+        this._rimUniforms.uRimIntensity.value = 0;
       }
     }
   }

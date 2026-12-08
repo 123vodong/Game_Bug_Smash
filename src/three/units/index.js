@@ -8,16 +8,17 @@ import { makeBatches } from './instanced.js';
 import { FX } from './geo.js';
 import { HpBars } from './hpbars.js';
 import { syncStructures } from './structures.js';
-import { loadChampionModels, ChampView } from './champions.js';
+import { loadChampionModels, ChampView, SOCKET_HEIGHT, SOCKET_FWD, SOCKET_RIGHT } from './champions.js';
 import { ChampIcons } from './icons.js';
 import { loadSkillModels } from '../assets/skill-assets.js';
 
 const COLS = { ally: 0x5fe36a, foe: 0xff4f5f, me: 0x39e8ff, neutral: 0xffd23f };
 const each = (m, fn) => { if (m && m.forEach) m.forEach(fn); };
 
-export function createUnits({ scene, source, mode, models: initialModels, hideLocal = false, hideActor, showIcons = true } = {}) {
+export function createUnits({ scene, vfxRootGroup, source, mode, models: initialModels, hideLocal = false, hideActor, showIcons = true } = {}) {
+  const overlayRoot = vfxRootGroup || scene;
   const root = new THREE.Group(); root.name = 'units'; scene.add(root);
-  const b = makeBatches(scene), hp = new HpBars(scene), icons = new ChampIcons(scene);
+  const b = makeBatches(scene), hp = new HpBars(overlayRoot), icons = new ChampIcons(overlayRoot);
   const batchList = Object.values(b), seen = new Set(), seenU = new Set(); // reused every frame
   const champs = new Map(), minions = new Map(), flashes = new Map(), lunges = new Map();
   let models = initialModels || null, disposed = false, hoverId = null, hoverRel = '', hoverScale = 0.62;
@@ -28,7 +29,7 @@ export function createUnits({ scene, source, mode, models: initialModels, hideLo
   hoverRing.position.y = 0.05;
   hoverRing.renderOrder = 12;
   hoverRing.visible = false;
-  root.add(hoverRing);
+  overlayRoot.add(hoverRing);
   const bundle = initialModels ? Promise.resolve(initialModels) : Promise.all([
     loadChampionModels(),
     mode === 'team' ? loadSkillModels().catch(error => { console.warn('[units] skill art fallback', error); return null; }) : null
@@ -191,8 +192,78 @@ export function createUnits({ scene, source, mode, models: initialModels, hideLo
     }
   }
 
+  function resolveEntityFallbackYaw(entityId, e) {
+    const ms = minions.get(entityId);
+    if (ms && Number.isFinite(ms.yaw)) return ms.yaw;
+    if (Number.isFinite(e.yaw)) return e.yaw;
+    if (Number.isFinite(e.facing)) return e.facing;
+    return e.team === 'blue' ? -0.7 : 2.4;
+  }
+
+  function getSocketWorldPos(entityId, socketName, outVec3) {
+    if (!outVec3 || entityId == null) return false;
+    const v = champs.get(entityId);
+    if (v) return v.getSocketWorldPos(socketName, outVec3);
+    const e = entity(entityId);
+    if (!e || !Number.isFinite(e.x) || !Number.isFinite(e.y)) return false;
+    const key = socketName || 'chest';
+    const yaw = resolveEntityFallbackYaw(entityId, e);
+    const sinY = Math.sin(yaw);
+    const cosY = Math.cos(yaw);
+    const h = SOCKET_HEIGHT[key] !== undefined ? SOCKET_HEIGHT[key] : SOCKET_HEIGHT.chest;
+    const fwd = SOCKET_FWD[key] || 0;
+    const right = SOCKET_RIGHT[key] || 0;
+    outVec3.set(
+      e.x * S + sinY * fwd - cosY * right,
+      h,
+      e.y * S + cosY * fwd + sinY * right
+    );
+    return true;
+  }
+
+  function getSocketBasis(entityId, socketName, outPos, outDir) {
+    if (entityId == null) return false;
+    const v = champs.get(entityId);
+    if (v) return v.getSocketBasis(socketName, outPos, outDir);
+    const e = entity(entityId);
+    if (!e || !Number.isFinite(e.x) || !Number.isFinite(e.y)) return false;
+    const yaw = resolveEntityFallbackYaw(entityId, e);
+    if (outPos) {
+      const key = socketName || 'chest';
+      const sinY = Math.sin(yaw);
+      const cosY = Math.cos(yaw);
+      const h = SOCKET_HEIGHT[key] !== undefined ? SOCKET_HEIGHT[key] : SOCKET_HEIGHT.chest;
+      const fwd = SOCKET_FWD[key] || 0;
+      const right = SOCKET_RIGHT[key] || 0;
+      outPos.set(
+        e.x * S + sinY * fwd - cosY * right,
+        h,
+        e.y * S + cosY * fwd + sinY * right
+      );
+    }
+    if (outDir) {
+      const dx = Math.sin(yaw);
+      const dz = Math.cos(yaw);
+      const len = Math.hypot(dx, dz);
+      if (len > 1e-5) outDir.set(dx / len, 0, dz / len);
+      else outDir.set(0, 0, 1);
+    }
+    return true;
+  }
+
+  function pulseRim(entityId, colorHex, intensity, durationSec) {
+    const v = champs.get(entityId);
+    if (v) v.pulseRim(colorHex, intensity, durationSec);
+  }
+
+  function triggerCastRecoil(entityId, slot, strength) {
+    const v = champs.get(entityId);
+    if (v) v.triggerCastRecoil(slot, strength);
+  }
+
   return {
     ready, sync, pick, pickAny, setHover, attack,
+    getSocketWorldPos, getSocketBasis, pulseRim, triggerCastRecoil,
     flash(id) { const v = champs.get(id); if (v) v.flash(); else flashes.set(id, 0.14); },
     lunge,
     entity,
@@ -200,7 +271,8 @@ export function createUnits({ scene, source, mode, models: initialModels, hideLo
       disposed = true;
       for (const v of champs.values()) v.dispose();
       champs.clear(); minions.clear();
-      hoverRing.geometry.dispose(); hoverRing.material.dispose(); root.remove(hoverRing);
+      hoverRing.geometry.dispose(); hoverRing.material.dispose();
+      if (hoverRing.parent) hoverRing.parent.remove(hoverRing);
       for (const x of Object.values(b)) x.dispose();
       hp.dispose(); icons.dispose(); disposeTree(root);
     },

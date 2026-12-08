@@ -141,4 +141,27 @@ const T0 = 1_000_000;
   room.objects.clear(true);
   assert.equal(room.objects.list.size, 0);
 }
+
+// 7. Lint R sequential electric pin chain: connects 1 -> 2 -> 3 in placement order (never 1 -> 3)
+{
+  const l = champ('lint', 'blue', 5400, 5400);
+  // L-shaped triangle: P1=(5400, 5200), P2=(5800, 5200), P3=(5800, 5600)
+  // Midpoint 1->2 = (5600, 5200); midpoint 2->3 = (5800, 5400); skipped diagonal 1->3 = (5600, 5400)
+  const foe12 = champ('dev', 'red', 5600, 5200);
+  const foe23 = champ('stack', 'red', 5800, 5400);
+  const foeSkip = champ('pixel', 'red', 5600, 5400);
+  for (const f of [foe12, foe23, foeSkip]) { f.hp = f.maxHp = 5000; f.dmgTaken = 0; }
+  const fx0 = fx.length;
+  assert.ok(room.skills.cast(l, 'q', l.def.skills.q, aimAt(5400, 5200), T0));
+  assert.ok(room.skills.cast(l, 'q', l.def.skills.q, aimAt(5800, 5200), T0 + 10));
+  assert.ok(room.skills.cast(l, 'q', l.def.skills.q, aimAt(5800, 5600), T0 + 20));
+  assert.ok(room.objects.resolve(l, 'r', l.def.skills.r, T0 + 50));
+  const chains = fx.slice(fx0).filter((f) => f.k === 'zap' && f.style === 'resolveChain');
+  assert.equal(chains.length, 2, '3 pins emit exactly 2 sequential arcs (1->2 and 2->3)');
+  assert.equal(chains[0].idx, 0); assert.equal(chains[1].idx, 1);
+  assert.ok(foe12.dmgTaken > 0, 'enemy between P1 and P2 is shocked');
+  assert.ok(foe23.dmgTaken > 0, 'enemy between P2 and P3 is shocked');
+  assert.equal(foeSkip.dmgTaken, 0, 'enemy on skipped diagonal P1->P3 is NOT shocked');
+  room.objects.clear(true);
+}
 console.log('kits smoke: all checks passed');

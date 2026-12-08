@@ -1,6 +1,11 @@
 // Particle pool: one Points draw call, fixed-size typed arrays (cap N), swap-remove, additive glow dots.
+// NaN-safe GLSL with optional WebGL2 DepthTexture soft intersection fade and deterministic seeded RNG.
 // Ported from three/fx3d.js. Scene units: sim px * 0.01, sim y -> scene z.
-export function createParticles(THREE, scene, N = 2500) {
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
+import { createSeededRng } from './vfx-kit/VfxTimeline.js';
+import { DEPTH_FADE_GLSL, makeDepthUniforms } from './vfx-kit/VfxShaders.js';
+
+export function createParticles(THREE, scene, N = 2500, opts = {}) {
   const P = { pos: new Float32Array(N * 3), col: new Float32Array(N * 4), size: new Float32Array(N), vel: new Float32Array(N * 3), life: new Float32Array(N), max: new Float32Array(N), grav: new Float32Array(N), drag: new Float32Array(N), s0: new Float32Array(N) };
   let pn = 0;
   const g = new THREE.BufferGeometry();
@@ -8,15 +13,36 @@ export function createParticles(THREE, scene, N = 2500) {
   const aCol = new THREE.BufferAttribute(P.col, 4).setUsage(THREE.DynamicDrawUsage);
   const aSize = new THREE.BufferAttribute(P.size, 1).setUsage(THREE.DynamicDrawUsage);
   g.setAttribute('position', aPos); g.setAttribute('color', aCol); g.setAttribute('size', aSize);
+  const depthUniforms = makeDepthUniforms(opts.depthShared || null);
   const mat = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, uniforms: { uScale: { value: 600 } },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
+    uniforms: {
+      uScale: { value: 600 },
+      uSoftRange: { value: opts.softRange !== undefined ? opts.softRange : 0.65 },
+      ...depthUniforms,
+    },
     vertexShader: `attribute vec4 color; attribute float size; varying vec4 vC; uniform float uScale;
-      void main(){ vC = color; vec4 mv = modelViewMatrix * vec4(position, 1.0); float ps = size * uScale / -mv.z; gl_PointSize = ps < 2.5 ? 0.0 : ps; gl_Position = projectionMatrix * mv; }`,
-    fragmentShader: `varying vec4 vC; void main(){ vec2 q = gl_PointCoord - 0.5; float r = length(q) * 2.0; if (r > 1.0) discard; float a = pow(1.0 - r, 1.0); gl_FragColor = vec4(vC.rgb * a * vC.a, a * vC.a); }`,
+      void main(){ vC = color; vec4 mv = modelViewMatrix * vec4(position, 1.0); float ps = size * uScale / max(0.0001, -mv.z); gl_PointSize = ps < 2.5 ? 0.0 : ps; gl_Position = projectionMatrix * mv; }`,
+    fragmentShader: `precision highp float;
+      ${DEPTH_FADE_GLSL}
+      uniform float uSoftRange;
+      varying vec4 vC;
+      void main(){
+        vec2 q = gl_PointCoord - 0.5;
+        float r = length(q) * 2.0;
+        if (r > 1.0) discard;
+        float a = pow(max(0.0001, 1.0 - r), 1.0);
+        float softFade = uHasDepth > 0.5 ? smoothstep(0.0, max(0.01, uSoftRange), getSceneDepthDiff()) : 1.0;
+        float alpha = clamp(a * softFade * vC.a, 0.0, 1.0);
+        if (alpha < 0.005) discard;
+        gl_FragColor = vec4(vC.rgb * alpha, alpha);
+      }`,
   });
   const points = new THREE.Points(g, mat); points.frustumCulled = false; points.renderOrder = 10; scene.add(points);
   const tmpC = new THREE.Color();
-  const rnd = (a = 1, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));
+  let rngFn = typeof opts.rng === 'function' ? opts.rng : createSeededRng(1337);
+  const rnd = (a = 1, b) => (b === undefined ? rngFn() * a : a + rngFn() * (b - a));
+  function setRng(fn) { if (typeof fn === 'function') rngFn = fn; }
 
   function puff(x, y, z, vx, vy, vz, life, size, color, alpha = 1, grav = 0, drag = 0.5) {
     if (pn >= N) return; const i = pn++;
@@ -48,7 +74,7 @@ export function createParticles(THREE, scene, N = 2500) {
     aPos.needsUpdate = aCol.needsUpdate = aSize.needsUpdate = true;
   }
   return {
-    puff, burst, step, rnd,
+    puff, burst, step, rnd, setRng,
     get count() { return pn; },
     setViewport(hPx, fovDeg) { mat.uniforms.uScale.value = (hPx * 0.5) / Math.tan(THREE.MathUtils.degToRad(fovDeg) / 2); },
     dispose() { scene.remove(points); g.dispose(); mat.dispose(); pn = 0; },

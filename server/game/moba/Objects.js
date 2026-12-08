@@ -6,8 +6,7 @@
 // fx-only objects (wall, portal, beacon, pin) live only in this.list and in `fx` messages.
 // Objects with HP (barricade, turret) are TeamUnit records (utype 'obj', kind 'obj'); their oid is the unit key.
 // All damage / heal / CC goes through the room helpers and SkillEngine._applyHit.
-import { KIT_TUNING } from '../../../shared/moba/champions.js';
-import { skillDamageType } from '../../../shared/moba/champions.js';
+import { CHAMPIONS, KIT_TUNING, skillDamageType } from '../../../shared/moba/champions.js';
 import { CHAMP_RADIUS, clampToMap, distToSeg } from '../../../shared/moba/map.js';
 import { nearestFree } from '../../../shared/moba/nav.js';
 import { TeamUnit } from './schema.js';
@@ -390,6 +389,17 @@ export class Objects {
     return out;
   }
 
+  /** Enemy champions + non-pet units (never objs) within halfW (+half their radius) of line segment (x0,y0)->(x1,y1). */
+  _enemiesOnSeg(team, x0, y0, x1, y1, halfW) {
+    const out = [];
+    for (const c of this.room.champs.values()) if (!c.dead && c.team !== team && distToSeg(c.x, c.y, x0, y0, x1, y1) <= halfW + c.radius * 0.5) out.push(c);
+    for (const u of this.room.units.values()) {
+      if (!u.alive || u.resetting || u.team === team || u.utype === 'pet' || u.utype === 'obj' || u.utype === 'ward') continue;
+      if (distToSeg(u.x, u.y, x0, y0, x1, y1) <= halfW + u.radius * 0.5) out.push(u);
+    }
+    return out;
+  }
+
   _heatFx(t) {
     const h = Math.max(0, Math.min(10, Math.round(((t.heat || 0) / t.obj.heat.max) * 10)));
     if (h !== t.hSent) { t.hSent = h; this.room._fx({ k: 'objHeat', oid: t.oid, h }); }
@@ -409,23 +419,52 @@ export class Objects {
   // ───────────────────────── resolve (Lint R) ─────────────────────────
   resolve(ch, slot, spec, now) {
     const rs = spec.resolve, room = this.room;
+    // Map insertion order strictly preserves placement order: P1 -> P2 -> P3 -> P4 -> P5.
     const pins = [...this.list.values()].filter((ob) => ob.kind === 'pin' && ob.ownerId === ch.id && ob.group === rs.group);
     if (!pins.length) return false;
     const hit = new Set();
     let base = 0;
-    for (const p of pins) {
+    for (let i = 0; i < pins.length; i++) {
+      const p = pins[i];
       const r = p.r * (rs.radiusMul || 1);
-      room._fx({ k: 'pinBoom', oid: p.oid, r: round(r) });
+      room._fx({ k: 'pinBoom', oid: p.oid, sid: ch.id, slot, x: round(p.x), y: round(p.y), r: round(r), idx: i, total: pins.length });
       if (p.trigger === 'ally') this._allyPin(p, now, r);
       else {
         const amt = p.amount * (rs.dmgMul || 1);
         base = Math.max(base, amt);
-        for (const e of this._enemiesIn(p.team, p.x, p.y, r)) {
+        for (const e of [...this._enemiesIn(p.team, p.x, p.y, r)]) {
           room.skills._applyHit(ch, e, p.spec, amt, now, p.x, p.y);
           if (e.etype === 'champ') hit.add(e);
         }
       }
       this._remove(p, true);
+    }
+    // Sequential electric chain along consecutive pin pairs in placement order: (1->2), (2->3), (3->4), (4->5).
+    if (pins.length >= 2 && rs.chainWidth > 0) {
+      const qSpec = CHAMPIONS[ch.champ]?.skills?.q;
+      const chainBase = base > 0 ? base : (qSpec?.dmg ? room.skills.amount(ch, qSpec.dmg, 'q') : 55);
+      const chainAmt = chainBase * (rs.chainDmgMul || 0.8);
+      const halfW = rs.chainWidth * 0.5;
+      const arcSpec = {
+        color: spec.color,
+        _slot: slot,
+        ...(rs.chainSlow ? { slow: rs.chainSlow } : {}),
+        ...(qSpec?.mark ? { mark: qSpec.mark } : {}),
+      };
+      for (let i = 0; i < pins.length - 1; i++) {
+        const a = pins[i], b = pins[i + 1];
+        room._fx({
+          k: 'zap', sid: ch.id, slot, style: 'resolveChain',
+          x0: round(a.x), y0: round(a.y), x1: round(b.x), y1: round(b.y),
+          w: rs.chainWidth, idx: i, total: pins.length - 1, color: spec.color,
+        });
+        const mx = (a.x + b.x) * 0.5, my = (a.y + b.y) * 0.5;
+        for (const e of this._enemiesOnSeg(ch.team, a.x, a.y, b.x, b.y, halfW)) {
+          room.skills._applyHit(ch, e, arcSpec, chainAmt, now, mx, my);
+          if (e.etype === 'champ') hit.add(e);
+        }
+      }
+      if (base <= 0) base = chainBase;
     }
     const dt = rs.detonate;
     if (dt) {

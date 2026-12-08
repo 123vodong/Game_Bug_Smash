@@ -14,6 +14,7 @@ import { AudioManager } from '../../core/AudioManager.js';
 import { SaveManager } from '../../core/SaveManager.js';
 import { clearMatch } from '../../core/Identity.js';
 import { getLang, toggleLang, t, tText, onLangChange } from '../../core/I18n.js';
+import { IS_MOBILE } from '../core/Quality.js';
 import { skillIconUrl } from './tooltip.js';
 
 const el = (parent, tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; if (parent) parent.appendChild(e); return e; };
@@ -31,7 +32,15 @@ const evalAmt = (a, me) => {
   );
 };
 export const isTouchDevice = () => {
-  try { if (/[?&]touch=1/.test(location.search)) return true; return !!(('ontouchstart' in window) || (navigator.maxTouchPoints > 0) || (window.matchMedia && matchMedia('(pointer: coarse)').matches)); } catch (_) { return false; }
+  try {
+    if (/[?&]touch=1\b/.test(location.search)) return true;
+    if (/[?&]touch=0\b/.test(location.search)) return false;
+    const coarsePrimary = !!(window.matchMedia && matchMedia('(pointer: coarse)').matches);
+    const fineMouse = !!(window.matchMedia && matchMedia('(hover: hover) and (pointer: fine)').matches);
+    // Desktops and touchscreen Windows laptops have a fine mouse pointer: never show mobile touch controls by default.
+    if (fineMouse && !IS_MOBILE) return false;
+    return IS_MOBILE || coarsePrimary;
+  } catch (_) { return false; }
 };
 
 export function createExtras({ root, source, opts = {}, hudApi = {} }) {

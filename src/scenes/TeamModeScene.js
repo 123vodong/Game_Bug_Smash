@@ -868,7 +868,24 @@ export default class TeamModeScene extends Phaser.Scene {
         // A styled buff (Ops W, Hira W, Brew W ...) already draws its own heal visuals.
         if (Number.isFinite(m.x) && Number.isFinite(m.y) && !styleFor(this._skillOf(m), 'buff')) this.fx.heal(m);
         break;
-      case 'zap': if ([m.x0, m.y0, m.x1, m.y1].every(Number.isFinite)) this.fx.zap(m.x0, m.y0 - 40, m.x1, m.y1 - 40, m.color); break;
+      case 'zap':
+        if ([m.x0, m.y0, m.x1, m.y1].every(Number.isFinite)) {
+          if (m.style === 'resolveChain') {
+            const delay = (Number(m.idx) || 0) * 65;
+            const fireArc = () => {
+              if (this._shuttingDown || !this.fx) return;
+              this.fx.zap(m.x0, m.y0 - 36, m.x1, m.y1 - 36, m.color || 0xe17055);
+              this.fx.zap(m.x0, m.y0 - 36, m.x1, m.y1 - 36, 0xfff0a0);
+              const mx = (m.x0 + m.x1) * 0.5, my = (m.y0 + m.y1) * 0.5;
+              this.fx.sparks(mx, my - 28, 0xffe8a0, 8, 220);
+            };
+            if (delay > 0 && this.time) this.time.delayedCall(delay, fireArc);
+            else fireArc();
+          } else {
+            this.fx.zap(m.x0, m.y0 - 40, m.x1, m.y1 - 40, m.color);
+          }
+        }
+        break;
       case 'zone': {
         if (!Number.isFinite(m.x) || !Number.isFinite(m.y)) return;
         const c = this._state()?.champions?.get?.(m.sid);

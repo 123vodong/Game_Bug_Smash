@@ -50,8 +50,8 @@
 #bsh-root .bsh-mmbox { position: absolute; right: calc(8px + var(--sa-r)); bottom: calc(6px + var(--sa-b)); width: 160px; height: 160px; }
 #bsh-root .bsh-mmbox { box-sizing: border-box; padding: 5px; background: var(--glass); border: 1px solid var(--line); border-radius: 4px; box-shadow: var(--frame-shadow); }
 #bsh-root .bsh-mmbox .bsh-mm { width: 100%; height: 100%; border: 1px solid #735d30; border-radius: 0; box-shadow: inset 0 0 18px #000; }
-#bsh-root .bsh-left { left: calc(10px + var(--sa-l)); top: calc(8px + var(--sa-t) + 92px * var(--hs)); width: calc(220px * var(--hs)); }
-#bsh-root .bsh-target { left: calc(10px + var(--sa-l)); top: calc(8px + var(--sa-t)); width: calc(230px * var(--hs)); background: var(--glass); border-color: var(--gold); font-size: 14px; }
+#bsh-root .bsh-left { left: calc(10px + var(--sa-l)); top: calc(36px + var(--sa-t) + 92px * var(--hs)); width: calc(220px * var(--hs)); }
+#bsh-root .bsh-target { left: calc(10px + var(--sa-l)); top: calc(36px + var(--sa-t)); width: calc(230px * var(--hs)); background: var(--glass); border-color: var(--gold); font-size: 14px; }
 #bsh-root .bsh-target.enemy { border-color: #ff5e5e; }
 
 /* bottom panel */
@@ -106,13 +106,14 @@
 #bsh-root.bsh-compact .bsh-stats, #bsh-root.bsh-compact .bsh-slots, #bsh-root.bsh-compact .bsh-items { display: none; }
 #bsh-root.bsh-compact .bsh-mid, #bsh-root.bsh-compact .bsh-right { justify-content: center; }
 #bsh-root.bsh-compact .bsh-who { flex-basis: 76px; width: 76px; height: 76px; }
-#bsh-root.bsh-compact .bsh-mmbox { right: auto; bottom: auto; left: calc(8px + var(--sa-l)); top: calc(8px + var(--sa-t)); width: 120px; height: 120px; }
-#bsh-root.bsh-compact .bsh-left { left: calc(8px + var(--sa-l)); top: calc(16px + var(--sa-t) + 120px * var(--hs)); width: calc(150px * var(--hs)); }
-#bsh-root.bsh-compact .bsh-target { left: calc(136px * var(--hs) + 12px + var(--sa-l)); top: calc(8px + var(--sa-t)); width: calc(200px * var(--hs)); }
+#bsh-root.bsh-compact .bsh-mmbox { right: auto; bottom: auto; left: calc(8px + var(--sa-l)); top: calc(34px + var(--sa-t)); width: 120px; height: 120px; }
+#bsh-root.bsh-compact .bsh-left { left: calc(8px + var(--sa-l)); top: calc(162px + var(--sa-t)); width: calc(150px * var(--hs)); }
+#bsh-root.bsh-compact .bsh-target { left: calc(136px + var(--sa-l)); top: calc(34px + var(--sa-t)); width: calc(200px * var(--hs)); }
+#bsh-root.bsh-compact.bsx-sandbox .bsh-target { left: calc(136px + var(--sa-l)); top: calc(108px + var(--sa-t)); }
 #bsh-root.bsh-compact .bsh-chat { bottom: calc(180px + var(--sa-b)); width: 30vw; }
 #bsh-root.bsh-compact .bsh-ccrow { bottom: calc(112px * var(--hs) + var(--sa-b)); } #bsh-root.bsh-compact .bsh-kit { bottom: calc(150px * var(--hs) + var(--sa-b)); }
 #bsh-root.bsh-compact .bsh-toasts { bottom: calc(140px * var(--hs) + var(--sa-b)); } #bsh-root.bsh-compact .bsh-recall { bottom: calc(130px * var(--hs) + var(--sa-b)); }
-#bsh-root.bsh-compact .bsh-top { min-width: 0; padding: 3px 10px; } #bsh-root.bsh-compact .bsx-sbx { top: calc(36px + var(--sa-t)); }
+#bsh-root.bsh-compact .bsh-top { min-width: 0; padding: 3px 10px; } #bsh-root.bsh-compact .bsx-sbx { left: calc(136px + var(--sa-l)); top: calc(34px + var(--sa-t)); max-width: calc(100vw - 196px); }
 #bsh-root.bsh-compact .bsh-np.champ { font-size: 12px; }
 
 /* ======================= Unified tactical overlays ======================= */

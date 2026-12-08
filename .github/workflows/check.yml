@@ -1,3 +1,5 @@
+# Runs the same command as local development. Adjust: branch names, runtime version, install step for the stack
+# (for example setup-python + pip install, or setup-go). The only required line is the last one.
 name: check
 on:
   pull_request:
@@ -12,4 +14,4 @@ jobs:
         with:
           node-version: 20
       - run: npm install
-      - run: npm run check
+      - run: node tools/check.mjs

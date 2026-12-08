@@ -1,22 +1,19 @@
-// FX router (breakdown 3.2 / C4): maps sim 'fx' / 'atk' / 'gold' messages to cheap Three.js effects.
-// createFx({THREE,scene,source,camera,mode,quality}) -> {update(dtSec), shakeAmt, setViewport(hPx,fov), stats(), dispose()}
-// Scale: sim px * 0.01, sim y -> scene z. Telegraph radii are the true sim radii (m.r, m.len, m.w).
-// Draw cost: shapes.js = 1 instanced draw for every ring/flash/streak/hex, particles.js = 1 Points draw, telegraphs = pooled quads.
-// Per-skill identity = skill colour + shape by skill type + per-champion FLAIR (secondary colour / particle physics) + projectile head style.
+// FX router (breakdown 3.2 / C4 + Phase 1C-2 AAA VFX runtime): maps sim 'fx' / 'atk' / 'gold' messages to Three.js effects.
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import { createParticles } from './particles.js';
 import { createShapes, SH } from './shapes.js';
 import { createTelegraphs } from './telegraph.js';
 import { createObjects } from './objects.js'; // persistent kit objects + signature cast impact
-import { createSprites } from './sprites.js'; // per-skill 2D-parity flipbook sprites (primary skill visual)
-import { createKit, resolveSkill, resolveSpell } from './skills/index.js'; // per-skill themed VFX (consulted before the generic kind mapping)
+import { createSprites } from './sprites.js'; // per-skill 2D-parity flipbook sprites (gated off for upgraded skills)
+import { createKit, REGISTRY, resolveSkill, resolveSpell } from './skills/index.js'; // per-skill themed VFX
 import { CHAMPIONS, parseKitTags } from '../../../shared/moba/champions.js'; // read-only: skill.pierce / champ colour / stance tags
 import { getSkillIdentity } from './identity.js';
 import { createTurretBurst } from './turret-burst.js';
 import { createSkillPresentation } from './skill-presentation.js';
 import { createStatusFx } from './statusfx.js'; // roster-expansion event kinds (bleed, firewall, duel ring, grapple, ...)
+import { createSeededRng, createVfxTextureAtlas, createVfxPoolRegistry } from './vfx-kit/index.js';
 
 const S = 0.01; // mirrors world scale used by Renderer.js
-const rnd = (a = 1, b) => (b === undefined ? Math.random() * a : a + Math.random() * (b - a));
 const fin = (...v) => v.every(Number.isFinite);
 const SH_BITS = SH.BITS !== undefined ? SH.BITS : SH.PLUS;
 const SH_SHARD = SH.SHARD !== undefined ? SH.SHARD : SH.STREAK;
@@ -93,28 +90,62 @@ const ATK_STYLE = {
 const QUIET = new Set(['chargeEnd', 'shadowEnd', 'objHeat', 'linkShare', 'ccBlock', 'ccBreak', 'pkg', 'tetherEnd', 'linkEnd', 'objEnd', 'pinBoom']);
 const STANCE_COL = { main: 0x5c7cfa, hotfix: 0xff4f8b, feature: 0x39ff9a, mop: 0x39c2ff, bucket: 0xffd23f };
 const CC_COL = { charm: 0xff6ec7, fear: 0x9b59b6, taunt: 0xff3b3b, blind: 0x22283a, disarm: 0xff8c42, stun: 0xffe14a, root: 0xffe14a, airborne: 0xffe14a };
-const STYLE_PASSTHROUGH = new Set(['obj', 'tether', 'link', 'shadow', 'echo', 'timebox', 'pkg', 'stance', 'reload', 'deliver']);
+const STYLE_PASSTHROUGH = new Set(['obj', 'tether', 'link', 'shadow', 'echo', 'timebox', 'pkg', 'stance', 'reload', 'deliver', 'pinBoom']);
 
-export function createFx({ THREE, scene, source, camera, mode, quality }) {
+export function createFx({
+  THREE,
+  scene,
+  rootScene,
+  vfxRootGroup,
+  opaqueGroup,
+  source,
+  camera,
+  mode,
+  quality,
+  units,
+  depthShared,
+  bloomPass,
+  impactPass,
+  impactController,
+  bloomPulse,
+  setBloomEnabled,
+  setReducedMotion,
+  setPausedForScreenshot,
+}) {
   const lite = !(quality && quality.lite === false), Q = quality || {};
-  const root = new THREE.Group(); root.name = 'fx'; scene.add(root);
+  const vfxTarget = vfxRootGroup || scene;
+  let cameraRef = camera || null;
+  const root = new THREE.Group(); root.name = 'fx'; vfxTarget.add(root);
+
+  let rngFn = createSeededRng(42);
+  const rng = () => rngFn();
+  const rnd = (a = 1, b) => (b === undefined ? rngFn() * a : a + rngFn() * (b - a));
+  const mix = (a, b) => (rngFn() < 0.5 ? a : b);
+
+  const isSkillUpgraded = (champ, slot) => { const s = resolveSkill(champ, slot); return !!(s && s.upgraded); };
+  const atlas = createVfxTextureAtlas(lite || !!(Q && Q.pr <= 1.25));
+  const vfxPool = createVfxPoolRegistry(root, atlas, depthShared || null, { mobile: lite, lite, camera: cameraRef });
   const turretBurst = createTurretBurst(root);
-  const presentation = mode === 'team' ? createSkillPresentation(root, source) : null;
+  const presentation = mode === 'team' ? createSkillPresentation(root, source, { isUpgraded: isSkillUpgraded }) : null;
   const themedTurrets = new Set();
-  const parts = createParticles(THREE, scene, Math.min(Q.particles || 600, mode === 'story' ? 1500 : 2500));
-  const sh = createShapes(THREE, scene, { cap: Math.max(72, (Q.flips || 18) * 4) + 90 });
-  const tg = createTelegraphs(THREE, scene, { cap: Q.teles || 10, S });
+  const parts = createParticles(THREE, vfxTarget, Math.min(Q.particles || 600, mode === 'story' ? 1500 : 2500), { depthShared: depthShared || null, rng });
+  const sh = createShapes(THREE, vfxTarget, { cap: Math.max(72, (Q.flips || 18) * 4) + 90 });
+  const tg = createTelegraphs(THREE, vfxTarget, { cap: Q.teles || 10, S });
   const bolts = [], objs = [], nums = [], numFree = [], numTex = new Map(), ccs = [], zones = [];
   const MAX_BOLTS = lite ? 24 : 60, MAX_NUMS = lite ? 10 : 24;
-  let shake = 0, disposed = false;
+  let shake = 0, disposed = false, pausedForScreenshot = false, reducedMotion = false;
 
-  const lights = []; for (let i = 0; i < (lite ? 0 : 3); i++) { const l = new THREE.PointLight(0xffffff, 0, 6, 1.6); l.userData = { t: 0, dur: 1, peak: 0 }; root.add(l); lights.push(l); }
+  const lightCount = Number.isFinite(Q.vfxLights) ? Q.vfxLights : (lite ? 0 : 3);
+  const lights = []; for (let i = 0; i < lightCount; i++) { const l = new THREE.PointLight(0xffffff, 0, 6, 1.6); l.userData = { t: 0, dur: 1, peak: 0 }; root.add(l); lights.push(l); }
   function light(x, y, z, color, peak, dur) {
     if (!lights.length) return;
     let l = lights[0]; for (const k of lights) if (k.intensity < l.intensity) l = k;
     l.position.set(x, y, z); l.color.set(color); l.userData = { t: 0, dur, peak }; l.intensity = peak;
   }
-  const addShake = (a) => { shake = Math.min(0.35, shake + a); };
+  const addShake = (a) => {
+    if (reducedMotion) { shake = 0; return; }
+    shake = Math.min(0.35, shake + a);
+  };
 
   function ent(id) {
     const st = source.state(); if (!st || id == null) return null;
@@ -129,14 +160,59 @@ export function createFx({ THREE, scene, source, camera, mode, quality }) {
     const shape = SH[id.shape] !== undefined ? SH[id.shape] : fallback.head;
     return { ...fallback, c2: id.secondary, head: shape, identity: id };
   };
-  const mix = (a, b) => (rnd() < 0.5 ? a : b);
-  const kit = createKit({ sh, parts, SH, S, rnd, mix, lite, pos });
+  const kit = createKit({
+    sh, parts, SH, S, rng, rnd, mix, lite, pos, ent,
+    units: units || null,
+    vfxPool,
+    impactController: impactController || null,
+    bloomPulse: bloomPulse || null,
+    lightWorld: light,
+    addShake,
+    tg,
+    camera: cameraRef,
+    getCamera: () => cameraRef,
+  });
   const statusFx = createStatusFx({ pos, kit });
-  const spr = createSprites({ THREE, scene, S, lite, ent, pos, source });
-  const objects = createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPIONS, addShake, flair: (sid) => flairOf(sid).c2 });
+  const spr = createSprites({ THREE, scene: vfxTarget, S, lite, ent, pos, source });
+  const objects = createObjects({ THREE, scene: vfxTarget, source, sh, SH, tg, S, ent, CHAMPIONS, addShake, flair: (sid) => flairOf(sid).c2, depthShared: depthShared || null, atlas, rng });
   const styleOf = (m) => { if (!m || !m.sid || !m.slot) return null; const c = ent(m.sid); return (c && c.champ && resolveSkill(c.champ, m.slot)) || null; };
   const castStyle = (st, m) => { if (!st || !st.cast) return false; try { return st.cast(kit, m) === true; } catch (_) { return false; } };
   const landStyle = (st, m, x, y) => { if (st && st.land) { try { st.land(kit, m, x, y); } catch (_) { /* style bug must never break fx */ } } };
+
+  // Pre-allocated scratch vectors and timer pool for upgraded basic attacks (zero per-frame alloc)
+  const _atkFrom = new THREE.Vector3();
+  const _atkTo = new THREE.Vector3();
+  const _atkHit = new THREE.Vector3();
+  const MAX_ATK_HITS = 32;
+  const atkHits = new Array(MAX_ATK_HITS);
+  for (let i = 0; i < MAX_ATK_HITS; i++) atkHits[i] = { active: false, left: 0, handler: null, a: null, tx: 0, ty: 0, tz: 0 };
+  function scheduleAtkHit(handler, a, toVec, dur) {
+    for (let i = 0; i < MAX_ATK_HITS; i++) {
+      const s = atkHits[i];
+      if (!s.active) {
+        s.active = true; s.left = dur; s.handler = handler; s.a = a;
+        s.tx = toVec.x; s.ty = toVec.y; s.tz = toVec.z;
+        return;
+      }
+    }
+  }
+  function stepAtkHits(dt) {
+    for (let i = 0; i < MAX_ATK_HITS; i++) {
+      const s = atkHits[i];
+      if (!s.active) continue;
+      s.left -= dt;
+      if (s.left <= 0) {
+        s.active = false;
+        const h = s.handler, a = s.a;
+        s.handler = null; s.a = null;
+        if (h && typeof h.hit === 'function') {
+          if (a && a.t != null && ent(a.t)) kit.socketPos(a.t, 'chest', _atkHit);
+          else _atkHit.set(s.tx, s.ty, s.tz);
+          try { h.hit(kit, a, _atkHit); } catch (_) { /* atk hit bug must never break fx */ }
+        }
+      }
+    }
+  }
 
   // champion-flavoured particle burst (physics + secondary colour from FLAIR)
   function pburst(wx, wy, wz, color, fl, n, speed, size, life) {
@@ -258,7 +334,10 @@ export function createFx({ THREE, scene, source, camera, mode, quality }) {
   // 'fx' kinds
   function onFx(m) {
     if (disposed || !m || typeof m !== 'object') return;
-    presentation?.event(m);
+    const st = m.k === 'spell' ? null : styleOf(m);
+    const sp = m.k === 'spell' ? resolveSpell(m.spell) : null;
+    const isUpgraded = !!(st && st.upgraded) || !!(sp && sp.upgraded);
+    if (!isUpgraded) presentation?.event(m);
     if (statusFx.handle(m)) return;
     if (m.k === 'circle' && m.turretCommand === 'r' && turretBurst.add(m)) {
       if (m.oid) themedTurrets.add(m.oid);
@@ -270,11 +349,13 @@ export function createFx({ THREE, scene, source, camera, mode, quality }) {
       return;
     }
     const baseFl = flairOf(m.sid), fl = visualOf(m, baseFl);
-    const col = Number.isFinite(m.color) ? m.color : (fl.identity ? fl.identity.primary : 0x39c2ff), st = m.k === 'spell' ? null : styleOf(m);
-    try { spr.cast(m, col); } catch (_) { /* sprite bug must never break fx */ }
-    try { objects.cast(m, col); } catch (_) { /* cast impact must never break fx */ }
+    const col = Number.isFinite(m.color) ? m.color : (fl.identity ? fl.identity.primary : 0x39c2ff);
+    if (!isUpgraded) {
+      try { spr.cast(m, col); } catch (_) { /* sprite bug must never break fx */ }
+    }
+    try { objects.cast(m, col, isUpgraded); } catch (_) { /* cast impact must never break fx */ }
     const objHandled = objects.onFx(m); // persistent kit objects (wall/portal/pin/shadow/tether/link/...) are owned by objects.js
-    if (m.k === 'spell') { const ss = resolveSpell(m.spell); if (ss && fin(m.x0, m.y0) && castStyle(ss, m)) return; }
+    if (m.k === 'spell') { if (sp && fin(m.x0, m.y0) && castStyle(sp, m)) return; }
     else if (st && m.k !== 'cc') {
       if (objHandled) { if (STYLE_PASSTHROUGH.has(m.k)) castStyle(st, m); return; }
       if (castStyle(st, m)) return;
@@ -284,13 +365,13 @@ export function createFx({ THREE, scene, source, camera, mode, quality }) {
       case 'proj': {
         if (!fin(m.x, m.y, m.dx, m.dy)) return;
         const c = ent(m.sid), sk = c && CHAMPIONS[c.champ] && CHAMPIONS[c.champ].skills && CHAMPIONS[c.champ].skills[m.slot];
-        bolt({ x: m.x, y: m.y, dx: m.dx, dy: m.dy, speed: m.speed || 1200, range: m.range || 800, color: col, size: Math.max(0.28, Math.min(0.6, (m.width || 60) * S * 0.55)), pierce: !!(sk && sk.pierce), sid: m.sid, fl, sprM: m.slot ? m : null, headType: fl.head, headCol: fl.c2, tailLen: fl.identity && fl.identity.tailLength, tailW: (fl.identity && fl.identity.tailWidth) || 0.8, spin: fl.identity ? fl.identity.spin : 6, onEnd: (x, y) => { impact(x, y, col, 0.9, false, fl); if (m.slot) spr.hit(x, y, col, false); landStyle(st, m, x, y); } });
+        bolt({ x: m.x, y: m.y, dx: m.dx, dy: m.dy, speed: m.speed || 1200, range: m.range || 800, color: col, size: Math.max(0.28, Math.min(0.6, (m.width || 60) * S * 0.55)), pierce: !!(sk && sk.pierce), sid: m.sid, fl, sprM: (!isUpgraded && m.slot) ? m : null, headType: fl.head, headCol: fl.c2, tailLen: fl.identity && fl.identity.tailLength, tailW: (fl.identity && fl.identity.tailWidth) || 0.8, spin: fl.identity ? fl.identity.spin : 6, onEnd: (x, y) => { if (!isUpgraded) { impact(x, y, col, 0.9, false, fl); if (m.slot) spr.hit(x, y, col, false); } landStyle(st, m, x, y); } });
         if (m.slot && m.range) kit.line(m.x, m.y, m.dx, m.dy, m.range, m.width || 60, col); // true range/width flash
-        ringAt(m.x, m.y, col, 0.7, 0.25); light(m.x * S, 1, m.y * S, col, 5, 0.2); break;
+        if (!isUpgraded) { ringAt(m.x, m.y, col, 0.7, 0.25); light(m.x * S, 1, m.y * S, col, 5, 0.2); } break;
       }
       case 'circle': {
         if (!fin(m.x, m.y)) return; const R = (m.r || 100) * S, delay = (m.delay || 0) / 1000;
-        if (delay > 0.04) tg.tele({ x: m.x, y: m.y, mode: 0, a: R, ext: R * 1.1, color: col, delay, onEnd: () => { circleBurst(m.x, m.y, R, col, fl); landStyle(st, m, m.x, m.y); } }); else { circleBurst(m.x, m.y, R, col, fl); landStyle(st, m, m.x, m.y); } break;
+        if (delay > 0.04) tg.tele({ x: m.x, y: m.y, mode: 0, a: R, ext: R * 1.1, color: col, delay, onEnd: () => { if (!isUpgraded) circleBurst(m.x, m.y, R, col, fl); landStyle(st, m, m.x, m.y); } }); else { if (!isUpgraded) circleBurst(m.x, m.y, R, col, fl); landStyle(st, m, m.x, m.y); } break;
       }
       case 'zone': {
         if (!fin(m.x, m.y)) return; const R = (m.r || 100) * S, life = (m.ms || 3000) / 1000;
@@ -302,13 +383,16 @@ export function createFx({ THREE, scene, source, camera, mode, quality }) {
         const len = (m.len || 600) * S, ang = Number.isFinite(m.a) ? m.a : 0, wd = ((m.w || m.width || m.thick || 140) * S) / 2, half = Math.min(Math.PI, Number.isFinite(m.ang) ? m.ang * 0.5 : (m.half ?? m.arc ?? 0.55));
         const cone = m.shape === 'cone' || m.shape === 'arc';
         tg.tele({ x: m.x, y: m.y, mode: cone ? 3 : 2, a: len, b: cone ? half : wd, ext: len * 1.05, rot: -ang, color: col, delay: Math.max(0.15, (m.delay || 0) / 1000), onEnd: () => {
-          const ox = m.x * S, oz = m.y * S, cx = Math.cos(ang), cz = Math.sin(ang);
-          const tw = fl.identity ? fl.identity.tailWidth : 1;
-          if (cone) { for (let k = 1; k <= 3; k++) sh.add({ type: SH.CHEVRON, x: ox + cx * len * k * 0.3, y: oz + cz * len * k * 0.3, z: 0.5, rot: ang, sx: len * 0.22 * (0.6 + k * 0.25), sz: len * 0.22 * k * 0.6 * Math.max(0.8, tw), dur: 0.35, delay: k * 0.04, color: k % 2 ? col : fl.c2 }); }
-          else { sh.add({ type: SH.STREAK, x: ox + cx * len * 0.5, y: oz + cz * len * 0.5, z: 0.5, rot: ang, sx: len * 0.5, sz: Math.max(0.3, wd * Math.max(0.85, tw)), dur: 0.35, color: col }); sh.add({ type: SH.STREAK, x: ox + cx * len * 0.5, y: oz + cz * len * 0.5, z: 0.52, rot: ang, sx: len * 0.5, sz: Math.max(0.15, wd * 0.4), dur: 0.28, color: fl.c2 || 0xffffff, alpha: 0.85 }); }
-          sh.add({ type: fl.head || SH.RAYS, x: ox + cx * len * 0.85, y: oz + cz * len * 0.85, z: 0.5, rot: ang, sx: Math.max(0.8, wd * 1.2), sz: Math.max(0.8, wd * 1.2), dur: 0.35, color: fl.c2 });
-          for (let i = 0; i < 20; i++) { const t = Math.random(); parts.puff(ox + cx * len * t + rnd(-wd, wd) * 0.6, 0.4, oz + cz * len * t + rnd(-wd, wd) * 0.6, cx * 3, rnd(0.3, 1.5), cz * 3, 0.5, 0.16 * fl.sz, mix(col, fl.c2), 1, fl.g, 1); }
-          light(ox + cx * len * 0.5, 1, oz + cz * len * 0.5, col, 10, 0.25); addShake(0.08); landStyle(st, m, m.x + Math.cos(ang) * len / S * 0.5, m.y + Math.sin(ang) * len / S * 0.5);
+          if (!isUpgraded) {
+            const ox = m.x * S, oz = m.y * S, cx = Math.cos(ang), cz = Math.sin(ang);
+            const tw = fl.identity ? fl.identity.tailWidth : 1;
+            if (cone) { for (let k = 1; k <= 3; k++) sh.add({ type: SH.CHEVRON, x: ox + cx * len * k * 0.3, y: oz + cz * len * k * 0.3, z: 0.5, rot: ang, sx: len * 0.22 * (0.6 + k * 0.25), sz: len * 0.22 * k * 0.6 * Math.max(0.8, tw), dur: 0.35, delay: k * 0.04, color: k % 2 ? col : fl.c2 }); }
+            else { sh.add({ type: SH.STREAK, x: ox + cx * len * 0.5, y: oz + cz * len * 0.5, z: 0.5, rot: ang, sx: len * 0.5, sz: Math.max(0.3, wd * Math.max(0.85, tw)), dur: 0.35, color: col }); sh.add({ type: SH.STREAK, x: ox + cx * len * 0.5, y: oz + cz * len * 0.5, z: 0.52, rot: ang, sx: len * 0.5, sz: Math.max(0.15, wd * 0.4), dur: 0.28, color: fl.c2 || 0xffffff, alpha: 0.85 }); }
+            sh.add({ type: fl.head || SH.RAYS, x: ox + cx * len * 0.85, y: oz + cz * len * 0.85, z: 0.5, rot: ang, sx: Math.max(0.8, wd * 1.2), sz: Math.max(0.8, wd * 1.2), dur: 0.35, color: fl.c2 });
+            for (let i = 0; i < 20; i++) { const t = rng(); parts.puff(ox + cx * len * t + rnd(-wd, wd) * 0.6, 0.4, oz + cz * len * t + rnd(-wd, wd) * 0.6, cx * 3, rnd(0.3, 1.5), cz * 3, 0.5, 0.16 * fl.sz, mix(col, fl.c2), 1, fl.g, 1); }
+            light(ox + cx * len * 0.5, 1, oz + cz * len * 0.5, col, 10, 0.25); addShake(0.08);
+          }
+          landStyle(st, m, m.x + Math.cos(ang) * len / S * 0.5, m.y + Math.sin(ang) * len / S * 0.5);
         } }); break;
       }
       case 'dash': if (fin(m.x0, m.y0, m.x1, m.y1)) { dashTrail(m.x0, m.y0, m.x1, m.y1, col, fl); ringAt(m.x1, m.y1, col, 1.4, 0.4); sh.add({ type: fl.head || SH.RAYS, x: m.x1 * S, y: m.y1 * S, z: 0.5, sx: 1.1, dur: 0.3, color: fl.c2 }); addShake(0.03); } break;
@@ -327,10 +411,13 @@ export function createFx({ THREE, scene, source, camera, mode, quality }) {
         else { ringAt(m.x0, m.y0, c, 1.8, 0.5); sh.add({ type: SH.HEX, x: m.x0 * S, y: m.y0 * S, sx: 1.3, dur: 0.6, color: c }); parts.burst(m.x0 * S, 0.3, m.y0 * S, c, 14, 2, 0.1, 0.5); } break;
       }
       case 'hit': {
-        const p = pos(m.id); if (!p) return; if (m.id && ent(m.id) && ent(m.id).champ) { impact(p.x, p.y, col, 0.8, false, fl); spr.hit(p.x, p.y, col, false); } else quietHit(p.x, p.y, col, 0.6);
+        const p = pos(m.id); if (!p) return;
+        if (!isUpgraded) {
+          if (m.id && ent(m.id) && ent(m.id).champ) { impact(p.x, p.y, col, 0.8, false, fl); spr.hit(p.x, p.y, col, false); } else quietHit(p.x, p.y, col, 0.6);
+        }
         for (let i = 0; i < bolts.length; i++) { const o = bolts[i]; if (!o.pierce && o.sid && o.tx === undefined && Math.hypot(o.x - p.x, o.y - p.y) < 90 && o.color === col) { o.onEnd = null; o.T = 0; break; } } break;
       }
-      case 'tgt': if (fin(m.x0, m.y0, m.x1, m.y1)) { beam(m.x0, m.y0, m.x1, m.y1, col, 0.9, 20, 0.06, fl); impact(m.x1, m.y1, col, 1.1, true, fl); landStyle(st, m, m.x1, m.y1); } break;
+      case 'tgt': if (fin(m.x0, m.y0, m.x1, m.y1)) { if (!isUpgraded) { beam(m.x0, m.y0, m.x1, m.y1, col, 0.9, 20, 0.06, fl); impact(m.x1, m.y1, col, 1.1, true, fl); } landStyle(st, m, m.x1, m.y1); } break;
       case 'zap': if (fin(m.x0, m.y0, m.x1, m.y1)) { beam(m.x0, m.y0, m.x1, m.y1, col, 1.0, 16, 0.12, fl); impact(m.x1, m.y1, col, 0.6, false, fl); } break;
       case 'buff': case 'heal': {
         const id = m.sid || m.id, p = pos(id) || (fin(m.x, m.y) ? { x: m.x, y: m.y } : null); if (!p) return;
@@ -466,13 +553,13 @@ export function createFx({ THREE, scene, source, camera, mode, quality }) {
     for (let i = zones.length - 1; i >= 0; i--) {
       const z = zones[i]; z.left -= dt; if (z.left <= 0) { zones[i] = zones[zones.length - 1]; zones.pop(); continue; }
       z.acc += dt; if (z.acc >= z.tick) { z.acc = 0; ringAt(z.x, z.y, z.col, z.R * 1.1, 0.5, 0.6); }
-      if (Math.random() < dt * 14) { const a = rnd(6.283), r = Math.sqrt(Math.random()) * z.R * 0.9; parts.puff(z.x * S + Math.cos(a) * r, 0.05, z.y * S + Math.sin(a) * r, 0, rnd(0.5, 1.2) * z.fl.up, 0, rnd(0.6, 1.1), 0.12 * z.fl.sz, mix(z.col, z.fl.c2), 0.9, 0, 0); }
+      if (rng() < dt * 14) { const a = rnd(6.283), r = Math.sqrt(rng()) * z.R * 0.9; parts.puff(z.x * S + Math.cos(a) * r, 0.05, z.y * S + Math.sin(a) * r, 0, rnd(0.5, 1.2) * z.fl.up, 0, rnd(0.6, 1.1), 0.12 * z.fl.sz, mix(z.col, z.fl.c2), 0.9, 0, 0); }
     }
   }
   function stepObjs(dt) {
     for (let i = objs.length - 1; i >= 0; i--) {
       const o = objs[i]; o.left -= dt; if (o.left <= 0) { for (const h of o.hs) sh.kill(h); objs[i] = objs[objs.length - 1]; objs.pop(); continue; }
-      o.acc += dt; if (o.acc > 0.12 && o.x2 !== undefined) { o.acc = 0; const t = Math.random(); parts.puff((o.x + (o.x2 - o.x) * t) * S, 0.3 + rnd(0.6), (o.y + (o.y2 - o.y) * t) * S, 0, rnd(0.3, 1), 0, 0.5, 0.14, o.col, 1, 0, 0.5); }
+      o.acc += dt; if (o.acc > 0.12 && o.x2 !== undefined) { o.acc = 0; const t = rng(); parts.puff((o.x + (o.x2 - o.x) * t) * S, 0.3 + rnd(0.6), (o.y + (o.y2 - o.y) * t) * S, 0, rnd(0.3, 1), 0, 0.5, 0.14, o.col, 1, 0, 0.5); }
       const k = o.left < 0.4 ? o.left / 0.4 : 1; for (const h of o.hs) if (h) h.a = 0.9 * k; // fade the last 0.4 s
     }
   }
@@ -577,7 +664,28 @@ export function createFx({ THREE, scene, source, camera, mode, quality }) {
       const fx = f.x * S, fz = f.y * S, tx = t.x * S, tz = t.y * S;
       const dx0 = t.x - f.x, dy0 = t.y - f.y, dist = Math.hypot(dx0, dy0) || 1, dx = dx0 / dist, dy = dy0 / dist, ang = Math.atan2(dy0, dx0);
       const def = f.champ ? CHAMPIONS[f.champ] : null, st = f.champ ? ATK_STYLE[f.champ] : null;
-      // ── 1. All 18 Champions ──
+      // ── 0. Upgraded AAA Champion Basic Attacks (from skills/<id>.js atk handler) ──
+      // fromPos: world Vector3 (attacker weapon_tip socket); toPos / hitPos: world Vector3 (target chest socket)
+      const champAtk = f.champ && REGISTRY[f.champ] && REGISTRY[f.champ].atk;
+      if (champAtk && champAtk.upgraded) {
+        kit.socketPos(a.f, 'weapon_tip', _atkFrom);
+        kit.socketPos(a.t, 'chest', _atkTo);
+        let fireRes;
+        if (typeof champAtk.fire === 'function') {
+          try { fireRes = champAtk.fire(kit, a, _atkFrom, _atkTo); } catch (_) { /* atk fire bug must never break fx */ }
+        }
+        if (typeof champAtk.hit === 'function' && fireRes !== false) {
+          if (a.r) {
+            const spd = champAtk.speed > 0 ? champAtk.speed : ((st && st.speed) || 1650);
+            const dur = (typeof fireRes === 'number' && fireRes >= 0) ? fireRes : Math.min(1.5, Math.max(0.04, dist / spd));
+            scheduleAtkHit(champAtk, a, _atkTo, dur);
+          } else {
+            try { champAtk.hit(kit, a, _atkTo); } catch (_) { /* atk hit bug must never break fx */ }
+          }
+        }
+        continue;
+      }
+      // ── 1. Legacy Champion Basic Attacks (unmigrated fallback) ──
       if (st) {
         const fl = FLAIR[f.champ] || FL0;
         const stance = (f.champ === 'dev' || f.champ === 'cleaner') && f.buffs ? (parseKitTags(f.buffs).stance || '') : '';
@@ -713,10 +821,62 @@ export function createFx({ THREE, scene, source, camera, mode, quality }) {
 
   const offs = [source.on('fx', onFx), source.on('atk', onAtk), source.on('gold', onGold)].filter((o) => typeof o === 'function');
 
+  function seed(n) {
+    const s = (n | 0) || 1;
+    rngFn = createSeededRng(s);
+    parts.setRng(rng);
+    vfxPool.seed(s);
+  }
+  function evaluateAt(t) {
+    vfxPool.evaluateAt(t, cameraRef);
+  }
+  function setPausedForScreenshotFn(flag) {
+    pausedForScreenshot = !!flag;
+    vfxPool.setPaused(pausedForScreenshot);
+    if (typeof setPausedForScreenshot === 'function') setPausedForScreenshot(pausedForScreenshot);
+  }
+  function setReducedMotionFn(flag) {
+    reducedMotion = !!flag;
+    if (reducedMotion) shake = 0;
+    if (impactController && typeof impactController.setReducedMotion === 'function') {
+      impactController.setReducedMotion(reducedMotion);
+    }
+    if (typeof setReducedMotion === 'function') setReducedMotion(reducedMotion);
+  }
+  function setBloomEnabledFn(flag) {
+    const on = !!flag;
+    if (typeof setBloomEnabled === 'function') setBloomEnabled(on);
+    else if (bloomPass) bloomPass.enabled = on;
+  }
+  function stats() {
+    return {
+      particles: parts.count,
+      flips: sh.count + spr.count,
+      teles: tg.count,
+      bolts: bolts.length,
+      turretBursts: turretBurst.count,
+      presentation: presentation?.stats(),
+      vfxPool: vfxPool.stats(),
+    };
+  }
+  const fxDebug = {
+    seed,
+    evaluateAt,
+    setPausedForScreenshot: setPausedForScreenshotFn,
+    setReducedMotion: setReducedMotionFn,
+    setBloomEnabled: setBloomEnabledFn,
+    stats,
+    vfxPool,
+  };
+
   return {
     update(dtSec) {
-      if (disposed) return; dtSec = Math.min(0.1, dtSec || 0);
-      tg.update(dtSec); stepBolts(dtSec); stepZones(dtSec); stepCC(dtSec); stepNums(dtSec); stepObjs(dtSec); objects.update(dtSec); pollHp(dtSec); spr.update(dtSec); parts.step(dtSec); sh.update(dtSec);
+      if (disposed) return;
+      vfxPool.setCamera(cameraRef);
+      if (pausedForScreenshot) return;
+      dtSec = Math.min(0.1, dtSec || 0);
+      tg.update(dtSec); stepBolts(dtSec); stepAtkHits(dtSec); stepZones(dtSec); stepCC(dtSec); stepNums(dtSec); stepObjs(dtSec); objects.update(dtSec); pollHp(dtSec); spr.update(dtSec); parts.step(dtSec); sh.update(dtSec);
+      vfxPool.update(dtSec, cameraRef);
       turretBurst.update(dtSec);
       presentation?.update(dtSec);
       for (const l of lights) { const u = l.userData; if (u.t < u.dur) { u.t += dtSec; l.intensity = u.peak * Math.max(0, 1 - u.t / u.dur) ** 2; } else l.intensity = 0; }
@@ -724,15 +884,25 @@ export function createFx({ THREE, scene, source, camera, mode, quality }) {
     },
     clickMark,
     pingWorld,
-    get shakeAmt() { return shake; },
-    setViewport(hPx, fov) { parts.setViewport(hPx, fov || (camera && camera.fov) || 40); },
-    stats() { return { particles: parts.count, flips: sh.count + spr.count, teles: tg.count, bolts: bolts.length, turretBursts: turretBurst.count, presentation: presentation?.stats() }; },
+    seed,
+    evaluateAt,
+    setPausedForScreenshot: setPausedForScreenshotFn,
+    setReducedMotion: setReducedMotionFn,
+    setBloomEnabled: setBloomEnabledFn,
+    setCamera(cam) { cameraRef = cam || cameraRef; vfxPool.setCamera(cameraRef); },
+    fxDebug,
+    get shakeAmt() { return reducedMotion ? 0 : shake; },
+    setViewport(hPx, fov) { parts.setViewport(hPx, fov || (cameraRef && cameraRef.fov) || 40); },
+    stats,
     dispose() {
       disposed = true; for (const o of offs) { try { o(); } catch (_) { /* ignore */ } }
+      for (let i = 0; i < MAX_ATK_HITS; i++) { atkHits[i].active = false; atkHits[i].handler = null; atkHits[i].a = null; }
       bolts.length = 0; objs.length = 0; hpSeen.clear(); lvSeen.clear(); deadSeen.clear(); zones.length = 0; ccs.length = 0;
       for (const n of nums) root.remove(n.sp); for (const s of [...nums.map((n) => n.sp), ...numFree]) s.material.dispose(); nums.length = 0; numFree.length = 0;
       for (const t of numTex.values()) t.dispose(); numTex.clear();
-      objects.dispose(); spr.dispose(); parts.dispose(); sh.dispose(); tg.dispose(); scene.remove(root);
+      if (impactController && typeof impactController.reset === 'function') impactController.reset();
+      vfxPool.dispose(); atlas.dispose();
+      objects.dispose(); spr.dispose(); parts.dispose(); sh.dispose(); tg.dispose(); vfxTarget.remove(root);
       turretBurst.dispose(); themedTurrets.clear(); presentation?.dispose();
     },
   };
