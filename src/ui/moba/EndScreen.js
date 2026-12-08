@@ -28,6 +28,7 @@ import {
   FONT_TITLE, FONT_MONO, FONT_UI, NEON, glow, pin, drawPanel, makePill, makeButton,
   fillRR, strokeRR, slotAt, fmtGold, laneRank, kdaRatio, clipName,
 } from './uiKit.js';
+import { ensureItemTextures, applyItemIcon } from './itemIcons2d.js';
 
 const DEPTH = 94;
 const TABLE = { x: 100, y: 168, w: 1080, h: 344 };
@@ -85,6 +86,7 @@ export class EndScreen {
     this._fired = false;
     this._content = null;
     this._sub = null;
+    this._itemSlots = [];
     const { width: W, height: H } = scene.scale;
     this.W = W; this.H = H;
     this.root = scene.add.container(0, 0).setDepth(DEPTH).setVisible(false);
@@ -93,6 +95,7 @@ export class EndScreen {
     dim.on('pointerup', swallow);
     this.root.add(dim);
     pin(this.root);
+    this._unsubItemTex = ensureItemTextures(scene, () => this._refreshItemIcons());
     scene.events.once('shutdown', () => this.destroy());
   }
 
@@ -266,13 +269,25 @@ export class EndScreen {
 
   destroy() {
     this._visible = false;
+    this._unsubItemTex?.();
+    this._unsubItemTex = null;
+    this._itemSlots = [];
     if (this.root && this.root.scene) this.root.destroy();
+  }
+
+  _refreshItemIcons() {
+    if (!this._visible || !this._content?.scene || !this._itemSlots?.length) return;
+    for (let i = 0; i < this._itemSlots.length; i++) {
+      const slot = this._itemSlots[i];
+      applyItemIcon(this.scene, slot.img, slot.txt, slot.id, 26, slot.emoji);
+    }
   }
 
   // ───────────────────────── build ─────────────────────────
   _build(outcome, win, rows) {
     const s = this.scene, W = this.W;
     if (this._content) this._content.destroy();
+    this._itemSlots = [];
     const C0 = s.add.container(0, 0);
     this._content = C0;
     this.root.add(C0);
@@ -461,8 +476,15 @@ export class EndScreen {
       txt(C.gold, fmtGold(r.gold), mono(13, '#ffd23f')),
     ]);
     for (let k = 0; k < INVENTORY_SLOTS; k++) {
-      const it = ITEMS[slotAt(r.items, k)];
-      if (it) C0.add(txt(C.items + k * 38 + 14, it.emoji, { fontSize: 18, padding: { y: 3 } }));
+      const id = slotAt(r.items, k);
+      const it = ITEMS[id];
+      if (!it) continue;
+      const ix = T.x + C.items + k * 38 + 14;
+      const img = s.add.image(ix, mid, '__DEFAULT').setDisplaySize(26, 26).setVisible(false);
+      const fallback = txt(C.items + k * 38 + 14, it.emoji, { fontSize: 18, padding: { y: 3 } });
+      C0.add([img, fallback]);
+      applyItemIcon(s, img, fallback, id, 26, it.emoji);
+      this._itemSlots.push({ img, txt: fallback, id, emoji: it.emoji });
     }
   }
 

@@ -3,8 +3,10 @@
 // Reads only source.world (static) and, for sun-follow, the local champion from ctx.state.
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import * as THREE from 'three';
+import { CRUNCH_MS } from '../../../shared/moba/rules.js';
 import { IS_MOBILE } from '../core/Quality.js';
 import { makeGround, makePads, disposeTree, S } from './ground.js';
+import { createVisionGrid } from './vision.js';
 import { makeWalls } from './walls.js';
 import { makeBushes } from './bushes.js';
 import { makeCodeWalls } from './codewalls.js';
@@ -32,6 +34,7 @@ function applySubQuality(sub, settings, isLite) {
 
 export function createWorld({ scene, source, renderer, quality, mode } = {}) {
   const world = (source && source.world) || { id: '5v5', w: 6000, h: 6000, walls: [], bushes: [], fountain: {} };
+  const is5v5World = !world.id || world.id === '5v5';
   const W = (world.w || 6000) * S;
   const H = (world.h || 6000) * S;
   const lite = !!(quality && (quality.lite || quality.ibl === false || quality.lodMode === 'low'));
@@ -42,7 +45,8 @@ export function createWorld({ scene, source, renderer, quality, mode } = {}) {
   root.name = 'world';
   scene.add(root);
 
-  const ground = makeGround(world, aniso, lite, isDesktopHigh);
+  const vision = createVisionGrid({ THREE, world, source, quality });
+  const ground = makeGround(world, aniso, lite, isDesktopHigh, vision.uniforms);
   const outskirts = makeOutskirts(world, lite);
   const pads = makePads(world, lite);
   const walls = makeWalls(world, aniso, lite);
@@ -70,9 +74,38 @@ export function createWorld({ scene, source, renderer, quality, mode } = {}) {
   const gWaterUni = ground && ground.userData && ground.userData.water && ground.userData.water.material
     ? ground.userData.water.material.uniforms
     : null;
+  const waterFx = ground && ground.userData ? ground.userData.waterFx : null;
   const codeUni = codeWalls && codeWalls.userData ? codeWalls.userData.uni : null;
   const bushUni = bushes && bushes.userData ? bushes.userData.uni : null;
   const bushFx = bushes && bushes.userData ? bushes.userData.fx : null;
+
+  let mediaReducedMotion = false;
+  let worldReducedMotion = null;
+  let rmMql = null;
+  const onRmChange = (e) => { mediaReducedMotion = !!(e && e.matches); };
+  try {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      rmMql = window.matchMedia('(prefers-reduced-motion: reduce)');
+      mediaReducedMotion = !!rmMql.matches;
+      if (typeof rmMql.addEventListener === 'function') rmMql.addEventListener('change', onRmChange);
+    }
+  } catch (_) { /* ignore */ }
+
+  const resolveReducedMotion = (c) => {
+    if (typeof c.reducedMotion === 'boolean') return c.reducedMotion;
+    if (worldReducedMotion !== null) return worldReducedMotion;
+    const ic = typeof window !== 'undefined' && window.__three && window.__three.fxDebug && window.__three.fxDebug.impactController;
+    if (ic && typeof ic.isReducedMotion === 'function') return !!ic.isReducedMotion();
+    return mediaReducedMotion;
+  };
+
+  const deriveAtmosphereMode = (st, srvNow) => {
+    if (!st || !is5v5World || st.phase !== 'playing') return 'normal';
+    if (st.startedAt > 0 && srvNow > 0 && (srvNow - st.startedAt) >= CRUNCH_MS) return 'crunch';
+    if (st.buffBlue === 'deadline' && srvNow < (st.buffBlueUntil || 0)) return 'deadline_blue';
+    if (st.buffRed === 'deadline' && srvNow < (st.buffRedUntil || 0)) return 'deadline_red';
+    return 'normal';
+  };
 
   let curLite = lite;
   const setQuality = (s) => {
@@ -80,6 +113,7 @@ export function createWorld({ scene, source, renderer, quality, mode } = {}) {
     const isLite = !!(s.lite || s.ibl === false || s.lodMode === 'low');
     curLite = isLite;
     const hasShadow = s.shadow !== 'off' && s.shadow !== 0;
+    if (vision && vision.setQuality) vision.setQuality(s);
     applySubQuality(lights, s, isLite);
     applySubQuality(ground, s, isLite);
     if (gUniforms && gUniforms.uLow) gUniforms.uLow.value = isLite ? 1 : 0;
@@ -108,6 +142,12 @@ export function createWorld({ scene, source, renderer, quality, mode } = {}) {
       lastT = t;
       frameIdx = (frameIdx + 1) | 0;
       const localId = source ? source.localId : null;
+      const rawPred = c.pred || (c.camera && c.camera.userData && c.camera.userData.pred) || null;
+      const pred = (!source || source.kind === 'online' || c.pred) ? rawPred : null;
+      const atmoMode = deriveAtmosphereMode(c.state, c.srvNow || 0);
+      const reducedMotion = resolveReducedMotion(c);
+
+      vision.update(c, dt, pred);
 
       if (curLite) {
         if ((frameIdx & 1) === 1) {
@@ -122,11 +162,13 @@ export function createWorld({ scene, source, renderer, quality, mode } = {}) {
         if (bushFx) bushFx.update(c, dt);
         const me = c.state && c.state.champions && c.state.champions.get && c.state.champions.get(localId);
         if (me) lights.follow(me.x * S, me.y * S);
+        if (lights && lights.setAtmosphere) lights.setAtmosphere(atmoMode, dt, t, reducedMotion);
         return;
       }
 
       if (gUniforms && gUniforms.uTime) gUniforms.uTime.value = t;
       if (gWaterUni && gWaterUni.uTime) gWaterUni.uTime.value = t;
+      if (waterFx) waterFx.update(c, dt, localId, pred);
       if (codeUni && codeUni.uTime) codeUni.uTime.value = t;
       if (bushUni && bushUni.uTime) bushUni.uTime.value = t;
       if (walls && walls.update) walls.update(dt, t);
@@ -136,13 +178,23 @@ export function createWorld({ scene, source, renderer, quality, mode } = {}) {
       if (relics) relics.update(c);
       const me = c.state && c.state.champions && c.state.champions.get && c.state.champions.get(localId);
       if (me) lights.follow(me.x * S, me.y * S);
+      if (lights && lights.setAtmosphere) lights.setAtmosphere(atmoMode, dt, t, reducedMotion);
       if (lights && lights.update) lights.update(dt, t);
     },
     setDoor(id, state) {
       if (walls && walls.setDoor) walls.setDoor(id, state);
     },
+    getVisionCanvas: () => (vision.isEnabled() ? vision.minimapCanvas : null),
+    setFogOfWar: (v) => vision.setOverride(v),
+    setReducedMotion: (v) => { worldReducedMotion = typeof v === 'boolean' ? v : null; },
     setQuality,
     dispose() {
+      if (rmMql && typeof rmMql.removeEventListener === 'function') {
+        try { rmMql.removeEventListener('change', onRmChange); } catch (_) { /* ignore */ }
+      }
+      rmMql = null;
+      if (vision && vision.dispose) vision.dispose();
+      if (waterFx && waterFx.dispose) waterFx.dispose();
       if (lights && lights.dispose) lights.dispose();
       disposeTree(root);
     },

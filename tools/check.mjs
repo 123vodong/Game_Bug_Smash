@@ -8,6 +8,8 @@ import { SYNTAX, SKIP, ext } from './syntax.mjs';
 const SMOKE = [
   'node server/tests/cc_smoke.mjs',
   'node server/tests/kits_smoke.mjs',
+  'node server/tests/ux_audio_features.mjs',
+  'node server/tests/shop_smartbuy_smoke.mjs',
 ];
 
 const changedOnly = process.argv.includes('--changed');

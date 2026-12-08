@@ -75,7 +75,7 @@ export class Bleed {
         }
         while (now >= b.next && room._isAlive(t)) {
           b.next += cfg.tickMs;
-          room._dealDamage(src, t, b.n * scaledAmount(cfg.tick, src.level, src.ad, src.ap, src.maxHp), { kind: 'bleed' });
+          room._dealDamage(src, t, b.n * scaledAmount(cfg.tick, src.level, src.ad, src.ap, src.maxHp), { kind: 'bleed', slot: 'p', label: 'Bleed' });
         }
         if (!room._isAlive(t)) break;
       }

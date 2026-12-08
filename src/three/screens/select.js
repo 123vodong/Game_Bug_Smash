@@ -11,6 +11,7 @@
 
 import { CHAMPIONS, CHAMPION_IDS, ROLE_ORDER, isChampionId } from '../../../shared/moba/champions.js';
 import { SPELLS, SPELL_IDS, DEFAULT_SPELLS, ROLE_SPELLS, validSpellPair } from '../../../shared/moba/spells.js';
+import { ROOM_MAX_SPECTATORS } from '../../../shared/moba/rules.js';
 import { BOT_LEVEL_ORDER, BOT_LEVEL_ALIASES, DEFAULT_BOT_LEVEL, normalizeBotLevel, nextBotLevel, getBotLevelMeta } from '../../../shared/moba/botLevels.js';
 import { SaveManager } from '../../core/SaveManager.js';
 import { AudioManager } from '../../core/AudioManager.js';
@@ -21,6 +22,7 @@ import { LocalDraft } from '../../entities/moba/LocalDraft.js';
 import { createChampSelect } from '../hud/champselect.js';
 import { createChampStage3D } from '../hud/champ-stage3d.js';
 import { UI_ICONS, champCrestSvg, spellIconHtml, laneIconHtml } from '../hud/select-icons.js';
+import { hudIconHtml } from '../hud/shop.js';
 import { WORLD_5V5 } from '../../entities/moba/world.js'; // online matches always play on the Open Office: the 3D renderer builds walls/bushes/nav from source.world
 
 const SPELL_KEY = 'bugsmash.team.spells';
@@ -438,8 +440,27 @@ const CUSTOM_CSS = `
 #bs3d-custom .b-danger:hover:not(:disabled){border-color:#ff7b7b;color:#fff;background:rgba(90,22,28,.55)}
 #bs3d-custom .bar-box,#bs3d-custom .panel{background:rgba(9,16,25,.88);border:1px solid rgba(114,158,182,.24);border-radius:4px;padding:14px}
 #bs3d-custom .err-box{display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:3px;background:rgba(48,14,18,.92);border:1px solid rgba(255,107,107,.55);color:#ffb3b3;font-size:12.5px;font-weight:650}
-#bs3d-custom .rrow{display:grid;grid-template-columns:1.6fr 1fr .72fr .88fr .84fr auto;gap:10px;align-items:center;padding:11px 8px;border-bottom:1px solid rgba(114,158,182,.15)}
+#bs3d-custom .rrow{display:grid;grid-template-columns:1.5fr .95fr .68fr .84fr .82fr auto;gap:10px;align-items:center;padding:11px 8px;border-bottom:1px solid rgba(114,158,182,.15)}
 #bs3d-custom .rrow:last-child{border-bottom:0}
+#bs3d-custom .row-acts{display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap}
+#bs3d-custom .b-watch{height:32px;padding:0 11px;font-size:11.5px;border-color:rgba(10,200,185,.55);color:#7fe7de}
+#bs3d-custom .b-watch:hover:not(:disabled){border-color:#5ef2e6;color:#fff;background:rgba(10,64,74,.55)}
+#bs3d-custom .side-switch{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;padding:10px 12px;border-radius:4px;background:rgba(7,14,22,.78);border:1px solid rgba(114,158,182,.2)}
+#bs3d-custom .side-switch .b-ghost{flex:1;min-width:150px}
+#bs3d-custom .b-side-blue{border-color:rgba(57,194,255,.5);color:#8fdcff}
+#bs3d-custom .b-side-blue.on{border-color:#39c2ff;background:linear-gradient(155deg,rgba(20,66,94,.9),rgba(9,20,30,.96));color:#fff}
+#bs3d-custom .b-side-red{border-color:rgba(255,107,107,.5);color:#ffb3b3}
+#bs3d-custom .b-side-red.on{border-color:#ff6b6b;background:linear-gradient(155deg,rgba(88,26,34,.9),rgba(20,10,14,.96));color:#fff}
+#bs3d-custom .b-side-spec{border-color:rgba(10,200,185,.52);color:#7fe7de}
+#bs3d-custom .b-side-spec.on{border-color:#5ef2e6;background:linear-gradient(155deg,rgba(14,68,74,.92),rgba(8,22,28,.96));color:#e6fffd;box-shadow:0 0 12px rgba(10,200,185,.24)}
+#bs3d-custom .spec-strip{margin-top:12px;padding:10px 12px;border-radius:4px;background:rgba(7,14,22,.82);border:1px solid rgba(114,158,182,.24);display:flex;flex-direction:column;gap:8px}
+#bs3d-custom .spec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#bs3d-custom .spec-title{display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:800;letter-spacing:.08em;color:#7fe7de;text-transform:uppercase}
+#bs3d-custom .spec-list{display:flex;flex-wrap:wrap;gap:6px}
+#bs3d-custom .spec-pill{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:3px;background:#0a1420;border:1px solid rgba(114,158,182,.26);font-size:12px;font-weight:650;color:#dce8f0}
+#bs3d-custom .spec-pill.me{border-color:#f0d58a;background:linear-gradient(145deg,rgba(56,47,26,.85),rgba(12,20,28,.96));color:#fff4ce}
+#bs3d-custom .spec-pill-tag{font-size:10px;font-weight:800;letter-spacing:.05em;color:#f0d58a}
+#bs3d-custom .spec-empty{font-size:12px;color:#7892a8}
 #bs3d-custom .cell-ic{display:inline-flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums}
 #bs3d-custom .dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex-shrink:0}
 #bs3d-custom .dot-blue{background:#39c2ff;box-shadow:0 0 8px rgba(57,194,255,.65)}
@@ -1183,6 +1204,9 @@ function showCustom(deps, preset = {}) {
     roomsList.innerHTML = '';
     for (const r of rooms) {
       const open = !r.locked && (r.phase === 'room' || !r.phase) && (r.humans | 0) < ROOM_MAX_HUMANS;
+      const specCount = Number(r.spectators) || 0;
+      const specMax = Number(r.maxSpectators) || ROOM_MAX_SPECTATORS;
+      const canWatch = r.phase !== 'ended' && specCount < specMax;
       const row = document.createElement('div');
       row.className = 'rrow';
       row.innerHTML = `
@@ -1191,9 +1215,14 @@ function showCustom(deps, preset = {}) {
         <div class="cell-ic"><span class="ic">${UI_ICONS.user}</span><span>${r.humans | 0}/${ROOM_MAX_HUMANS}</span></div>
         <div class="cell-ic" style="color:#b8d4e8"><span class="dot dot-blue"></span><span>${r.blue | 0}</span><span style="opacity:.45">/</span><span class="dot dot-red"></span><span>${r.red | 0}</span></div>
         <div class="cell-ic" style="color:${open ? '#7ed957' : '#ffb347'}"><span class="dot ${open ? 'dot-green' : 'dot-amber'}"></span><span>${open ? 'OPEN' : esc(String(r.phase || 'LOCKED').toUpperCase())}</span></div>
-        <div><button type="button" class="b" style="height:32px;padding:0 13px;font-size:12px" ${open ? '' : 'disabled'}>${open ? esc(cleanLabel(t('ui.join')) || 'JOIN') : 'LOCKED'}</button></div>`;
-      const btn = row.querySelector('button');
-      if (open) btn.onclick = () => connectCustom('join', r.roomId);
+        <div class="row-acts">
+          <button type="button" class="b" data-ra="join" style="height:32px;padding:0 13px;font-size:12px" ${open ? '' : 'disabled'}>${open ? esc(cleanLabel(t('ui.join')) || 'JOIN') : 'LOCKED'}</button>
+          <button type="button" class="b-ghost b-watch" data-ra="watch" ${canWatch ? '' : 'disabled'}>${hudIconHtml('spectate', 14)}<span>WATCH (${specCount}/${specMax})</span></button>
+        </div>`;
+      const joinBtn = row.querySelector('[data-ra="join"]');
+      const watchBtn = row.querySelector('[data-ra="watch"]');
+      if (open && joinBtn) joinBtn.onclick = () => connectCustom('join', r.roomId);
+      if (canWatch && watchBtn) watchBtn.onclick = () => connectCustom('spectate', r.roomId);
       roomsList.appendChild(row);
     }
   }
@@ -1208,11 +1237,14 @@ function showCustom(deps, preset = {}) {
       const cli = new window.Colyseus.Client(Room.teamServerUrl());
       const room = kind === 'create'
         ? await cli.create(ROOM_TYPE, { ...opts, roomName: arg || `${name}'s Room` })
-        : await cli.joinById(arg, opts);
+        : (kind === 'spectate'
+          ? await cli.joinById(arg, { ...opts, custom: true, spectate: true })
+          : await cli.joinById(arg, opts));
       enterCustomRoom(room, name);
     } catch (e) {
       console.warn('[three:custom] connect failed', e);
-      setCustomErr(`Could not ${kind === 'create' ? 'create' : 'join'} room: ${String(e?.message || e).slice(0, 90)}`);
+      const verb = kind === 'create' ? 'create' : (kind === 'spectate' ? 'watch' : 'join');
+      setCustomErr(`Could not ${verb} room: ${String(e?.message || e).slice(0, 90)}`);
     }
   }
 
@@ -1318,6 +1350,28 @@ function showCustom(deps, preset = {}) {
         try { room.send('side', { team: 'red' }); } catch (_) { /* ignore */ }
         return;
       }
+      const js = target.closest('#join-spectate');
+      if (js && !js.disabled) {
+        const st = room.state;
+        const meId = room.sessionId;
+        let specs = [];
+        try { specs = JSON.parse(st?.spectatorsJson || '[]'); } catch (_) { specs = []; }
+        const alreadySpec = Array.isArray(specs) && specs.some((x) => x && x.id === meId);
+        if (alreadySpec) {
+          let blueN = 0, redN = 0;
+          st?.champions?.forEach?.((ch) => {
+            if (!ch || ch.isBot) return;
+            if (ch.team === 'red') redN++;
+            else blueN++;
+          });
+          const nextSide = blueN <= redN && blueN < PER_SIDE ? 'blue' : (redN < PER_SIDE ? 'red' : (blueN < PER_SIDE ? 'blue' : ''));
+          if (!nextSide) { showToast('Both teams are full (5/5)'); return; }
+          try { room.send('side', { team: nextSide }); } catch (_) { /* ignore */ }
+        } else {
+          try { room.send('side', { team: 'spectate' }); } catch (_) { /* ignore */ }
+        }
+        return;
+      }
       if (target.closest('#start-now')) {
         try { room.send('startNow'); } catch (_) { /* ignore */ }
       }
@@ -1372,6 +1426,16 @@ function showCustom(deps, preset = {}) {
         sides[team].push({ id: key, name: String(ch.name || 'Player'), host: key === hostId, me: key === me });
         if (key === me) myTeam = team;
       });
+      let spectators = [];
+      try {
+        const parsed = JSON.parse(st.spectatorsJson || '[]');
+        if (Array.isArray(parsed)) {
+          spectators = parsed
+            .filter((x) => x && typeof x.id === 'string')
+            .map((x) => ({ id: x.id, name: String(x.name || 'Spectator'), host: x.id === hostId, me: x.id === me }));
+        }
+      } catch (_) { spectators = []; }
+      const meIsSpectator = spectators.some((x) => x.me);
       const serverBotLevel = normalizeBotLevel(st.botLevel, DEFAULT_BOT_LEVEL);
       if (pendingBotLevel && serverBotLevel === pendingBotLevel) clearPendingBot();
       const botLevel = pendingBotLevel || serverBotLevel;
@@ -1379,7 +1443,7 @@ function showCustom(deps, preset = {}) {
       const botName = botTierLabel(botMeta);
       const botDesc = botTierDesc(botMeta);
 
-      const baseSig = JSON.stringify([st.roomName || '', hostId, isHost, myTeam, sides, room.roomId]);
+      const baseSig = JSON.stringify([st.roomName || '', hostId, isHost, myTeam, meIsSpectator, sides, spectators, room.roomId]);
       const fullSig = `${baseSig}|${botLevel}|${pendingBotLevel}`;
       if (fullSig === lastSig) return;
       lastSig = fullSig;
@@ -1425,6 +1489,19 @@ function showCustom(deps, preset = {}) {
         return `<button type="button" class="bot-pill${on ? ' on' : ''}${pend ? ' pending' : ''}" data-bot-lvl="${esc(id)}" aria-pressed="${on ? 'true' : 'false'}" style="--bot-c:${esc(m.css)}" title="${esc(m.name)}: ${esc(botTierDesc(m))}"><span class="bot-dot"></span><span>${esc(botTierLabel(m))}</span></button>`;
       }).join('');
 
+      const specDisabled = !meIsSpectator && spectators.length >= ROOM_MAX_SPECTATORS;
+      const specPillsHtml = spectators.length
+        ? spectators.map((sp) => (
+          `<span class="spec-pill${sp.me ? ' me' : ''}">`
+          + `${hudIconHtml('spectate', 14, sp.me ? '#f0d58a' : '#0ac8b9')}`
+          + (sp.host ? `<span class="ic" style="color:#f0d58a" title="Room Host">${UI_ICONS.crown}</span>` : '')
+          + `<span>${esc(sp.name)}</span>`
+          + `${sp.host ? '<span class="spec-pill-tag">HOST</span>' : ''}`
+          + `${sp.me ? '<span class="spec-pill-tag">(YOU)</span>' : ''}`
+          + `</span>`
+        )).join('')
+        : '<span class="spec-empty">No spectators seated -- click SPECTATE to watch with full map vision.</span>';
+
       roomView.innerHTML = `
         <div class="panel">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
@@ -1440,21 +1517,32 @@ function showCustom(deps, preset = {}) {
             </div>
           </div>
 
+          <div class="side-switch" role="group" aria-label="Choose team or spectate">
+            <button type="button" id="join-blue" class="b-ghost b-side-blue${myTeam === 'blue' ? ' on' : ''}" ${myTeam === 'blue' || sides.blue.length >= PER_SIDE ? 'disabled' : ''}>${sideBtnLabel(myTeam === 'blue', 'STARTUP')}</button>
+            <button type="button" id="join-spectate" class="b-ghost b-side-spec${meIsSpectator ? ' on' : ''}" ${specDisabled ? 'disabled' : ''}>${hudIconHtml('spectate', 14)}<span>${meIsSpectator ? `SPECTATING (${spectators.length}/${ROOM_MAX_SPECTATORS})` : `SPECTATE (${spectators.length}/${ROOM_MAX_SPECTATORS})`}</span></button>
+            <button type="button" id="join-red" class="b-ghost b-side-red${myTeam === 'red' ? ' on' : ''}" ${myTeam === 'red' || sides.red.length >= PER_SIDE ? 'disabled' : ''}>${sideBtnLabel(myTeam === 'red', 'ENTERPRISE')}</button>
+          </div>
+
           <div class="cols">
             <div>
               <div class="team-head">
-                <span class="team-title" style="color:#39c2ff"><span class="dot dot-blue"></span><span>BLUE TEAM (${sides.blue.length}/${PER_SIDE})</span></span>
-                <button type="button" id="join-blue" class="b-ghost" ${myTeam === 'blue' || sides.blue.length >= PER_SIDE ? 'disabled' : ''}>${sideBtnLabel(myTeam === 'blue', 'BLUE')}</button>
+                <span class="team-title" style="color:#39c2ff"><span class="dot dot-blue"></span><span>STARTUP (${sides.blue.length}/${PER_SIDE})</span></span>
               </div>
               ${renderSeats(sides.blue)}
             </div>
             <div>
               <div class="team-head">
-                <span class="team-title" style="color:#ff6b6b"><span class="dot dot-red"></span><span>RED TEAM (${sides.red.length}/${PER_SIDE})</span></span>
-                <button type="button" id="join-red" class="b-ghost" ${myTeam === 'red' || sides.red.length >= PER_SIDE ? 'disabled' : ''}>${sideBtnLabel(myTeam === 'red', 'RED')}</button>
+                <span class="team-title" style="color:#ff6b6b"><span class="dot dot-red"></span><span>ENTERPRISE (${sides.red.length}/${PER_SIDE})</span></span>
               </div>
               ${renderSeats(sides.red)}
             </div>
+          </div>
+
+          <div class="spec-strip">
+            <div class="spec-head">
+              <span class="spec-title">${hudIconHtml('spectate', 14, '#0ac8b9')}<span>SPECTATORS (${spectators.length}/${ROOM_MAX_SPECTATORS})</span></span>
+            </div>
+            <div class="spec-list">${specPillsHtml}</div>
           </div>
 
           <div class="room-foot">

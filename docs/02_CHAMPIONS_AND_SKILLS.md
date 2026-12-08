@@ -68,10 +68,10 @@ deleted documents ("v6 numbering" / "v6.1 numbering"). Translate them with this 
 
 | Champion | Core system | Q | W | E | R |
 |---|---|---|---|---|---|
-| Pixel | Drawn laser wall + rewind | Laser Fence: drag a 2-point wall (4s) that hurts and marks Glitch | Flexbox Orbs: chain zap, +30% vs Glitch | Ctrl+Z: rewind own position 3s, cleanse | Framework Rewrite: delayed nuke, +25% vs Glitch |
+| Pixel | Drawn laser wall + rewind | Laser Fence: drag a 2-point wall (4s) that hurts and marks Glitch | Flexbox Orbs: chain zap, +20% vs Glitch | Ctrl+Z: rewind own position 3s, cleanse | Framework Rewrite: delayed nuke, +18% vs Glitch |
 | Stack | Portal pair | SQL Hook: pull + stun | Access Control: toggle portals everyone / allies only (+shield) | Portal Pair: place A, recast to place B, 9s | Database Lock: pull-in + stun |
 | Ops | Heal tether + ally swap | Health Check: scan, slow, self heal | Hotfix Tether: channel link, heals ally per tick | Hot Swap: trade places with an ally, both get a shield and speed | Blue-Green Deploy: team heal + shield |
-| Tester | Charge sniper + scout | Unit Test: HOLD to charge (range, dmg scale) | Scout Drone: flying vision unit that spots | Edge Case: vault + net | Regression Barrage: map-wide shot, +25% vs spotted |
+| Tester | Charge sniper + scout | Unit Test: HOLD to charge (range, dmg scale) | Scout Drone: flying vision unit that spots | Edge Case: vault + net | Regression Barrage: map-wide shot, +18% vs spotted |
 | Zero | Shadow clone | Fork Process: place shadow | Context Switch: swap with shadow + stealth | Brute Force: slash at you AND shadow | Zero-Day: execute, leaves shadow at origin |
 | Model | Data orbs (resource 0-3) | Gradient Descent: spend orbs for dmg/radius | Overfit: spend orbs for shield layers | Random Forest: spend orbs for root time | Big Data: spend orbs for dmg/stun |
 | Brick | Charge bash + barricade | Shoulder Bash: HOLD, longer = farther/harder | Clipboard of Rules: shield + spell shield | Barricade: solid object with HP (max 2) | Building Lockdown: knockback ring |
@@ -85,7 +85,7 @@ deleted documents ("v6 numbering" / "v6.1 numbering"). Translate them with this 
 | Hira | Damage-share link | Feedback Hook | Buddy System: link two allies, share 50% damage | Policy Update zone | Mandatory Meeting silence |
 | Lint | Comment pins on the map | Nit Pin | Blocker Pin | Suggestion Pin (ally trigger) | Merge When Resolved: detonate all pins |
 | Brew | Ingredient mix decides ult | Espresso Shot (+S) | Steamed Milk (+M) | Syrup Spill (+G) | Serve: 5 outcomes by mix |
-| Pager | Team rewind | Ping: dash, +30% vs Paged | Page Everyone: pierce, Paged mark | Postmortem: slow ring | Rollback: team position + HP back 3s |
+| Pager | Team rewind | Ping: dash, +22% vs Paged | Page Everyone: pierce, Paged mark | Postmortem: slow ring | Rollback: team position + HP back 3s |
 
 ### 1.2 Kit descriptions (v6)
 

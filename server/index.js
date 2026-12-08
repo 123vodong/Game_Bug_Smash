@@ -23,6 +23,7 @@ import { Presence } from './game/Presence.js';
 import { Ranking } from './game/Ranking.js';
 import { perfSnapshot } from './game/perf.js';
 import { GAME_VERSION, GAME_VERSION_LABEL } from '../shared/version.js';
+import { ROOM_MAX_SPECTATORS } from '../shared/moba/rules.js';
 
 const PORT = process.env.PORT || 2567;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -309,7 +310,7 @@ app.get('/api/perf', (_req, res) => {
 });
 
 // Team Mode custom rooms: newest first, ≤ 50.
-// [{ roomId, roomName, host, humans, blue, red, phase, locked }] — cheap (matchMaker.query), no auth.
+// [{ roomId, roomName, host, humans, blue, red, spectators, maxSpectators, phase, locked }] — cheap (matchMaker.query), no auth.
 app.get('/api/team/rooms', async (_req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Cache-Control', 'no-cache');
@@ -329,6 +330,8 @@ app.get('/api/team/rooms', async (_req, res) => {
           humans: Number(m.humans) || 0,
           blue: Number(m.blue) || 0,
           red: Number(m.red) || 0,
+          spectators: Number(m.spectators) || 0,
+          maxSpectators: Number(m.maxSpectators) || ROOM_MAX_SPECTATORS,
           phase: typeof m.phase === 'string' ? m.phase : '',
           locked: !!r.locked,
         };

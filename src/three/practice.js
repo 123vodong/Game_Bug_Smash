@@ -144,6 +144,12 @@ function mountPracticeQa(handle) {
   let open = false;
   let silhouetteOn = false;
   let reducedMotionOn = false;
+  let fogOverride = null; // null = AUTO, true = ON, false = OFF
+  try {
+    const qFow = params.get('fow');
+    if (qFow === '1' || qFow === 'true') fogOverride = true;
+    else if (qFow === '0' || qFow === 'false') fogOverride = false;
+  } catch (_) { /* ignore */ }
   try {
     const p = renderer.fxDebug && renderer.fxDebug.pipeline;
     if (p && typeof p.reducedMotion === 'boolean') {
@@ -174,6 +180,7 @@ function mountPracticeQa(handle) {
     + '<div class="qa-acts">'
     + '<button type="button" class="qa-tbtn" data-qa="sil">SILHOUETTE: OFF</button>'
     + '<button type="button" class="qa-tbtn" data-qa="rm">REDUCED MOTION: OFF</button>'
+    + '<button type="button" class="qa-tbtn" data-qa="fog">FOG: AUTO</button>'
     + '</div>';
   document.body.appendChild(chip);
 
@@ -185,6 +192,7 @@ function mountPracticeQa(handle) {
   const btnClose = chip.querySelector('.qa-close');
   const btnSil = chip.querySelector('[data-qa="sil"]');
   const btnRm = chip.querySelector('[data-qa="rm"]');
+  const btnFog = chip.querySelector('[data-qa="fog"]');
 
   // Place compact zero-emoji QA button inside the Practice toolbar (.bsx-sbx-row) when available
   const toolbarRow = document.querySelector('#bsh-root .bsx-sbx .bsx-sbx-row');
@@ -235,6 +243,19 @@ function mountPracticeQa(handle) {
     reducedMotionOn = !!next;
     try { renderer.fxDebug?.setReducedMotion?.(reducedMotionOn); } catch (_) { /* ignore */ }
     try { renderer.modules?.cam?.setReducedMotion?.(reducedMotionOn); } catch (_) { /* ignore */ }
+    try { renderer.modules?.world?.setReducedMotion?.(reducedMotionOn); } catch (_) { /* ignore */ }
+    syncButtons();
+  }
+
+  function applyFogOfWar(next) {
+    fogOverride = next === true ? true : (next === false ? false : null);
+    try {
+      if (renderer.fxDebug && typeof renderer.fxDebug.setFogOfWar === 'function') {
+        renderer.fxDebug.setFogOfWar(fogOverride);
+      } else if (renderer.modules && renderer.modules.world && typeof renderer.modules.world.setFogOfWar === 'function') {
+        renderer.modules.world.setFogOfWar(fogOverride);
+      }
+    } catch (_) { /* ignore */ }
     syncButtons();
   }
 
@@ -247,6 +268,9 @@ function mountPracticeQa(handle) {
     btnSil.classList.toggle('on', silhouetteOn);
     btnRm.textContent = `REDUCED MOTION: ${reducedMotionOn ? 'ON' : 'OFF'}`;
     btnRm.classList.toggle('on', reducedMotionOn);
+    const fogLabel = fogOverride === true ? 'ON' : (fogOverride === false ? 'OFF' : 'AUTO');
+    btnFog.textContent = `FOG: ${fogLabel}`;
+    btnFog.classList.toggle('on', fogOverride === true);
   }
 
   let rafId = 0;
@@ -354,11 +378,17 @@ function mountPracticeQa(handle) {
     e.stopPropagation();
     applyReducedMotion(!reducedMotionOn);
   };
+  const onFog = (e) => {
+    e.stopPropagation();
+    const next = fogOverride === null ? true : (fogOverride === true ? false : null);
+    applyFogOfWar(next);
+  };
 
   toggleBtn.addEventListener('click', onToggle);
   btnClose.addEventListener('click', onClose);
   btnSil.addEventListener('click', onSil);
   btnRm.addEventListener('click', onRm);
+  btnFog.addEventListener('click', onFog);
   syncButtons();
 
   disposeQaOverlay = () => {
@@ -372,6 +402,7 @@ function mountPracticeQa(handle) {
     btnClose.removeEventListener('click', onClose);
     btnSil.removeEventListener('click', onSil);
     btnRm.removeEventListener('click', onRm);
+    btnFog.removeEventListener('click', onFog);
     toggleBtn.remove();
     chip.remove();
   };

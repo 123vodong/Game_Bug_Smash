@@ -147,11 +147,29 @@ export function openSettings({ tab = 'settings', onClose, onBackdrop } = {}) {
     onTab(id, body) {
       if (id === 'settings') {
         const s = SaveManager.getSettings();
-        const vol = h('input', { class: 'bsm-range', type: 'range', min: '0', max: '100', value: String(Math.round(s.volume * 100)) });
-        vol.oninput = () => AudioManager.setVolume(vol.value / 100);
-        vol.onchange = () => { SaveManager.setSettings({ volume: vol.value / 100 }); AudioManager.volumePreview?.(); };
+        const busSlider = (bus, key, rawVal, fallback, previewBus) => {
+          const n = Number(rawVal);
+          const init = Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : fallback;
+          const pct = h('span', { class: 'bsm-sub', style: 'min-width:40px;text-align:right;color:#dfe8f0;font-weight:700' }, `${Math.round(init * 100)}%`);
+          const inp = h('input', { class: 'bsm-range', type: 'range', min: '0', max: '100', value: String(Math.round(init * 100)) });
+          inp.oninput = () => {
+            const v = Number(inp.value) / 100;
+            pct.textContent = `${Math.round(v * 100)}%`;
+            AudioManager.setBusVolume(bus, v);
+          };
+          inp.onchange = () => {
+            const v = Number(inp.value) / 100;
+            pct.textContent = `${Math.round(v * 100)}%`;
+            SaveManager.setSettings({ [key]: v });
+            AudioManager.volumePreview?.(previewBus);
+          };
+          return h('div', { style: 'display:flex;align-items:center;gap:10px;width:min(360px,100%)' }, inp, pct);
+        };
         body.append(
-          setRow(t('set.volume'), '', vol),
+          setRow(t('set.volume'), 'Master audio output', busSlider('master', 'volume', s.volume, 0.8, 'sfx')),
+          setRow('SFX Volume', 'Combat hits, skills, UI & recalls', busSlider('sfx', 'sfxVolume', s.sfxVolume, 1.0, 'sfx')),
+          setRow('Music Volume', 'Adaptive cyber-office soundtrack', busSlider('music', 'musicVolume', s.musicVolume, 0.55, 'music')),
+          setRow('Announcer Volume', 'Kill cues, objectives & tactical pings', busSlider('announcer', 'announcerVolume', s.announcerVolume, 0.9, 'announcer')),
           setRow(t('set.sound'), t('set.soundSub'), toggle(!SaveManager.isMuted(), (on) => { SaveManager.setMuted(!on); AudioManager.setMuted(!on); if (on) AudioManager.volumePreview?.(); })),
           setRow(t('set.shake'), t('set.shakeSub'), toggle(s.shake, (on) => { SaveManager.setSettings({ shake: on }); fxPrefsChanged(); })),
           setRow(t('set.flashes'), t('set.flashesSub'), toggle(s.flashes, (on) => { SaveManager.setSettings({ flashes: on }); fxPrefsChanged(); })),

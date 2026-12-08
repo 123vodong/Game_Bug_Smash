@@ -395,6 +395,29 @@ function emitChassisSpark(b, x, y, z, t, seed) {
   b.smoke.add(x, y, z, t * 8.0, sc, sc, sc, _c);
 }
 
+function emitRuinedArcSpark(b, x, z, t, seed, isCore) {
+  const gate = Math.sin(t * 2.3 + seed * 3.1);
+  if (gate <= 0.88) return;
+  const burst = (gate - 0.88) / 0.12;
+  const spread = isCore ? 0.95 : 0.52;
+  const hMul = isCore ? 1.35 : 1.0;
+  const stepAng = Math.floor(t * 12.0) * 1.37;
+  for (let i = 0; i < 2; i++) {
+    const ph = t * (21.0 + i * 7.0) + seed * 4.7 + i * 2.3;
+    const flick = 0.5 + 0.5 * Math.sin(ph);
+    if (flick < 0.22) continue;
+    const ang = seed * 5.1 + i * 3.14159 + stepAng;
+    const rad = spread * (0.28 + 0.72 * (0.5 + 0.5 * Math.cos(ph * 0.61)));
+    const sx = x + Math.cos(ang) * rad;
+    const sz = z + Math.sin(ang) * rad;
+    const sy = (0.25 + 0.60 * (flick * 0.65 + burst * 0.35)) * hMul;
+    const sc = (0.18 + 0.16 * flick) * (isCore ? 1.18 : 1.0);
+    const isCyan = ((i + (Math.sin(t * 9.7 + seed) > 0 ? 1 : 0)) & 1) === 0;
+    _c.setHex(isCyan ? 0x72f6ff : 0xffb833);
+    b.smoke.add(sx, sy, sz, ph, sc, sc, sc, _c);
+  }
+}
+
 /**
  * Synchronize all towers, Production Cores, progressive damage states, rubble, and pooled overlays.
  * st: state with .structures; b: batches from makeBatches; hp: HpBars; flashes: Map id->secs left; myTeam: team key.
@@ -459,6 +482,7 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
       b.rubble.add(x, 0, z, seed * 3.7, k, k, k, 0xbec4d2, fl);
       if (!isLite && nearCam) {
         emitSmokePlume(b, x, 0.24, z, t, isCore ? 1.45 : 0.92, seed, 3, true);
+        emitRuinedArcSpark(b, x, z, t, seed, isCore);
       }
     } else if (isCore) {
       const coreScale = 1.1;

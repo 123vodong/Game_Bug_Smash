@@ -6,7 +6,7 @@ import { ServerClock } from './Clock.js';
 
 const TIME_SYNC_MS = 10000;
 class Base {
-  constructor() { this._h = new Map(); this._disposed = false; this.world = null; this.localId = ''; }
+  constructor() { this._h = new Map(); this._disposed = false; this.world = null; this.localId = ''; this.isSpectator = false; }
   on(type, fn) {
     let s = this._h.get(type); if (!s) this._h.set(type, s = new Set()); s.add(fn);
     // late subscribers still get the one-shot welcome (offline emits it during creation)
@@ -15,7 +15,10 @@ class Base {
   }
   _dispatch(type, m) {
     if (this._disposed) return;
-    if (type === 'welcome') this.welcome = m;
+    if (type === 'welcome') {
+      this.welcome = m;
+      this.isSpectator = !!(m && (m.spectator || m.team === 'all'));
+    }
     const s = this._h.get(type); if (!s) return;
     for (const fn of [...s]) { try { fn(m); } catch (e) { console.error('[SimSource] handler', type, e); } }
   }
@@ -38,7 +41,7 @@ export class RoomSource extends Base {
   constructor(room, { world = null, localId = '' } = {}) {
     super(); this.kind = 'online'; this.room = room; this.world = world; this.localId = localId || room.sessionId;
     this.clock = new ServerClock(); this._unsubs = []; this._timers = [];
-    const types = ['welcome', 'time', 'atk', 'fx', 'feed', 'announce', 'gold', 'chat', 'chatHistory', 'vote', 'voteEnd', 'voteDeny', 'rank', 'dummyDps', 'story'];
+    const types = ['welcome', 'time', 'atk', 'fx', 'feed', 'announce', 'gold', 'chat', 'chatHistory', 'vote', 'voteEnd', 'voteDeny', 'rank', 'dummyDps', 'story', 'ping', 'deathRecap', 'matchStats', 'shopUndo'];
     for (const t of types) {
       const off = room.onMessage(t, (m) => {
         if (this._disposed) return;

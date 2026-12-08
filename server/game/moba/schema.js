@@ -267,6 +267,7 @@ export class TeamState extends Schema {
     this.winReason = '';
     this.relicsJson = '';
     this.botLevel = '';        // custom room bot difficulty: 'beginner' | 'basic' | 'standard' | 'advanced' | 'expert' ('' = MMR auto)
+    this.spectatorsJson = '[]'; // JSON array of { id, name } spectators in custom rooms
   }
 }
 type('string')(TeamState.prototype, 'phase');
@@ -293,6 +294,7 @@ type({ map: TeamScore })(TeamState.prototype, 'scores');   // v4 §3.2b (appende
 type('string')(TeamState.prototype, 'winReason');           // EP-04 (appended)
 type('string')(TeamState.prototype, 'relicsJson');
 type('string')(TeamState.prototype, 'botLevel');
+type('string')(TeamState.prototype, 'spectatorsJson');
 // Champions + units are per-client StateView filtered — TeamRoom adds/removes
 // each entry per team view (bush vision).
 // Wire indexes are unchanged; the view tag is server-side only.

@@ -82,7 +82,7 @@ export class Batch2 {
     for (const id in m) if (now - m[id] < KICKOFF.gapMs) live++;
     if (live >= KICKOFF.max) return;
     m[t.id] = now;
-    this.room._addShield(caster, KICKOFF.pct * caster.maxHp, now + KICKOFF.ms);
+    this.room._addShield(caster, KICKOFF.pct * caster.maxHp, now + KICKOFF.ms, caster);
   }
 
   /** SkillEngine.cast succeeded: spec keys budget.gainPct, cvDrop, cvCollect. (ox, oy) = where the caster stood at cast start. */
@@ -116,7 +116,7 @@ export class Batch2 {
       };
       for (const c of room.champs.values()) consider(c);
       for (const u of room._unitsNear(t.x, t.y, HOT.pierceReach + 80)) consider(u);
-      if (best) room._dealDamage(src, best, raw * HOT.dmgMul * HOT.pierceMul, { kind: 'spell' });
+      if (best) room._dealDamage(src, best, raw * HOT.dmgMul * HOT.pierceMul, { kind: 'spell', slot: 'p', label: 'Hot Migration' });
     }
     return HOT.dmgMul;
   }

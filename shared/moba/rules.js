@@ -235,6 +235,19 @@ export const BUSH_REVEAL_MS = 1500;          // attacking / casting from a bush 
 export const AUTO_AIM_SLACK = 150;           // auto-aim looks for enemies within skill range + this
 export const ROOM_NAME_MAX = 24;             // custom room name length
 export const ROOM_MAX_HUMANS = 10;           // custom rooms: up to 10 humans (5 per side)
+export const ROOM_MAX_SPECTATORS = 4;        // custom rooms: up to 4 spectators
+
+// ── Tactical pings, death recap, match telemetry & attack-move ──
+export const PING_KINDS = ['default', 'danger', 'missing', 'omw', 'assist'];
+export const PING_BUCKET_MAX = 4;            // burst capacity
+export const PING_REFILL_MS = 1500;          // 1 token per 1.5 s (4 per 6.0 s)
+export const PING_LOCKOUT_MS = 1500;         // mute lockout after hitting 0
+export const DEATH_RECAP_WINDOW_MS = 12000;  // rolling lethal damage ledger window
+export const DEATH_RECAP_MAX_ENTRIES = 32;   // circular damage buffer cap per champion
+export const DEATH_RECAP_TOP_SOURCES = 3;    // max attackers shown in recap
+export const DEATH_RECAP_TOP_ABILITIES = 4;  // max abilities shown per attacker
+export const STATS_REQ_COOLDOWN_MS = 5000;   // min interval between statsReq snapshots
+export const ATTACK_MOVE_LEASH_PAD = 80;     // target acquisition pad on attackMove
 
 // ── Rollback (concede) vote rules ──
 export const ROLLBACK_FROM_MS = 720000;      // votes allowed from 12:00

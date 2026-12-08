@@ -31,6 +31,8 @@ import { t, tText, onLangChange } from '../../core/I18n.js';
 import { FONT, MONO, ME_COLOR, LOOKS, teamColor, teamCss, css, fmtTime, toArr } from './mobaGfx.js';
 import { b2Chips, b2Mechanics } from './Batch2Hud.js';
 import { b3Chips, b3Mechanics, b3Buttons, b3Minimap } from './Batch3Hud.js';
+import { ensureItemTextures, applyItemIcon } from '../../ui/moba/itemIcons2d.js';
+import { fillRR, strokeRR, clipName, pin } from '../../ui/moba/uiKit.js';
 
 const CC_ICON = 34, CC_ICON_STEP = 42, CC_ICONS_MAX = 4; // v6.1 status row geometry (px)
 const skillIconTexture = (key) => typeof key === 'string' && /^pixel-[qwer]$/.test(key) ? `skill-${key}` : null;
@@ -183,6 +185,8 @@ const SLOTS = ['q', 'w', 'e', 'r'];
 const SPELL_SLOTS = ['d', 'f'];
 const PANEL_W = 816, PANEL_H = 114;
 const SP = 116;                 // x shift of everything right of the skills (room for D / F)
+const QB_CARD_W = 156, QB_CARD_H = 38, QB_GAP = 6, QB_SHOP_W = 68;
+const QUEUE_W = 54, QUEUE_GAP = 8;
 const FEED_MAX = 6, FEED_TTL = 10000;
 const CHAT_MAX = 7, CHAT_TTL = 14000;
 
@@ -210,6 +214,8 @@ export class MobaHud {
     this._buildTop();
     this._buildMinimap(opts.map);
     this._buildMisc();
+    this._unsubItemTex = ensureItemTextures(scene, () => this._refreshItemIcons());
+    scene.events.once('shutdown', () => { this._unsubItemTex?.(); this._unsubItemTex = null; });
     if (this.touch) this._buildTouch();
   }
 
@@ -374,8 +380,10 @@ export class MobaHud {
     for (let i = 0; i < 6; i++) {
       const x = L + SP + 425 + (i % 3) * 43, y = T + 26 + Math.floor(i / 3) * 43;
       const fr = addR(x, y, 38, 38, 0x0f1622, 1).setStrokeStyle(1, 0x2c3a55, 1);
+      const img = s.add.image(x, y, '__DEFAULT').setVisible(false);
+      root.add(img);
       const t = addT(x, y + 1, '', { fontSize: 22 });
-      this.items.push({ fr, t, id: '', x, y });
+      this.items.push({ fr, img, t, id: '', x, y });
     }
     this.stats = addT(L + SP + 404, T + 103, '', { fontFamily: MONO, fontSize: 11, color: '#aebbd2' }, 0, 0.5);
 
@@ -519,6 +527,27 @@ export class MobaHud {
     if (this.buyNudge) {
       const localX = this._shopLocalX ?? (-PANEL_W / 2 + 752);
       this.buyNudge.setPosition(Math.min(this.W - 130, this.px + localX * sc), top - 20);
+    }
+    const panelRight = this.px + (PANEL_W / 2) * sc;
+    const screenMaxRight = this.W - 12;
+    const mmMaxRight = this.mm ? this.mm.x - 8 : screenMaxRight;
+    const rightBound = mmMaxRight >= 120 ? Math.min(screenMaxRight, mmMaxRight) : screenMaxRight;
+    const anchorRight = Math.min(rightBound, Math.round(panelRight));
+    const hasQueue = !!this.queueBox?.visible;
+    if (this.queueBox) {
+      const qbx = Math.max(QUEUE_W / 2 + 12, Math.round(anchorRight - QUEUE_W / 2));
+      const qby = Math.round(top - 36);
+      this.queueBox.setPosition(qbx, qby);
+    }
+    if (this.quickBar) {
+      const n = Math.max(1, this._qbCount || 1);
+      const totalW = n * QB_CARD_W + n * QB_GAP + QB_SHOP_W;
+      const reserve = hasQueue ? (QUEUE_W + QUEUE_GAP) : 0;
+      const maxX = rightBound - reserve - totalW;
+      const fallbackMax = screenMaxRight - totalW;
+      const qx = Math.max(16, Math.min(maxX >= 16 ? maxX : fallbackMax, Math.round(anchorRight - reserve - totalW)));
+      const qy = Math.round(top - QB_CARD_H - 8);
+      this.quickBar.setPosition(qx, qy);
     }
     if (this._toasts?.length) this._layoutToasts();
   }
@@ -849,7 +878,246 @@ export class MobaHud {
     this.buyTxt = s.add.text(0, 0, '', { fontFamily: FONT, fontSize: 13, color: '#ffe680', stroke: '#000', strokeThickness: 3 }).setOrigin(0.5);
     this.buyNudge.add([this.buyBg, this.buyTxt]);
     this._buyStr = null;
+    this._buildQuickBar();
+    this._buildQueueBox();
     this._syncScaledHud();
+  }
+
+  /** AoV-style 1-click Quick-Buy bar (up to 2 item cards + compact SHOP button). */
+  _buildQuickBar() {
+    const s = this.s;
+    this.quickBar = s.add.container(0, 0).setScrollFactor(0).setDepth(52).setVisible(false);
+    this._qbCards = [];
+    this._qbSig = '';
+    this._qbCount = 0;
+
+    for (let i = 0; i < 2; i++) {
+      const c = s.add.container(i * (QB_CARD_W + QB_GAP), 0).setVisible(false);
+      const bg = s.add.graphics();
+      const img = s.add.image(19, 19, '__DEFAULT').setDisplaySize(28, 28).setVisible(false);
+      const txt = s.add.text(19, 20, '', { fontSize: 18 }).setOrigin(0.5).setVisible(false);
+      const name = s.add.text(39, 5, '', {
+        fontFamily: FONT, fontSize: 11, fontStyle: 'bold', color: '#f3f7ff', stroke: '#000', strokeThickness: 2,
+      }).setOrigin(0, 0);
+      const tag = s.add.text(39, 21, '', {
+        fontFamily: MONO, fontSize: 10, fontStyle: 'bold', color: '#ffe680', stroke: '#000', strokeThickness: 2,
+      }).setOrigin(0, 0);
+      const cost = s.add.text(QB_CARD_W - 6, 21, '', {
+        fontFamily: MONO, fontSize: 10, fontStyle: 'bold', color: '#ffd23f', stroke: '#000', strokeThickness: 2,
+      }).setOrigin(1, 0);
+      const hit = s.add.rectangle(QB_CARD_W / 2, QB_CARD_H / 2, QB_CARD_W, QB_CARD_H, 0x000000, 0)
+        .setInteractive({ useHandCursor: true });
+      const slot = { c, bg, img, txt, name, tag, cost, hit, data: null, hovered: false };
+      hit.on('pointerover', () => { slot.hovered = true; this._drawQbCard(slot); });
+      hit.on('pointerout', () => { slot.hovered = false; this._drawQbCard(slot); });
+      hit.on('pointerdown', (p, lx, ly, ev) => {
+        if (p?.rightButtonDown?.()) return;
+        ev?.stopPropagation?.();
+        if (slot.data) this.o.onQuickBuy?.(slot.data.buyId, slot.data.targetId);
+      });
+      c.add([bg, img, txt, name, tag, cost, hit]);
+      this.quickBar.add(c);
+      this._qbCards.push(slot);
+    }
+
+    const shopC = s.add.container(0, 0);
+    const shopBg = s.add.graphics();
+    const shopTop = s.add.text(QB_SHOP_W / 2, 12, t('hud.shop'), {
+      fontFamily: FONT, fontSize: 11, fontStyle: 'bold', color: '#ffe680', stroke: '#000', strokeThickness: 2,
+    }).setOrigin(0.5);
+    const shopKey = s.add.text(QB_SHOP_W / 2, 26, this.touch ? 'TAP' : '(P)', {
+      fontFamily: MONO, fontSize: 10, color: '#a8bdd4', stroke: '#000', strokeThickness: 2,
+    }).setOrigin(0.5);
+    const shopHit = s.add.rectangle(QB_SHOP_W / 2, QB_CARD_H / 2, QB_SHOP_W, QB_CARD_H, 0x000000, 0)
+      .setInteractive({ useHandCursor: true });
+    const shopBtn = { c: shopC, bg: shopBg, top: shopTop, key: shopKey, hovered: false };
+    const drawShop = () => {
+      shopBg.clear();
+      shopBg.fillStyle(shopBtn.hovered ? 0x26200b : 0x101724, 0.96);
+      fillRR(shopBg, 0, 0, QB_SHOP_W, QB_CARD_H, 7);
+      shopBg.lineStyle(shopBtn.hovered ? 2 : 1.5, 0xffd23f, shopBtn.hovered ? 1 : 0.85);
+      strokeRR(shopBg, 0, 0, QB_SHOP_W, QB_CARD_H, 7);
+    };
+    drawShop();
+    shopHit.on('pointerover', () => { shopBtn.hovered = true; drawShop(); });
+    shopHit.on('pointerout', () => { shopBtn.hovered = false; drawShop(); });
+    shopHit.on('pointerdown', (p, lx, ly, ev) => {
+      if (p?.rightButtonDown?.()) return;
+      ev?.stopPropagation?.();
+      this.o.onShop?.();
+    });
+    shopC.add([shopBg, shopTop, shopKey, shopHit]);
+    this.quickBar.add(shopC);
+    this._qbShopBtn = shopBtn;
+    pin(this.quickBar);
+    this._unsubQbLang = onLangChange(() => {
+      this._qbShopBtn?.top?.setText(t('hud.shop'));
+      for (let i = 0; i < (this._qbCards?.length || 0); i++) {
+        const slot = this._qbCards[i];
+        if (!slot?.data) continue;
+        const isPart = slot.data.mode === 'component';
+        slot.tag.setText(isPart ? t('shop.buyPartShort') : t('shop.buy'));
+      }
+      if (this._queueInfo) this._drawQueueBox();
+    });
+    s.events.once('shutdown', () => { this._unsubQbLang?.(); this._unsubQbLang = null; });
+  }
+
+  /** LoL Patch 14.19+ HUD Item Queue progress ring (always visible in lane and in base). */
+  _buildQueueBox() {
+    const s = this.s;
+    this.queueBox = s.add.container(0, 0).setScrollFactor(0).setDepth(52).setVisible(false);
+    this._queueSig = '';
+    this._queueItemId = '';
+    this._queueInfo = null;
+    this._queueHovered = false;
+
+    this._queueG = s.add.graphics();
+    this._queueImg = s.add.image(0, 0, '__DEFAULT').setDisplaySize(28, 28).setVisible(false);
+    this._queueEmoji = s.add.text(0, 0, '', { fontSize: 18 }).setOrigin(0.5).setVisible(false);
+    this._queueLbl = s.add.text(0, 27, '', {
+      fontFamily: MONO, fontSize: 9.5, fontStyle: 'bold', color: '#ffd23f', stroke: '#000', strokeThickness: 2.5,
+    }).setOrigin(0.5);
+    const hit = s.add.rectangle(0, 6, 52, 60, 0x000000, 0).setInteractive({ useHandCursor: true });
+
+    hit.on('pointerover', () => {
+      this._queueHovered = true;
+      this._drawQueueBox();
+      const it = this._queueItemId ? ITEMS[this._queueItemId] : null;
+      if (it && !this._modal) {
+        const tipRaw = t('shop.queueHudTip');
+        const tipLine = tipRaw !== 'shop.queueHudTip' ? tipRaw : 'L-click: open Build Tree · R-click: clear queue';
+        const info = this._queueInfo;
+        const rem = info ? Math.max(0, (info.cost | 0) - (info.gold | 0)) : 0;
+        const readyRaw = t('shop.queueReady');
+        const readyStr = readyRaw !== 'shop.queueReady' ? readyRaw : 'READY';
+        const status = info?.ready ? readyStr : `-${rem}g (${info?.gold | 0}/${info?.cost | 0}g)`;
+        this._showTip(this.queueBox.x, this.queueBox.y - 26, `★ ${it.name}`, `${status}\n${tipLine}`, info?.ready ? 0x7ed957 : 0xffd23f);
+      }
+    });
+    hit.on('pointerout', () => {
+      this._queueHovered = false;
+      this._drawQueueBox();
+      this._hideTip();
+    });
+    hit.on('pointerdown', (p, lx, ly, ev) => { ev?.stopPropagation?.(); });
+    hit.on('pointerup', (p, lx, ly, ev) => {
+      ev?.stopPropagation?.();
+      if (!this._queueItemId) return;
+      this._hideTip();
+      if (p?.button === 2) this.o.onQueueClear?.();
+      else this.o.onQueueOpen?.(this._queueItemId);
+    });
+
+    this.queueBox.add([this._queueG, this._queueImg, this._queueEmoji, this._queueLbl, hit]);
+    pin(this.queueBox);
+  }
+
+  _drawQueueBox() {
+    const info = this._queueInfo;
+    const g = this._queueG;
+    if (!g || !info) return;
+    const { cost, gold, ready, frac } = info;
+    const hov = !!this._queueHovered;
+    g.clear();
+    if (ready) {
+      g.lineStyle(5, 0x7ed957, hov ? 0.45 : 0.28);
+      g.strokeCircle(0, 0, 22);
+    }
+    // 42x42 circular dark badge (radius 21)
+    g.fillStyle(hov ? 0x16243a : 0x0a101c, 0.96);
+    g.fillCircle(0, 0, 21);
+    g.lineStyle(3, 0x22324d, 0.95);
+    g.strokeCircle(0, 0, 21);
+    if (frac > 0) {
+      g.lineStyle(3.2, ready ? 0x7ed957 : 0xffd23f, 1);
+      g.beginPath();
+      g.arc(0, 0, 21, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac, false);
+      g.strokePath();
+    }
+    const readyRaw = t('shop.queueReady');
+    const readyStr = readyRaw !== 'shop.queueReady' ? readyRaw : 'READY';
+    const labelStr = ready ? readyStr : `-${Math.max(1, cost - gold)}g`;
+    this._queueLbl.setText(labelStr).setColor(ready ? '#7ed957' : '#ffd23f');
+    const pw = Math.max(44, Math.ceil(this._queueLbl.width) + 10);
+    const ph = 14;
+    g.fillStyle(ready ? 0x0b2212 : 0x080d18, 0.95);
+    fillRR(g, -pw / 2, 27 - ph / 2, pw, ph, 4);
+    g.lineStyle(1, ready ? 0x7ed957 : 0xffd23f, hov ? 1 : 0.78);
+    strokeRR(g, -pw / 2, 27 - ph / 2, pw, ph, 4);
+  }
+
+  /** Show or hide the always-visible HUD Item Queue ring (null hides; signature-cached). */
+  setQueuedItem(info) {
+    if (!this.queueBox?.scene) return;
+    const id = info && info.id && ITEMS[info.id] ? info.id : '';
+    if (!id) {
+      if (this._queueSig === '' && !this.queueBox.visible) return;
+      this._queueSig = '';
+      this._queueItemId = '';
+      this._queueInfo = null;
+      this._queueHovered = false;
+      if (this.queueBox.visible) {
+        this.queueBox.setVisible(false);
+        this._hideTip();
+        this._syncScaledHud();
+      }
+      return;
+    }
+    const cost = Math.max(1, Math.round(Number(info.cost) || ITEMS[id].cost || 1));
+    const gold = Math.max(0, Math.floor(Number(info.gold) || 0));
+    const ready = info.ready != null ? !!info.ready : (gold >= cost);
+    const rem = ready ? 0 : Math.max(1, cost - gold);
+    const pctStep = ready ? 100 : Math.min(99, Math.floor((gold / cost) * 100));
+    const sig = `${id}:${cost}:${rem}:${ready ? 1 : 0}:${pctStep}`;
+    if (sig === this._queueSig && this.queueBox.visible) return;
+    const prevId = this._queueItemId;
+    const wasVis = this.queueBox.visible;
+    this._queueSig = sig;
+    this._queueItemId = id;
+    this._queueInfo = { id, cost, gold, ready, frac: ready ? 1 : Math.max(0, Math.min(1, gold / cost)) };
+    if (prevId !== id) {
+      applyItemIcon(this.s, this._queueImg, this._queueEmoji, id, 28, ITEMS[id]?.emoji || '');
+    }
+    this._drawQueueBox();
+    if (!wasVis) {
+      this.queueBox.setVisible(true);
+      this._syncScaledHud();
+    }
+  }
+
+  _drawQbCard(slot) {
+    const bg = slot.bg;
+    bg.clear();
+    const isPart = slot.data?.mode === 'component';
+    const borderCol = isPart ? 0x22d3ee : 0xffd23f;
+    const fillCol = slot.hovered
+      ? (isPart ? 0x0e2a3b : 0x2c230a)
+      : (isPart ? 0x071724 : 0x151209);
+    bg.fillStyle(fillCol, 0.96);
+    fillRR(bg, 0, 0, QB_CARD_W, QB_CARD_H, 7);
+    bg.fillStyle(0x050912, 0.92);
+    fillRR(bg, 5, 5, 28, 28, 5);
+    bg.lineStyle(1, borderCol, 0.45);
+    strokeRR(bg, 5, 5, 28, 28, 5);
+    bg.lineStyle(slot.hovered ? 2 : 1.5, borderCol, slot.hovered ? 1 : 0.9);
+    strokeRR(bg, 0, 0, QB_CARD_W, QB_CARD_H, 7);
+  }
+
+  _refreshItemIcons() {
+    if (!this.s?.textures || !this.panelRoot?.scene) return;
+    for (let i = 0; i < (this.items?.length || 0); i++) {
+      const slot = this.items[i];
+      if (slot) applyItemIcon(this.s, slot.img, slot.t, slot.id, 32, ITEMS[slot.id]?.emoji || '');
+    }
+    for (let i = 0; i < (this._qbCards?.length || 0); i++) {
+      const slot = this._qbCards[i];
+      const buyId = slot?.data?.buyId || '';
+      if (slot && buyId) applyItemIcon(this.s, slot.img, slot.txt, buyId, 28, ITEMS[buyId]?.emoji || '');
+    }
+    if (this._queueItemId && this._queueImg && this._queueEmoji) {
+      applyItemIcon(this.s, this._queueImg, this._queueEmoji, this._queueItemId, 28, ITEMS[this._queueItemId]?.emoji || '');
+    }
   }
 
   /** Round 2: the end screen covers the match — remove banners, toasts and the side widgets. */
@@ -863,6 +1131,8 @@ export class MobaHud {
     this._tipEvt?.remove(false);
     this.tipBox.setVisible(false);
     this.setBuyNudge(null);
+    this.setQuickBuy(null);
+    this.setQueuedItem(null);
     this.showVote(null);
     this.setRollbackVisible(false);
     this.death.setVisible(false);
@@ -919,6 +1189,48 @@ export class MobaHud {
     this.buyBg.input?.hitArea?.setSize?.(this.buyTxt.width + 26, 28);
     this.buyNudge.setVisible(true).setScale(1).setAlpha(1);
     s.tweens.add({ targets: this.buyNudge, scale: 1.08, duration: 520, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
+  }
+
+  /** AoV-style 1-click Quick-Buy bar (null / [] hides; up to 2 cards). */
+  setQuickBuy(cards) {
+    if (!this.quickBar?.scene) return;
+    const list = Array.isArray(cards) ? cards.slice(0, 2).filter((c) => c && c.buyId && ITEMS[c.buyId]) : [];
+    const sig = list.map((c) => `${c.buyId}:${c.targetId || ''}:${c.cost | 0}:${c.mode || ''}:${c.isPinned ? 1 : 0}`).join('|');
+    if (sig === this._qbSig) return;
+    this._qbSig = sig;
+    this._qbCount = list.length;
+    if (!list.length) {
+      for (let i = 0; i < this._qbCards.length; i++) {
+        this._qbCards[i].data = null;
+        this._qbCards[i].hovered = false;
+        this._qbCards[i].c.setVisible(false);
+      }
+      this.quickBar.setVisible(false);
+      return;
+    }
+    if (this.buyNudge?.visible) this.setBuyNudge(null);
+    for (let i = 0; i < this._qbCards.length; i++) {
+      const slot = this._qbCards[i];
+      const card = list[i] || null;
+      slot.data = card;
+      if (!card) {
+        slot.hovered = false;
+        slot.c.setVisible(false);
+        continue;
+      }
+      const it = ITEMS[card.buyId];
+      const isPart = card.mode === 'component';
+      slot.c.setPosition(i * (QB_CARD_W + QB_GAP), 0).setVisible(true);
+      this._drawQbCard(slot);
+      applyItemIcon(this.s, slot.img, slot.txt, card.buyId, 28, it?.emoji || '');
+      const prefix = card.isPinned ? '★ ' : '';
+      slot.name.setText(prefix + clipName(it?.name || card.buyId, card.isPinned ? 12 : 14));
+      slot.tag.setText(isPart ? t('shop.buyPartShort') : t('shop.buy')).setColor(isPart ? '#22d3ee' : '#ffe680');
+      slot.cost.setText(`-${card.cost | 0}g`);
+    }
+    this._qbShopBtn.c.setPosition(list.length * (QB_CARD_W + QB_GAP), 0);
+    this._syncScaledHud();
+    this.quickBar.setVisible(true);
   }
 
   /** v4: effects mode label — pref 'auto' | 'high' | 'low', low = currently low effects. */
@@ -1638,7 +1950,11 @@ export class MobaHud {
     for (let i = 0; i < 6; i++) {
       const id = items[i] || '';
       const slot = this.items[i];
-      if (slot.id !== id) { slot.id = id; slot.t.setText(ITEMS[id]?.emoji || ''); slot.fr.setStrokeStyle(1, id ? 0x6a7fa8 : 0x2c3a55, 1); }
+      if (slot.id !== id) {
+        slot.id = id;
+        applyItemIcon(this.s, slot.img, slot.t, id, 32, ITEMS[id]?.emoji || '');
+        slot.fr.setStrokeStyle(1, id ? 0x6a7fa8 : 0x2c3a55, 1);
+      }
     }
     this._set('gold', this.gold, `🪙 ${me.gold | 0}`);
     const shopCol = ctx.canShop ? '#ffe680' : '#ffd23f';

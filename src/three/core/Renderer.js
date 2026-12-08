@@ -24,8 +24,9 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { createImpactPostPass, createImpactController, resetImpactPostUniforms } from '../fx/vfx-kit/ImpactPostPass.js';
 import { Quality, SHADOW_SIZE, qualityFromUrl, IS_MOBILE } from './Quality.js';
 import { FrameClock } from './Clock.js';
-import { FOUNTAIN_RADIUS as FOUNTAIN_R } from '../../../shared/moba/rules.js'; // read-only shared rule
+import { FOUNTAIN_RADIUS as FOUNTAIN_R, CRUNCH_MS } from '../../../shared/moba/rules.js'; // read-only shared rule
 import { AudioManager } from '../../core/AudioManager.js';
+import { SaveManager } from '../../core/SaveManager.js';
 
 const S = 0.01; // sim px -> world units (same scale as the spike: world y maps to scene z)
 const AUDIO_CULL_DIST = 1850; // sim px (~18.5 world units; keeps off-screen lane fights silent)
@@ -130,10 +131,12 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
   let disposed = false, hudAcc = 0, camBox = null, quality = null;
   let modulesReady = false, lastWarmupKey = '', warmupInFlight = false, pendingWarmupSettings = null;
   const preloadedMatchChamps = new Set();
+  let prevSavedSettings = SaveManager.getSettings();
   let bloomUserEnabled = true;
   let bloomPulseExtra = 0;
   let bloomPulseRate = 4.0;
-  let reducedMotion = false;
+  let reducedMotion = !!prevSavedSettings.reducedMotion;
+  let inSetReducedMotion = false;
   let pausedForScreenshot = false;
 
   const pipeline = { depthEnabled: false, useComposer: false, iblEnabled: false };
@@ -309,12 +312,21 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
   };
 
   const setReducedMotion = (flag) => {
-    reducedMotion = !!flag;
-    if (impactController) impactController.setReducedMotion(reducedMotion);
-    if (mods.fx && typeof mods.fx.setReducedMotion === 'function') {
-      mods.fx.setReducedMotion(reducedMotion);
-    } else if (mods.fx && mods.fx.fxDebug && typeof mods.fx.fxDebug.setReducedMotion === 'function') {
-      mods.fx.fxDebug.setReducedMotion(reducedMotion);
+    const next = !!flag;
+    if (inSetReducedMotion && next === reducedMotion) return;
+    inSetReducedMotion = true;
+    try {
+      reducedMotion = next;
+      if (impactController) impactController.setReducedMotion(reducedMotion);
+      if (camBox && typeof camBox.setReducedMotion === 'function') camBox.setReducedMotion(reducedMotion);
+      if (mods.world && typeof mods.world.setReducedMotion === 'function') mods.world.setReducedMotion(reducedMotion);
+      if (mods.fx && typeof mods.fx.setReducedMotion === 'function') {
+        mods.fx.setReducedMotion(reducedMotion);
+      } else if (mods.fx && mods.fx.fxDebug && typeof mods.fx.fxDebug.setReducedMotion === 'function') {
+        mods.fx.fxDebug.setReducedMotion(reducedMotion);
+      }
+    } finally {
+      inSetReducedMotion = false;
     }
   };
 
@@ -553,6 +565,12 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
           camBox.dispose();
           camBox = c;
           if (renderPass) renderPass.camera = camBox.camera;
+          prevSavedSettings = SaveManager.getSettings();
+          reducedMotion = !!prevSavedSettings.reducedMotion;
+          if (typeof camBox.setLock === 'function') camBox.setLock(prevSavedSettings.camLock);
+          if (typeof camBox.setEdgeSpeedMul === 'function') camBox.setEdgeSpeedMul(prevSavedSettings.camEdgeSpeed);
+          if (typeof camBox.setShake === 'function') camBox.setShake(prevSavedSettings.shake);
+          if (typeof camBox.setReducedMotion === 'function') camBox.setReducedMotion(reducedMotion);
         }
       } catch (e) { console.warn('[Renderer] Camera', e); }
     }
@@ -586,7 +604,27 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     }
     // Input before HUD: the HUD buttons / minimap call into it.
     if (cI) mods.input = guard(() => cI({ canvas, source, pick, project, camera: camBox.camera, mode }));
-    if (cH && opts.hud !== false) mods.hud = guard(() => cH({ source, project, mode, opts: { ...opts, input: mods.input, camera: camBox, setQuality: (q) => quality.set(q), getQuality: () => quality.level } }));
+    if (cH && opts.hud !== false) {
+      const setQualityPreset = (q) => quality.set(q);
+      const getQualityPreset = () => quality.level;
+      mods.hud = guard(() => cH({
+        source,
+        project,
+        mode,
+        opts: {
+          ...opts,
+          input: mods.input,
+          camera: camBox,
+          setQuality: setQualityPreset,
+          getQuality: getQualityPreset,
+          setQualityPreset,
+          getQualityPreset,
+          setReducedMotion,
+          getVisionCanvas: () => (mods.world && typeof mods.world.getVisionCanvas === 'function' ? mods.world.getVisionCanvas() : null),
+          onBannerShow: (b) => { if (!disposed) playBannerAudio(b); },
+        },
+      }));
+    }
     mods.cam = camBox;
     wire();
     applyQuality(quality.settings, 'modules');
@@ -601,11 +639,17 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
   })();
   // Glue between modules (kept here so the modules stay independent of each other).
   const offs = [];
-  let endSfxPlayed = false, lastAtkAt = 0, deadFilter = false;
+  let endSfxPlayed = false, coreCollapseTriggered = false, lastAtkAt = 0, lastLocalCombatAt = 0, deadFilter = false;
   let camCx = 0, camCy = 0, camHalfW = 800, camViewReady = false;
+  const _audProj = { x: 0, y: 0, visible: false };
   const prevDead = new Map();
   const prevAlive = new Map();
-  let prevLevel = 0, prevRecalling = false;
+  let prevLevel = 0, prevRecalling = false, prevMeHp = -1;
+  let prevRecallDur = 4000, prevRecallProg = 0, prevRecallX = 0, prevRecallY = 0;
+  let lastTowerDownAnnAt = -1e9;
+  let bgmAcc = 0, lastBgmState = '';
+  const BGM_EVAL_MS = 500; // 2 Hz adaptive BGM state evaluation
+
   function updateCamAudioView() {
     cameraView();
     camCx = view.x + view.width * 0.5;
@@ -614,24 +658,158 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     camViewReady = true;
     return view;
   }
+
   function spatialAt(x, y, isLocal) {
-    if (isLocal) return { gain: 1, pan: 0 };
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      return isLocal ? { gain: 1, pan: 0 } : null;
+    }
     if (!camViewReady) updateCamAudioView();
+    const p = project(x, y, 0, _audProj);
+    const w = Math.max(1, sz.w);
+    const rawPan = Math.max(-0.82, Math.min(0.82, ((p.x / w) * 2 - 1) * 0.82));
+    if (isLocal) {
+      const pan = Math.abs(rawPan) < 0.12 ? 0 : rawPan * 0.5;
+      return { gain: 1, pan };
+    }
     const d = Math.hypot(x - camCx, y - camCy);
     if (d > AUDIO_CULL_DIST) return null;
     const t = 1 - d / AUDIO_CULL_DIST;
-    const gain = 0.14 + 0.56 * t * t;
-    const pan = Math.max(-0.8, Math.min(0.8, (x - camCx) / (camHalfW * 1.15)));
-    return { gain, pan };
+    const gain = 0.14 + 0.62 * t * t;
+    return { gain, pan: rawPan };
   }
+
+  function triggerCoreEvent(st, coreStruct) {
+    if (coreCollapseTriggered || !st) return;
+    let core = coreStruct || null;
+    if (!core && st.structures && st.structures.forEach) {
+      st.structures.forEach((s) => {
+        if (core || !s || s.kind !== 'core') return;
+        const dead = s.alive === false || (s.hp != null && s.hp <= 0);
+        if (dead || (st.winner && s.team && s.team !== st.winner)) core = s;
+      });
+    }
+    if (!core || !Number.isFinite(core.x) || !Number.isFinite(core.y)) return;
+    coreCollapseTriggered = true;
+    const winner = st.winner || (core.team === 'blue' ? 'red' : 'blue');
+    try { camBox && typeof camBox.focusEvent === 'function' && camBox.focusEvent(core.x, core.y, { zoom: 14.5, dur: 3.0 }); } catch (_) { /* ignore */ }
+    try { mods.fx && typeof mods.fx.triggerCoreCollapse === 'function' && mods.fx.triggerCoreCollapse(core.x, core.y, winner); } catch (_) { /* ignore */ }
+  }
+
+  function inferAnnouncerCue(b) {
+    if (!b) return '';
+    if (b.cue) return String(b.cue).toLowerCase();
+    const title = String(b.title || '');
+    if (/penta/i.test(title)) return 'penta';
+    if (/quadra/i.test(title)) return 'quadra';
+    if (/triple/i.test(title)) return 'triple';
+    if (/double/i.test(title)) return 'double';
+    if (/first blood/i.test(title)) return 'first_blood';
+    if (/shutdown/i.test(title)) return 'shutdown';
+    if (/\bace\b/i.test(title)) return 'ace';
+    if (/deadline/i.test(title)) return 'deadline';
+    if (/golden bug/i.test(title)) return 'golden';
+    if (/crunch/i.test(title)) return 'crunch';
+    if (/firewall|tower|server rack/i.test(title)) return 'tower_down';
+    return '';
+  }
+
+  function playBannerAudio(b) {
+    if (!b) return;
+    const cue = inferAnnouncerCue(b);
+    if (cue === 'match_end') return;
+    if (cue === 'tower_down' && performance.now() - lastTowerDownAnnAt < 2500) return;
+    const st = source && source.state ? source.state() : null;
+    const me = st && st.champions && st.champions.get ? st.champions.get(source.localId) : null;
+    const annOpts = {};
+    if (me && cue === 'tower_down') {
+      const title = String(b.title || '');
+      if (me.team === 'blue' && /startup/i.test(title)) annOpts.ours = true;
+      else if (me.team === 'red' && /megacorp|enterprise/i.test(title)) annOpts.ours = true;
+      else if (b.team) annOpts.ours = b.team === me.team;
+    } else if (me && b.team) {
+      annOpts.ours = b.team === me.team;
+    }
+    try {
+      if (cue && typeof AudioManager.announcer === 'function') {
+        const played = AudioManager.announcer(cue, annOpts);
+        if (played !== false) return;
+      }
+      if (b.big) AudioManager.combo?.(2);
+      else AudioManager.uiClick?.();
+    } catch (_) { /* ignore */ }
+  }
+
+  function deriveBgmState(st, srvNow) {
+    if (!st) return 'lobby';
+    const ph = st.phase;
+    if (!ph || ph === 'lobby' || ph === 'room' || ph === 'select' || ph === 'loading') return 'lobby';
+    if (ph === 'ended' || st.winner) return 'ended';
+    if (ph !== 'playing') return 'lobby';
+    if (st.startedAt > 0 && srvNow > 0 && (srvNow - st.startedAt) >= CRUNCH_MS) return 'crunch';
+    if ((st.buffBlue === 'deadline' && srvNow < (st.buffBlueUntil || 0)) || (st.buffRed === 'deadline' && srvNow < (st.buffRedUntil || 0))) {
+      return 'teamfight';
+    }
+    const me = st.champions && st.champions.get ? st.champions.get(source.localId) : null;
+    const fx = me && !me.dead ? me.x : camCx;
+    const fy = me && !me.dead ? me.y : camCy;
+    const myTeam = me ? me.team : '';
+    let nearTotal = 0, nearBlue = 0, nearRed = 0, enemyNear = 0;
+    if (st.champions && st.champions.forEach) {
+      st.champions.forEach((c) => {
+        if (!c || c.dead) return;
+        const d = Math.hypot(c.x - fx, c.y - fy);
+        if (d <= 1500) {
+          nearTotal++;
+          if (c.team === 'blue') nearBlue++;
+          else if (c.team === 'red') nearRed++;
+        }
+        if (myTeam && c.team !== myTeam && d <= 1400) enemyNear++;
+      });
+    }
+    let epicEngaged = false;
+    if (st.units && st.units.forEach) {
+      st.units.forEach((u) => {
+        if (epicEngaged || !u || u.alive === false) return;
+        if (u.kind !== 'deadline' && u.kind !== 'golden') return;
+        if (u.maxHp > 0 && u.hp < u.maxHp * 0.99 && Math.hypot(u.x - fx, u.y - fy) <= 1600) {
+          epicEngaged = true;
+        }
+      });
+    }
+    if (epicEngaged || (nearTotal >= 4 && nearBlue >= 1 && nearRed >= 1)) return 'teamfight';
+    if ((Date.now() - lastLocalCombatAt <= 6000) || enemyNear >= 2) return 'skirmish';
+    return 'laning';
+  }
+
+  function updateAdaptiveBgm(st, srvNow) {
+    const music = AudioManager && AudioManager.music;
+    if (!music) return;
+    const me = st && st.champions && st.champions.get ? st.champions.get(source.localId) : null;
+    const isDeadPlaying = !!(me && me.dead && st && st.phase === 'playing');
+    try { music.setDeadMuffle?.(isDeadPlaying); } catch (_) { /* ignore */ }
+    const next = deriveBgmState(st, srvNow);
+    if (next !== lastBgmState) {
+      lastBgmState = next;
+      try { music.setState?.(next); } catch (_) { /* ignore */ }
+    }
+  }
+
   function syncStateAudio(st, srvNow) {
     if (!st) return;
     if (st.phase === 'lobby' || st.phase === 'select' || st.phase === 'loading') {
       if (prevDead.size) prevDead.clear();
       if (prevAlive.size) prevAlive.clear();
       prevLevel = 0;
-      prevRecalling = false;
+      prevMeHp = -1;
+      if (prevRecalling) {
+        prevRecalling = false;
+        try { AudioManager.stopRecallChannel?.(); } catch (_) { /* ignore */ }
+      }
+      if (coreCollapseTriggered) {
+        coreCollapseTriggered = false;
+        try { camBox && typeof camBox.clearFocusEvent === 'function' && camBox.clearFocusEvent(); } catch (_) { /* ignore */ }
+      }
+      endSfxPlayed = false;
       return;
     }
     const me = st.champions && st.champions.get ? st.champions.get(source.localId) : null;
@@ -644,9 +822,13 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
         prevDead.set(id, dead);
         if (wasDead === false && dead) {
           if (id === source.localId) {
-            try { AudioManager.teamDeath?.(true); } catch (_) { /* ignore */ }
-          } else if (spatialAt(c.x, c.y, false)) {
-            try { AudioManager.teamDeath?.(false); } catch (_) { /* ignore */ }
+            const sp = spatialAt(c.x, c.y, true);
+            try { AudioManager.teamDeath?.(true, sp); } catch (_) { /* ignore */ }
+          } else {
+            const sp = spatialAt(c.x, c.y, false);
+            if (sp) {
+              try { AudioManager.teamDeath?.(false, sp); } catch (_) { /* ignore */ }
+            }
           }
         }
       });
@@ -659,11 +841,26 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
         const wasAlive = prevAlive.get(id);
         prevAlive.set(id, alive);
         if (wasAlive === true && !alive) {
-          try { AudioManager.towerDown?.(!!(me && s.team === me.team)); } catch (_) { /* ignore */ }
+          const isCore = s.kind === 'core';
+          const sp = spatialAt(s.x, s.y, false);
+          if (isCore) {
+            triggerCoreEvent(st, s);
+            try { AudioManager.structureCollapse?.(true, sp); } catch (_) { /* ignore */ }
+          } else {
+            if (sp) {
+              try { AudioManager.structureCollapse?.(false, sp); } catch (_) { /* ignore */ }
+            }
+            lastTowerDownAnnAt = performance.now();
+            try { AudioManager.announcer?.('tower_down', { ours: !!(me && s.team === me.team) }); } catch (_) { /* ignore */ }
+          }
         }
       });
     }
     if (me) {
+      if (!me.dead && prevMeHp > 0 && me.hp < prevMeHp - 1) {
+        lastLocalCombatAt = Date.now();
+      }
+      prevMeHp = me.dead ? -1 : (me.hp || 0);
       const lv = me.level || 1;
       if (prevLevel > 0 && lv > prevLevel) {
         try { AudioManager.levelUp?.(); } catch (_) { /* ignore */ }
@@ -671,36 +868,82 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       prevLevel = lv;
       const recalling = !me.dead && (!!me.recalling || (me.recallUntil || 0) > srvNow);
       if (!prevRecalling && recalling) {
+        prevRecallDur = Math.max(800, (me.recallUntil || 0) - srvNow);
+        prevRecallProg = 0;
+        prevRecallX = me.x;
+        prevRecallY = me.y;
         try { AudioManager.recallStart?.(); } catch (_) { /* ignore */ }
-      } else if (prevRecalling && !recalling && !me.dead) {
+        try { AudioManager.recallChannelUpdate?.(0); } catch (_) { /* ignore */ }
+      } else if (recalling) {
+        const rem = Math.max(0, (me.recallUntil || 0) - srvNow);
+        const prog = Math.max(0, Math.min(1, 1 - rem / Math.max(800, prevRecallDur)));
+        prevRecallProg = prog;
+        prevRecallX = me.x;
+        prevRecallY = me.y;
+        try { AudioManager.recallChannelUpdate?.(prog); } catch (_) { /* ignore */ }
+      } else if (prevRecalling && !recalling) {
         const f = source.world && source.world.fountain && source.world.fountain[me.team];
-        if (f && Math.hypot(me.x - f.x, me.y - f.y) < 420) {
+        const nearFountain = !!(f && Math.hypot(me.x - f.x, me.y - f.y) < 480);
+        const teleported = Math.hypot(me.x - prevRecallX, me.y - prevRecallY) > 450;
+        if (!me.dead && (nearFountain || teleported || prevRecallProg >= 0.90)) {
           try { AudioManager.recallDone?.(); } catch (_) { /* ignore */ }
+        } else {
+          try { AudioManager.recallCancel?.(); } catch (_) { /* ignore */ }
         }
+        prevRecallProg = 0;
       }
       prevRecalling = recalling;
     } else {
       prevLevel = 0;
-      prevRecalling = false;
+      prevMeHp = -1;
+      if (prevRecalling) {
+        prevRecalling = false;
+        try { AudioManager.stopRecallChannel?.(); } catch (_) { /* ignore */ }
+      }
     }
   }
+
   function checkPhaseEndSfx(st) {
-    if (endSfxPlayed || !st) return;
+    if (!st) return;
     if (st.phase !== 'ended' && !st.winner) return;
+    if (st.winReason !== 'rollback') {
+      triggerCoreEvent(st, null);
+    }
+    if (endSfxPlayed) return;
     endSfxPlayed = true;
     try {
       const me = st.champions && st.champions.get && st.champions.get(source.localId);
-      const won = !!(me && st.winner && me.team === st.winner);
+      const won = !me || !!(st.winner && me.team === st.winner);
       if (won) AudioManager.victory?.();
       else AudioManager.failure?.();
     } catch (_) { /* ignore */ }
   }
+
   function wire() {
     try { AudioManager.applySaved?.(); } catch (_) { /* ignore */ }
+    const initSt = source && source.state ? source.state() : null;
+    lastBgmState = deriveBgmState(initSt, source && source.srvNow ? source.srvNow() : 0);
+    try { AudioManager.music?.start?.(lastBgmState); } catch (_) { /* ignore */ }
+
+    const offSettings = SaveManager.onSettingsChange((s) => {
+      if (disposed || !s) return;
+      if (camBox) {
+        if (s.camLock !== prevSavedSettings.camLock && typeof camBox.setLock === 'function') camBox.setLock(s.camLock);
+        if (typeof camBox.setEdgeSpeedMul === 'function') camBox.setEdgeSpeedMul(s.camEdgeSpeed);
+        if (typeof camBox.setShake === 'function') camBox.setShake(s.shake);
+      }
+      setReducedMotion(s.reducedMotion);
+      if (s.quality && s.quality !== prevSavedSettings.quality && s.quality !== quality.level) {
+        quality.set(s.quality);
+      }
+      prevSavedSettings = s;
+    });
+    if (typeof offSettings === 'function') offs.push(offSettings);
+
     const { input, hud, units } = mods;
     if (input && hud) {
       input.isBlocked = () => { const a = document.activeElement; return !!(a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA')) || !!(hud.scoreboardOpen && hud.scoreboardOpen()); }; // shop/info panels do not block hotkeys (P / C / Esc must be able to close them)
-      input.hooks.toast = (m) => hud.toast && hud.toast(m);
+      input.hooks.toast = (m, color, iconKey) => hud.toast && hud.toast(m, color, iconKey);
       input.hooks.scoreboard = (on) => hud.setScoreboard && hud.setScoreboard(on);
       input.hooks.escape = () => {
         if (hud.isPauseOpen && hud.isPauseOpen()) { hud.togglePause?.(); return; }
@@ -715,18 +958,26 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       };
       input.hooks.shop = () => hud.toggleShop && hud.toggleShop();
       input.hooks.info = () => hud.toggleInfo && hud.toggleInfo();
-      // chat: Enter is handled by hud/feed.js itself (window keydown), so no hooks.chat here.
-    } else if (input) input.hooks.toast = (m) => toast(m);
-    if (input) {
-      input.hooks.clickMark = (x, y, attack) => mods.fx?.clickMark?.(x, y, attack);
-      input.hooks.ping = (p) => {
-        mods.fx?.pingWorld?.(p.x, p.y, p.enemy);
-        try {
-          if (AudioManager.ping) AudioManager.ping(!!p.enemy);
-          else AudioManager.uiClick?.();
-        } catch (_) { /* ignore */ }
-        if (hud && hud.toast) hud.toast(p.enemy ? 'Danger here! (bug spotted)' : 'On my way!', p.enemy ? '#ff8a8a' : '#9fdcff', 1100);
+      Object.defineProperty(input.hooks, 'pingWheel', {
+        get: () => (mods.hud && mods.hud.pingWheel) || null,
+        configurable: true,
+      });
+      input.hooks.minimapScreenToWorld = (clientX, clientY) => (
+        mods.hud && typeof mods.hud.minimapScreenToWorld === 'function'
+          ? mods.hud.minimapScreenToWorld(clientX, clientY)
+          : null
+      );
+      input.hooks.setTargetChampsOnly = (active) => {
+        if (mods.hud && typeof mods.hud.setTargetChampsOnly === 'function') {
+          mods.hud.setTargetChampsOnly(active);
+        }
       };
+      // chat: Enter is handled by hud/feed.js itself (window keydown), so no hooks.chat here.
+    } else if (input) {
+      input.hooks.toast = (m) => toast(typeof m === 'string' ? m : (m && m.text) || '');
+    }
+    if (input) {
+      input.hooks.clickMark = (x, y, attackOrColor) => mods.fx?.clickMark?.(x, y, attackOrColor);
     }
     if (input && units) {
       input.hooks.hoverPick = (x, y) => units.pickAny(x, y);
@@ -748,10 +999,11 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
           if (!a) continue;
           if (units) { units.attack(a.f, a.t); units.flash(a.t); }
           const isLocal = a.f === source.localId;
-          if (isLocal) lastAtkAt = Date.now();
+          if (isLocal) { lastAtkAt = Date.now(); lastLocalCombatAt = lastAtkAt; }
+          else if (a.t === source.localId) { lastLocalCombatAt = Date.now(); }
           const attacker = st?.champions?.get?.(a.f) || null;
           if (!isLocal && !attacker) continue; // ignore noisy minion-on-minion spam
-          const sp = spatialAt(attacker ? attacker.x : 0, attacker ? attacker.y : 0, isLocal);
+          const sp = spatialAt(attacker ? attacker.x : NaN, attacker ? attacker.y : NaN, isLocal);
           if (!sp) continue;
           sfx(isLocal ? 'atk_me' : 'atk_near', isLocal ? 90 : 140, () => {
             if (AudioManager.champAttack) AudioManager.champAttack(attacker?.champ || '', !!a.r, sp);
@@ -765,7 +1017,8 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
           if ((m.k === 'hit' || m.k === 'knock') && m.id != null) units.flash(m.id);
           else if (m.k === 'dash' && m.sid != null) units.lunge(m.sid);
         }
-        if (m.sid === source.localId && OFFENSIVE_FX.has(m.k)) lastAtkAt = Date.now();
+        if (m.sid === source.localId && OFFENSIVE_FX.has(m.k)) { lastAtkAt = Date.now(); lastLocalCombatAt = lastAtkAt; }
+        if (m.k === 'hit' && m.id === source.localId) lastLocalCombatAt = Date.now();
         const st = source.state && source.state();
         const ch = m.sid != null ? st?.champions?.get?.(m.sid) : null;
         const tgt = (!ch && m.id != null) ? (st?.champions?.get?.(m.id) || st?.units?.get?.(m.id) || null) : null;
@@ -826,11 +1079,21 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       sub('gold', (m) => {
         if (m && m.n > 0) sfx('gold', 250, () => AudioManager.reward?.());
       });
+      sub('ping', (m) => {
+        if (!m || m.denied === true) return;
+        if (Number.isFinite(m.x) && Number.isFinite(m.y)) {
+          mods.fx?.pingWorld?.(m.x, m.y, m.kind || 'default');
+          try { AudioManager.ping?.(m.kind || 'default'); } catch (_) { /* ignore */ }
+        }
+      });
       sub('announce', (m) => {
         if (!m) return;
         const st = source.state && source.state();
         if (st && (st.phase === 'ended' || st.winner)) { checkPhaseEndSfx(st); return; }
-        sfx('announce', 200, () => (m.big ? AudioManager.combo?.(2) : AudioManager.uiClick?.()));
+        // When HUD is mounted, feed.js drives playBannerAudio via onBannerShow in exact lockstep.
+        if (opts.hud === false || !mods.hud) {
+          sfx('announce', 200, () => playBannerAudio(m));
+        }
       });
     }
   }
@@ -886,6 +1149,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     setPausedForScreenshot,
     setReducedMotion,
     setBloomEnabled,
+    setFogOfWar(v) { return mods.world?.setFogOfWar?.(v); },
     bloomPulse,
     get pipeline() {
       return {
@@ -927,6 +1191,11 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       updateCamAudioView();
       ctx.state = state; ctx.srvNow = source.srvNow(); ctx.dtSec = effectiveDtS; ctx.t = clock.t / 1000; ctx.camera = camBox.camera;
       syncStateAudio(state, ctx.srvNow);
+      bgmAcc += dt;
+      if (bgmAcc >= BGM_EVAL_MS) {
+        bgmAcc = 0;
+        updateAdaptiveBgm(state, ctx.srvNow);
+      }
       call(mods.world, 'update', ctx);
       const pred = source.kind === 'online' && mods.input ? mods.input.pred : null; // local champion drawn at the predicted position online
       call(mods.units, 'sync', state, effectiveDtS, ctx.t, pred, ctx);
@@ -1004,6 +1273,9 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       if (disposed) return; disposed = true;
       modulesReady = false; pendingWarmupSettings = null; preloadedMatchChamps.clear();
       prevDead.clear(); prevAlive.clear();
+      try { AudioManager.music?.stop?.(); } catch (_) { /* ignore */ }
+      try { AudioManager.stopRecallChannel?.(); } catch (_) { /* ignore */ }
+      try { camBox && typeof camBox.clearFocusEvent === 'function' && camBox.clearFocusEvent(); } catch (_) { /* ignore */ }
       canvas.style.filter = ''; deadFilter = false;
       if (typeof document !== 'undefined' && document.body) {
         document.body.classList.remove('bs-low-fx');

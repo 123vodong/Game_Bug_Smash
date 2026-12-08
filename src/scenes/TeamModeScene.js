@@ -47,7 +47,7 @@ import { AudioManager } from '../core/AudioManager.js';
 import { SaveManager } from '../core/SaveManager.js';
 import { t, getLang, toggleLang, onLangChange } from '../core/I18n.js';
 import { getPid, takeover, joinError, saveMatch, clearMatch, CLOSE_TAKEN_OVER, DUP_TAB_TEXT } from '../core/Identity.js';
-import { ITEMS, buyBlocker, recipePlan } from '../../shared/moba/items.js';
+import { ITEMS, buyBlocker, recipePlan, smartBuyPlan, missingComponents } from '../../shared/moba/items.js';
 import { ensureMobaTextures, D, teamColor, toArr, approach, setLooks, projectileTex, fmtTime, shakeCam } from '../entities/moba/mobaGfx.js';
 import { MobaMap } from '../entities/moba/MobaMap.js';
 import { ChampionView } from '../entities/moba/ChampionView.js';
@@ -74,7 +74,7 @@ const STICK_POSES = [
   ['stick-kick', 'kick.svg'], ['stick-punch', 'punch.svg'], ['stick-parry', 'parry.svg'], ['stick-jump', 'jump.svg'],
 ];
 const BUG_SPRITES = ['bug-ladybug', 'bug-null', 'bug-robot', 'bug-beetle'];
-const MSG_TYPES = ['welcome', 'time', 'atk', 'fx', 'feed', 'announce', 'gold', 'chat', 'chatHistory', 'vote', 'voteEnd', 'voteDeny', 'rank'];
+const MSG_TYPES = ['welcome', 'time', 'atk', 'fx', 'feed', 'announce', 'gold', 'chat', 'chatHistory', 'vote', 'voteEnd', 'voteDeny', 'rank', 'ping', 'deathRecap', 'matchStats', 'shopUndo'];
 const TIME_SYNC_MS = 10000;        // contract §3.6: `time` samples (smallest RTT wins)
 const KEY_CAPTURES = 'TAB,SPACE,UP,DOWN,LEFT,RIGHT';
 const WORLD_PHASES = new Set(['playing', 'ended']); // the match world is only shown in these
@@ -219,6 +219,7 @@ export default class TeamModeScene extends Phaser.Scene {
     this._msgStats = {};
     this._movePath = null; this._pathPrev = null; this._myPetId = null;
     this.shop = null; this.scoreboard = null; this.endScreen = null; this.info = null;
+    this._shopUndoCount = 0;
     this._unsubs = []; this._trailAt = new Map(); this._lastMoveDir = null; this._infoAt = 0;
     const qs = (params.get('spells') || '').split(',');
     this.mySpells = Array.isArray(d.spells) && validSpellPair(d.spells[0], d.spells[1]) ? d.spells.slice(0, 2)
@@ -270,6 +271,17 @@ export default class TeamModeScene extends Phaser.Scene {
       onSkillHover: (slot) => { this._hoverSlot = slot; },
       onRecall: () => this._recall(),
       onShop: () => this._toggleShop(),
+      onQuickBuy: (buyId, targetId) => this._quickBuy(buyId, targetId),
+      onQueueOpen: (id) => { if (this.shop && this._phase === 'playing' && !this._ended) this.shop.openTo?.(id); },
+      onQueueClear: () => {
+        const prev = this.shop?.getPinnedItem?.();
+        this.shop?.clearPinned?.();
+        this.hud.setQueuedItem?.(null);
+        if (prev && ITEMS[prev]) {
+          const raw = t('shop.unqueueToast', { item: ITEMS[prev].name });
+          this.hud.toast(raw !== 'shop.unqueueToast' ? raw : `Removed ${ITEMS[prev].name} from queue`, '#8ea3b0');
+        }
+      },
       onStartNow: () => this._send('startNow'),
       onMinimap: (x, y) => this._minimapTap(x, y), // v6.1: also aims an armed global skill
       onMinimapView: (x, y, phase) => this._minimapView(x, y, phase), // Pass 2 RP-08
@@ -708,11 +720,16 @@ export default class TeamModeScene extends Phaser.Scene {
       }
       return new Fallback(this, ...args);
     };
-    this.shop = make(Shop, FallbackShopPanel, { onBuy: (id) => this._buy(id), onSell: (slot) => this._sell(slot) });
+    this.shop = make(Shop, FallbackShopPanel, {
+      onBuy: (id, smart) => this._buy(id, !!smart),
+      onSell: (slot) => this._sell(slot),
+      onUndo: () => this._undo(),
+    });
     this.scoreboard = make(Score, FallbackScoreboard);
     this.endScreen = make(End, FallbackEndScreen, { onPlayAgain: () => this._playAgain(), onMenu: () => this._goMenu() });
     if (this._rankRes) { try { this.endScreen.setRank?.(this._rankRes); } catch (_) { /* fallback */ } }
     if (this._hudChamp) { try { this.shop.setChampion?.(this._hudChamp); } catch (_) { /* optional extra */ } }
+    if (this._shopUndoCount) { try { this.shop.setUndoCount?.(this._shopUndoCount); } catch (_) { /* optional extra */ } }
     if (this._endPending) { const p = this._endPending; this._endPending = null; this._showEndScreen(p); }
   }
 
@@ -774,6 +791,10 @@ export default class TeamModeScene extends Phaser.Scene {
       case 'chatHistory':
         if (!this._wantHistory) break; // handed-over / rejoined rooms already show their chat
         if (Array.isArray(m)) for (const c of m.slice(-5)) this.hud.chat({ name: c?.name, text: c?.text, kind: c?.kind });
+        break;
+      case 'shopUndo':
+        this._shopUndoCount = Math.max(0, m?.count | 0);
+        this.shop?.setUndoCount?.(this._shopUndoCount);
         break;
       default: break;
     }
@@ -1282,12 +1303,49 @@ export default class TeamModeScene extends Phaser.Scene {
     AudioManager.uiClick?.();
   }
 
-  _buy(id) {
+  _buy(id, smart = false) {
     const me = this._me();
     if (!me) return;
     if (!this._canShop(me)) { this.hud.toast('🛒 Shop only in your break room (or while dead)', '#ff8a8a'); return; }
-    this._send('buy', { item: id });
+    this._send('buy', smart ? { item: id, smart: true } : { item: id });
     AudioManager.uiClick?.();
+  }
+
+  _quickBuy(buyId, targetId) {
+    const me = this._me();
+    const it = ITEMS[buyId];
+    if (!me || !it) return;
+    if (!this._canShop(me)) {
+      if (AudioManager.failure) AudioManager.failure();
+      else AudioManager.skillExpire?.();
+      this.hud.toast(`🛒 ${t('shop.returnShop')}`, '#ff8a8a');
+      return;
+    }
+    const inv = toArr(me.items);
+    const gold = me.gold | 0;
+    const plan = recipePlan(inv, buyId);
+    const cost = it.consumable ? it.cost : plan.cost;
+    const why = buyBlocker(inv, buyId);
+    if (why || gold < cost) {
+      if (AudioManager.failure) AudioManager.failure();
+      else AudioManager.skillExpire?.();
+      const msg = why
+        ? (why === 'inventory full' ? t('shop.block.full')
+          : why === 'already own boots' ? t('shop.block.boots')
+            : why === 'already own active' ? t('shop.block.active')
+              : (why[0].toUpperCase() + why.slice(1)))
+        : t('shop.needGold', { gold: cost - gold });
+      this.hud.toast(`🛒 ${msg}`, '#ff8a8a');
+      return;
+    }
+    this._send('buy', { item: buyId });
+    if (AudioManager.shopBuy) AudioManager.shopBuy();
+    else AudioManager.reward?.();
+    if (targetId && targetId !== buyId && ITEMS[targetId]) {
+      this.hud.toast(`🛒 ${t('shop.boughtPart', { part: it.name, cost, target: ITEMS[targetId].name })}`, '#22d3ee');
+    } else {
+      this.hud.toast(`🛒 ${t('shop.boughtItem', { item: it.name, cost })}`, '#52e07a');
+    }
   }
 
   /** Pass 2 RP-07: sell the item in inventory slot `slot` (same place rules as buying). */
@@ -1297,6 +1355,17 @@ export default class TeamModeScene extends Phaser.Scene {
     if (!this._canShop(me)) { this.hud.toast('🛒 Sell in your break room (or while dead)', '#ff8a8a'); return; }
     this._send('sell', { slot });
     AudioManager.uiClick?.();
+  }
+
+  /** Real LoL 100% Undo: pops the authoritative fountain undo stack. */
+  _undo() {
+    const me = this._me();
+    if (!me) return;
+    if (!this._canShop(me)) { this.hud.toast(`🛒 ${t('shop.returnShop')}`, '#ff8a8a'); return; }
+    this._send('undo', {});
+    AudioManager.shopSell?.() ?? AudioManager.uiClick?.();
+    const raw = t('shop.undoDone');
+    this.hud.toast(`↩ ${raw !== 'shop.undoDone' ? raw : 'Undid last shop transaction (100% refund)'}`, '#ffd23f');
   }
 
   _canShop(me) {
@@ -1330,13 +1399,72 @@ export default class TeamModeScene extends Phaser.Scene {
   }
 
   _tickBuyNudge(me, canShop) {
-    let str = null;
-    if (me && canShop && this._phase === 'playing' && !this._ended && !this.shop?.isOpen && !this.hud.modalOpen && !this._reconn) {
-      const it = this._nextBuy(me);
-      const cost = it ? (it.consumable ? it.cost : recipePlan(toArr(me.items), it.id).cost) : 0;
-      if (it && (me.gold | 0) >= cost) str = `🛒 Buy ${it.emoji} ${it.name} ${this._isTouch ? '(tap)' : '(P)'}`;
+    const inv = me ? toArr(me.items) : [];
+    const gold = me ? (me.gold | 0) : 0;
+    const playing = !!(me && this._phase === 'playing' && !this._ended && !this._reconn);
+
+    // LoL Patch 14.19+ HUD Item Queue progress ring: visible in lane AND in base
+    let queueInfo = null;
+    if (playing) {
+      const pinned = this.shop?.getPinnedItem?.() || '';
+      if (pinned && ITEMS[pinned]) {
+        const pit = ITEMS[pinned];
+        if ((!pit.consumable && inv.includes(pinned)) || buyBlocker(inv, pinned)?.startsWith('already own')) {
+          this.shop?.clearPinned?.();
+        } else {
+          const plan = recipePlan(inv, pinned);
+          const cost = pit.consumable ? pit.cost : plan.cost;
+          queueInfo = { id: pinned, cost, gold, ready: gold >= cost };
+        }
+      }
     }
-    this.hud.setBuyNudge(str);
+    this.hud.setQueuedItem?.(queueInfo);
+
+    const cards = [];
+    if (playing && canShop && !this.shop?.isOpen && !this.hud.modalOpen) {
+      const usedBuyIds = new Set();
+      const tryTarget = (targetId, isPinned) => {
+        if (!targetId || !ITEMS[targetId] || cards.length >= 2) return;
+        if (!ITEMS[targetId].consumable && inv.includes(targetId)) return;
+        const sbp = smartBuyPlan(inv, gold, targetId);
+        if ((sbp.mode === 'full' || sbp.mode === 'component') && sbp.buyId && !usedBuyIds.has(sbp.buyId)) {
+          const cardCost = sbp.mode === 'component' ? (ITEMS[sbp.buyId]?.cost || sbp.cost) : sbp.cost;
+          cards.push({ buyId: sbp.buyId, targetId, cost: cardCost, mode: sbp.mode, isPinned });
+          usedBuyIds.add(sbp.buyId);
+        }
+      };
+
+      const pinned = this.shop?.getPinnedItem?.() || '';
+      if (pinned && ITEMS[pinned] && !inv.includes(pinned)) {
+        tryTarget(pinned, true);
+        if (cards.length < 2) {
+          const mc = missingComponents(inv, pinned);
+          for (const cid of mc.missingIds) {
+            if (cards.length >= 2) break;
+            const ci = ITEMS[cid];
+            if (!ci || usedBuyIds.has(cid) || buyBlocker(inv, cid) || gold < ci.cost) continue;
+            cards.push({ buyId: cid, targetId: pinned, cost: ci.cost, mode: 'component', isPinned: true });
+            usedBuyIds.add(cid);
+          }
+        }
+      }
+
+      const build = CHAMPIONS[me.champ]?.build || [];
+      for (const id of build) {
+        if (cards.length >= 2) break;
+        if (id === pinned) continue;
+        if (!ITEMS[id] || inv.includes(id) || buyBlocker(inv, id)) continue;
+        tryTarget(id, false);
+      }
+
+      const coffee = ITEMS.coffee;
+      if (cards.length < 2 && coffee && (me.maxHp || 0) > 0 && me.hp < me.maxHp * 0.85 && gold >= coffee.cost && !usedBuyIds.has('coffee')) {
+        cards.push({ buyId: 'coffee', targetId: 'coffee', cost: coffee.cost, mode: 'full', isPinned: false });
+        usedBuyIds.add('coffee');
+      }
+    }
+    this.hud.setBuyNudge(null);
+    this.hud.setQuickBuy?.(cards.length ? cards : null);
   }
 
   /** First-siege coaching: contextual tips while !flags.tipsSiege — each once per match, ≥ 20 s apart. */
@@ -3006,7 +3134,7 @@ export default class TeamModeScene extends Phaser.Scene {
         };
         try { this._reconn?.loop?.cancel(); } catch (_) { /* ignore */ }
         this._reconn = null;
-        this._vote = null; this.hud.showVote(null); this.hud.setRollbackVisible(false); this.hud.setBuyNudge(null);
+        this._vote = null; this.hud.showVote(null); this.hud.setRollbackVisible(false); this.hud.setBuyNudge(null); this.hud.setQuickBuy?.(null); this.hud.setQueuedItem?.(null);
         // EP-10: coaching retires after COACH_MATCHES finished matches.
         if (this._coach && this._gamesPlayed + 1 >= COACH_MATCHES) { try { SaveManager.setFlag?.('tipsSiege', true); } catch (_) { /* old save */ } }
         if (st.winner && st.winner === this.myTeam) AudioManager.victory?.(); else AudioManager.failure?.();

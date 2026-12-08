@@ -3,7 +3,9 @@
 //
 // Save migration rule: keys are only ever ADDED, every new key has a default on read,
 // `muted` is never renamed, and `reset()` stays the one wipe.
-//   settings   { volume:0.8, shake:true, flashes:true }
+//   settings   { volume, shake, flashes, sfxVolume, musicVolume, announcerVolume,
+//                camEdgeSpeed, camLock, castMode, slotCastModes, attackMoveCursor,
+//                targetChampsMode, keybinds, quality, reducedMotion }
 //   flags      { welcomeSeen, coachCampaign, tipsArena, tipsSiege }  (any JSON value; falsy = unset)
 //   levelStars { [levelId]: 0..3 }   — best stars per campaign level
 //   career     += teamPractice, teamTakedowns, bestStreak, campaignLevels, campaignStars
@@ -13,10 +15,125 @@ import './FxPrefs.js'; // side effect: camera shake/flash obey settings.shake / 
 
 const KEY = 'bugSmashHunter.save.v1';
 const TEAM_FX_KEY = 'bugsmash.team.fx'; // read by TeamModeScene: 'auto' | 'high' | 'low'
+const CAM_LOCK_LEGACY_KEY = 'bs.3d.camLock';
 
-const SETTINGS_DEFAULTS = { volume: 0.8, shake: true, flashes: true };
+export const DEFAULT_KEYBINDS = {
+  q: 'KeyQ',
+  w: 'KeyW',
+  e: 'KeyE',
+  r: 'KeyR',
+  d: 'KeyD',
+  f: 'KeyF',
+  attackMove: 'KeyA',
+  recall: 'KeyB',
+  ping: 'KeyG',
+  shop: 'KeyP',
+  attackNearest: 'Space',
+  camLock: 'KeyY',
+  targetChamps: 'Backquote',
+  stop: 'KeyS',
+  info: 'KeyC',
+  itemActive: 'Digit1',
+  ward: 'Digit4',
+};
+
+const KEYBIND_KEYS = Object.keys(DEFAULT_KEYBINDS);
+const CAST_MODES = new Set(['quick', 'quick_indicator', 'normal']);
+const SLOT_CAST_KEYS = ['q', 'w', 'e', 'r', 'd', 'f'];
+const TARGET_CHAMPS_MODES = new Set(['hold', 'toggle']);
+const QUALITY_PRESETS = new Set(['low', 'med', 'high']);
+
+const SETTINGS_DEFAULTS = {
+  volume: 0.8,
+  shake: true,
+  flashes: true,
+  sfxVolume: 1.0,
+  musicVolume: 0.55,
+  announcerVolume: 0.9,
+  camEdgeSpeed: 1.0,
+  camLock: true,
+  castMode: 'quick',
+  slotCastModes: {},
+  attackMoveCursor: true,
+  targetChampsMode: 'hold',
+  keybinds: { ...DEFAULT_KEYBINDS },
+  quality: 'high',
+  reducedMotion: false,
+};
 // Tutorial flags that "replay tutorials" clears. welcomeSeen is kept (it's the name card).
 const TUTORIAL_FLAGS = ['coachCampaign', 'tipsArena', 'tipsSiege'];
+
+const settingsListeners = new Set();
+
+function clampNum(v, min, max, fallback) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+}
+
+function readLegacyCamLock() {
+  try {
+    const v = localStorage.getItem(CAM_LOCK_LEGACY_KEY);
+    if (v === '0') return false;
+    if (v === '1') return true;
+  } catch { /* ignore */ }
+  return SETTINGS_DEFAULTS.camLock;
+}
+
+function sanitizeKeybinds(raw) {
+  const out = { ...DEFAULT_KEYBINDS };
+  if (raw && typeof raw === 'object') {
+    for (let i = 0; i < KEYBIND_KEYS.length; i++) {
+      const k = KEYBIND_KEYS[i];
+      const code = raw[k];
+      if (typeof code === 'string' && code.trim()) out[k] = code.trim().slice(0, 32);
+    }
+  }
+  return out;
+}
+
+function sanitizeSlotCastModes(raw) {
+  const out = {};
+  if (raw && typeof raw === 'object') {
+    for (let i = 0; i < SLOT_CAST_KEYS.length; i++) {
+      const k = SLOT_CAST_KEYS[i];
+      if (CAST_MODES.has(raw[k])) out[k] = raw[k];
+    }
+  }
+  return out;
+}
+
+function normalizeSettings(raw) {
+  const src = (raw && typeof raw === 'object') ? raw : {};
+  const s = { ...SETTINGS_DEFAULTS, ...src };
+  delete s.volSfx;
+  delete s.volMusic;
+  delete s.volAnnouncer;
+  s.volume = clampNum(src.volume, 0, 1, SETTINGS_DEFAULTS.volume);
+  s.shake = src.shake === undefined ? SETTINGS_DEFAULTS.shake : !!src.shake;
+  s.flashes = src.flashes === undefined ? SETTINGS_DEFAULTS.flashes : !!src.flashes;
+  s.sfxVolume = clampNum(src.sfxVolume ?? src.volSfx, 0, 1, SETTINGS_DEFAULTS.sfxVolume);
+  s.musicVolume = clampNum(src.musicVolume ?? src.volMusic, 0, 1, SETTINGS_DEFAULTS.musicVolume);
+  s.announcerVolume = clampNum(src.announcerVolume ?? src.volAnnouncer, 0, 1, SETTINGS_DEFAULTS.announcerVolume);
+  s.camEdgeSpeed = clampNum(src.camEdgeSpeed, 0.4, 2.0, SETTINGS_DEFAULTS.camEdgeSpeed);
+  s.camLock = src.camLock === undefined ? readLegacyCamLock() : !!src.camLock;
+  s.castMode = CAST_MODES.has(src.castMode) ? src.castMode : SETTINGS_DEFAULTS.castMode;
+  s.slotCastModes = sanitizeSlotCastModes(src.slotCastModes);
+  s.attackMoveCursor = src.attackMoveCursor === undefined ? SETTINGS_DEFAULTS.attackMoveCursor : !!src.attackMoveCursor;
+  s.targetChampsMode = TARGET_CHAMPS_MODES.has(src.targetChampsMode) ? src.targetChampsMode : SETTINGS_DEFAULTS.targetChampsMode;
+  s.keybinds = sanitizeKeybinds(src.keybinds);
+  s.quality = QUALITY_PRESETS.has(src.quality) ? src.quality : SETTINGS_DEFAULTS.quality;
+  s.reducedMotion = src.reducedMotion === undefined ? SETTINGS_DEFAULTS.reducedMotion : !!src.reducedMotion;
+  return s;
+}
+
+function notifySettingsListeners(settings) {
+  if (!settingsListeners.size) return;
+  const snap = settings || SaveManager.getSettings();
+  const muted = SaveManager.isMuted();
+  for (const fn of [...settingsListeners]) {
+    try { fn(snap, { muted }); } catch (e) { console.error('[SaveManager] settings listener', e); }
+  }
+}
 
 // In-memory fallback when localStorage writes fail (Safari private mode, blocked storage,
 // quota): the session keeps working (welcome card / coach don't repeat on every menu visit).
@@ -116,23 +233,57 @@ export const SaveManager = {
 
   // -------- Audio prefs (key `muted` — never rename) --------
   isMuted() { return !!read().muted; },
-  setMuted(m) { const d = read(); d.muted = !!m; write(d); },
-
-  // -------- Settings (volume / screen shake / flashes) --------
-  /** Always a full object: { volume: 0..1, shake: bool, flashes: bool }. */
-  getSettings() {
-    const s = { ...SETTINGS_DEFAULTS, ...(read().settings ?? {}) };
-    const v = Number(s.volume);
-    s.volume = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : SETTINGS_DEFAULTS.volume;
-    s.shake = !!s.shake; s.flashes = !!s.flashes;
-    return s;
+  setMuted(m) {
+    const d = read();
+    d.muted = !!m;
+    write(d);
+    notifySettingsListeners(this.getSettings());
   },
-  /** Merge a patch (e.g. { shake:false }). Returns the new full settings. */
+
+  // -------- Settings (audio buses, camera, MOBA controls, graphics) --------
+  /** Always returns a full canonical settings object with safe defaults and clamped numbers. */
+  getSettings() {
+    return normalizeSettings(read().settings);
+  },
+  /** Merge a patch (accepts canonical keys plus volSfx/volMusic/volAnnouncer aliases). Returns the new full settings. */
   setSettings(patch = {}) {
     const d = read();
-    d.settings = { ...SETTINGS_DEFAULTS, ...(d.settings ?? {}), ...patch };
+    const cur = d.settings && typeof d.settings === 'object' ? d.settings : {};
+    const p = patch && typeof patch === 'object' ? { ...patch } : {};
+    if (p.sfxVolume === undefined && p.volSfx !== undefined) p.sfxVolume = p.volSfx;
+    if (p.musicVolume === undefined && p.volMusic !== undefined) p.musicVolume = p.volMusic;
+    if (p.announcerVolume === undefined && p.volAnnouncer !== undefined) p.announcerVolume = p.volAnnouncer;
+    delete p.volSfx;
+    delete p.volMusic;
+    delete p.volAnnouncer;
+
+    const merged = { ...cur, ...p };
+    if (p.keybinds && typeof p.keybinds === 'object') {
+      merged.keybinds = { ...(cur.keybinds && typeof cur.keybinds === 'object' ? cur.keybinds : {}), ...p.keybinds };
+    }
+    const normalized = normalizeSettings(merged);
+    d.settings = normalized;
     write(d);
-    return this.getSettings();
+    if (Object.prototype.hasOwnProperty.call(p, 'camLock')) {
+      try { localStorage.setItem(CAM_LOCK_LEGACY_KEY, normalized.camLock ? '1' : '0'); } catch { /* ignore */ }
+    }
+    notifySettingsListeners(normalized);
+    return normalized;
+  },
+  /** Return a fresh keybinds map merged with DEFAULT_KEYBINDS. */
+  getKeybinds() {
+    return { ...this.getSettings().keybinds };
+  },
+  /** Restore all keybinds to DEFAULT_KEYBINDS and notify listeners. */
+  resetKeybinds() {
+    const next = this.setSettings({ keybinds: { ...DEFAULT_KEYBINDS } });
+    return { ...next.keybinds };
+  },
+  /** Subscribe to live settings or mute updates. Returns an unsubscribe function. */
+  onSettingsChange(fn) {
+    if (typeof fn !== 'function') return () => {};
+    settingsListeners.add(fn);
+    return () => { settingsListeners.delete(fn); };
   },
   /** Team FX quality lives in its own key (TeamModeScene reads it): 'auto' | 'high' | 'low'. */
   getTeamFx() {

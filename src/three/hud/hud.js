@@ -4,7 +4,7 @@
 // Author: Duke Nguyen <duc.nguyen@onethesis.com>
 import { CHAMPIONS, resolveSkill, nextStance, parseKitTags, parseCcTags, CC_TYPES } from '../../../shared/moba/champions.js';
 import { ITEMS } from '../../../shared/moba/items.js';
-import { TEAM_INFO, XP_TABLE, MAX_LEVEL, ULT_UNLOCK_LEVEL, RECALL_MS, EPICS } from '../../../shared/moba/rules.js';
+import { TEAM_INFO, XP_TABLE, MAX_LEVEL, ULT_UNLOCK_LEVEL, RECALL_MS } from '../../../shared/moba/rules.js';
 import { SPELLS, spellCooldownMs } from '../../../shared/moba/spells.js';
 import { createMinimap } from './minimap.js';
 import { createFeed } from './feed.js';
@@ -21,6 +21,8 @@ import { createScoreboard } from './scoreboard.js';
 import { createAugments } from './augments.js';
 import { createEndScreen } from './endscreen.js';
 import { createNameplates } from './nameplates.js';
+import { createPingWheel } from './pingwheel.js';
+import { createSpectatorHud } from './spectator.js';
 import { IS_MOBILE } from '../core/Quality.js';
 
 function resolveLowFx(settings) {
@@ -71,7 +73,7 @@ export function createHud({ source, project, mode, opts = {} }) {
   const root = document.createElement('div'); root.id = 'bsh-root';
   root.addEventListener('contextmenu', (e) => e.preventDefault());
   root.addEventListener('wheel', (e) => {
-    if (!e.target.closest('.bsx-shop-l, .bsx-shop-r, .bsx-pb, .lob-list')) e.preventDefault();
+    if (!e.target.closest('.bsx-shop-l, .bsx-shop-r, .bsx-pb, .lob-list, .bsx-m-body, .bsh-settings-body, .end-box, .bsh-recap-body')) e.preventDefault();
   }, { passive: false });
   document.body.appendChild(root);
   let disposed = false;
@@ -85,9 +87,17 @@ export function createHud({ source, project, mode, opts = {} }) {
   // ---- left column + minimap + feed + target ----
   const left = el(root, 'div', 'bsh-left');
   const mmBox = el(root, 'div', 'bsh-mmbox');
-  const mm = createMinimap({ source, project, parent: mmBox, hooks: opts.input ? { onTap: (x, y) => opts.input.minimapTap(x, y), onView: (x, y, ph) => opts.input.minimapView(x, y, ph) } : null });
-  const feeds = createFeed({ source, root, left });
+  const mm = createMinimap({
+    source,
+    project,
+    parent: mmBox,
+    camera: opts.camera || null,
+    getVisionCanvas: opts.getVisionCanvas || null,
+    hooks: opts.input ? { onTap: (x, y) => opts.input.minimapTap(x, y), onView: (x, y, ph) => opts.input.minimapView(x, y, ph) } : null,
+  });
+  const feeds = createFeed({ source, root, left, onBannerShow: opts.onBannerShow || null });
   const target = createTarget({ parent: root });
+  const pingWheel = createPingWheel({ root });
 
   // ---- bottom overlays ----
   const kit = el(root, 'div', 'bsh-kit bsh-stroke'), ccRow = el(root, 'div', 'bsh-ccrow bsh-stroke');
@@ -102,6 +112,105 @@ export function createHud({ source, project, mode, opts = {} }) {
   );
   death.hidden = true;
   const deathC = death.querySelector('.dc');
+
+  // ---- Collapsible Cyber-IDE Death Recap Stack Trace Card ----
+  const recapEl = el(death, 'div', 'bsh-recap bsh-pop');
+  recapEl.hidden = true;
+  let recapCollapsed = innerWidth < 768;
+  let cachedRecap = null;
+  let prevMeDead = false;
+
+  function recapSourceIcon(src) {
+    if (src.champ && CHAMPIONS[src.champ]) return champCrestSvg(src.champ, 26);
+    if (src.entityKind === 'tower') return hudIconHtml('tower', 22, '#ff8a8a');
+    if (src.entityKind === 'epic') return hudIconHtml('deadlineClock', 22, '#ff5e5e');
+    return hudIconHtml('bug', 22, '#f5b841');
+  }
+
+  function renderRecap() {
+    if (!cachedRecap || !(Number(cachedRecap.totalDmg) > 0)) {
+      recapEl.hidden = true;
+      recapEl.innerHTML = '';
+      return;
+    }
+    recapEl.hidden = false;
+    recapEl.classList.toggle('collapsed', recapCollapsed);
+
+    const totalDmg = Math.max(1, Math.round(Number(cachedRecap.totalDmg) || 0));
+    const windowSec = ((Number(cachedRecap.windowMs) || 0) / 1000).toFixed(1);
+    const totals = cachedRecap.totals || {};
+    const phys = Math.max(0, Math.round(Number(totals.phys) || 0));
+    const magic = Math.max(0, Math.round(Number(totals.magic) || 0));
+    const trueDmg = Math.max(0, Math.round(Number(totals.trueDmg) || 0));
+    const sumT = Math.max(1, phys + magic + trueDmg);
+
+    let pPct = phys > 0 ? Math.round((phys / sumT) * 100) : 0;
+    let mPct = magic > 0 ? Math.round((magic / sumT) * 100) : 0;
+    const tPct = trueDmg > 0 ? Math.max(0, 100 - pPct - mPct) : 0;
+    if (trueDmg === 0 && phys > 0 && magic > 0 && pPct + mPct !== 100) mPct = Math.max(0, 100 - pPct);
+
+    const pW = ((phys / sumT) * 100).toFixed(1);
+    const mW = ((magic / sumT) * 100).toFixed(1);
+    const tW = ((trueDmg / sumT) * 100).toFixed(1);
+
+    const sources = Array.isArray(cachedRecap.sources) ? cachedRecap.sources.slice(0, 3) : [];
+    const framesHtml = sources.map((src) => {
+      const srcTot = Math.max(0, Math.round(Number(src.total) || 0));
+      const srcPct = Math.min(100, Math.round((srcTot / totalDmg) * 100));
+      const def = src.champ ? CHAMPIONS[src.champ] : null;
+      const srcName = String(src.name || (def && def.name) || 'Unknown');
+      const champTag = def && def.name !== srcName ? `<span class="rcp-champ bsh-mono">(${esc(def.name)})</span>` : '';
+      const killerPill = src.isKiller ? '<span class="rcp-killer bsh-mono">KILLING BLOW</span>' : '';
+      const chips = (Array.isArray(src.breakdown) ? src.breakdown.slice(0, 4) : []).map((ab) => {
+        const slotTag = ab.slot ? String(ab.slot).toUpperCase() : String(ab.kind || 'ATK').toUpperCase();
+        const dtCls = ab.dmgType === 'true' ? 'true' : (ab.dmgType === 'magic' ? 'magic' : 'phys');
+        return `<span class="rcp-chip ${dtCls} bsh-mono"><em>[${esc(slotTag)}]</em> ${esc(ab.label || 'Attack')} <b>${Math.round(Number(ab.dmg) || 0)}</b></span>`;
+      }).join('');
+      return `<div class="rcp-frame${src.isKiller ? ' killer' : ''}">`
+        + `<div class="rcp-ico">${recapSourceIcon(src)}</div>`
+        + `<div class="rcp-main">`
+        + `<div class="rcp-src-line"><span class="rcp-at bsh-mono">at</span><b class="rcp-src-nm">${esc(srcName)}</b>${champTag}${killerPill}</div>`
+        + `<div class="rcp-chips">${chips}</div>`
+        + `</div>`
+        + `<div class="rcp-amt bsh-mono">`
+        + `<div class="rcp-amt-num"><b>${srcTot}</b><span>${srcPct}%</span></div>`
+        + `<div class="rcp-amt-bar"><i style="width:${srcPct}%"></i></div>`
+        + `</div>`
+        + `</div>`;
+    }).join('');
+
+    recapEl.innerHTML = `<div class="bsh-recap-hd" data-rcp="toggle">`
+      + `<div class="rcp-hd-l">${hudIconHtml('stackTrace', 15, '#ff5e5e')}<span class="rcp-title bsh-mono">FATAL EXCEPTION // STACK TRACE</span></div>`
+      + `<div class="rcp-hd-r">`
+      + `<span class="rcp-burst bsh-mono">${totalDmg} DMG in ${windowSec}s</span>`
+      + `<button type="button" class="bsh-btn rcp-toggle bsh-mono" data-rcp="toggle" aria-expanded="${!recapCollapsed}">${recapCollapsed ? '[ + ]' : '[ - ]'}</button>`
+      + `</div></div>`
+      + `<div class="bsh-recap-body">`
+      + `<div class="rcp-comp">`
+      + `<div class="rcp-bar"><i class="seg phys" style="width:${pW}%"></i><i class="seg magic" style="width:${mW}%"></i><i class="seg true" style="width:${tW}%"></i></div>`
+      + `<div class="rcp-leg bsh-mono">`
+      + `<span class="leg phys"><i></i>PHYS ${pPct}%</span>`
+      + `<span class="leg magic"><i></i>MAGIC ${mPct}%</span>`
+      + `<span class="leg true"><i></i>TRUE ${tPct}%</span>`
+      + `</div></div>`
+      + `<div class="rcp-frames">${framesHtml}</div>`
+      + `</div>`;
+  }
+
+  recapEl.addEventListener('click', (e) => {
+    const tgl = e.target.closest('[data-rcp="toggle"]');
+    if (!tgl) return;
+    e.preventDefault();
+    e.stopPropagation();
+    recapCollapsed = !recapCollapsed;
+    AudioManager.uiClick?.();
+    recapEl.classList.toggle('collapsed', recapCollapsed);
+    const btn = recapEl.querySelector('.rcp-toggle');
+    if (btn) {
+      btn.textContent = recapCollapsed ? '[ + ]' : '[ - ]';
+      btn.setAttribute('aria-expanded', String(!recapCollapsed));
+    }
+  });
 
   // ---- bottom 3-column tactical action deck ----
   const panel = el(root, 'div', 'bsh-panel bsh-pop');
@@ -206,6 +315,16 @@ export function createHud({ source, project, mode, opts = {} }) {
   };
 
   const scaleBox = el(panel, 'div', 'bsh-scale');
+  const champOnlyPill = el(
+    panel, 'div', 'bsh-champonly-pill bsh-stroke bsh-mono',
+    `${hudIconHtml('pingDefault', 12, '#ff5e5e')}<span>CHAMP ONLY</span>`,
+  );
+  champOnlyPill.hidden = true;
+  let targetChampsOnly = false;
+  function setTargetChampsOnly(active) {
+    targetChampsOnly = !!active;
+    setHidden(champOnlyPill, !targetChampsOnly || !!(source && source.isSpectator));
+  }
   const bScaleUp = el(scaleBox, 'button', 'bsh-scb', '+'); bScaleUp.title = 'Increase HUD size';
   const bScaleDn = el(scaleBox, 'button', 'bsh-scb', '-'); bScaleDn.title = 'Decrease HUD size';
   const setUserScale = (delta) => {
@@ -229,12 +348,20 @@ export function createHud({ source, project, mode, opts = {} }) {
   const extras = createExtras({
     root, source, opts,
     hudApi: {
-      toast: (m, c) => feeds.toast(m, c),
+      toast: (m, c, i, ms) => feeds.toast(m, c, i, ms),
       setScoreboard: (on) => sbd.set(on),
       scoreboardOpen: () => sbd.isOpen(),
       shop,
       onExit: () => (hooksOut.onExit ? hooksOut.onExit() : (location.href = location.pathname + '?scene=menu&renderer=3d')),
     },
+  });
+  const spectatorHud = createSpectatorHud({
+    root,
+    source,
+    camera: opts.camera || null,
+    minimap: mm,
+    onToggleScoreboard: () => sbd.set(!sbd.isOpen()),
+    onTogglePause: () => extras.togglePause(),
   });
   fit();
   const modalOpen = () => augs.isOpen() || endScr.isOpen() || extras.pauseOpen();
@@ -389,6 +516,11 @@ export function createHud({ source, project, mode, opts = {} }) {
     d.textContent = `+${Math.round(m.n)}g`;
     d.style.left = `${p.x}px`; d.style.top = `${p.y}px`;
     d.classList.remove('go'); void d.offsetWidth; d.classList.add('go');
+  });
+  sub('deathRecap', (m) => {
+    if (!m || typeof m !== 'object' || (source && source.isSpectator)) return;
+    cachedRecap = m;
+    renderRecap();
   });
 
   // ---- per-update state ----
@@ -754,7 +886,14 @@ export function createHud({ source, project, mode, opts = {} }) {
       setHtml(recallTxt, `${hudIconHtml('recall', 14, '#0ac8b9')}<span>Recalling to break room... ${(l / 1000).toFixed(1)}s</span>`);
     }
 
-    const dead = !!me.dead && ctx.phase === 'playing';
+    const isDead = !!me.dead;
+    if (prevMeDead && !isDead) {
+      cachedRecap = null;
+      renderRecap();
+    }
+    prevMeDead = isDead;
+
+    const dead = isDead && ctx.phase === 'playing';
     setHidden(death, !dead);
     if (dead) {
       const l = Math.max(0, (me.respawnAt || 0) - srvNow);
@@ -822,7 +961,7 @@ export function createHud({ source, project, mode, opts = {} }) {
         const id = team === 'blue' ? st.buffBlue : st.buffRed;
         const until = team === 'blue' ? st.buffBlueUntil : st.buffRedUntil;
         if (id && until > srvNow) {
-          const label = id === 'deadline' ? `${EPICS.deadline.title} buff` : id;
+          const label = id === 'deadline' ? 'THE DEADLINE buff' : id;
           buffs.push({ team, html: `<span class="bf-seg">${teamIconHtml(team, 13)}<span>${esc(label)} ${fmtTime(until - srvNow)}</span></span>` });
         }
       }
@@ -830,12 +969,41 @@ export function createHud({ source, project, mode, opts = {} }) {
       if (buffs.length) setStyle(buffEl, 'color', TEAM_INFO[buffs[0].team].css);
     }
 
+    const isSpec = !!(source && source.isSpectator);
+    root.classList.toggle('bsh-is-spectator', isSpec);
+    if (phase !== 'playing' && cachedRecap) {
+      cachedRecap = null;
+      renderRecap();
+    }
+    spectatorHud.update(st, srvNow, phase);
+
     if (now >= mmAt) { mmAt = now + (lowFx ? 160 : 100); mm.draw(st, myId, ctx.mePos || null, ctx.view || null); }
     const selId = ctx.selectedId || (me && me.targetId) || null;
     target.update(st, selId, myTeam);
-    if (me) updatePanel(me, srvNow, c2);
-    if (!me && !panel.hidden) tooltip.hide();
-    panel.hidden = !me;
+    if (isSpec) {
+      setHidden(top, phase === 'playing' || phase === 'ended');
+      setHidden(panel, true);
+      setHidden(recallBox, true);
+      setHidden(death, true);
+      setHidden(hidePill, true);
+      setHidden(kit, true);
+      setHidden(ccRow, true);
+      setHidden(champOnlyPill, true);
+      tooltip.hide();
+    } else {
+      setHidden(top, false);
+      setHidden(kit, false);
+      setHidden(ccRow, false);
+      if (me) updatePanel(me, srvNow, c2);
+      else {
+        setHidden(recallBox, true);
+        setHidden(death, true);
+        setHidden(hidePill, true);
+      }
+      if (!me && !panel.hidden) tooltip.hide();
+      panel.hidden = !me;
+      setHidden(champOnlyPill, !(targetChampsOnly && me && phase === 'playing'));
+    }
     extras.update(me, c2);
     shop.update(me, c2);
     augs.update(me, c2);
@@ -860,6 +1028,9 @@ export function createHud({ source, project, mode, opts = {} }) {
     isPauseOpen: extras.pauseOpen,
     closePanels: extras.closePanels,
     panelOpen: extras.panelOpen,
+    pingWheel,
+    minimapScreenToWorld: (cx, cy) => mm.screenToWorld(cx, cy),
+    setTargetChampsOnly,
     update,
     syncFrame(st, mePos, nowPerfMs, dtSec) {
       if (!disposed) nameplates.syncFrame(st, mePos, nowPerfMs, dtSec);
@@ -877,6 +1048,8 @@ export function createHud({ source, project, mode, opts = {} }) {
       tooltip.hide();
       lobbyEl.remove();
       if (cs) { cs.destroy(); cs = null; }
+      spectatorHud.dispose();
+      pingWheel.dispose();
       nameplates.dispose();
       removeEventListener('resize', fit);
       extras.dispose();

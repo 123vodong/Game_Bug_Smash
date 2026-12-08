@@ -5,7 +5,7 @@
 
 ---
 
-## 1. Inventory, Combine & Active Item Rules
+## 1. Inventory, Combine, Shop UI & Smart-Buy Architecture
 - **Slots:** `6` slots max; `group: 'boots'` limited to 1 pair; `group: 'active'` limited to **1 active item** (triggered with key `[1]`).
 - **Basic -> Core Recipe & Combine Rules (`recipePlan`, `applyBuy`):**
   - Every Core Gear item (`30/30`) builds from 2 Basic Gear components.
@@ -15,10 +15,30 @@
   - **Debugger Breakpoint (`freeze_frame`):** `60s` CD, `2s` invulnerable stasis (untargetable, cannot act; **not usable while stunned**).
   - **Git Revert Charm (`git_revert`):** `50s` CD, cleanses all active stuns, roots, and slows + `+35%` MS for `2s` (**usable while stunned**).
   - **Shadow Proxy (`shadow_proxy`):** `60s` CD, grants `240` shield (`3s`) + `+30%` MS + `1.8s` stealth veil (invisible beyond `280 px`, broken immediately on attack or skill cast; **not usable while stunned**).
-- **Shop & Sell Rules:** Buy/sell only in fountain (`FOUNTAIN_RADIUS = 520 px`) or while dead. Sell refunds `75%` of item cost; there is no undo window.
-- **Shop UI Architecture (`ShopPanel.js` — Unified LoL-Style Inspector):**
-  - Right column consolidates **Builds Into** (top horizontal icon strip), **Requires** (inline icon recipe tree with gold costs, connector lines, and green `✓`/`OWNED` indicators), and **Selected Item Detail + `BUY`/`UPGRADE`/`SELL`** inside one unified card above `INVENTORY 0/6` and `RECOMMENDED`.
-  - **Controls:** Hovering a grid tile only highlights its border without changing the inspected item; **Left-click** selects any item (grid, `Builds Into`, `Requires` component, or `Recommended`) into the inspector; **Right-click** (or double-click) purchases items/components directly or sells owned inventory slots.
+- **Shop, Sell & True LoL Undo Rules (`TeamRoom.js` & `OfflineSim.js`):**
+  - Buy, sell, and undo only in fountain (`FOUNTAIN_RADIUS = 520 px`) or while dead.
+  - Selling refunds `75%` of item cost (`SELL_REFUND_PCT = 0.75`).
+  - **True LoL 100% Undo (`undo` / `shopUndo`):** Non-consumable buys, combines, atomic smart-buys, and accidental sells push pre-transaction snapshots onto a per-player undo stack (depth `8`), enabling `100%` exact gold/slot rollback via the `UNDO` button. Matching League of Legends, the undo stack clears immediately when leaving the fountain alive, dealing or taking damage, drinking a consumable (`Coffee`), or casting any skill, summoner spell, active item, or ward.
+- **LoL Patch 14.19+ Atomic Smart-Buy Engine (`shared/moba/items.js`):**
+  - **`smartBuyPlan(inventory, gold, targetId)`:** Resolves every buy interaction into `'full'` (buy/combine `targetId` directly), `'component'` (greedily selects **all** affordable unblocked missing components into `buyIds[]` sorted by cost descending, tie-breaking by recipe order, respecting remaining gold, free inventory slots, and unique item groups), `'blocked'` (permanent `boots`/`active` group conflict or full inventory with no valid buy path), or `'need_gold'` (returns `goldShort` plus cheapest unblocked `nextComponentId` / `nextComponentCost`).
+  - **`applySmartBuy(inventory, boughtAt, gold, targetId, now)`:** Atomically executes a full combine or multi-component purchase in one transaction (`buy { item, smart: true }`) across both `TeamRoom.js` and `OfflineSim.js` without hitting per-click `BUY_RATE_MS` throttling between components.
+  - **`missingComponents(inventory, targetId)`:** Computes `{ ownedFlags, missingIds, consumedSlots }` in `recipePlan`'s exact slot-consumption order (handles duplicate components such as `['mouse', 'mouse']` and `['caffeine', 'caffeine']`).
+  - **`itemMatchesFilter(item, filterKey)`:** Evaluates shop browse/stat filters (`all`, `consumable`, `basic`, `core`, `ad`, `ap`, `as`, `tank`, `util`, `boots`, `active`).
+  - **`situationalCountersFor(champDef)`:** Generates a curated 6-item list of situational counter/defensive Core items tailored to the champion's AP/AD profile and role, excluding items already in `champDef.build`.
+  - **Automated Verification:** All Smart-Buy, multi-component atomic buy, `TeamRoom`/`OfflineSim` 100% Undo parity, filter, and counter contracts are covered by `server/tests/shop_smartbuy_smoke.mjs` (run by `npm run check`).
+- **41 Full-Color Programmer-Office Item Emblems:**
+  - Authored as `48x48` painted vector SVGs split across `src/three/hud/item-icons-a.js` (21 icons) and `src/three/hud/item-icons-b.js` (20 icons + `ITEM_FALLBACK_SVG`), containing **292 unique per-item `bi-<id>-*` SVG gradient/clip IDs** (zero DOM ID collisions, zero raw Unicode emojis).
+  - Styled with role-coded metallic card frames for consumables, basic gear, and core items, plus a **prismatic cyan-gold diamond-pip border** distinguishing the 3 Active `[1]` items (`freeze_frame`, `git_revert`, `shadow_proxy`).
+  - Rendered directly as cached inline SVG (`itemIconHtml`) across the 3D HUD, Shop, Scoreboard, and Endscreen, and rasterized into `64x64` Phaser `CanvasTexture`s via `src/ui/moba/itemIcons2d.js` for the 2D renderer.
+- **LoL (Patch 14.19+) + AoV Shop UX Parity (3D `src/three/hud/shop.js` & 2D `src/ui/moba/ShopPanel.js` + `src/entities/moba/MobaHud.js`):**
+  - **`RECOMMENDED` Default View:** Organized into `STARTER & BOOTS`, `CORE BUILD`, and `SITUATIONAL COUNTERS` (tagged with threat counters such as `ANTI-HEAL`, `ARMOR PEN`, `ANTI-SHIELD`, `STASIS`, `CLEANSE`, `STEALTH`).
+  - **LoL Compact `ALL ITEMS` Grid & Stat Filter Pills:** Tier tabs (`RECOMMENDED`, `ALL ITEMS`, `SNACKS`, `BASIC`, `CORE`) paired with stat filter pills (`AD`, `AP`, `AS/CRIT`, `TANK`, `CDR/MANA`, `BOOTS`, `ACTIVE`). On 3D `ALL ITEMS`/filter/search views, items render in League of Legends' compact square icon + gold price grid for instant full-catalog scanning with rich hover tooltips.
+  - **Live Keyboard-Isolated Search (3D):** Real-time token search across item names, stats, passives, counter tags, and localized descriptions while isolating keystrokes from skill hotkeys (`Q/W/E/R/P`).
+  - **Interactive Build Tree & `BUILDS INTO` Strip:** Right-column inspector shows upgrade targets (`BUILDS INTO`), item stats/passives, and an interactive `BUILD TREE` where left-click inspects any node and right-click buys that exact component (or smart-buys the root item).
+  - **LoL Patch 14.19+ Right-Click Smart-Buy & Auto-Queue:** Right-clicking or double-clicking a Core item in base buys/combines it when affordable, atomically buys **all** affordable missing components and auto-queues the target when partially affordable, or auto-queues the target cleanly when away from base or short on gold.
+  - **Always-Visible LoL HUD Item Queue Ring + AoV In-Base Quick-Buy Bar:** Queued items stay visible on the HUD in both lane and base inside a circular gold progress ring (`0% -> 100%`, pulsing `READY` when affordable; left-click opens the item's Build Tree, right-click clears the queue). While in fountain or dead, up to **2 AoV 1-click Quick-Buy cards** appear beside the queue for instant purchasing without opening the modal.
+  - **6-Slot Sell Dock & Real `UNDO (100%)`:** Sticky 6-slot inventory dock supports instant right-click selling (`75%` refund) alongside the authoritative `UNDO` button (`100%` exact rollback).
+  - **Localization:** Full EN/VI shop labels, tooltips, and item descriptions via `src/core/I18n.js` and `assets/locales/vi.json`.
 - **Server Passive Caching (`TeamRoom.js`):** `itemPassives(ch.items)` is cached per champion inside `_recalc()` keyed by `itemsVer` so `_dealDamage()` performs zero per-hit `Set` allocations.
 
 ---
@@ -109,8 +129,8 @@ Derived directly from single-stat Basic Gear items in `shared/moba/items.js`:
 
 ---
 
-## 7. Full 18-Champion Recommended Build Summary & Counter-Swaps
-*Note: Bots follow `CHAMPIONS[id].build` strictly in order; human players can swap slots 5–6 based on enemy threats.*
+## 7. Champion Recommended Build Benchmarks & Counter-Swaps
+*Note: `shared/moba/champions.js` defines **36 champions**, each with an authoritative 6-item `CHAMPIONS[id].build` path consumed by bots and the shop's `RECOMMENDED` + `situationalCountersFor()` engine. The table below benchmarks the original 18-champion baseline roster; human players can swap slots 5–6 based on enemy threats.*
 
 | Champion | Recommended 6-Item Path (`CHAMPIONS[id].build`) | Full Build Cost | Key Stat Profile | Situational Counter Swap |
 | :--- | :--- | :---: | :--- | :--- |
@@ -376,6 +396,12 @@ Using Section 2's Basic Gear baseline (`AD = 29.17g`, `AP = 16.00g`, `HP = 2.50g
   - Sums additive stats across all occupied slots into `{ ad, ap, hp, mana, manaRegen, armor, armorPen, mr, mrPen, ms, as, haste, lifesteal, apPct }`.
 - **`ownedActiveItem(inventory)`:**
   - Returns the first item spec in `inventory` with an `.active` block (`freeze_frame`, `git_revert`, or `shadow_proxy`), triggered via key `[1]`.
+- **`missingComponents(inventory, targetId)`:**
+  - Returns `{ ownedFlags, missingIds, consumedSlots }` matching `recipePlan`'s exact greedy slot-consumption order across single and duplicate Basic Gear recipes.
+- **`smartBuyPlan(inventory, gold, targetId)`:**
+  - Resolves `{ mode: 'full' | 'component' | 'blocked' | 'need_gold', buyId, cost, fullCost, targetId, plan, missing }` so right-click / double-click / `+` Smart-Buy and the Quick-Buy bar share identical purchase logic across 2D and 3D clients.
+- **`itemMatchesFilter(item, filterKey)` & `situationalCountersFor(champDef)`:**
+  - Powers shop category/stat filter pills (`ad`, `ap`, `as`, `tank`, `util`, `boots`, `active`) and curated 6-item situational counter lists per champion (verified by `server/tests/shop_smartbuy_smoke.mjs`).
 
 ### 13.2. Verified Purchase, Combine & Sell Scenarios
 1. **Empty Inventory Direct Core Buy:**
@@ -407,11 +433,12 @@ Using Section 2's Basic Gear baseline (`AD = 29.17g`, `AP = 16.00g`, `HP = 2.50g
 10. **Fountain & Death Shop Gate:**
     - `_buy` / `_doBuy` and `_sell` / `_doSell` succeed only when `ch.dead === true` or `dist(ch, fountain) <= 520 px`.
 
-### 13.3. Shop Grid Layout Reference (`ShopPanel.js`)
+### 13.3. Shop Catalog & Emblem Layout Reference (`shop.js`, `ShopPanel.js`)
 - **Total Items (`41`):**
   - Row 1 (`consumable`): `coffee` (`1` item).
   - Rows 2–3 (`basic`): `mouse`, `caffeine`, `red_pen`, `tech_book`, `sticky_notes`, `chair`, `hoodie`, `power_bank`, `pomodoro`, `sneakers` (`10` items).
-  - Rows 4–9 (`core`): `30` items across `6` rows of `5` tiles (`TILE_W = 166`, `TILE_H = 49`, `emoji` at `y = 17`, `cost` at `y = 39`, `⚒️` badge at top-right when `discount > 0`).
+  - Rows 4–9 (`core`): `30` items across `6` rows of `5` in `SHOP_ORDER`, browsable via `RECOMMENDED` (`STARTER & BOOTS`, `CORE BUILD`, `SITUATIONAL COUNTERS`), `ALL ITEMS`, tier tabs, stat filter pills, and live search (3D).
+- **Emblem Pipeline:** All `41` items render full-color `48x48` programmer-office SVGs (`src/three/hud/item-icons-a.js` + `item-icons-b.js`, 292 unique `bi-<id>-*` gradient IDs) inline in 3D HUD/Shop/Scoreboard/Endscreen and as rasterized Phaser textures (`src/ui/moba/itemIcons2d.js`) in 2D.
 
 
 ---

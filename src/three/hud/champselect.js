@@ -17,6 +17,7 @@ import { TEAM_INFO, TEAM_SIZE, SELECT_MS, LOADING_MS, PICK_RATE_MS } from '../..
 import { tText } from '../../core/I18n.js';
 import { AudioManager } from '../../core/AudioManager.js';
 import { UI_ICONS, champCrestSvg, spellIconHtml, laneIconHtml } from './select-icons.js';
+import { hudIconHtml } from './shop.js';
 import { createChampStage3D } from './champ-stage3d.js';
 
 const SEND_GAP_MS = PICK_RATE_MS + 30;
@@ -176,6 +177,34 @@ const CSS = `
   background:rgba(240,213,138,0.14);border-color:rgba(240,213,138,0.48);color:#f7e4ac;
 }
 .bscs-phase-pill.is-loading .dot{background:#f0d58a;box-shadow:0 0 8px #f0d58a}
+.bscs-phase-pill.is-spectator{
+  background:rgba(10,200,185,0.16);border-color:rgba(94,242,230,0.56);color:#c4fff9;
+}
+.bscs.is-spectator .bscs-draft{
+  grid-template-columns:minmax(256px,390px) minmax(136px,220px) minmax(256px,390px);
+  justify-content:center;align-items:center;gap:18px;padding:18px 24px;
+}
+.bscs.is-spectator .bscs-col{align-self:center;width:100%}
+.bscs.is-spectator .bscs-center{justify-content:center;align-items:center}
+.bscs.is-spectator .bscs-stage-hud{flex:0 0 auto;min-height:0}
+.bscs-spec-center{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+  padding:16px 14px;border-radius:6px;text-align:center;
+  background:rgba(7,14,22,0.82);border:1px solid rgba(10,200,185,0.42);
+  backdrop-filter:blur(8px);
+}
+.bscs-spec-vs{
+  padding:4px 14px;border-radius:3px;
+  background:linear-gradient(135deg,rgba(200,155,60,0.26),rgba(10,200,185,0.2));
+  border:1px solid #d9b04e;color:#fff2c6;
+  font-size:18px;font-weight:900;letter-spacing:0.14em;
+}
+.bscs-spec-lbl{
+  font-size:10.5px;font-weight:800;letter-spacing:0.11em;text-transform:uppercase;color:#7fe7de;
+}
+.bscs-spec-sub{
+  font-size:11px;color:#8ea9bc;
+}
 
 .bscs-ready-pill{
   display:inline-flex;align-items:center;gap:5px;flex-shrink:0;
@@ -824,6 +853,9 @@ const CSS = `
   .bscs-draft{
     display:flex;flex-direction:column;gap:6px;padding:6px 8px 8px;overflow:hidden;
   }
+  .bscs.is-spectator .bscs-draft{
+    display:flex;flex-direction:column;justify-content:flex-start;align-items:stretch;gap:8px;padding:8px;
+  }
   .bscs-col{
     width:100%;max-height:none;padding:5px 6px;overflow:hidden;flex-shrink:0;
   }
@@ -919,7 +951,8 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
       <header class="bscs-top">
         <div class="bscs-top-l">
           <div class="bscs-phase-pill" data-el="phase-pill">
-            <span class="dot"></span>
+            <span class="dot" data-el="phase-dot"></span>
+            <span data-el="phase-ic" hidden></span>
             <span data-el="phase-txt">DRAFT PICK</span>
           </div>
           <div class="bscs-ready-pill" data-el="ready-pill">
@@ -990,10 +1023,17 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
                 </div>
                 <p class="bscs-hero-blurb" data-el="hero-blurb"></p>
               </div>
-              <div class="bscs-stage-hint">
+              <div class="bscs-stage-hint" data-el="stage-hint">
                 ${resizeSvg(UI_ICONS.rotate, 13)}
                 <span>Drag to spin / Click for pose</span>
               </div>
+            </div>
+
+            <div class="bscs-spec-center" data-el="spec-center" hidden>
+              ${hudIconHtml('spectate', 26, '#0ac8b9')}
+              <span class="bscs-spec-vs">VS</span>
+              <span class="bscs-spec-lbl">LIVE DRAFT</span>
+              <span class="bscs-spec-sub">All 10 picks revealed</span>
             </div>
 
             <div class="bscs-skills" data-el="skills" hidden>
@@ -1013,7 +1053,7 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
             </div>
           </div>
 
-          <section class="bscs-dock">
+          <section class="bscs-dock" data-el="dock">
             <div class="bscs-filters">
               <div class="bscs-lanes" data-el="lanes">
                 ${LANE_FILTERS.map((f) => `<button type="button" class="bscs-lane-btn${f === 'all' ? ' on' : ''}" data-a="filter" data-f="${f}" title="${f.toUpperCase()}">${laneIconHtml(f, 14)}<span class="lb">${f.toUpperCase()}</span></button>`).join('')}
@@ -1126,12 +1166,17 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
   const els = {
     stage: root.querySelector('.bscs-stage'),
     phasePill: q('phase-pill'),
+    phaseDot: q('phase-dot'),
+    phaseIc: q('phase-ic'),
     phaseTxt: q('phase-txt'),
     readyTxt: q('ready-txt'),
     msg: q('msg'),
     cd: q('cd'),
     cdFill: q('cd-fill'),
     draft: q('draft'),
+    dock: q('dock'),
+    stageHint: q('stage-hint'),
+    specCenter: q('spec-center'),
     allyCol: root.querySelector('.bscs-col.ally'),
     allyTitle: q('ally-title'),
     allyCount: q('ally-count'),
@@ -1538,9 +1583,9 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
   }
 
   // ---- Team columns (dirty-checked per slot) ----
-  function renderSlot(el, cache, idx, r, isAlly, isMe, champOverride) {
+  function renderSlot(el, cache, idx, r, isAlly, isMe, champOverride, revealAll = false) {
     const rawChamp = isMe ? champOverride : (r ? r.champ : '');
-    const revealed = !!r && isChampionId(rawChamp) && (isAlly || r.locked);
+    const revealed = !!r && isChampionId(rawChamp) && (isAlly || r.locked || revealAll);
     const d = revealed ? CHAMPIONS[rawChamp] : null;
     const spD = isMe ? spellSel[0] : (revealed && isSpellId(r.spellD) ? r.spellD : '');
     const spF = isMe ? spellSel[1] : (revealed && isSpellId(r.spellF) ? r.spellF : '');
@@ -1549,7 +1594,7 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
     const isBot = !!r?.isBot;
     const locked = !!r?.locked;
 
-    const sig = `${isAlly ? 1 : 0}|${isMe ? 1 : 0}|${locked ? 1 : 0}|${hovering ? 1 : 0}|${revealed ? rawChamp : ''}|${name}|${isBot ? 1 : 0}|${spD}|${spF}`;
+    const sig = `${isAlly ? 1 : 0}|${isMe ? 1 : 0}|${revealAll ? 1 : 0}|${locked ? 1 : 0}|${hovering ? 1 : 0}|${revealed ? rawChamp : ''}|${name}|${isBot ? 1 : 0}|${spD}|${spF}`;
     if (cache[idx] === sig) return;
     cache[idx] = sig;
 
@@ -1561,7 +1606,7 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
       : mysteryCrestSvg(38, isAlly ? '#2c5a74' : '#63333d');
     const champLabel = d
       ? d.name
-      : (hovering && !isAlly ? 'Hovering...' : 'Picking...');
+      : (hovering && !isAlly && !revealAll ? 'Hovering...' : 'Picking...');
     const statusIcon = locked
       ? resizeSvg(UI_ICONS.lock, 13)
       : (hovering || (isMe && isChampionId(champOverride)) ? '<span class="hover-dot"></span>' : '');
@@ -1584,7 +1629,8 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
   }
 
   function renderTeamColumns(s) {
-    const team = myTeam(s);
+    const isSpec = !meRow(s);
+    const team = isSpec ? 'blue' : myTeam(s);
     const enemy = team === 'blue' ? 'red' : 'blue';
     const mine = s.rows.filter((r) => r.team === team);
     const theirs = s.rows.filter((r) => r.team !== team);
@@ -1596,18 +1642,18 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
     els.enemyCol.style.borderTopColor = enemyInfo.css;
     els.allyTitle.style.color = allyInfo.css;
     els.enemyTitle.style.color = enemyInfo.css;
-    setText(els.allyTitle, `${allyInfo.name || team} (YOU)`);
+    setText(els.allyTitle, isSpec ? `${allyInfo.name || team}` : `${allyInfo.name || team} (YOU)`);
     setText(els.enemyTitle, `${enemyInfo.name || enemy}`);
     setText(els.allyCount, `${mine.filter((r) => r.locked).length}/${mine.length || TEAM_SIZE}`);
     setText(els.enemyCount, `${theirs.filter((r) => r.locked).length}/${theirs.length || TEAM_SIZE}`);
 
     for (let i = 0; i < TEAM_SIZE; i++) {
       const r = mine[i] || null;
-      renderSlot(allySlots[i], allySlotCache, i, r, true, !!r && r.id === myId, curChamp);
+      renderSlot(allySlots[i], allySlotCache, i, r, true, !isSpec && !!r && r.id === myId, curChamp, isSpec);
     }
     for (let i = 0; i < TEAM_SIZE; i++) {
       const r = theirs[i] || null;
-      renderSlot(enemySlots[i], enemySlotCache, i, r, false, false, '');
+      renderSlot(enemySlots[i], enemySlotCache, i, r, false, false, '', isSpec);
     }
   }
 
@@ -1673,6 +1719,10 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
     let text = '';
     if (hasFlash) {
       text = flash;
+    } else if (!me) {
+      text = picking
+        ? `Watching live 5v5 draft (${lockedN}/${total} locked)`
+        : 'All champions locked - connecting spectator camera...';
     } else if (picking) {
       text = locked
         ? `Locked in - waiting for teammates (${lockedN}/${total})`
@@ -1743,12 +1793,16 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
     if (!s) return;
 
     const me = meRow(s);
+    const isSpec = !me;
     const picking = s.phase === 'select';
     const champ = myChamp(s);
     const locked = !!me?.locked;
     const hat = me?.hat || '';
     const total = s.rows.length || TEAM_SIZE * 2;
     const lockedN = s.rows.filter((r) => r.locked).length;
+
+    root.classList.toggle('is-spectator', isSpec);
+    if (isSpec && popOpen) closePopover();
 
     // Phase transitions
     if (s.phase !== prevPhase) {
@@ -1788,9 +1842,18 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
     prevLocked = locked;
 
     // Header: phase pill, ready counter, countdown digits & rail (in-place patch).
-    els.phasePill.classList.toggle('is-locked', picking && locked);
-    els.phasePill.classList.toggle('is-loading', !picking);
-    setText(els.phaseTxt, picking ? (locked ? 'LOCKED IN' : 'DRAFT PICK') : 'LOADING MATCH');
+    els.phasePill.classList.toggle('is-spectator', isSpec);
+    els.phasePill.classList.toggle('is-locked', !isSpec && picking && locked);
+    els.phasePill.classList.toggle('is-loading', !isSpec && !picking);
+    setHidden(els.phaseDot, isSpec);
+    setHidden(els.phaseIc, !isSpec);
+    if (isSpec) setHtml(els.phaseIc, hudIconHtml('spectate', 14, '#7fe7de'));
+    setText(
+      els.phaseTxt,
+      isSpec
+        ? (picking ? 'SPECTATOR VIEW // LIVE DRAFT' : 'SPECTATOR VIEW // LOADING MATCH')
+        : (picking ? (locked ? 'LOCKED IN' : 'DRAFT PICK') : 'LOADING MATCH'),
+    );
     setText(els.readyTxt, `${lockedN} / ${total} READY`);
 
     if (picking) {
@@ -1814,6 +1877,9 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
     // Toggle draft vs 5v5 matchup loading overlay.
     setHidden(els.draft, !picking);
     setHidden(els.load, picking);
+    setHidden(els.dock, isSpec);
+    setHidden(els.stageHint, isSpec);
+    setHidden(els.specCenter, !isSpec);
 
     if (!picking) {
       renderLoadingScreen(s);
@@ -1822,8 +1888,9 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
 
     // Patch draft regions surgically.
     renderTeamColumns(s);
-    renderHeroOverlay(champ);
-    renderSkillStrip(champ);
+    renderHeroOverlay(isSpec ? '' : champ);
+    renderSkillStrip(isSpec ? '' : champ);
+    if (isSpec) return;
     renderGridFilters();
     renderGridStates(s, champ, locked);
 
@@ -1918,7 +1985,7 @@ export function createChampSelect({ myId, snap, onPick, onLock, onSpells, onLeav
 
     const tag = e.target?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
-    if (popOpen) return;
+    if (popOpen || !meRow(view)) return;
 
     if (e.key === 'Enter') {
       lock();

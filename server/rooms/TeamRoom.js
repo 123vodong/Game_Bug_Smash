@@ -47,16 +47,19 @@ import {
   MINION_AGGRO_RANGE, TOWER, CORE, BACKDOOR_RADIUS, BACKDOOR_DAMAGE_MUL, CRUNCH_MS, CRUNCH_STRUCT_MUL,
   CAMPS as CAMP_TYPES, CAMP_LEASH_RADIUS, EPICS, statAt, MAX_HASTE_PCT, cooldownMs, skillCooldownMs,
   KNOCKBACK_MS, PET_SPEED_MUL, PET_LEASH, PET_OWNER_HIT_MEMORY_MS, scaledAmount,
-  BUSH_REVEAL_MS, AUTO_AIM_SLACK, ROOM_NAME_MAX, ROOM_MAX_HUMANS,
+  BUSH_REVEAL_MS, AUTO_AIM_SLACK, ROOM_NAME_MAX, ROOM_MAX_HUMANS, ROOM_MAX_SPECTATORS,
+  PING_KINDS, PING_BUCKET_MAX, PING_REFILL_MS, PING_LOCKOUT_MS,
+  DEATH_RECAP_WINDOW_MS, DEATH_RECAP_MAX_ENTRIES, STATS_REQ_COOLDOWN_MS, ATTACK_MOVE_LEASH_PAD,
   ROLLBACK_FROM_MS, ROLLBACK_VOTE_MS, ROLLBACK_COOLDOWN_MS, ROLLBACK_NEED, WARD,
 } from '../../shared/moba/rules.js';
+import { recordDamageLedger, buildDeathRecap } from '../../shared/moba/recap.js';
 import { clipMove } from '../../shared/moba/nav.js';
 import {
   FOUNTAIN, STRUCTURES, STRUCTURE_RADIUS, unlockedBy, CAMPS as CAMP_SPOTS, EPIC_SPOTS,
   CHAMP_RADIUS, MINION_RADIUS, clampToMap,
 } from '../../shared/moba/map.js';
 import { CHAMPIONS, CHAMPION_IDS, ROLE_ORDER, ROLE_PICKS, isChampionId, autoAimsAtEnemy, autoAimReach, championPassive, resolveSkill, KIT_TUNING, CC_TUNING } from '../../shared/moba/champions.js';
-import { ITEMS, isItemId, itemStats, itemPassives, ownedActiveItem, buyBlocker, recipePlan, applyBuy } from '../../shared/moba/items.js';
+import { ITEMS, isItemId, itemStats, itemPassives, ownedActiveItem, buyBlocker, recipePlan, applyBuy, applySmartBuy } from '../../shared/moba/items.js';
 import { AUGMENTS, AUGMENT_LEVELS, rollAugmentChoices, rollSingleAugment } from '../../shared/moba/augments.js';
 import { SPELLS, DEFAULT_SPELLS, ROLE_SPELLS, isSpellId, validSpellPair, spellCooldownMs, spellInitialCharges } from '../../shared/moba/spells.js';
 import { TeamState, TeamChamp, TeamUnit, TeamStructure, TeamScore } from '../game/moba/schema.js';
@@ -145,29 +148,114 @@ const VIEW_TEAMS = ['blue', 'red'];
  * (or the object owner), possibly null. Hard CC durations go through applyHardCcDuration for champions
  * (tenacity / chain-CC diminishing). v6.1 types are one-line wrappers around Cc.apply (pipeline in Cc.js).
  */
+function creditCc(room, t, ms, src) {
+  if (!t || t.etype !== 'champ' || !(ms > 0) || !src) return;
+  const attacker = src.ownerId ? room?.champs?.get(src.ownerId) : src;
+  if (attacker && attacker.etype === 'champ' && attacker.team !== t.team && attacker._stats) {
+    attacker._stats.ccMs += Math.round(ms);
+  }
+}
+
+function recapSourceOf(room, src, kind, slot = '') {
+  const owner = src?.ownerId ? room?.champs?.get(src.ownerId) : null;
+  if (owner) {
+    return {
+      sourceId: owner.id,
+      sourceName: owner.name,
+      champ: owner.champ,
+      entityKind: 'champ',
+      slot: slot || src.slot || (kind === 'pet' ? 'pet' : 'q'),
+    };
+  }
+  if (src?.etype === 'champ') {
+    const defSlot = kind === 'atk' ? 'aa' : kind === 'pet' ? 'pet' : (kind === 'bleed' || kind === 'passive') ? 'p' : kind === 'item' ? 'item' : (kind === 'burn' || kind === 'spell') ? 'spell' : 'q';
+    return {
+      sourceId: src.id,
+      sourceName: src.name,
+      champ: src.champ,
+      entityKind: 'champ',
+      slot: slot || defSlot,
+    };
+  }
+  if (src?.etype === 'struct') {
+    return {
+      sourceId: src.id,
+      sourceName: src.kind === 'core' ? CORE_NAME : (TOWER_NAMES[src.tier] || 'Firewall'),
+      champ: '',
+      entityKind: 'tower',
+      slot: slot || 'tower',
+    };
+  }
+  if (src?.etype === 'unit') {
+    if (src.epic) {
+      return {
+        sourceId: `epic_${src.kind}`,
+        sourceName: src.kind === 'deadline' ? 'THE DEADLINE' : "CEO's Golden Bug",
+        champ: '',
+        entityKind: 'epic',
+        slot: slot || 'epic',
+      };
+    }
+    if (src.utype === 'minion') {
+      return {
+        sourceId: `minion_${src.team}`,
+        sourceName: 'Sprint Minions',
+        champ: '',
+        entityKind: 'minion',
+        slot: slot || 'minion',
+      };
+    }
+    return {
+      sourceId: src.campId || src.id,
+      sourceName: CAMP_TYPES[src.kind]?.name || 'Jungle Bug',
+      champ: '',
+      entityKind: 'neutral',
+      slot: slot || 'neutral',
+    };
+  }
+  if (src?.etype === 'fountain' || kind === 'fountain') {
+    return {
+      sourceId: src?.id || 'fountain',
+      sourceName: 'Fountain Laser',
+      champ: '',
+      entityKind: 'tower',
+      slot: slot || 'fountain',
+    };
+  }
+  return { sourceId: 'unknown', sourceName: 'Unknown', champ: '', entityKind: 'neutral', slot: slot || kind || '' };
+}
+
 const hardMs = (t, ms, now) => (t.etype === 'champ' ? applyHardCcDuration(t, ms || 0, now) : (ms || 0));
 const CC_HANDLERS = {
-  slow(room, t, s, now) {
+  slow(room, t, s, now, src) {
     // Stronger (or no active) slow takes over; a weaker one never extends a stronger one.
     if (!(s.pct > 0)) return;
     if (!(now < t.slowUntil) || s.pct >= t.slowPct) {
       t.slowPct = Math.min(0.9, s.pct);
       t.slowUntil = Math.max(now < t.slowUntil ? t.slowUntil : 0, now + (s.ms || 0));
+      if (s.ms > 0) creditCc(room, t, s.ms, src);
     }
   },
-  root(room, t, s, now) {
+  root(room, t, s, now, src) {
     const ms = hardMs(t, s.ms, now);
-    if (ms > 0) t.rootedUntil = Math.max(t.rootedUntil || 0, now + ms);
+    if (ms > 0) {
+      t.rootedUntil = Math.max(t.rootedUntil || 0, now + ms);
+      creditCc(room, t, ms, src);
+    }
   },
-  stun(room, t, s, now) {
+  stun(room, t, s, now, src) {
     const ms = hardMs(t, s.ms, now);
     if (ms > 0) {
       t.stunnedUntil = Math.max(t.stunnedUntil || 0, now + ms);
       if (t.etype === 'champ') room._cancelRecall(t);
+      creditCc(room, t, ms, src);
     }
   },
-  silence(room, t, s, now) {
-    if (t.etype === 'champ') t.silencedUntil = Math.max(t.silencedUntil || 0, now + (s.ms || 0));
+  silence(room, t, s, now, src) {
+    if (t.etype === 'champ' && s.ms > 0) {
+      t.silencedUntil = Math.max(t.silencedUntil || 0, now + s.ms);
+      creditCc(room, t, s.ms, src);
+    }
   },
   airborne: (room, t, s, now, src) => room.cc.apply(t, 'airborne', s, now, src),
   charm: (room, t, s, now, src) => room.cc.apply(t, 'charm', s, now, src),
@@ -185,12 +273,13 @@ export class TeamRoom extends Room {
   onCreate(options) {
     // v4: `team_custom` (define option custom:true) = a named room with a 'room' phase.
     const custom = options?.custom === true;
-    this.maxClients = custom ? ROOM_MAX_HUMANS : MAX_HUMANS;
+    this.maxClients = custom ? (ROOM_MAX_HUMANS + ROOM_MAX_SPECTATORS) : MAX_HUMANS;
     this.setState(new TeamState());
     this.patchRate = PATCH_MS;
     const st0 = this.state;
     st0.custom = custom;
     st0.botLevel = custom ? (isBotLevel(options?.botLevel) ? normalizeBotLevel(options.botLevel) : DEFAULT_BOT_LEVEL) : '';
+    st0.spectatorsJson = '[]';
     if (custom) {
       st0.phase = 'room';
       st0.roomName = cleanText(options?.roomName, ROOM_NAME_MAX) || `${sanitizeName(options?.name)}'s room`.slice(0, ROOM_NAME_MAX);
@@ -258,6 +347,11 @@ export class TeamRoom extends Room {
     this._rankRes = new Map();     // sid -> `rank` message payload (resent on hello after a rejoin)
     this._noHumanSince = 0;        // RP-04 abandon timer
     this._lastSellAt = new Map();  // (champion records carry lastBuyAt; sells share the buy rate)
+    this._spectators = new Map();  // custom room spectators: sid -> { id, name, pub }
+    this._hadSpectators = false;
+    this._pingBucket = new Map();  // sid -> { tokens, lastRefill, lockedUntil }
+    this._lastStatsReqAt = new Map(); // sid -> last statsReq timestamp
+    this._finalStats = null;       // cached final matchStats payload for reconnect/hello
 
     this._buildStructures();             // before the bots: they precompute lane towers
     this.skills = new SkillEngine(this);
@@ -276,6 +370,7 @@ export class TeamRoom extends Room {
     this.onMessage('cast', (client, msg) => this._doCast(client.sessionId, msg));
     this.onMessage('buy', (client, msg) => this._doBuy(client.sessionId, msg));
     this.onMessage('sell', (client, msg) => this._doSell(client.sessionId, msg)); // RP-07
+    this.onMessage('undo', (client) => this._doUndo(client.sessionId));
     this.onMessage('ready', (client) => this._doReady(client.sessionId));           // RP-06
     this.onMessage('recall', (client) => this._doRecall(client.sessionId));
     this.onMessage('chat', (client, msg) => this._onChat(client.sessionId, msg));
@@ -294,20 +389,25 @@ export class TeamRoom extends Room {
     this.onMessage('active', (client) => this._doUseActive(client.sessionId));
     this.onMessage('ward', (client, msg) => this._doWard(client.sessionId, msg));
     this.onMessage('useObj', (client, msg) => this.ticket.use(client.sessionId, msg)); // batch 3: an ally clicks a Ticket object
+    this.onMessage('ping', (client, msg) => this._doPing(client.sessionId, msg));
+    this.onMessage('statsReq', (client) => this._doStatsReq(client.sessionId));
     // Answered ONCE per Client object (each reply carries the chat history). EP-03: a reconnect
     // is a new Client (userData is copied over), so it is keyed by the object, not userData.
     this.onMessage('hello', (client) => {
       if (this._helloed.has(client)) return;
       this._helloed.add(client);
-      const m = this._member(client.sessionId);
-      client.send('welcome', { serverNow: Date.now(), team: m?.team || '', champ: (m?.s ? m.s.champ : m?.champ) || '', reconnectS: TEAM_RECONNECT_GRACE_S });
+      this._sendWelcome(client);
       if (this._chatLog.length) client.send('chatHistory', this._chatLog);
       // EP-04: rejoined mid-vote → show the open vote. `mine` (this per-client resend only) = this seat
       // already has a ballot (e.g. its bot voted while the human was away) → the client hides YES / NO.
+      const m = this._member(client.sessionId);
       const v = m && this._votes[m.team];
       if (v) client.send('vote', { ...this._votePayload(v), mine: v.voters.has(client.sessionId) });
       const rr = this._rankRes.get(client.sessionId); // RP-12: rejoined after the match ended
       if (rr) client.send('rank', rr);
+      if (this.state.phase === 'ended' && this._finalStats) client.send('matchStats', this._finalStats);
+      const ch = this.champs.get(client.sessionId);
+      if (ch && !ch.isBot) client.send('shopUndo', { count: ch.undoStack?.length || 0 });
     });
     // Unknown message types (a newer client vs an older server, typos) are ignored —
     // Colyseus would otherwise drop the client (close 4002).
@@ -343,17 +443,47 @@ export class TeamRoom extends Room {
    */
   onAuth(_client, options) {
     const ph = this.state.phase;
-    if (ph === 'room' ? this.humanCount() >= ROOM_MAX_HUMANS : ph !== 'lobby') return false;
+    const spectate = options?.spectate === true;
     const pub = publicIdOf(options?.pid);
+    if (spectate) {
+      if (!this.state.custom || ph === 'ended' || this._spectators.size >= ROOM_MAX_SPECTATORS) return false;
+      const why = Presence.check(pub, 'spectate', this);
+      if (why) throw new Error(why);
+      return { pub, spectate: true };
+    }
+    if (ph === 'room' ? this.humanCount() >= ROOM_MAX_HUMANS : ph !== 'lobby') return false;
     const why = Presence.check(pub, 'team', this);
     if (why) throw new Error(why);
-    return { pub };
+    return { pub, spectate: false };
   }
 
   onJoin(client, options) {
     const ph = this.state.phase;
-    if (ph !== 'lobby' && ph !== 'room') throw new Error('match already started');
     const sid = client.sessionId;
+    const spectate = client.auth?.spectate === true || (options?.spectate === true && this.state.custom);
+    if (spectate) {
+      if (!this.state.custom || ph === 'ended') throw new Error('cannot spectate this room');
+      if (this._spectators.size >= ROOM_MAX_SPECTATORS) throw new Error('spectators full');
+      const name = sanitizeName(options?.name);
+      const pub = (client.auth && client.auth.pub) || '';
+      this._pubs.set(sid, pub);
+      this._spectators.set(sid, { id: sid, name, pub });
+      this._bindClient(client, 'all');
+      if (ph === 'playing') {
+        this._hadSpectators = true;
+        this._applyViews(Date.now());
+      }
+      if (ph === 'room' && (!this.state.hostId || (!this.slots.has(this.state.hostId) && !this._spectators.has(this.state.hostId)))) {
+        this.state.hostId = sid;
+      }
+      this._syncSpectators();
+      this._updateMetadata();
+      this._sendWelcome(client);
+      this._feed({ text: `${name} joined as Spectator`, color: '#9fd0ff', a: sid });
+      console.log(`[TeamRoom] +spectator ${sid} "${name}" (spectators ${this._spectators.size})`);
+      return;
+    }
+    if (ph !== 'lobby' && ph !== 'room') throw new Error('match already started');
     const team = this._pickTeamForHuman(ph === 'room');
     if (!team) throw new Error('room is full');
     const name = sanitizeName(options?.name);
@@ -372,7 +502,7 @@ export class TeamRoom extends Room {
     if (pub) Presence.register(pub, { mode: 'team', room: this, sid, client });
     this._bindClient(client, team);
     if (ph === 'room') {
-      if (!this.state.hostId || !this.slots.has(this.state.hostId)) this.state.hostId = sid;
+      if (!this.state.hostId || (!this.slots.has(this.state.hostId) && !this._spectators.has(this.state.hostId))) this.state.hostId = sid;
     } else {
       // RP-06 queue: LOBBY_MS from the first join; a later join keeps ≥ LOBBY_JOIN_EXTEND_MS on the
       // clock (never past LOBBY_MAX_MS from the first join); a full queue starts LOBBY_FULL_MS later.
@@ -408,7 +538,19 @@ export class TeamRoom extends Room {
     this._lastSideAt.delete(sid);
     this._lastVoteAt.delete(sid);
     this._lastSellAt.delete(sid);
+    this._pingBucket.delete(sid);
+    this._lastStatsReqAt.delete(sid);
     const phase = this.state.phase;
+    if (this._spectators.has(sid)) {
+      const sp = this._spectators.get(sid);
+      this._spectators.delete(sid);
+      this._pubs.delete(sid);
+      this._syncSpectators();
+      if (phase === 'room' || (this.state.custom && this.state.hostId === sid)) this._handOffHost(sid);
+      this._updateMetadata();
+      console.log(`[TeamRoom] -spectator ${sid} "${sp?.name || ''}" (spectators ${this._spectators.size})`);
+      return;
+    }
     const pub = this._pubs.get(sid) || '';
     // Pass 2 RP-04: a dropped (non-consented) human keeps the seat for the WHOLE match; a kicked
     // duplicate tab (PLAY HERE → close 4010) too, so the new tab can take the seat back.
@@ -503,7 +645,7 @@ export class TeamRoom extends Room {
       ch.isBot = false;
       ch.s.isBot = false;
       this.bots.remove(sid);
-      if (st.phase === 'playing') ch.order = null; // stand still — the human takes over from here
+      if (st.phase === 'playing') { ch.order = null; ch.attackMove = null; } // stand still — the human takes over from here
       this.bots.onHandBack(sid);
     }
     if (st.custom && !st.hostId) st.hostId = sid;
@@ -585,11 +727,35 @@ export class TeamRoom extends Room {
     client.view = this._views[team] || this._views.all;
   }
 
-  /** startNow — quick play: any queued human (lobby). Custom: host only, phase 'room', ≥ 1 human. */
+  _syncSpectators() {
+    const list = [];
+    for (const sp of this._spectators.values()) list.push({ id: sp.id, name: sp.name });
+    this.state.spectatorsJson = JSON.stringify(list);
+  }
+
+  _sendWelcome(client) {
+    if (!client) return;
+    const sid = client.sessionId;
+    const isSpec = this._spectators.has(sid);
+    const m = isSpec ? null : this._member(sid);
+    client.send('welcome', {
+      serverNow: Date.now(),
+      sid,
+      team: isSpec ? 'all' : (m?.team || ''),
+      champ: isSpec ? '' : ((m?.s ? m.s.champ : m?.champ) || ''),
+      custom: !!this.state.custom,
+      spectator: isSpec,
+      reconnectS: isSpec ? 0 : TEAM_RECONNECT_GRACE_S,
+    });
+  }
+
+  /** startNow — quick play: any queued human (lobby). Custom: host only, phase 'room', ≥ 1 human or spectator. */
   _doStartNow(sid) {
     const st = this.state;
     if (st.phase === 'lobby') return this._doReady(sid, true); // RP-06: START NOW = I'm ready
-    if (st.phase !== 'room' || sid !== st.hostId || !this.slots.has(sid) || this.humanCount() < 1) return false;
+    if (st.phase !== 'room' || sid !== st.hostId) return false;
+    if (!this.slots.has(sid) && !this._spectators.has(sid)) return false;
+    if (this.humanCount() < 1 && this._spectators.size < 1) return false;
     this._startSelect();
     return true;
   }
@@ -617,15 +783,48 @@ export class TeamRoom extends Room {
 
   _unready() { for (const sl of this.slots.values()) if (sl.s.ready) sl.s.ready = false; }
 
-  /** side {team} — custom room, phase 'room': move to the other side (≤ TEAM_SIZE humans per side). */
+  /** side {team} — custom room, phase 'room': move between 'blue', 'red', and 'spectate'. */
   _doSide(client, msg) {
-    if (this.state.phase !== 'room' || !msg || typeof msg !== 'object') return false;
+    if (this.state.phase !== 'room' || !this.state.custom || !msg || typeof msg !== 'object') return false;
     const sid = client.sessionId;
-    const sl = this.slots.get(sid);
     const team = msg.team;
-    if (!sl || sl.isBot || (team !== 'blue' && team !== 'red') || team === sl.team) return false;
+    if (team !== 'blue' && team !== 'red' && team !== 'spectate') return false;
     const now = Date.now();
     if (now - (this._lastSideAt.get(sid) || 0) < SIDE_RATE_MS) return false;
+    if (team === 'spectate') {
+      const sl = this.slots.get(sid);
+      if (!sl || sl.isBot || this._spectators.size >= ROOM_MAX_SPECTATORS) return false;
+      this._lastSideAt.set(sid, now);
+      const name = sl.name;
+      const pub = this._pubs.get(sid) || '';
+      Presence.unregister(pub, this, sid);
+      this._removeSlot(sid);
+      this._spectators.set(sid, { id: sid, name, pub });
+      this._bindClient(client, 'all');
+      this._syncSpectators();
+      this._sendWelcome(client);
+      this._feed({ text: `${name} moved to Spectator`, color: '#9fd0ff', a: sid });
+      this._updateMetadata();
+      return true;
+    }
+    if (this._spectators.has(sid)) {
+      const sp = this._spectators.get(sid);
+      if (this._humansBySide()[team] >= TEAM_SIZE || this.humanCount() >= ROOM_MAX_HUMANS) return false;
+      if (sp.pub && Presence.check(sp.pub, 'team', this)) return false;
+      this._lastSideAt.set(sid, now);
+      this._spectators.delete(sid);
+      const sl = this._newSlot(sid, { team, name: sp.name, isBot: false, role: 'mid', spells: DEFAULT_SPELLS });
+      sl.s.rank = sp.pub ? Ranking.label(sp.pub) : '';
+      if (sp.pub) Presence.register(sp.pub, { mode: 'team', room: this, sid, client });
+      this._bindClient(client, team);
+      this._syncSpectators();
+      this._sendWelcome(client);
+      this._feed({ text: `${sp.name} switched to ${teamLabel(team)}`, color: TEAM_INFO[team].css, a: sid });
+      this._updateMetadata();
+      return true;
+    }
+    const sl = this.slots.get(sid);
+    if (!sl || sl.isBot || team === sl.team) return false;
     if (this._humansBySide()[team] >= TEAM_SIZE) return false;
     this._lastSideAt.set(sid, now);
     const used = new Set();
@@ -639,6 +838,7 @@ export class TeamRoom extends Room {
     const spot = this._fountainSpot(team, idx);
     s.x = Math.round(spot.x); s.y = Math.round(spot.y);
     this._bindClient(client, team); // every view holds every seat outside 'playing' → swapping views is lossless
+    this._sendWelcome(client);
     this._feed({ text: `🔁 ${sl.name} switched to ${teamLabel(team)}`, color: TEAM_INFO[team].css, a: sid });
     this._updateMetadata();
     return true;
@@ -661,14 +861,17 @@ export class TeamRoom extends Room {
     return true;
   }
 
-  /** The host left: the next human (seat order) becomes host. */
+  /** The host left: the next human (seat order, falling back to first spectator) becomes host. */
   _handOffHost(sid) {
     const st = this.state;
     if (!st.custom || st.hostId !== sid) return;
     let next = '';
     for (const m of this._members()) if (!m.isBot && m.id !== sid) { next = m.id; break; }
+    if (!next) {
+      for (const sp of this._spectators.values()) if (sp.id !== sid) { next = sp.id; break; }
+    }
     st.hostId = next;
-    const m = next ? this._member(next) : null;
+    const m = next ? (this._member(next) || this._spectators.get(next)) : null;
     if (m) this._feed({ text: `👑 ${m.name} is now the room host`, color: '#ffd23f', a: next });
   }
 
@@ -716,6 +919,10 @@ export class TeamRoom extends Room {
     this.state.scores.delete(sid);
   }
 
+  _emptyStats() {
+    return { dmgChamps: 0, dmgStructs: 0, dmgTaken: 0, healShield: 0, wardsPlaced: 0, ccMs: 0 };
+  }
+
   /** Create + register a champion record from a locked draft seat (match start). */
   _addChamp(sl) {
     const { id: sid, team, s, slot: idx } = sl;
@@ -730,7 +937,7 @@ export class TeamRoom extends Room {
       hp: 0, mana: 0, maxHp: 0, maxMana: 0, ad: 0, ap: 0, armor: 0, ms: 0, range: 0, as: 0,
       haste: 0, lifesteal: 0, dmgTakenMul: 1,
       dead: false, respawnAt: 0, kills: 0, deaths: 0, assists: 0, cs: 0, streak: 0,
-      items: new Array(INVENTORY_SLOTS).fill(''), boughtAt: new Array(INVENTORY_SLOTS).fill(0),
+      items: new Array(INVENTORY_SLOTS).fill(''), boughtAt: new Array(INVENTORY_SLOTS).fill(0), undoStack: [],
       cd: { q: 0, w: 0, e: 0, r: 0 },
       stunnedUntil: 0, rootedUntil: 0, slowUntil: 0, slowPct: 0, silencedUntil: 0, _recast: {}, _marks: {},
       _ccChainCount: 0, _ccChainUntil: 0, _ccImmuneUntil: 0,
@@ -740,8 +947,9 @@ export class TeamRoom extends Room {
       skillPoints: 1, ranks: { q: 0, w: 0, e: 0, r: 0 },
       _activeCd: 0, _stasisUntil: 0, _stealthUntil: 0, _wardCd: 0,
       shields: [], buffs: [], regens: [],
-      recallUntil: 0, order: null, atkTarget: '', atkReadyAt: 0,
+      recallUntil: 0, order: null, attackMove: null, atkTarget: '', atkReadyAt: 0,
       lastDamagedAt: 0, damagers: new Map(), aggroAt: 0, aggroVictim: '',
+      _dmgLedger: [], _stats: this._emptyStats(), _multiCount: 0, _multiUntil: 0,
       lastOrderAt: 0, lastCastAt: 0, lastBuyAt: 0, lastRecallAt: 0, fountainFxAt: 0,
       action: 'idle', actionSeq: 0,
       // v2
@@ -859,8 +1067,13 @@ export class TeamRoom extends Room {
     let meta;
     if (st.custom) {
       const sides = this._humansBySide();
-      const host = st.hostId ? this._member(st.hostId) : null;
-      meta = { mode: 'team_custom', roomName: st.roomName, host: host ? host.name : '', humans: sides.blue + sides.red, blue: sides.blue, red: sides.red, phase: st.phase, bots, botLevel: st.botLevel };
+      const host = st.hostId ? (this._member(st.hostId) || this._spectators.get(st.hostId)) : null;
+      meta = {
+        mode: 'team_custom', roomName: st.roomName, host: host ? host.name : '',
+        humans: sides.blue + sides.red, blue: sides.blue, red: sides.red,
+        spectators: this._spectators.size, maxSpectators: ROOM_MAX_SPECTATORS,
+        phase: st.phase, bots, botLevel: st.botLevel,
+      };
     } else {
       meta = { mode: 'team', phase: st.phase, humans: this.humanCount(), bots };
     }
@@ -875,6 +1088,7 @@ export class TeamRoom extends Room {
     ch.kills = 0; ch.deaths = 0; ch.assists = 0; ch.cs = 0; ch.streak = 0;
     ch.items.fill('');
     if (ch.boughtAt) ch.boughtAt.fill(0);
+    if (ch.undoStack) ch.undoStack.length = 0; else ch.undoStack = [];
     ch.itemsVer = (ch.itemsVer || 0) + 1;
     ch.cd = { q: 0, w: 0, e: 0, r: 0 };
     ch.spellCd = { d: 0, f: 0 };
@@ -893,8 +1107,9 @@ export class TeamRoom extends Room {
     ch._ntur = 0; ch._npin = 0; ch._drone = ''; ch._recallBeacon = '';
     if (ch.isBot) this._autoSpendSkills(ch);
     ch.shields.length = 0; ch.buffs.length = 0; ch.regens.length = 0;
-    ch.recallUntil = 0; ch.order = null; ch.atkTarget = ''; ch.atkReadyAt = 0;
+    ch.recallUntil = 0; ch.order = null; ch.attackMove = null; ch.atkTarget = ''; ch.atkReadyAt = 0;
     ch.damagers.clear(); ch.lastDamagedAt = 0;
+    ch._dmgLedger = []; ch._stats = this._emptyStats(); ch._multiCount = 0; ch._multiUntil = 0;
     ch.nav = null; ch.knock = null; ch.lastChampHitId = ''; ch.lastChampHitAt = 0;
     ch.maxHp = 0; ch.maxMana = 0;
     this._recalc(ch, now);
@@ -912,7 +1127,7 @@ export class TeamRoom extends Room {
     st.lobbyEndsAt = 0;
     st.selectEndsAt = now + SELECT_MS;
     this._allLocked = false;
-    try { this.lock()?.catch?.(() => { }); } catch (_) { /* harness */ }
+    if (!st.custom) { try { this.lock()?.catch?.(() => { }); } catch (_) { /* harness */ } }
     this._fillBotSlots(now);
     this._announce({ title: '🎯 CHAMPION SELECT', sub: 'Pick your champion and two office perks (D / F)', color: '#ffd23f' });
     this._updateMetadata();
@@ -1002,6 +1217,8 @@ export class TeamRoom extends Room {
     // Pass 2: ranked = humans connected while playing (a seat that dropped in select / loading and
     // never came back is a dodge). The room must outlive an empty client list (abandon timer).
     for (const c of this.clients) if (this.champs.has(c.sessionId)) this._played.add(c.sessionId);
+    if (this._spectators.size > 0) this._hadSpectators = true;
+    this._finalStats = null;
     this._noHumanSince = 0;
     this.autoDispose = false;
     this._nextWaveAt = now + WAVE_FIRST_MS;
@@ -1038,7 +1255,7 @@ export class TeamRoom extends Room {
       this._votes[t] = null;
       this._sendTeam(t, 'voteEnd', { passed: false });
     }
-    for (const ch of this.champs.values()) { ch.order = null; ch.atkTarget = ''; ch.recallUntil = 0; ch.knock = null; ch.nav = null; }
+    for (const ch of this.champs.values()) { ch.order = null; ch.attackMove = null; ch.atkTarget = ''; ch.recallUntil = 0; ch.knock = null; ch.nav = null; }
     for (const t of this._knocked) t.knock = null;
     this._knocked.clear();
     // Pets leave with the match (no ticks run in 'ended', so remove them right away).
@@ -1048,15 +1265,16 @@ export class TeamRoom extends Room {
     this.rewind.clear();
     this._shots.length = 0;
     if (st.winReason === 'abandon') {
-      this._announce({ title: '🏳 MATCH ABANDONED', sub: `Nobody came back to the office — ${teamLabel(winner)} takes it`, color: w.css, big: true });
+      this._announce({ cue: 'match_end', team: winner, title: '🏳 MATCH ABANDONED', sub: `Nobody came back to the office — ${teamLabel(winner)} takes it`, color: w.css, big: true });
     } else if (st.winReason === 'rollback') {
       this._announce({
+        cue: 'match_end', team: winner,
         title: fill(ROLLBACK_PASS_TITLE, { team: teamLabel(loser), other: teamLabel(winner) }),
         sub: fill(ROLLBACK_PASS_SUB, { yes: vote ? vote.yes : ROLLBACK_NEED, need: ROLLBACK_NEED, t: took }),
         color: w.css, big: true,
       });
     } else {
-      this._announce({ title: `💀 PRODUCTION IS DOWN — ${w.emoji} ${w.name} ships it!`, sub: `${teamLabel(loser)}'s ${CORE_NAME} crashed after ${took}`, color: w.css, big: true });
+      this._announce({ cue: 'match_end', team: winner, title: `💀 PRODUCTION IS DOWN — ${w.emoji} ${w.name} ships it!`, sub: `${teamLabel(loser)}'s ${CORE_NAME} crashed after ${took}`, color: w.css, big: true });
     }
     this._feed({ text: `🏆 ${teamLabel(winner)} wins in ${took}${st.winReason === 'rollback' ? ' (rollback)' : ''} · kills ${st.blueKills}–${st.redKills}`, color: w.css });
     this.bots.onMatchEnd(winner);
@@ -1065,9 +1283,12 @@ export class TeamRoom extends Room {
     for (const u of this.units.values()) this._showInAllViews(u.s);
     this._sync(now);
     this._syncScores(true);
+    this._finalStats = this._buildMatchStats(true, now);
+    this.broadcast('matchStats', this._finalStats);
     this._applyRanked(winner);
     // The match is over: held seats are let go (their players can queue again).
     this._releaseHolds();
+    try { this.lock()?.catch?.(() => { }); } catch (_) { /* harness */ }
     this._updateMetadata();
     console.log(`[TeamRoom] match over: ${winner} wins after ${took} (${st.winReason}, kills blue ${st.blueKills} / red ${st.redKills})`);
   }
@@ -1121,12 +1342,10 @@ export class TeamRoom extends Room {
     console.log(`[TeamRoom] ranked: ${players.map((p) => { const r = res.get(p.pub); return r ? `${p.name} ${r.delta >= 0 ? '+' : ''}${r.delta}${r.bonus ? ` (${r.bonus})` : ''}` : ''; }).join(', ')}`);
   }
 
-  /** RP-04: nobody human connected → after ABANDON_MS (ABANDON_EMPTY_MS with no seat held) the match ends. */
+  /** RP-04: nobody connected (players or spectators) → after ABANDON_MS (ABANDON_EMPTY_MS with no seat held) the match ends. */
   _tickAbandon(now) {
-    if (!this._played.size) return; // bots-only matches (harness) play out
-    let connected = 0;
-    for (const c of this.clients) if (this.champs.has(c.sessionId)) connected++;
-    if (connected > 0) { this._noHumanSince = 0; return; }
+    if (!this._played.size && !this._hadSpectators) return; // bots-only matches (harness) play out
+    if (this.clients.length > 0) { this._noHumanSince = 0; return; }
     if (!this._noHumanSince) { this._noHumanSince = now; return; }
     const wait = this._holds.size ? ABANDON_MS : ABANDON_EMPTY_MS;
     if (now - this._noHumanSince < wait) return;
@@ -1144,7 +1363,7 @@ export class TeamRoom extends Room {
   }
 
   // ───────────────────────── intents (humans + bots) ─────────────────────────
-  /** order {type:'move',x,y} | {type:'attack',id} | {type:'stop'}. Cancels recall. */
+  /** order {type:'move',x,y} | {type:'attack',id} | {type:'stop'} | {type:'attackMove',x,y,cursorTarget?,champsOnly?}. Cancels recall. */
   _doOrder(sid, msg) {
     if (this.state.phase !== 'playing' || !msg || typeof msg !== 'object') return false;
     const ch = this.champs.get(sid);
@@ -1155,6 +1374,7 @@ export class TeamRoom extends Room {
       if (!Number.isFinite(msg.x) || !Number.isFinite(msg.y)) return false;
       const p = clampToMap(msg.x, msg.y);
       const f = freeSpot(p.x, p.y, ch.radius); // a click inside furniture walks to the nearest free spot
+      ch.attackMove = null;
       ch.order = { type: 'move', x: f.x, y: f.y, rx: p.x, ry: p.y };
       ch.atkTarget = '';
     } else if (msg.type === 'attack') {
@@ -1162,9 +1382,25 @@ export class TeamRoom extends Room {
       if (typeof id !== 'string' || !id || id.length > 64 || id === sid) return false;
       const t = this._ent(id);
       if (!t || !this._isAlive(t) || !this._canAttack(ch, t) || !this.canSee(ch.team, t, now)) return false; // v4: no clicking hidden enemies
+      ch.attackMove = null;
       ch.order = { type: 'attack', id };
       ch.atkTarget = id;
+    } else if (msg.type === 'attackMove') {
+      if (!Number.isFinite(msg.x) || !Number.isFinite(msg.y)) return false;
+      const p = clampToMap(msg.x, msg.y);
+      const f = freeSpot(p.x, p.y, ch.radius);
+      ch.attackMove = {
+        x: f.x,
+        y: f.y,
+        rx: p.x,
+        ry: p.y,
+        cursorTarget: msg.cursorTarget !== false,
+        champsOnly: !!msg.champsOnly,
+      };
+      ch.order = { type: 'attackMove', x: f.x, y: f.y, rx: p.x, ry: p.y };
+      ch.atkTarget = '';
     } else if (msg.type === 'stop') {
+      ch.attackMove = null;
       ch.order = null;
       ch.atkTarget = '';
     } else {
@@ -1172,6 +1408,110 @@ export class TeamRoom extends Room {
     }
     ch.lastOrderAt = now;
     this._cancelRecall(ch);
+    return true;
+  }
+
+  _entityDisplayName(ent) {
+    if (!ent) return '';
+    if (ent.etype === 'champ') return ent.name || ent.def?.name || ent.champ || '';
+    if (ent.etype === 'struct') {
+      if (ent.kind === 'core') return CORE_NAME;
+      return TOWER_NAMES[ent.tier] || 'Firewall';
+    }
+    if (ent.etype === 'unit') {
+      if (ent.epic) return ent.kind === 'deadline' ? 'THE DEADLINE' : "CEO's Golden Bug";
+      if (ent.utype === 'minion') return MINIONS[ent.kind]?.name || 'Sprint Minions';
+      if (ent.utype === 'ward') return 'CCTV Ward';
+      if (ent.utype === 'monster') return CAMP_TYPES[ent.kind]?.name || 'Jungle Bug';
+      return ent.kind || 'Unit';
+    }
+    return '';
+  }
+
+  /** Tactical team ping with per-session token bucket and fog-of-war target validation. */
+  _doPing(sid, msg) {
+    if (this.state.phase !== 'playing' || !msg || typeof msg !== 'object') return false;
+    const ch = this.champs.get(sid);
+    if (!ch || ch.isBot) return false;
+    const kind = msg.kind;
+    if (typeof kind !== 'string' || !PING_KINDS.includes(kind)) return false;
+    if (!Number.isFinite(msg.x) || !Number.isFinite(msg.y)) return false;
+    const now = Date.now();
+    let b = this._pingBucket.get(sid);
+    if (!b) {
+      b = { tokens: PING_BUCKET_MAX, lastRefill: now, lockedUntil: 0 };
+      this._pingBucket.set(sid, b);
+    }
+    if (now < b.lockedUntil) {
+      this._sendTo(sid, 'ping', { denied: true, reason: 'rate_limit', retryMs: b.lockedUntil - now });
+      return false;
+    }
+    const gained = Math.floor((now - b.lastRefill) / PING_REFILL_MS);
+    if (gained > 0) {
+      b.tokens = Math.min(PING_BUCKET_MAX, b.tokens + gained);
+      b.lastRefill = b.tokens >= PING_BUCKET_MAX ? now : (b.lastRefill + gained * PING_REFILL_MS);
+    }
+    if (b.tokens <= 0) {
+      b.lockedUntil = now + PING_LOCKOUT_MS;
+      this._sendTo(sid, 'ping', { denied: true, reason: 'rate_limit', retryMs: PING_LOCKOUT_MS });
+      return false;
+    }
+    b.tokens -= 1;
+    const pos = clampToMap(msg.x, msg.y, 0);
+    const x = Math.round(pos.x), y = Math.round(pos.y);
+    let targetId = '';
+    let targetName = '';
+    if (typeof msg.targetId === 'string' && msg.targetId && msg.targetId.length <= 64) {
+      const ent = this._ent(msg.targetId);
+      if (ent && this._isAlive(ent) && this.canSee(ch.team, ent, now)) {
+        targetId = ent.id;
+        targetName = this._entityDisplayName(ent);
+      }
+    }
+    const payload = {
+      sid,
+      name: ch.name,
+      champ: ch.champ,
+      team: ch.team,
+      kind,
+      x,
+      y,
+      ...(targetId ? { targetId, targetName } : {}),
+      ts: now,
+    };
+    this._sendTeam(ch.team, 'ping', payload);
+    this._sendTeam('all', 'ping', payload);
+    this.bots.onTeamPing(ch.team, payload, now);
+    return true;
+  }
+
+  _buildMatchStats(final, now = Date.now()) {
+    const rows = [];
+    for (const ch of this.champs.values()) {
+      const st = ch._stats || {};
+      rows.push({
+        id: ch.id,
+        team: ch.team,
+        dmgChamps: Math.round(st.dmgChamps || 0),
+        dmgStructs: Math.round(st.dmgStructs || 0),
+        dmgTaken: Math.round(st.dmgTaken || 0),
+        healShield: Math.round(st.healShield || 0),
+        wardsPlaced: Math.round(st.wardsPlaced || 0),
+        ccMs: Math.round(st.ccMs || 0),
+      });
+    }
+    return { final: !!final, ts: now, rows };
+  }
+
+  _doStatsReq(sid) {
+    const ph = this.state.phase;
+    if (ph !== 'playing' && ph !== 'ended') return false;
+    if (!this.champs.has(sid) && !this._spectators.has(sid)) return false;
+    const now = Date.now();
+    if (this._lastStatsReqAt.has(sid) && now - this._lastStatsReqAt.get(sid) < STATS_REQ_COOLDOWN_MS) return false;
+    this._lastStatsReqAt.set(sid, now);
+    const payload = (ph === 'ended' && this._finalStats) ? this._finalStats : this._buildMatchStats(false, now);
+    this._sendTo(sid, 'matchStats', payload);
     return true;
   }
 
@@ -1203,16 +1543,19 @@ export class TeamRoom extends Room {
     if (spec.type === 'reload' && ch._reload) {
       if (!this.kits.reloadPress(ch, now)) return false;
       ch.lastCastAt = now; ch.action = slot; ch.actionSeq++;
+      this._clearUndo(ch);
       return true;
     }
     if (spec.type === 'attach' && ch._attach && spec.attach?.recastEnds) { // batch 3: second press steps off the host (free)
       this.attach.end(ch, 'recast', now);
       ch.lastCastAt = now; ch.action = slot; ch.actionSeq++;
+      this._clearUndo(ch);
       return true;
     }
     if (spec.type === 'tether' && ch._tether && spec.tether?.recastEnds) {
       this.rewind.endTether(ch);
       ch.lastCastAt = now; ch.action = slot; ch.actionSeq++;
+      this._clearUndo(ch);
       return true;
     }
     if (spec.keepCd && ch._flightUntil > now) { // batch 2: Arch Land, the free second press of Cloud Migration (cooldown unaffected)
@@ -1220,6 +1563,7 @@ export class TeamRoom extends Room {
       if (!this.skills.cast(ch, slot, spec, { x: lx.x, y: lx.y, id: '' }, now)) return false;
       this.b2.flight.end(ch, 'land', now);
       ch.lastCastAt = now; ch.action = slot; ch.actionSeq++;
+      this._clearUndo(ch);
       return true;
     }
     // v5 recast: the second press of a recast skill is free and ignores cooldown/mana.
@@ -1232,6 +1576,7 @@ export class TeamRoom extends Room {
       ch.lastCastAt = now;
       ch.action = slot;
       ch.actionSeq++;
+      this._clearUndo(ch);
       return true;
     }
     if (ph === 'down') {
@@ -1317,22 +1662,23 @@ export class TeamRoom extends Room {
     ch.action = slot;
     ch.actionSeq++;
     this._cancelRecall(ch);
+    this._clearUndo(ch);
     this.kits.commit(ch, slot, spec0, prep, now, ch.cd[slot] - now, castAim, { ox, oy });
     if (augs.includes('evo_dev_cleave')) ch._cleaveReady = true;
     if (augs.includes('evo_sprint_surge') && (spec.type === 'dash' || spec.type === 'blink')) {
       this._addBuff(ch, 'aug_ms', { msPct: 0.25 }, now + 2000, true);
     }
-    if (slot === 'r' && augs.includes('evo_stack_lock')) this._addShield(ch, 140, now + 3500);
+    if (slot === 'r' && augs.includes('evo_stack_lock')) this._addShield(ch, 140, now + 3500, ch);
     if (slot === 'r' && augs.includes('evo_tester_barrage')) {
       ch.cd.r = Math.max(now, now + Math.round(Math.max(0, (ch.cd.r || 0) - now) * 0.65));
     }
     if (slot === 'r' && augs.includes('evo_volt_overdrive')) ch._servoOverdriveUntil = now + 4000;
     const selfSh = (spec.self && spec.self.shield) || (spec.budget && spec.budget.gainPct); // v6.1: self{ shield } on an area skill counts as a shield for passives and augments; batch 2: so does a budget gain
     const selfHl = spec.self && spec.self.heal;
-    if ((spec.heal || spec.shield || selfSh || selfHl || spec.tether || spec.link || spec.attach || spec.type === 'allies') && augs.includes('shared_resources')) this._heal(ch, 40);
+    if ((spec.heal || spec.shield || selfSh || selfHl || spec.tether || spec.link || spec.attach || spec.type === 'allies') && augs.includes('shared_resources')) this._heal(ch, 40, ch);
     if ((spec.heal || selfHl || spec.tether || spec.link || spec.attach || spec.type === 'allies') && augs.includes('evo_ops_field')) {
       for (const al of this.champs.values()) {
-        if (al.team === ch.team && !al.dead && dist(al, ch) <= 450) this._heal(al, 70);
+        if (al.team === ch.team && !al.dead && dist(al, ch) <= 450) this._heal(al, 70, ch);
       }
     }
     const roleP = championPassive(ch.def)?.id;
@@ -1340,7 +1686,7 @@ export class TeamRoom extends Room {
     if (roleP === 'pattern_reuse') for (const s of ['q', 'w', 'e']) if (s !== slot && ch.cd[s] > now) ch.cd[s] = Math.max(now, ch.cd[s] - 400); // batch 2: Arch
     if (roleP === 'syntax_surge') this._addBuff(ch, 'passive_ms', { msPct: 0.12 }, now + 1500, true);
     if (roleP === 'caffeine_brew' && ch._castCount % 2 === 0) {
-      this._heal(ch, ch.maxHp * 0.06);
+      this._heal(ch, ch.maxHp * 0.06, ch);
       let nearAl = null, nearD = 500;
       for (const al of this.champs.values()) {
         if (al.id !== ch.id && al.team === ch.team && !al.dead) {
@@ -1348,7 +1694,7 @@ export class TeamRoom extends Room {
           if (d < nearD) { nearD = d; nearAl = al; }
         }
       }
-      if (nearAl) this._heal(nearAl, nearAl.maxHp * 0.06);
+      if (nearAl) this._heal(nearAl, nearAl.maxHp * 0.06, ch);
     }
     if (roleP === 'uptime_pulse' && (spec.heal || spec.shield || selfSh || selfHl || spec.tether || spec.link || spec.attach || spec.type === 'allies')) {
       ch.cd.r = Math.max(now, (ch.cd.r || 0) - 2000);
@@ -1357,7 +1703,24 @@ export class TeamRoom extends Room {
     return true;
   }
 
-  /** buy {item} — own fountain or dead; gold; buyBlocker; coffee is drunk on purchase. */
+  _clearUndo(ch) {
+    if (!ch || !ch.undoStack || !ch.undoStack.length) return;
+    ch.undoStack.length = 0;
+    if (!ch.isBot) this._sendTo(ch.id, 'shopUndo', { count: 0 });
+  }
+
+  _pushUndo(ch, snap = null) {
+    if (!ch || ch.isBot) return;
+    if (!ch.undoStack) ch.undoStack = [];
+    ch.undoStack.push(snap || {
+      items: Array.from(ch.items),
+      boughtAt: Array.from(ch.boughtAt || []),
+      gold: ch.gold,
+    });
+    if (ch.undoStack.length > 8) ch.undoStack.shift();
+  }
+
+  /** buy {item, smart?} — own fountain or dead; atomic LoL smart-buy or single-item buy; coffee is drunk on purchase. */
   _doBuy(sid, msg) {
     if (this.state.phase !== 'playing' || !msg || typeof msg !== 'object') return false;
     const ch = this.champs.get(sid);
@@ -1368,28 +1731,51 @@ export class TeamRoom extends Room {
     if (!isItemId(id)) return false;
     const it = ITEMS[id];
     if (SHOP_ONLY_IN_FOUNTAIN && !ch.dead && !this.inFountain(ch)) return false;
-    const plan = recipePlan(ch.items, id);
-    const payCost = it.consumable ? it.cost : plan.cost;
-    if (!(ch.gold >= payCost)) return false;
-    if (buyBlocker(ch.items, id)) return false;
     if (it.consumable) {
+      if (!(ch.gold >= it.cost)) return false;
       if (ch.dead || ch.regens.length >= COFFEE_MAX_STACK) return false;
       const e = it.effect || {};
       const ms = Math.max(1, e.ms || 1);
       ch.regens.push({ until: now + ms, hpPerMs: (e.heal || 0) / ms, manaPerMs: (e.mana || 0) / ms });
-      ch.gold -= payCost;
-    } else {
-      const res = applyBuy(ch.items, ch.boughtAt, id, now);
-      if (!res.ok) return false;
-      ch.itemsVer = (ch.itemsVer || 0) + 1;
-      ch.gold -= res.cost;
+      ch.gold -= it.cost;
+      ch.lastBuyAt = now;
+      this._clearUndo(ch);
+      this._recalc(ch, now);
+      return true;
     }
+    if (msg.smart === true) {
+      const snap = !ch.isBot ? { items: Array.from(ch.items), boughtAt: Array.from(ch.boughtAt || []), gold: ch.gold } : null;
+      const res = applySmartBuy(ch.items, ch.boughtAt, ch.gold, id, now);
+      if (!res.ok) return false;
+      ch.gold -= res.totalCost;
+      ch.itemsVer = (ch.itemsVer || 0) + 1;
+      ch.lastBuyAt = now;
+      if (snap) {
+        this._pushUndo(ch, snap);
+        this._sendTo(sid, 'shopUndo', { count: ch.undoStack.length });
+      }
+      this._recalc(ch, now);
+      return true;
+    }
+    const plan = recipePlan(ch.items, id);
+    const payCost = plan.cost;
+    if (!(ch.gold >= payCost)) return false;
+    if (buyBlocker(ch.items, id)) return false;
+    const snap = !ch.isBot ? { items: Array.from(ch.items), boughtAt: Array.from(ch.boughtAt || []), gold: ch.gold } : null;
+    const res = applyBuy(ch.items, ch.boughtAt, id, now);
+    if (!res.ok) return false;
+    ch.itemsVer = (ch.itemsVer || 0) + 1;
+    ch.gold -= res.cost;
     ch.lastBuyAt = now;
+    if (snap) {
+      this._pushUndo(ch, snap);
+      this._sendTo(sid, 'shopUndo', { count: ch.undoStack.length });
+    }
     this._recalc(ch, now);
     return true;
   }
 
-  /** RP-07 sell {slot} — same place rules as buy; refund = rules.sellValue (70 %, or 100 % right after buying). */
+  /** RP-07 sell {slot} — same place rules as buy; refund = rules.sellValue (75 %). */
   _doSell(sid, msg) {
     if (this.state.phase !== 'playing' || !msg || typeof msg !== 'object') return false;
     const ch = this.champs.get(sid);
@@ -1401,13 +1787,37 @@ export class TeamRoom extends Room {
     const id = ch.items[slot];
     if (!id || !isItemId(id)) return false;
     if (SHOP_ONLY_IN_FOUNTAIN && !ch.dead && !this.inFountain(ch)) return false;
+    this._pushUndo(ch);
     const refund = sellValue(ITEMS[id].cost, ch.boughtAt[slot], now);
     ch.items[slot] = '';
     ch.boughtAt[slot] = 0;
     ch.itemsVer = (ch.itemsVer || 0) + 1;
     ch.gold += refund;
     ch.lastBuyAt = now;
+    if (!ch.isBot) this._sendTo(sid, 'shopUndo', { count: ch.undoStack.length });
     this._recalc(ch, now);
+    return true;
+  }
+
+  /** LoL-style 100% shop undo — pops the last buy/sell transaction while still in fountain or dead. */
+  _doUndo(sid) {
+    if (this.state.phase !== 'playing') return false;
+    const ch = this.champs.get(sid);
+    if (!ch || ch.isBot) return false;
+    const now = Date.now();
+    if (now - ch.lastBuyAt < BUY_RATE_MS) return false;
+    if (!ch.undoStack || !ch.undoStack.length) return false;
+    if (SHOP_ONLY_IN_FOUNTAIN && !ch.dead && !this.inFountain(ch)) return false;
+    const prev = ch.undoStack.pop();
+    for (let i = 0; i < INVENTORY_SLOTS; i++) {
+      ch.items[i] = prev.items[i] || '';
+      ch.boughtAt[i] = prev.boughtAt[i] || 0;
+    }
+    ch.gold = prev.gold;
+    ch.itemsVer = (ch.itemsVer || 0) + 1;
+    ch.lastBuyAt = now;
+    this._recalc(ch, now);
+    this._sendTo(sid, 'shopUndo', { count: ch.undoStack.length });
     return true;
   }
 
@@ -1425,6 +1835,7 @@ export class TeamRoom extends Room {
     if (bc) recallMs = Math.min(recallMs, bc.obj.allyRecallMs || recallMs);
     ch.recallUntil = now + recallMs;
     ch.order = null;
+    ch.attackMove = null;
     ch.atkTarget = '';
     ch.action = 'recall';
     ch.actionSeq++;
@@ -1664,6 +2075,7 @@ export class TeamRoom extends Room {
     ch.revealUntil = now + BUSH_REVEAL_MS; // v4: casting a spell reveals you (before the fx goes out)
     ch._stealthUntil = 0;
     this._cancelRecall(ch);
+    this._clearUndo(ch);
     this._fx({ k: 'spell', sid, spell: spellId, x0: Math.round(x0), y0: Math.round(y0), x1: Math.round(x1), y1: Math.round(y1), id: target ? target.id : '' });
     this.spellStats.casts[spellId] = (this.spellStats.casts[spellId] || 0) + 1;
     const lv = ch.level;
@@ -1675,7 +2087,7 @@ export class TeamRoom extends Room {
         const amt = scaledAmount(sp.heal, lv, 0, 0);
         const until = now + sp.ms;
         for (const c of target ? [ch, target] : [ch]) {
-          this._heal(c, amt);
+          this._heal(c, amt, ch);
           this._addBuff(c, 'spell_heal', { msPct: sp.msPct }, until, true);
         }
         break;
@@ -1684,14 +2096,14 @@ export class TeamRoom extends Room {
         this._addBuff(ch, 'ghost', { msPct: sp.msPct }, now + sp.ms);
         break;
       case 'shield':
-        this._addShield(ch, scaledAmount(sp.shield, lv, 0, 0), now + sp.ms);
+        this._addShield(ch, scaledAmount(sp.shield, lv, 0, 0), now + sp.ms, ch);
         break;
       case 'dot': {
         const ticks = Math.max(1, Math.round(sp.ms / IGNITE_TICK_MS));
         // One burn PER CASTER: a second Escalate from someone else stacks (own damage + credit);
         // the same caster re-igniting refreshes only their own burn.
         target.burns = target.burns.filter((b) => b.src !== ch.id);
-        target.burns.push({ src: ch.id, perTick: scaledAmount(sp.dmg, lv, 0, 0) / ticks, left: ticks, nextAt: now + IGNITE_TICK_MS, until: now + sp.ms, healCut: sp.healCut || 0 });
+        target.burns.push({ src: ch.id, label: sp.name || 'Escalate', perTick: scaledAmount(sp.dmg, lv, 0, 0) / ticks, left: ticks, nextAt: now + IGNITE_TICK_MS, until: now + sp.ms, healCut: sp.healCut || 0 });
         target.damagers.set(ch.id, now); // assist credit + kill credit if it burns them out
         break;
       }
@@ -1705,8 +2117,8 @@ export class TeamRoom extends Room {
             if (c && c.team !== ch.team && now - at <= SMITE_STEAL_WINDOW_MS) contested = true;
           }
         }
-        this._dealDamage(ch, t, scaledAmount(sp.dmg, lv, 0, 0), { kind: 'spell', trueDmg: true });
-        if (t.utype === 'monster') this._heal(ch, (sp.healSelf || 0) * ch.maxHp);
+        this._dealDamage(ch, t, scaledAmount(sp.dmg, lv, 0, 0), { kind: 'spell', trueDmg: true, slot: 'spell', label: sp.name || 'kill -9' });
+        if (t.utype === 'monster') this._heal(ch, (sp.healSelf || 0) * ch.maxHp, ch);
         if (t.epic && !t.alive) {
           this.spellStats.smiteEpics++;
           if (contested) {
@@ -1779,7 +2191,7 @@ export class TeamRoom extends Room {
       while (b.left > 0 && now >= b.nextAt && !ch.dead) {
         b.left--;
         b.nextAt += IGNITE_TICK_MS;
-        this._dealDamage(this.champs.get(b.src) || null, ch, b.perTick, { kind: 'spell', trueDmg: true });
+        this._dealDamage(this.champs.get(b.src) || null, ch, b.perTick, { kind: 'burn', trueDmg: true, slot: 'spell', label: b.label || 'Escalate' });
       }
       if (ch.dead) return true;
     }
@@ -1788,14 +2200,25 @@ export class TeamRoom extends Room {
   }
 
   _onChat(sid, msg) {
-    const ch = this._member(sid);
-    if (!ch) return;
+    const sp = this._spectators.get(sid);
+    const ch = sp ? null : this._member(sid);
+    if (!sp && !ch) return;
     let text = (typeof msg?.text === 'string') ? msg.text : '';
     text = text.replace(/[\r\n\t]+/g, ' ').trim().slice(0, CHAT_MAX);
     if (!text) return;
     const now = Date.now();
     if (now - (this._lastChatAt.get(sid) || 0) < CHAT_RATE_MS) return;
     this._lastChatAt.set(sid, now);
+    if (sp) {
+      const ph = this.state.phase;
+      const payload = { sid, name: sp.name, text, spectator: true };
+      if (ph === 'room' || ph === 'ended') {
+        this._broadcastChat(payload);
+      } else {
+        this._sendTeam('all', 'chat', payload);
+      }
+      return;
+    }
     this._broadcastChat({ sid, name: ch.name, text });
     this.bots.onHumanChat(sid, text);
   }
@@ -1840,7 +2263,7 @@ export class TeamRoom extends Room {
         if (!ch || ch.dead || this.state.phase !== 'playing' || !Number.isFinite(msg.x) || !Number.isFinite(msg.y)) break;
         ch.knock = null; // (the _knocked entry is dropped on the next tick)
         this._teleport(ch, msg.x, msg.y);
-        ch.order = null; ch.atkTarget = ''; ch.recallUntil = 0;
+        ch.order = null; ch.attackMove = null; ch.atkTarget = ''; ch.recallUntil = 0;
         this._petToOwner(ch);
         break;
       }
@@ -1906,7 +2329,7 @@ export class TeamRoom extends Room {
     this._expireTeamBuffs(now);
     if (!this._crunch && st.startedAt && now - st.startedAt >= CRUNCH_MS) {
       this._crunch = true;
-      this._announce({ title: '⏰ CRUNCH TIME', sub: 'Everyone ships at 2× — structures take double damage, no backdoor guard', color: '#ff5e5e', big: true });
+      this._announce({ cue: 'crunch', title: '⏰ CRUNCH TIME', sub: 'Everyone ships at 2× — structures take double damage, no backdoor guard', color: '#ff5e5e', big: true });
     }
     // Alternate processing order every tick. Blue is always inserted first
     // (bots, champions, wave minions), so a fixed order let red react to blue's
@@ -2076,6 +2499,7 @@ export class TeamRoom extends Room {
       const spot = bcn ? bcn : this._fountainSpot(ch.team, ch.slot); // beacon arrival: no fountain heal
       this._teleport(ch, spot.x, spot.y);
       ch.order = null;
+      ch.attackMove = null;
       ch.atkTarget = '';
       ch.action = 'idle';
       ch.actionSeq++;
@@ -2111,11 +2535,83 @@ export class TeamRoom extends Room {
       if (!rooted && this.mover.move(ch, o.x, o.y, ch.ms, dt, now)) ch.order = null;
       return;
     }
+    if (ch.attackMove) {
+      const am = ch.attackMove;
+      const { inRange, chase } = this._acquireAttackMove(ch, am, now);
+      if (inRange) {
+        ch.atkTarget = inRange.id;
+        this._tryChampAttack(ch, inRange, now);
+        return;
+      }
+      ch.atkTarget = '';
+      if (chase) {
+        if (!rooted) this.mover.move(ch, chase.x, chase.y, ch.ms, dt, now);
+        return;
+      }
+      if (Math.hypot(am.x - ch.x, am.y - ch.y) <= 18) {
+        ch.attackMove = null;
+        ch.order = null;
+        return;
+      }
+      if (!rooted && (this.mover.move(ch, am.x, am.y, ch.ms, dt, now) || Math.hypot(am.x - ch.x, am.y - ch.y) <= 18)) {
+        ch.attackMove = null;
+        ch.order = null;
+      }
+      return;
+    }
     // Idle: keep hitting what's in range, else auto-acquire (never chases).
     let t = ch.atkTarget ? this._ent(ch.atkTarget) : null;
     if (!t || !this._isAlive(t) || !this._canAttack(ch, t) || !this._inAttackRange(ch, t) || !this.canSee(ch.team, t, now)) t = this._acquireIdle(ch, now);
     ch.atkTarget = t ? t.id : '';
     if (t) this._tryChampAttack(ch, t, now);
+  }
+
+  /** Target selection for authoritative attackMove: in-range priority target, else optional chase target. */
+  _acquireAttackMove(ch, am, now) {
+    const cx = am.rx ?? am.x, cy = am.ry ?? am.y;
+    const cursorMode = !!am.cursorTarget;
+    const nearDest = Math.hypot(ch.x - cx, ch.y - cy) <= ch.range + 260 + ATTACK_MOVE_LEASH_PAD;
+    const rankOf = (e) => {
+      if (e.etype === 'champ') return 4;
+      if (e.etype === 'struct') return 3;
+      if (e.etype === 'unit' && e.epic) return 2;
+      if (e.etype === 'unit' && e.utype === 'minion') return 1;
+      return 0;
+    };
+    let inRange = null, inRangeD = Infinity, inRangeRank = -1;
+    let chase = null, chaseD = Infinity, chaseRank = -1;
+    const consider = (e) => {
+      if (!this._isAlive(e) || !this._canAttack(ch, e) || !this.canSee(ch.team, e, now)) return;
+      const metric = cursorMode ? Math.hypot(e.x - cx, e.y - cy) : dist(ch, e);
+      const rk = rankOf(e);
+      if (this._inAttackRange(ch, e)) {
+        if (metric < inRangeD - 1e-3 || (Math.abs(metric - inRangeD) <= 1e-3 && rk > inRangeRank)) {
+          inRange = e; inRangeD = metric; inRangeRank = rk;
+        }
+        return;
+      }
+      const inLeash = dist(ch, e) <= ch.range + (e.radius || 0) + ATTACK_MOVE_LEASH_PAD;
+      const nearCursor = cursorMode && nearDest && Math.hypot(e.x - cx, e.y - cy) <= 260 + (e.radius || 0);
+      if (inLeash || nearCursor) {
+        if (metric < chaseD - 1e-3 || (Math.abs(metric - chaseD) <= 1e-3 && rk > chaseRank)) {
+          chase = e; chaseD = metric; chaseRank = rk;
+        }
+      }
+    };
+    for (const c of this.champs.values()) {
+      if (!c.dead && c.team !== ch.team) consider(c);
+    }
+    if (!am.champsOnly) {
+      for (const s of this.structs.values()) {
+        if (s.alive && !s.invulnerable && s.team !== ch.team) consider(s);
+      }
+      for (const u of this.units.values()) {
+        if (!u.alive || u.resetting || u.team === ch.team || u.utype === 'pet') continue;
+        if (u.team === 'neutral' && !u.target && !this._inAttackRange(ch, u) && !(cursorMode && Math.hypot(u.x - cx, u.y - cy) <= 260 + u.radius)) continue;
+        consider(u);
+      }
+    }
+    return { inRange, chase };
   }
 
   /** Nearest enemy minion / champion / monster-attacking-me in range; structures last. */
@@ -2155,8 +2651,8 @@ export class TeamRoom extends Room {
     const ranged = !!ch.def.ranged;
     this._atkBatch.push({ f: ch.id, t: t.id, r: ranged ? 1 : 0 });
     if (now < (ch.blindUntil || 0)) this.cc.missFx(ch, now); // v6.1 blind: the swing plays, deals 0 and applies no on-hit
-    else if (ranged) this._queueShot(ch, t, ch.ad, now, { kind: 'atk' });
-    else this._dealDamage(ch, t, ch.ad, { kind: 'atk' });
+    else if (ranged) this._queueShot(ch, t, ch.ad, now, { kind: 'atk', slot: 'aa' });
+    else this._dealDamage(ch, t, ch.ad, { kind: 'atk', slot: 'aa' });
     if (ch.def.kit?.atkStep) this.step.onAttack(ch, now); // batch 3: Clip hops along its movement direction
   }
 
@@ -2167,8 +2663,9 @@ export class TeamRoom extends Room {
     ch.mana = ch.maxMana;
     const spot = this._fountainSpot(ch.team, ch.slot);
     ch.x = spot.x; ch.y = spot.y;
-    ch.order = null; ch.atkTarget = ''; ch.atkReadyAt = 0;
+    ch.order = null; ch.attackMove = null; ch.atkTarget = ''; ch.atkReadyAt = 0;
     ch.nav = null; ch.knock = null; ch.burns = [];
+    if (ch._dmgLedger) ch._dmgLedger.length = 0;
     ch.action = 'idle';
     ch.actionSeq++;
     this.kits.reset(ch); // v6: stance back to default, resources refilled (also on respawn)
@@ -2323,8 +2820,8 @@ export class TeamRoom extends Room {
           m.atkReadyAt = now + m.atkMs;
           m.revealUntil = now + BUSH_REVEAL_MS;
           this._atkBatch.push({ f: m.id, t: t.id, r: m.ranged ? 1 : 0 });
-          if (m.ranged) this._queueShot(m, t, m.dmg, now, { kind: 'minion' });
-          else this._dealDamage(m, t, m.dmg, { kind: 'minion' });
+          if (m.ranged) this._queueShot(m, t, m.dmg, now, { kind: 'minion', slot: 'minion' });
+          else this._dealDamage(m, t, m.dmg, { kind: 'minion', slot: 'minion' });
         }
       } else if (!rooted) {
         this.mover.move(m, t.x, t.y, speed, dt, now);
@@ -2511,13 +3008,13 @@ export class TeamRoom extends Room {
         mo.atkReadyAt = now + mo.atkMs;
         mo.revealUntil = now + BUSH_REVEAL_MS;
         this._atkBatch.push({ f: mo.id, t: t.id, r: 0 });
-        this._dealDamage(mo, t, mo.dmg, { kind: 'monster' });
+        this._dealDamage(mo, t, mo.dmg, { kind: mo.epic ? 'epic' : 'monster', slot: mo.epic ? 'epic' : 'neutral' });
         if (mo.kind === 'deadline') {
           // THE DEADLINE slams: champions bunched up with its target get hit too.
           this._fx({ k: 'circle', id: t.id, x: Math.round(t.x), y: Math.round(t.y), r: DEADLINE_CLEAVE_RADIUS, delay: 0, color: 0xff5252 }); // id → vision-filtered
           for (const c of this.champs.values()) {
             if (c === t || c.dead || dist(c, t) > DEADLINE_CLEAVE_RADIUS + c.radius) continue;
-            this._dealDamage(mo, c, mo.dmg * 0.6, { kind: 'monster' });
+            this._dealDamage(mo, c, mo.dmg * 0.6, { kind: 'epic', slot: 'epic' });
           }
         }
       }
@@ -2608,11 +3105,11 @@ export class TeamRoom extends Room {
       const baseDmg = tw.kind === 'core' ? (CORE.dmgChamp || 300) : (TOWER.dmgChampByTier?.[tw.tier] ?? TOWER.dmgChamp);
       const rampPct = cfg.dmgChampRampPct ?? TOWER.dmgChampRampPct;
       dmg = baseDmg * (1 + rampPct * tw.ramp);
-      opts = { kind: 'tower' };
+      opts = { kind: 'tower', slot: 'tower' };
     } else {
       tw.rampId = ''; tw.ramp = 0;
       dmg = (cfg.dmgMinionPctMaxHp ?? TOWER.dmgMinionPctMaxHp) * t.maxHp;
-      opts = { kind: 'tower', trueDmg: true };
+      opts = { kind: 'tower', trueDmg: true, slot: 'tower' };
     }
     this._atkBatch.push({ f: tw.id, t: t.id, r: 1 });
     this._queueShot(tw, t, dmg, now, opts);
@@ -2679,10 +3176,11 @@ export class TeamRoom extends Room {
         ch.mana = Math.min(ch.maxMana, ch.mana + ch.maxMana * FOUNTAIN_MANA_PER_SEC * sec);
         continue;
       }
+      if (ch.undoStack && ch.undoStack.length) this._clearUndo(ch);
       const enemy = otherTeam(ch.team);
       if (dist(ch, FOUNTAIN[enemy]) <= FOUNTAIN_RADIUS) {
         const src = FOUNTAIN_SRC[enemy];
-        this._dealDamage(src, ch, FOUNTAIN_LASER_DPS * sec, { kind: 'fountain', trueDmg: true });
+        this._dealDamage(src, ch, FOUNTAIN_LASER_DPS * sec, { kind: 'fountain', trueDmg: true, slot: 'fountain', label: 'Fountain Laser' });
         if (now >= ch.fountainFxAt) {
           ch.fountainFxAt = now + FOUNTAIN_FX_MS;
           this._fx({ k: 'hit', id: ch.id, color: TEAM_INFO[enemy].color });
@@ -2904,7 +3402,7 @@ export class TeamRoom extends Room {
           this._fx({ k: 'petatk', id: p.id, t: t.id });
           // Pet damage is the OWNER's damage (kill credit, gold, assists, aggro) — kind 'pet'.
           const dmgMul = (1 + (o.petPct || 0)) * (od ? 1.35 : 1);
-          this._dealDamage(o, t, scaledAmount(o.def.pet.dmg, o.level, o.ad, o.ap, o.maxHp) * dmgMul, { kind: 'pet', dmgType: 'magic' });
+          this._dealDamage(o, t, scaledAmount(o.def.pet.dmg, o.level, o.ad, o.ap, o.maxHp) * dmgMul, { kind: 'pet', dmgType: 'magic', slot: 'pet', label: o.def.pet?.name || 'Pet' });
         }
         return;
       }
@@ -2942,7 +3440,7 @@ export class TeamRoom extends Room {
    * passives, amp cap, damage reduction, backdoor guard, shields, lifesteal, assists, aggro + death.
    * Returns the damage dealt.
    */
-  _dealDamage(src, t, raw, { kind = 'atk', trueDmg = false, dmgType = 'physical' } = {}) {
+  _dealDamage(src, t, raw, { kind = 'atk', trueDmg = false, dmgType = 'physical', slot = '', label = '' } = {}) {
     if (this.state.phase !== 'playing' || !this._isAlive(t) || !(raw > 0)) return 0;
     if (t.utype === 'pet') return 0; // pets are invulnerable
     if (t.etype === 'champ' && ((t._stasisUntil || 0) > Date.now() || (t._untargetUntil || 0) > Date.now())) return 0;
@@ -2981,20 +3479,20 @@ export class TeamRoom extends Room {
         if (roleP === 'hot_migration' && src._hotUntil > now) dmg *= this.b2.hotAttack(src, t, raw, now); // batch 2: Cloudy's empowered attack
         if (roleP === 'slipstream' && (now - (src._lastCombatAt || 0) > 3500)) {
           dmg *= 1.25;
-          if (t.etype === 'champ') this._applyCC(t, { slow: { pct: 0.15, ms: 1200 } }, now);
+          if (t.etype === 'champ') this._applyCC(t, { slow: { pct: 0.15, ms: 1200 } }, now, src);
         }
         if (roleP === 'cache_hit') {
           if (src._lastTargetId === t.id) src._cacheStacks = Math.min(4, (src._cacheStacks || 0) + 1);
           else { src._lastTargetId = t.id; src._cacheStacks = 0; }
           dmg *= 1 + src._cacheStacks * 0.06;
           if (src._cacheStacks === 4 && (src.augments || []).includes('evo_cache_prefetch')) {
-            this._dealDamage(src, t, 45, { kind: 'spell', dmgType: 'magic' });
+            this._dealDamage(src, t, 45, { kind: 'spell', dmgType: 'magic', slot: 'p', label: 'Cache Prefetch' });
             src._prefetchUntil = now + 2500;
           }
         }
       } else if (kind === 'skill') {
         if (roleP === 'strict_audit' && t.etype === 'champ') t._auditUntil = now + 2000;
-        if (srcP.has('frost') && t.etype === 'champ') this._applyCC(t, { slow: { pct: 0.25, ms: 1500 } }, now);
+        if (srcP.has('frost') && t.etype === 'champ') this._applyCC(t, { slow: { pct: 0.25, ms: 1500 } }, now, src);
       }
       if (srcP.has('execute') && t.maxHp > 0 && t.hp / t.maxHp < 0.35) dmg *= 1.15;
       if (srcP.has('overclock') && t.maxHp > 0 && t.hp / t.maxHp > 0.5) dmg *= 1.12;
@@ -3021,7 +3519,7 @@ export class TeamRoom extends Room {
           else src._augCd.chain_reaction = now + 6000;
           for (const foe of this.champs.values()) {
             if (!foe.dead && foe.team !== src.team && dist(foe, t) <= 140) {
-              this._dealDamage(src, foe, 55, { kind: 'spell', dmgType: 'magic' });
+              this._dealDamage(src, foe, 55, { kind: 'item', dmgType: 'magic', slot: 'item', label: 'Chain Reaction' });
             }
           }
         }
@@ -3032,7 +3530,7 @@ export class TeamRoom extends Room {
       dmg = Math.min(dmg, ampCeiling);
       if ((src._redBuffUntil || 0) > now && t.etype !== 'struct') {
         dmg += 18;
-        if (t.etype === 'champ') this._applyCC(t, { slow: { pct: 0.2, ms: 1500 } }, now);
+        if (t.etype === 'champ') this._applyCC(t, { slow: { pct: 0.2, ms: 1500 } }, now, src);
       }
     }
     if (t.etype === 'champ') {
@@ -3052,11 +3550,24 @@ export class TeamRoom extends Room {
         this._recalc(t, now);
       }
       if (tgtP.has('thorns') && src && src.etype === 'champ' && !trueDmg && (kind === 'atk' || kind === 'skill')) {
-        src.hp = Math.max(1, src.hp - dmg * 0.18);
+        const reflect = Math.min(dmg * 0.18, Math.max(0, src.hp - 1));
+        if (reflect > 0) {
+          src.hp -= reflect;
+          const refAmt = Math.round(reflect);
+          if (refAmt >= 1) {
+            if (!src._dmgLedger) src._dmgLedger = [];
+            recordDamageLedger(src._dmgLedger, {
+              ts: now, sourceId: t.id, sourceName: t.name, champ: t.champ, entityKind: 'champ',
+              slot: 'item', kind: 'item', dmgType: 'magic', amount: refAmt, label: 'Thorns',
+            }, DEATH_RECAP_MAX_ENTRIES);
+            if (t._stats && t.team !== src.team) t._stats.dmgChamps += refAmt;
+            if (src._stats) src._stats.dmgTaken += refAmt;
+          }
+        }
       }
       if (tgtP.has('lifeline') && (t._lifelineCd || 0) <= now && (t.hp - dmg) / Math.max(1, t.maxHp) < 0.3) {
         t._lifelineCd = now + 45000;
-        this._addShield(t, 260, now + 3000);
+        this._addShield(t, 260, now + 3000, t);
       }
       const tAugs = t.augments || [];
       if (tAugs.includes('last_stand')) {
@@ -3075,8 +3586,12 @@ export class TeamRoom extends Room {
       }
     }
     if (!(dmg > 0)) return 0;
+    if (src?.champ) this._clearUndo(src);
+    if (t?.champ) this._clearUndo(t);
     const dealt = dmg;
     const hp0 = t.hp; // batch 1: lifesteal counts HP actually removed (shield absorption excluded)
+    let shieldAbsorbed = 0;
+    let budgetAbsorbed = 0;
 
     if (t.etype === 'champ') {
       // Shields soak first (soonest-expiring first); CORS Bypass deals 1.5x to shields.
@@ -3087,11 +3602,17 @@ export class TeamRoom extends Room {
           if (dmg <= 0) break;
           const soak = Math.min(sh.amt, dmg * sMul);
           sh.amt -= soak;
-          dmg -= soak / sMul;
+          const blocked = soak / sMul;
+          shieldAbsorbed += blocked;
+          dmg -= blocked;
         }
         t.shields = t.shields.filter((sh) => sh.amt > 0.5);
       }
-      if (t.def?.kit?.budget) dmg = this.b2.budget.absorb(t, dmg, now, !trueDmg); // batch 2: Ledger's budget soaks physical and magic damage after shields, before HP
+      if (t.def?.kit?.budget) {
+        const preBudget = dmg;
+        dmg = this.b2.budget.absorb(t, dmg, now, !trueDmg); // batch 2: Ledger's budget soaks physical and magic damage after shields, before HP
+        budgetAbsorbed = Math.max(0, preBudget - dmg);
+      }
       if (this.rewind.links.size) dmg = this.rewind.shareDamage(t, dmg, now); // v6 Buddy System: share, never lethal
       t.hp -= dmg;
       t.lastDamagedAt = now;
@@ -3104,6 +3625,31 @@ export class TeamRoom extends Room {
         this._callForHelp(src, t, now);
       }
       t.lastHitKind = src?.etype === 'unit' ? (src.epic ? 'epic' : src.utype) : (src?.etype === 'struct' ? 'tower' : (kind === 'fountain' ? 'fountain' : src?.etype));
+      // Death recap ledger & match stats (clamp lethal overkill to remaining hp + absorbed shield/budget).
+      const hpLost = Math.max(0, Math.max(0, hp0) - Math.max(0, t.hp));
+      const clampedDmg = Math.round(Math.min(dealt, shieldAbsorbed + budgetAbsorbed + hpLost));
+      if (clampedDmg >= 1) {
+        if (!t._dmgLedger) t._dmgLedger = [];
+        const rs = recapSourceOf(this, src, kind, slot);
+        const effDmgType = trueDmg ? 'true' : (dmgType === 'magic' ? 'magic' : 'physical');
+        recordDamageLedger(t._dmgLedger, {
+          ts: now,
+          sourceId: rs.sourceId,
+          sourceName: rs.sourceName,
+          champ: rs.champ,
+          entityKind: rs.entityKind,
+          slot: rs.slot,
+          kind,
+          dmgType: effDmgType,
+          amount: clampedDmg,
+          ...(label ? { label } : {}),
+        }, DEATH_RECAP_MAX_ENTRIES);
+        if (t._stats) t._stats.dmgTaken += clampedDmg;
+        const attacker = src?.ownerId ? this.champs.get(src.ownerId) : src;
+        if (attacker && attacker.etype === 'champ' && attacker.team !== t.team && attacker._stats) {
+          attacker._stats.dmgChamps += clampedDmg;
+        }
+      }
     } else if (t.etype === 'unit') {
       t.hp -= dmg;
       t.hitSeq = (t.hitSeq + 1) >>> 0;
@@ -3115,6 +3661,11 @@ export class TeamRoom extends Room {
       t.hp -= dmg;
       t.lastDamagedAt = now;
       if (src && src.etype === 'champ') t.lastChampDamageAt = now;
+      const structDmg = Math.round(Math.min(dealt, Math.max(0, hp0)));
+      const attacker = src?.ownerId ? this.champs.get(src.ownerId) : src;
+      if (structDmg > 0 && attacker && attacker.etype === 'champ' && attacker.team !== t.team && attacker._stats) {
+        attacker._stats.dmgStructs += structDmg;
+      }
     }
 
     // Lifesteal heals from attack + skill damage.
@@ -3148,14 +3699,35 @@ export class TeamRoom extends Room {
     return false;
   }
 
-  _heal(ch, amount) {
-    if (!ch || ch.dead || !(amount > 0)) return;
-    ch.hp = Math.min(ch.maxHp, ch.hp + amount * this._healMul(ch));
+  _recapSource(src, kind, slot = '') {
+    return recapSourceOf(this, src, kind, slot);
   }
 
-  _addShield(ch, amount, until) {
+  _recapKillerFromSrc(src) {
+    if (!src) return null;
+    const rs = recapSourceOf(this, src, '', '');
+    return { id: rs.sourceId, name: rs.sourceName, champ: rs.champ, entityKind: rs.entityKind };
+  }
+
+  _heal(ch, amount, caster = null) {
+    if (!ch || ch.dead || !(amount > 0)) return;
+    const before = ch.hp;
+    ch.hp = Math.min(ch.maxHp, ch.hp + amount * this._healMul(ch));
+    const restored = Math.round(Math.max(0, ch.hp - before));
+    const credit = caster || ch;
+    if (restored > 0 && credit?._stats) credit._stats.healShield += restored;
+  }
+
+  _addShield(ch, amount, until, caster = null) {
     if (!ch || ch.dead || !(amount > 0)) return;
     ch.shields.push({ amt: amount, until });
+    const credit = caster || ch;
+    const granted = Math.round(amount);
+    if (granted > 0 && credit?._stats) credit._stats.healShield += granted;
+  }
+
+  _creditCc(t, ms, src) {
+    creditCc(this, t, ms, src);
   }
 
   /** Timed stat buff (tag = skill slot / 'ghost'). Re-casting refreshes it. `hidden` = not in the synced tags. */
@@ -3290,17 +3862,19 @@ export class TeamRoom extends Room {
     if (now < ch.stunnedUntil && !act.usableWhileStunned) return false;
     if (now < (ch.airUntil || 0) || now < (ch.suppressUntil || 0)) return false; // never under airborne / suppress
     ch._activeCd = now + act.cd * 1000;
+    this._clearUndo(ch);
     if (act.id === 'stasis') {
       ch._stasisUntil = now + act.ms;
       ch.stunnedUntil = Math.max(ch.stunnedUntil || 0, now + act.ms);
       ch.order = null;
+      ch.attackMove = null;
       this._fx({ k: 'buff', sid: ch.id, color: 0xffd23f });
     } else if (act.id === 'cleanse') {
       this.cc.cleanse(ch, now); // v6.1: stun root slow silence knock + every cleanse:true CC (airborne / suppress stay)
       this._addBuff(ch, 'cleanse_ms', { msPct: 0.35 }, now + act.ms, true);
       this._fx({ k: 'buff', sid: ch.id, color: 0x39ff14 });
     } else if (act.id === 'veil') {
-      this._addShield(ch, act.shield || 240, now + 3000);
+      this._addShield(ch, act.shield || 240, now + 3000, ch);
       this._addBuff(ch, 'veil_ms', { msPct: 0.3 }, now + act.ms, true);
       ch._stealthUntil = now + act.ms;
       this._fx({ k: 'buff', sid: ch.id, color: 0xb084ff });
@@ -3325,6 +3899,7 @@ export class TeamRoom extends Room {
     const ratio = d > WARD.castRange ? WARD.castRange / d : 1;
     const pos = clampToMap(ch.x + (ax - ch.x) * ratio, ch.y + (ay - ch.y) * ratio, 16);
     ch._wardCd = now + WARD.cdMs;
+    this._clearUndo(ch);
     const id = 'u' + (this._nextUnitId++);
     const s = new TeamUnit();
     const rec = {
@@ -3354,6 +3929,7 @@ export class TeamRoom extends Room {
       }
     }
     this._fx({ k: 'circle', x: Math.round(pos.x), y: Math.round(pos.y), r: 220, delay: 0, color: 0x39ff14 });
+    if (ch._stats) ch._stats.wardsPlaced += 1;
     return true;
   }
 
@@ -3386,7 +3962,7 @@ export class TeamRoom extends Room {
     v.hp = 0;
     v.deaths++;
     v.respawnAt = now + respawnMs(v.level);
-    v.order = null; v.atkTarget = ''; v.recallUntil = 0;
+    v.order = null; v.attackMove = null; v.atkTarget = ''; v.recallUntil = 0;
     v.buffs.length = 0; v.shields.length = 0; v.regens.length = 0;
     v.stunnedUntil = 0; v.rootedUntil = 0; v.slowUntil = 0; v.slowPct = 0;
     v.knock = null; v.nav = null; v.burns = [];
@@ -3397,6 +3973,10 @@ export class TeamRoom extends Room {
     v.actionSeq++;
 
     const killer = this._resolveKiller(v, src, now);
+    if (!v.isBot) {
+      const recapKiller = killer || this._recapKillerFromSrc(src);
+      this._sendTo(v.id, 'deathRecap', buildDeathRecap(v._dmgLedger, recapKiller, now));
+    }
     if (killer) this.chain.onKill(killer, v, now); // batch 1: Closer R refunds Q on a kill
     const assisters = [];
     for (const [id, at] of v.damagers) {
@@ -3418,14 +3998,30 @@ export class TeamRoom extends Room {
       if (!this._firstBlood) {
         this._firstBlood = true;
         gold += FIRST_BLOOD_BONUS;
-        this._announce({ title: '🩸 FIRST BLOOD', sub: `${killer.name} found the first bug in ${v.name}`, color, big: true });
+        this._announce({ cue: 'first_blood', team: killer.team, title: '🩸 FIRST BLOOD', sub: `${killer.name} found the first bug in ${v.name}`, color, big: true });
       }
       this._giveGold(killer, gold, v.x, v.y);
       this._feed({ text: `💻 ${fill(pick(KILL_LINES), { a: killer.name, b: v.name })}`, color, a: killer.id, b: v.id });
+      // Multi-kill tracking: 10 s window for kills 2/3/4; 30 s window for 4->5 Penta.
+      if ((killer._multiUntil || 0) > now) {
+        killer._multiCount = Math.min(5, (killer._multiCount || 1) + 1);
+      } else {
+        killer._multiCount = 1;
+      }
+      killer._multiUntil = killer._multiCount === 4 ? now + 30000 : (killer._multiCount >= 5 ? 0 : now + 10000);
+      if (killer._multiCount === 2) {
+        this._announce({ cue: 'double', title: 'DOUBLE KILL', sub: `${killer.name} — 2x Hotfix`, color, team: killer.team });
+      } else if (killer._multiCount === 3) {
+        this._announce({ cue: 'triple', title: 'TRIPLE KILL', sub: `${killer.name} — Sprint Hat-Trick`, color, team: killer.team });
+      } else if (killer._multiCount === 4) {
+        this._announce({ cue: 'quadra', title: 'QUADRA KILL', sub: `${killer.name} — 4x Production Deploy`, color, team: killer.team, big: true });
+      } else if (killer._multiCount >= 5) {
+        this._announce({ cue: 'penta', title: 'PENTA KILL', sub: `${killer.name} — FULL REPO WIPE`, color, team: killer.team, big: true });
+      }
       const tier = STREAKS[killer.streak];
-      if (tier) this._announce({ title: `${tier.icon} ${killer.name} ${tier.label}`, sub: `${killer.streak} kills without dying`, color });
+      if (tier) this._announce({ cue: 'streak', team: killer.team, title: `${tier.icon} ${killer.name} ${tier.label}`, sub: `${killer.streak} kills without dying`, color });
       if (vStreak >= SHUTDOWN_MIN_STREAK) {
-        this._announce({ title: `💥 SHUTDOWN +${bounty}g! ${killer.name} ended ${v.name}'s streak`, sub: `${vStreak}-kill streak closed as Won't Fix`, color });
+        this._announce({ cue: 'shutdown', team: killer.team, title: `💥 SHUTDOWN +${bounty}g! ${killer.name} ended ${v.name}'s streak`, sub: `${vStreak}-kill streak closed as Won't Fix`, color });
       }
       if (assisters.length) {
         const each = ASSIST_GOLD / assisters.length;
@@ -3453,6 +4049,25 @@ export class TeamRoom extends Room {
     } else {
       const key = v.lastHitKind && EXECUTE_LINES[v.lastHitKind] ? v.lastHitKind : 'other';
       this._feed({ text: `☠️ ${fill(pick(EXECUTE_LINES[key]), { b: v.name })}`, color: '#8890a0', b: v.id });
+    }
+    // Ace check: every champion on victim's team (team size >= 2) is currently dead.
+    let teamSize = 0, teamDead = 0;
+    for (const c of this.champs.values()) {
+      if (c.team !== v.team) continue;
+      teamSize++;
+      if (c.dead) teamDead++;
+    }
+    if (teamSize >= 2 && teamDead === teamSize) {
+      const other = otherTeam(v.team);
+      const otherName = TEAM_INFO[other]?.name || other;
+      this._announce({
+        cue: 'ace',
+        title: 'ACE',
+        sub: `${otherName} cleared the whole team — push now!`,
+        color: TEAM_INFO[other]?.css || '#ffd23f',
+        team: other,
+        big: true,
+      });
     }
     this.b2.onTakedown(v, killer, assisters, now); // batch 2: a Recruiter among them drops CVs at the death point
     this.bots.onChampDeath(v, killer);
@@ -3542,9 +4157,9 @@ export class TeamRoom extends Room {
       const b = def.buff;
       if (team === 'blue') { this.state.buffBlue = b.id; this.state.buffBlueUntil = now + b.ms; }
       else { this.state.buffRed = b.id; this.state.buffRedUntil = now + b.ms; }
-      this._announce({ title: `⏰ ${t.name} met THE DEADLINE — their bugs are empowered!`, sub: `${def.reward} · +${def.teamGold} gold each`, color: t.css, big: true });
+      this._announce({ cue: 'deadline', team, title: `⏰ ${t.name} met THE DEADLINE — their bugs are empowered!`, sub: `${def.reward} · +${def.teamGold} gold each`, color: t.css, big: true });
     } else {
-      this._announce({ title: `✨ ${t.name} fixed the CEO's bug (+${def.teamGold} gold each)`, sub: `${killer.name} landed the final commit`, color: '#ffd700', big: true });
+      this._announce({ cue: 'golden', team, title: `✨ ${t.name} fixed the CEO's bug (+${def.teamGold} gold each)`, sub: `${killer.name} landed the final commit`, color: '#ffd700', big: true });
     }
     this._feed({ text: `${id === 'golden' ? '✨' : '⏰'} ${killer.name} secured ${def.title} for ${teamLabel(team)}`, color: t.css, a: killer.id });
     this.bots.onEpicKilled(id, team);
@@ -3565,6 +4180,8 @@ export class TeamRoom extends Room {
     const owner = TEAM_INFO[s.team];
     const where = s.tier === 1 ? `${s.lane} Firewall` : s.tier === 2 ? `inner ${s.lane} Firewall` : `${s.lane} ${TOWER_NAMES[3]}`;
     this._announce({
+      cue: 'tower_down',
+      team: s.team,
       title: `🔥 ${owner.name}'s ${where} is down!`,
       sub: s.tier === 3 ? `The ${CORE_NAME} is exposed (rebuilds in ${Math.round((TOWER.tier3RespawnMs || 180000) / 1000)}s) · +${TOWER_GOLD_TEAM} gold for every ${teamLabel(winner)} dev`
         : `+${TOWER_GOLD_TEAM} gold for every ${teamLabel(winner)} dev`,
@@ -3596,6 +4213,8 @@ export class TeamRoom extends Room {
     const owner = TEAM_INFO[s.team];
     const where = `${s.lane} ${TOWER_NAMES[3]}`;
     this._announce({
+      cue: 'tower_respawn',
+      team: s.team,
       title: `🛡️ ${owner.name}'s ${where} has respawned!`,
       sub: `Super minions halted in ${s.lane} lane`,
       color: owner.css,

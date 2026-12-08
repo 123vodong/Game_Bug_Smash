@@ -21,6 +21,7 @@ import { TEAM_INFO, TEAM_SIZE, INVENTORY_SLOTS } from '../../../shared/moba/rule
 import {
   FONT_TITLE, FONT_MONO, FONT_UI, pin, drawPanel, fillRR, strokeRR, slotAt, fmtGold, laneRank, clipName,
 } from './uiKit.js';
+import { ensureItemTextures, applyItemIcon } from './itemIcons2d.js';
 
 const DEPTH = 88;
 const PW = 1200, PH = 404;
@@ -47,6 +48,7 @@ export class Scoreboard {
       red: this._buildColumn('red', 12 + COL_W + COL_GAP),
     };
     pin(this.root);
+    this._unsubItemTex = ensureItemTextures(scene, () => { if (this._visible) this._render(); });
     scene.events.once('shutdown', () => this.destroy());
   }
 
@@ -77,6 +79,8 @@ export class Scoreboard {
 
   destroy() {
     this._visible = false;
+    this._unsubItemTex?.();
+    this._unsubItemTex = null;
     if (this.root && this.root.scene) this.root.destroy();
   }
 
@@ -159,16 +163,20 @@ export class Scoreboard {
     const ig = s.add.graphics();
     ig.lineStyle(1, 0xffffff, 0.12);
     const items = [];
+    const itemObjs = [];
     for (let k = 0; k < INVENTORY_SLOTS; k++) {
       const ix = C.items + k * 24 + 11;
       strokeRR(ig, ix - 11, mid - 11, 22, 22, 4);
-      items.push(s.add.text(ix, mid + 1, '', { fontSize: 15, padding: { y: 3 } }).setOrigin(0.5));
+      const img = s.add.image(ix, mid, '__DEFAULT').setDisplaySize(20, 20).setVisible(false);
+      const txt = s.add.text(ix, mid + 1, '', { fontSize: 15, padding: { y: 3 } }).setOrigin(0.5).setVisible(false);
+      items.push({ img, txt });
+      itemObjs.push(img, txt);
     }
     const empty = s.add.text(C.name, mid, '— open seat —', {
       fontFamily: FONT_MONO, fontSize: 12, color: '#4a5a72',
     }).setOrigin(0, 0.5);
-    const cells = [portrait, emoji, name, sub, lv, kda, cs, gold, ig, ...items];
-    c.add([bg, ...cells, pimg, dead, empty]);
+    const cells = [portrait, emoji, name, sub, lv, kda, cs, gold, ig];
+    c.add([bg, ...cells, ...itemObjs, pimg, dead, empty]);
     this._body.add(c);
     return { c, bg, emoji, pimg, pkey: null, dead, name, sub, lv, kda, cs, gold, items, cells, empty, look: '' };
   }
@@ -240,7 +248,13 @@ export class Scoreboard {
         strokeRR(r.bg, 0, 0, COL_W, ROW_H, 8);
       }
       for (const o of r.cells) o.setVisible(!!ch);
-      if (!ch) r.pimg.setVisible(false);
+      if (!ch) {
+        r.pimg.setVisible(false);
+        for (let k = 0; k < r.items.length; k++) {
+          r.items[k].img.setVisible(false);
+          r.items[k].txt.setVisible(false);
+        }
+      }
       r.empty.setVisible(!ch);
       r.dead.setVisible(!!ch && !!ch.dead);
       r.c.setAlpha(ch && ch.dead ? 0.55 : 1);
@@ -274,8 +288,9 @@ export class Scoreboard {
         r.cs.setText(String(ch.cs | 0));
         r.gold.setText(ch.gold == null ? '—' : fmtGold(ch.gold));   // null = never seen (hidden enemy)
         for (let k = 0; k < INVENTORY_SLOTS; k++) {
-          const it = ITEMS[slotAt(ch.items, k)];
-          r.items[k].setText(it ? it.emoji : '');
+          const id = slotAt(ch.items, k);
+          const it = ITEMS[id];
+          applyItemIcon(this.scene, r.items[k].img, r.items[k].txt, it ? id : '', 20, it ? it.emoji : '');
         }
       }
     }
