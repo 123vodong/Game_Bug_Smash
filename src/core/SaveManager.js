@@ -6,7 +6,7 @@
 // `muted` is never renamed, and `reset()` stays the one wipe.
 //   settings      { volume, shake, flashes, sfxVolume, musicVolume, announcerVolume,
 //                   camEdgeSpeed, camLock, castMode, slotCastModes, attackMoveCursor,
-//                   targetChampsMode, keybinds, quality, reducedMotion }
+//                   targetChampsMode, keybinds, quality, reducedMotion, colorblind }
 //   flags         { welcomeSeen, coachCampaign, tipsArena, tipsSiege }  (any JSON value; falsy = unset)
 //   levelStars    { [levelId]: 0..3 }   — best stars per campaign level
 //   career        += teamPractice, teamTakedowns, bestStreak, campaignLevels, campaignStars
@@ -74,6 +74,7 @@ const SETTINGS_DEFAULTS = {
   keybinds: { ...DEFAULT_KEYBINDS },
   quality: 'high',
   reducedMotion: false,
+  colorblind: false,
 };
 // Tutorial flags that "replay tutorials" clears. welcomeSeen is kept (it's the name card).
 const TUTORIAL_FLAGS = ['coachCampaign', 'tipsArena', 'tipsSiege'];
@@ -147,6 +148,7 @@ function normalizeSettings(raw) {
   s.keybinds = sanitizeKeybinds(src.keybinds);
   s.quality = QUALITY_PRESETS.has(src.quality) ? src.quality : SETTINGS_DEFAULTS.quality;
   s.reducedMotion = src.reducedMotion === undefined ? SETTINGS_DEFAULTS.reducedMotion : !!src.reducedMotion;
+  s.colorblind = src.colorblind === undefined ? SETTINGS_DEFAULTS.colorblind : !!src.colorblind;
   return s;
 }
 

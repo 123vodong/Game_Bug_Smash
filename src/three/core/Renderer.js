@@ -139,6 +139,14 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
   let reducedMotion = !!prevSavedSettings.reducedMotion;
   let inSetReducedMotion = false;
   let pausedForScreenshot = false;
+  let storyClearedWon = false;
+
+  const applyColorblindClass = (flag) => {
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.classList.toggle('bs-colorblind', !!flag);
+    }
+  };
+  applyColorblindClass(prevSavedSettings.colorblind);
 
   const pipeline = { depthEnabled: false, useComposer: false, iblEnabled: false };
   const ndc = new THREE.Vector2(), ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hit = new THREE.Vector3(), v3 = new THREE.Vector3();
@@ -815,6 +823,8 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     } else if (me && b.team) {
       annOpts.ours = b.team === me.team;
     }
+    if (Number.isFinite(b.streak)) annOpts.streak = b.streak;
+    if (Number.isFinite(b.bounty)) annOpts.bounty = b.bounty;
     try {
       if (cue && typeof AudioManager.announcer === 'function') {
         const played = AudioManager.announcer(cue, annOpts);
@@ -826,15 +836,16 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
   }
 
   function deriveBgmState(st, srvNow) {
+    if (storyClearedWon) return 'victory';
     if (!st) return 'lobby';
     const ph = st.phase;
     if (!ph || ph === 'lobby' || ph === 'room' || ph === 'select' || ph === 'loading') return 'lobby';
-    if (ph === 'ended' || st.winner) return 'ended';
-    if (ph !== 'playing') return 'lobby';
-    if (st.startedAt > 0 && srvNow > 0 && (srvNow - st.startedAt) >= CRUNCH_MS) return 'crunch';
-    if ((st.buffBlue === 'deadline' && srvNow < (st.buffBlueUntil || 0)) || (st.buffRed === 'deadline' && srvNow < (st.buffRedUntil || 0))) {
-      return 'teamfight';
+    if (ph === 'ended' || st.winner) {
+      const meEnd = st.champions && st.champions.get ? st.champions.get(source.localId) : null;
+      const won = !meEnd || !!(st.winner && meEnd.team === st.winner);
+      return won ? 'victory' : 'ended';
     }
+    if (ph !== 'playing') return 'lobby';
     const me = st.champions && st.champions.get ? st.champions.get(source.localId) : null;
     const fx = me && !me.dead ? me.x : camCx;
     const fy = me && !me.dead ? me.y : camCy;
@@ -852,17 +863,29 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
         if (myTeam && c.team !== myTeam && d <= 1400) enemyNear++;
       });
     }
-    let epicEngaged = false;
+    let bossEngaged = false;
     if (st.units && st.units.forEach) {
       st.units.forEach((u) => {
-        if (epicEngaged || !u || u.alive === false) return;
-        if (u.kind !== 'deadline' && u.kind !== 'golden') return;
+        if (bossEngaged || !u || u.alive === false) return;
+        const isStoryBoss = !!(u._story && ((typeof u.kind === 'string' && u.kind.startsWith('boss_')) || (u._spec && u._spec.boss)));
+        if (isStoryBoss) {
+          if (u._aggro || (u.maxHp > 0 && u.hp < u.maxHp * 0.995) || Math.hypot(u.x - fx, u.y - fy) <= 1350) {
+            bossEngaged = true;
+          }
+          return;
+        }
+        if (u.kind !== 'deadline' && u.kind !== 'golden' && u.kind !== 'herald') return;
         if (u.maxHp > 0 && u.hp < u.maxHp * 0.99 && Math.hypot(u.x - fx, u.y - fy) <= 1600) {
-          epicEngaged = true;
+          bossEngaged = true;
         }
       });
     }
-    if (epicEngaged || (nearTotal >= 4 && nearBlue >= 1 && nearRed >= 1)) return 'teamfight';
+    if (bossEngaged) return 'boss';
+    if (st.startedAt > 0 && srvNow > 0 && (srvNow - st.startedAt) >= CRUNCH_MS) return 'crunch';
+    if ((st.buffBlue === 'deadline' && srvNow < (st.buffBlueUntil || 0)) || (st.buffRed === 'deadline' && srvNow < (st.buffRedUntil || 0))) {
+      return 'teamfight';
+    }
+    if (nearTotal >= 4 && nearBlue >= 1 && nearRed >= 1) return 'teamfight';
     if ((Date.now() - lastLocalCombatAt <= 6000) || enemyNear >= 2) return 'skirmish';
     return 'laning';
   }
@@ -1019,12 +1042,27 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
         if (typeof camBox.setShake === 'function') camBox.setShake(s.shake);
       }
       setReducedMotion(s.reducedMotion);
+      applyColorblindClass(s.colorblind);
       if (s.quality && s.quality !== prevSavedSettings.quality && s.quality !== quality.level) {
         quality.set(s.quality);
       }
       prevSavedSettings = s;
     });
     if (typeof offSettings === 'function') offs.push(offSettings);
+
+    if (source && typeof source.on === 'function') {
+      const offStoryAudio = source.on('story', (m) => {
+        if (disposed || !m) return;
+        if (m.k === 'cleared') {
+          storyClearedWon = true;
+          lastBgmState = 'victory';
+          try { AudioManager.music?.setState?.('victory'); } catch (_) { /* ignore */ }
+        } else if (m.k === 'say') {
+          try { AudioManager.duckForDialogue?.(900); } catch (_) { /* ignore */ }
+        }
+      });
+      if (typeof offStoryAudio === 'function') offs.push(offStoryAudio);
+    }
 
     const { input, hud, units } = mods;
     if (input && hud) {

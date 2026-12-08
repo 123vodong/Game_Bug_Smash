@@ -175,7 +175,7 @@ export function createHud({ source, project, mode, opts = {} }) {
   const root = document.createElement('div'); root.id = 'bsh-root';
   root.addEventListener('contextmenu', (e) => e.preventDefault());
   root.addEventListener('wheel', (e) => {
-    if (!e.target.closest('.bsx-shop-l, .bsx-shop-r, .bsx-pb, .lob-list, .bsx-m-body, .bsh-settings-body, .end-box, .bsh-recap-body')) e.preventDefault();
+    if (!e.target.closest('.bsx-shop-l, .bsx-shop-r, .bsx-pb, .lob-list, .bsx-m-body, .bsh-settings-body, .end-box, .bsh-recap-body, .bsh-help-grid')) e.preventDefault();
   }, { passive: false });
   document.body.appendChild(root);
   let disposed = false;
@@ -453,10 +453,141 @@ export function createHud({ source, project, mode, opts = {} }) {
   }
   const bScaleUp = el(scaleBox, 'button', 'bsh-scb', '+'); bScaleUp.title = 'Increase HUD size';
   const bScaleDn = el(scaleBox, 'button', 'bsh-scb', '-'); bScaleDn.title = 'Decrease HUD size';
+  const bHelp = el(scaleBox, 'button', 'bsh-scb bsh-help-btn', '?');
+  bHelp.type = 'button';
+  bHelp.dataset.act = 'controls-help';
+  bHelp.title = 'Controls Cheatsheet (? / F1)';
+  bHelp.setAttribute('aria-label', 'Controls Cheatsheet');
   let myMasteryLv = 1, myMasteryChamp = '', emoteCdUntil = 0;
   const bEmote = el(scaleBox, 'button', 'bsh-scb bsh-emote-btn', `${masteryCrestSvg(1, 16)}<i class="em-cd" hidden></i>`);
   bEmote.title = 'Emote Wheel (Hold T) / Flash Mastery Crest (Ctrl+6)';
   const bEmoteCd = bEmote.querySelector('.em-cd');
+
+  // ---- Cyber-IDE Controls Cheatsheet Overlay (? / F1 / [?] button) ----
+  const trH = (key, fb) => { const s = t(key); return s && s !== key ? s : fb; };
+  let helpOpen = false;
+  const helpEl = el(root, 'div', 'bsh-help-ov bsh-pop');
+  helpEl.hidden = true;
+  helpEl.setAttribute('role', 'dialog');
+  helpEl.setAttribute('aria-modal', 'true');
+  helpEl.setAttribute('aria-label', 'Controls Cheatsheet');
+
+  function renderHelpModal() {
+    const sections = [
+      {
+        title: trH('ctrl.combat', 'COMBAT & SKILLS'),
+        icon: 'target',
+        col: '#ff6b6b',
+        rows: [
+          ['R-Click', 'Move / Attack Target'],
+          ['Q W E R', 'Cast Champion Skills'],
+          ['D / F', 'Summoner Spells'],
+          ['A / Space', 'Attack-Move / Nearest'],
+          ['S', 'Stop Current Action'],
+        ],
+      },
+      {
+        title: trH('ctrl.economy', 'SHOP & ITEMS'),
+        icon: 'shop',
+        col: '#f0d58a',
+        rows: [
+          ['P', 'Open Office Shop'],
+          ['1 - 6', 'Use Active Item'],
+          ['B', 'Recall to Base'],
+          ['4', 'Place CCTV Ward'],
+          ['C', 'Champion Telemetry'],
+        ],
+      },
+      {
+        title: trH('ctrl.tactical', 'TACTICAL & COMMS'),
+        icon: 'chat',
+        col: '#0ac8b9',
+        rows: [
+          ['G (Hold)', 'Tactical Ping Wheel'],
+          ['T', 'Emote Wheel / Story Talk'],
+          ['Ctrl + 6', 'Flash Mastery Crest'],
+          ['Enter', 'Team Chat'],
+          ['Tab', 'Standup Scoreboard'],
+        ],
+      },
+      {
+        title: trH('ctrl.camera', 'CAMERA & SYSTEM'),
+        icon: 'camera',
+        col: '#7ec8ff',
+        rows: [
+          ['Y', 'Toggle Camera Lock'],
+          ['Space', 'Center Camera'],
+          ['M', 'Mute All Audio'],
+          ['? / F1', 'Controls Cheatsheet'],
+          ['Esc', 'Pause & Settings'],
+        ],
+      },
+    ];
+    const gridHtml = sections.map((sec) => {
+      const rHtml = sec.rows.map(([k, v]) => (
+        `<div class="bsh-help-row"><kbd class="bsh-help-k">${esc(k)}</kbd><span>${esc(v)}</span></div>`
+      )).join('');
+      return `<section class="bsh-help-sec"><h4 style="color:${sec.col}">${hudIconHtml(sec.icon, 13, sec.col)}<span>${esc(sec.title)}</span></h4>${rHtml}</section>`;
+    }).join('');
+    helpEl.innerHTML = `<div class="bsh-help-box">`
+      + `<div class="bsh-help-hd">`
+      + `<div class="bsh-help-tl">${hudIconHtml('keyboard', 17, '#0ac8b9')}<div><b>${esc(trH('ctrl.title', 'CONTROLS CHEATSHEET'))}</b><small>${esc(trH('ctrl.sub', 'Press ? or F1 anytime to toggle'))}</small></div></div>`
+      + `<button type="button" class="bsh-btn bsh-help-x" data-hc="close" aria-label="Close">${hudIconHtml('close', 14)}</button>`
+      + `</div>`
+      + `<div class="bsh-help-grid">${gridHtml}</div>`
+      + `<div class="bsh-help-foot"><button type="button" class="bsh-btn" data-hc="close">${esc(trH('ctrl.close', 'CLOSE (ESC)'))}</button></div>`
+      + `</div>`;
+  }
+  function setHelpOpen(next) {
+    const on = !!next;
+    if (helpOpen === on) return;
+    helpOpen = on;
+    if (helpOpen) renderHelpModal();
+    helpEl.hidden = !helpOpen;
+    bHelp.classList.toggle('on', helpOpen);
+  }
+  helpEl.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    if (e.target === helpEl || e.target.closest('[data-hc="close"]')) {
+      e.preventDefault();
+      AudioManager.uiClick?.();
+      setHelpOpen(false);
+    }
+  });
+  bHelp.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    AudioManager.uiClick?.();
+    setHelpOpen(!helpOpen);
+  });
+  const onHelpKey = (e) => {
+    if (disposed || e.repeat) return;
+    const tag = e.target && e.target.tagName;
+    const typing = !!(tag && /^(INPUT|TEXTAREA)$/.test(tag));
+    if (e.key === 'Escape' && helpOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      setHelpOpen(false);
+      return;
+    }
+    if (typing) return;
+    if (e.key === '?' || e.key === 'F1') {
+      e.preventDefault();
+      e.stopPropagation();
+      AudioManager.uiClick?.();
+      setHelpOpen(!helpOpen);
+    }
+  };
+  addEventListener('keydown', onHelpKey, true);
+
+  // Sync persisted colorblind body class on boot & live settings updates
+  const syncColorblind = (s) => {
+    try {
+      const cb = s ? !!s.colorblind : !!SaveManager.getSettings().colorblind;
+      document.body.classList.toggle('bs-colorblind', cb);
+    } catch (_) { /* ignore */ }
+  };
+  syncColorblind(null);
   const setUserScale = (delta) => {
     userScale = Math.round(Math.max(0.7, Math.min(1.25, userScale + delta)) * 100) / 100;
     try { localStorage.setItem(SCALE_KEY, String(userScale)); } catch (_) { /* ignore */ }
@@ -510,7 +641,7 @@ export function createHud({ source, project, mode, opts = {} }) {
     onTogglePause: () => extras.togglePause(),
   });
   fit();
-  const modalOpen = () => augs.isOpen() || endScr.isOpen() || extras.pauseOpen();
+  const modalOpen = () => helpOpen || augs.isOpen() || endScr.isOpen() || extras.pauseOpen();
 
   // ---- Waiting / Lobby phase overlay ----
   const lobbyEl = el(root, 'div', 'bsx-lobby bsh-pop'); lobbyEl.hidden = true;
@@ -696,7 +827,10 @@ export function createHud({ source, project, mode, opts = {} }) {
   // Gold pop pool (world-anchored at spawn, clean monospace gold text)
   const goldPool = []; let goldI = 0;
   for (let i = 0; i < 8; i++) goldPool.push(el(root, 'div', 'bsh-gold bsh-stroke bsh-mono'));
-  const offs = [onLangChange(() => { lobbySig = ''; tooltip.hide(); })];
+  const offs = [
+    onLangChange(() => { lobbySig = ''; tooltip.hide(); if (helpOpen) renderHelpModal(); }),
+    SaveManager.onSettingsChange(syncColorblind),
+  ];
   const sub = (type, fn) => { const o = source.on(type, (m) => { if (disposed) return; fn(m); }); if (typeof o === 'function') offs.push(o); };
   sub('gold', (m) => {
     if (lowFx || !m || !Number.isFinite(m.n) || !Number.isFinite(m.x) || !Number.isFinite(m.y)) return;
@@ -1292,8 +1426,10 @@ export function createHud({ source, project, mode, opts = {} }) {
     togglePause: extras.togglePause,
     pauseOpen: extras.pauseOpen,
     isPauseOpen: extras.pauseOpen,
-    closePanels: extras.closePanels,
-    panelOpen: extras.panelOpen,
+    toggleHelp: () => setHelpOpen(!helpOpen),
+    helpOpen: () => helpOpen,
+    closePanels: () => { setHelpOpen(false); extras.closePanels(); },
+    panelOpen: () => helpOpen || extras.panelOpen(),
     pingWheel,
     emoteWheel,
     minimapScreenToWorld: (cx, cy) => mm.screenToWorld(cx, cy),
@@ -1311,6 +1447,8 @@ export function createHud({ source, project, mode, opts = {} }) {
     dispose() {
       if (disposed) return;
       disposed = true;
+      removeEventListener('keydown', onHelpKey, true);
+      helpEl.remove();
       if (hpBarObs) { try { hpBarObs.disconnect(); } catch (_) { /* ignore */ } hpBarObs = null; }
       document.body.classList.remove('bsx-shop-open');
       offs.forEach((o) => { try { o(); } catch (_) { /* ignore */ } });

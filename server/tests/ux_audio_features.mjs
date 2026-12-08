@@ -9,6 +9,7 @@
 //   6. TeamRoom custom room spectator mode (side:'spectate', 4-cap, host launch 10 bots, chat isolation, no hold)
 //   7. OfflineSim headless parity (ping bucket, attackMove, deathRecap, _stats/matchStats, multi-kill/Ace cues)
 //   8. i18n EN/VI parity, pure-ASCII locales, zero raw Unicode emojis, MISSION_MODES iconKey, and AudioManager.lowHpPulse
+//   9. Adaptive Audio (boss/victory states, -5 dB duckForDialogue), SaveManager.colorblind, and Round 12 EN/VI i18n
 // Run: node server/tests/ux_audio_features.mjs
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import assert from 'node:assert/strict';
@@ -18,6 +19,8 @@ import { fileURLToPath } from 'node:url';
 import { CHAMPIONS } from '../../shared/moba/champions.js';
 import { MISSION_MODES, MISSION_POOL } from '../../src/data/missions.js';
 import { AudioManager } from '../../src/core/AudioManager.js';
+import { AudioMusic } from '../../src/core/AudioMusic.js';
+import { SaveManager } from '../../src/core/SaveManager.js';
 import { t, setLang, registerLocale, onLangChange } from '../../src/core/I18n.js';
 import { BUSHES, FOUNTAIN, bushAt } from '../../shared/moba/map.js';
 import {
@@ -1012,7 +1015,67 @@ try {
     assert.doesNotThrow(() => AudioManager.lowHpPulse(0.4), 'lowHpPulse throttle call runs safely headless');
   }
 
-  origLog('ux_audio_features: all 8 suites passed (recap, ping, attackMove, stats, multikill/ace, spectator, OfflineSim parity, i18n/emoji/lowHpPulse)');
+  // =========================================================================
+  // 9. Adaptive Audio (boss/victory + -5 dB ducking), Colorblind Setting & Round 12 EN/VI i18n
+  // =========================================================================
+  {
+    const validStates = AudioMusic.getValidStates();
+    assert.ok(Array.isArray(validStates), 'AudioMusic.getValidStates returns an array');
+    for (const st of ['idle', 'lobby', 'laning', 'skirmish', 'teamfight', 'crunch', 'boss', 'victory', 'ended']) {
+      assert.ok(validStates.includes(st), `AudioMusic valid states include "${st}"`);
+    }
+    AudioMusic.setState('boss');
+    assert.equal(AudioMusic.getState(), 'boss', 'AudioMusic transitions to boss state headless');
+    AudioMusic.setState('victory');
+    assert.equal(AudioMusic.getState(), 'victory', 'AudioMusic transitions to victory state headless');
+    AudioMusic.setState('nonexistent_state');
+    assert.equal(AudioMusic.getState(), 'idle', 'AudioMusic falls back to idle on unknown state');
+    AudioMusic.setState('ended');
+    assert.equal(AudioMusic.getState(), 'ended', 'AudioMusic transitions to ended state');
+    AudioMusic.dispose();
+    assert.equal(AudioMusic.getState(), 'idle', 'AudioMusic.dispose resets to idle');
+
+    // -5 dB ducking API & stingers run safely headless without throwing
+    assert.equal(typeof AudioManager.duckForDialogue, 'function', 'AudioManager.duckForDialogue exported');
+    assert.equal(AudioManager.duckForDialogue(150), 150, 'duckForDialogue returns clamped duration');
+    assert.doesNotThrow(() => AudioManager.bossRoar(), 'bossRoar runs safely headless with ducking');
+    assert.doesNotThrow(() => AudioManager.victory(), 'victory runs safely headless with ducking');
+    assert.doesNotThrow(() => AudioManager.failure(), 'failure runs safely headless with ducking');
+    assert.doesNotThrow(() => AudioManager.reward(), 'reward runs safely headless with ducking');
+
+    // SaveManager settings.colorblind persistence (defaults false, toggles true/false)
+    const prevCb = SaveManager.getSettings().colorblind;
+    assert.equal(prevCb, false, 'SaveManager settings.colorblind defaults to false');
+    const onSet = SaveManager.setSettings({ colorblind: true });
+    assert.equal(onSet.colorblind, true, 'SaveManager.setSettings persists colorblind: true');
+    assert.equal(SaveManager.getSettings().colorblind, true, 'SaveManager.getSettings reads back colorblind: true');
+    const offSet = SaveManager.setSettings({ colorblind: false });
+    assert.equal(offSet.colorblind, false, 'SaveManager.setSettings restores colorblind: false');
+
+    // Round 12 EN/VI i18n keys exist and localize cleanly
+    const r12Keys = [
+      'set.sfxVol', 'set.musicVol', 'set.annVol',
+      'set.reducedMotion', 'set.reducedMotionSub',
+      'set.colorblind', 'set.colorblindSub',
+      'ctrl.title', 'ctrl.sub', 'ctrl.combat', 'ctrl.economy', 'ctrl.tactical', 'ctrl.camera', 'ctrl.close',
+    ];
+    setLang('en');
+    const enVals = {};
+    for (const k of r12Keys) {
+      const v = t(k);
+      assert.notEqual(v, k, `EN key ${k} resolves`);
+      enVals[k] = v;
+    }
+    setLang('vi');
+    for (const k of r12Keys) {
+      const v = t(k);
+      assert.notEqual(v, k, `VI key ${k} resolves`);
+      assert.notEqual(v, enVals[k], `VI key ${k} is localized`);
+    }
+    setLang('en');
+  }
+
+  origLog('ux_audio_features: all 9 suites passed (recap, ping, attackMove, stats, multikill/ace, spectator, OfflineSim parity, i18n/emoji/lowHpPulse, adaptiveAudio/colorblind/controlsI18n)');
 } finally {
   Date.now = REAL_DATE_NOW;
   console.log = origLog;

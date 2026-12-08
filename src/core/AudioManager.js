@@ -874,6 +874,12 @@ export const AudioManager = {
   getBusVolume(bus = 'master') { return S.getBusVolume(bus); },
   /** Re-read mute + all bus volumes from the save (e.g. after another tab/scene changed them). */
   applySaved() { syncFromSave(); },
+  /** Smooth -5 dB (0.56) ducking on musicDuckGain for dialogue, boss intros, and major fanfares. */
+  duckForDialogue(ms = 900) {
+    const dur = Math.max(120, Number.isFinite(Number(ms)) ? Number(ms) : 900);
+    S.duckMusic(0.56, dur);
+    return dur;
+  },
 
   // Call from a click/keydown handler once to wake up the AudioContext.
   prime() { S.prime(); },
@@ -913,12 +919,14 @@ export const AudioManager = {
   // ----- pickup-flavored chord for big events (announcer bus) -----
   victory() {
     stopRecallChannel();
+    S.duckMusic(0.56, 1100);
     S.whoosh({ f0: 450, f1: 2600, q: 2.8, durMs: 240, gain: 0.045, pink: true, bus: 'announcer' });
     S.digital({ notes: [523.3, 659.3, 784, 1046.5], stepMs: 88, durMs: 220, type: 'triangle', gain: 0.075, bus: 'announcer' });
     S.tone(1568, 300, 'sine', 0.08, 6, null, 460, 'announcer');
   },
   failure() {
     stopRecallChannel();
+    S.duckMusic(0.56, 950);
     // Office notification two-tone ding then descending fizz
     S.tone(830.6, 180, 'sine', 0.06, 4, null, 0, 'announcer');
     S.tone(622.3, 185, 'sine', 0.06, 4, null, 200, 'announcer');
@@ -946,6 +954,7 @@ export const AudioManager = {
     S.sweep(520, 980, 260, 'square', 0.036, null, 560, 4, 'announcer');
   },
   bossRoar() {
+    S.duckMusic(0.56, 950);
     S.sweep(185, 56, 720, 'sawtooth', 0.065, null, 0, 20);
     S.sweep(92, 38, 680, 'sine', 0.08, null, 15, 25);
     S.noiseBurst({ durMs: 560, gain: 0.065, filterType: 'lowpass', f0: 620, f1: 220, q: 1.8, pink: true, attackMs: 18 });
@@ -954,6 +963,7 @@ export const AudioManager = {
     S.heavySlam({ subF0: 130, subF1: 36, durMs: 240, gain: 0.105 });
   },
   reward() {
+    S.duckMusic(0.56, 700);
     S.digital({ notes: [659.3, 784, 987.8, 1318.5], stepMs: 68, durMs: 170, type: 'triangle', gain: 0.07 });
   },
 

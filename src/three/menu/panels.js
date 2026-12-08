@@ -377,7 +377,11 @@ const PANELS_CSS = `
 `;
 
 function ensurePanelsCss() {
-  if (typeof document === 'undefined' || document.getElementById(PANELS_CSS_ID)) return;
+  if (typeof document === 'undefined') return;
+  try {
+    if (document.body) document.body.classList.toggle('bs-colorblind', !!SaveManager.getSettings().colorblind);
+  } catch (_) { /* ignore */ }
+  if (document.getElementById(PANELS_CSS_ID)) return;
   const st = document.createElement('style');
   st.id = PANELS_CSS_ID;
   st.textContent = PANELS_CSS;
@@ -704,9 +708,9 @@ export function openSettings({ tab = 'settings', onClose, onBackdrop } = {}) {
         };
         body.append(
           setRow(tr('set.volume', 'Volume'), 'Master audio output', busSlider('master', 'volume', s.volume, 0.8, 'sfx')),
-          setRow('SFX Volume', 'Combat hits, skills, UI & recalls', busSlider('sfx', 'sfxVolume', s.sfxVolume, 1.0, 'sfx')),
-          setRow('Music Volume', 'Adaptive cyber-office soundtrack', busSlider('music', 'musicVolume', s.musicVolume, 0.55, 'music')),
-          setRow('Announcer Volume', 'Kill cues, objectives & tactical pings', busSlider('announcer', 'announcerVolume', s.announcerVolume, 0.9, 'announcer')),
+          setRow(tr('set.sfxVol', 'SFX Volume'), 'Combat hits, skills, UI & recalls', busSlider('sfx', 'sfxVolume', s.sfxVolume, 1.0, 'sfx')),
+          setRow(tr('set.musicVol', 'Music Volume'), 'Adaptive cyber-office soundtrack', busSlider('music', 'musicVolume', s.musicVolume, 0.55, 'music')),
+          setRow(tr('set.annVol', 'Announcer Volume'), 'Kill cues, objectives & tactical pings', busSlider('announcer', 'announcerVolume', s.announcerVolume, 0.9, 'announcer')),
           setRow(tr('set.sound', 'Sound'), tr('set.soundSub', 'M key mutes in every mode'), toggle(!SaveManager.isMuted(), (on) => {
             SaveManager.setMuted(!on);
             AudioManager.setMuted(!on);
@@ -718,6 +722,17 @@ export function openSettings({ tab = 'settings', onClose, onBackdrop } = {}) {
           })),
           setRow(tr('set.flashes', 'Flashes'), tr('set.flashesSub', 'Full-screen flashes'), toggle(s.flashes, (on) => {
             SaveManager.setSettings({ flashes: on });
+            fxPrefsChanged();
+          })),
+          setRow(tr('set.reducedMotion', 'Reduced Motion'), tr('set.reducedMotionSub', 'Trim camera shake, hitstop & HUD sweep animations'), toggle(!!s.reducedMotion, (on) => {
+            SaveManager.setSettings({ reducedMotion: on });
+            fxPrefsChanged();
+          })),
+          setRow(tr('set.colorblind', 'Colorblind Mode'), tr('set.colorblindSub', 'Okabe-Ito sky-blue, vermilion & gold high-contrast HUD'), toggle(!!s.colorblind, (on) => {
+            SaveManager.setSettings({ colorblind: on });
+            if (typeof document !== 'undefined' && document.body) {
+              document.body.classList.toggle('bs-colorblind', !!on);
+            }
             fxPrefsChanged();
           })),
           setRow(tr('set.fx', 'Team 5v5 effects'), tr('set.fxSub', 'Low = smoother on older devices'), seg([['auto', 'AUTO'], ['high', 'HIGH'], ['low', 'LOW']], SaveManager.getTeamFx(), (fxId) => {

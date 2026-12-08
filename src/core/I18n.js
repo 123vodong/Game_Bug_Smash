@@ -540,6 +540,20 @@ const EN = {
   'mission.mode.arena': 'Personal',
   'mission.mode.team': 'Team 5v5',
   'mission.mode.campaign': 'Campaign',
+  'set.sfxVol': 'SFX Volume',
+  'set.musicVol': 'Music Volume',
+  'set.annVol': 'Announcer Volume',
+  'set.reducedMotion': 'Reduced Motion',
+  'set.reducedMotionSub': 'Calms screen shake, camera bob, and high-frequency VFX pulses',
+  'set.colorblind': 'Colorblind Mode',
+  'set.colorblindSub': 'High-contrast sky-blue, gold, and vermilion HP bars & team accents',
+  'ctrl.title': 'CONTROLS CHEATSHEET',
+  'ctrl.sub': 'Press ? or F1 anytime to toggle this reference',
+  'ctrl.combat': 'COMBAT & SKILLS',
+  'ctrl.economy': 'SHOP & ITEMS',
+  'ctrl.tactical': 'TACTICAL & SOCIAL',
+  'ctrl.camera': 'CAMERA & STORY',
+  'ctrl.close': 'CLOSE [ESC]',
 };
 
 const DICTS = { en: EN, vi: { ...EN } };

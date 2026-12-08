@@ -3755,3 +3755,182 @@ body.bs-low-fx #bsh-root .bsh-banner.show .bn-plate::after,
   text-shadow: none;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
 }
+
+/* ======================= Cyber-IDE Controls Cheatsheet (? / F1) ======================= */
+#bsh-root .bsh-help-btn {
+  font: 900 13px/1 Consolas, "Courier New", monospace;
+  color: var(--cyan);
+  border-color: rgba(10, 200, 185, 0.72);
+}
+#bsh-root .bsh-help-btn.on {
+  color: #060b12;
+  background: linear-gradient(180deg, #5ef2e6, #0ac8b9);
+  border-color: #ffffff;
+}
+#bsh-root .bsh-help-ov {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(4, 8, 15, 0.74);
+  backdrop-filter: blur(4px);
+  pointer-events: auto;
+}
+#bsh-root .bsh-help-ov[hidden] { display: none !important; }
+#bsh-root .bsh-help-box {
+  width: min(700px, 94vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(160deg, rgba(11, 21, 31, 0.97), rgba(6, 11, 18, 0.98));
+  border: 1.5px solid var(--gold);
+  border-top: 2px solid var(--cyan);
+  border-radius: 5px;
+  box-shadow: 0 24px 72px rgba(0, 0, 0, 0.85), 0 0 28px rgba(10, 200, 185, 0.16);
+  overflow: hidden;
+}
+#bsh-root .bsh-help-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 16px;
+  background: linear-gradient(90deg, rgba(10, 200, 185, 0.14), rgba(200, 155, 60, 0.08) 62%, transparent);
+  border-bottom: 1px solid var(--steel-line);
+}
+#bsh-root .bsh-help-tl {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+#bsh-root .bsh-help-tl b {
+  display: block;
+  font: 900 15px/1.15 "Segoe UI", system-ui, sans-serif;
+  letter-spacing: 0.1em;
+  color: var(--gold-hi);
+  text-transform: uppercase;
+}
+#bsh-root .bsh-help-tl small {
+  display: block;
+  margin-top: 2px;
+  font: 600 11px/1.1 Consolas, "Courier New", monospace;
+  color: var(--text-dim);
+}
+#bsh-root .bsh-help-x {
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0 8px;
+}
+#bsh-root .bsh-help-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 14px 16px;
+  overflow-y: auto;
+}
+#bsh-root .bsh-help-sec {
+  padding: 10px 12px;
+  border-radius: 4px;
+  background: rgba(8, 16, 26, 0.86);
+  border: 1px solid rgba(72, 114, 132, 0.36);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+#bsh-root .bsh-help-sec h4 {
+  margin: 0 0 3px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 800 11px/1.1 Consolas, "Courier New", monospace;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  padding-bottom: 5px;
+  border-bottom: 1px solid rgba(72, 114, 132, 0.28);
+}
+#bsh-root .bsh-help-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-main);
+}
+#bsh-root .bsh-help-k {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 58px;
+  padding: 2px 7px;
+  border-radius: 3px;
+  background: rgba(6, 11, 18, 0.96);
+  border: 1px solid rgba(200, 155, 60, 0.68);
+  color: var(--gold-hi);
+  font: 800 11px/1.15 Consolas, "Courier New", monospace;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+#bsh-root .bsh-help-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: 9px 16px;
+  background: rgba(6, 11, 18, 0.86);
+  border-top: 1px solid var(--steel-line);
+}
+#bsh-root .bsh-help-foot .bsh-btn {
+  min-width: 128px;
+  font: 800 11.5px/1 Consolas, "Courier New", monospace;
+  letter-spacing: 0.06em;
+  border-color: var(--cyan);
+  color: #dffcf9;
+}
+@media (max-height: 460px) {
+  #bsh-root .bsh-help-ov { padding: 8px; }
+  #bsh-root .bsh-help-hd { padding: 7px 12px; }
+  #bsh-root .bsh-help-grid { gap: 7px; padding: 8px 12px; }
+  #bsh-root .bsh-help-sec { padding: 7px 9px; gap: 4px; }
+  #bsh-root .bsh-help-row { font-size: 11px; }
+  #bsh-root .bsh-help-k { min-width: 48px; padding: 1px 5px; font-size: 10px; }
+  #bsh-root .bsh-help-foot { padding: 6px 12px; }
+}
+@media (max-width: 600px) {
+  #bsh-root .bsh-help-grid { grid-template-columns: 1fr; }
+}
+
+/* ======================= Okabe-Ito High-Contrast Colorblind Mode ======================= */
+body.bs-colorblind #bsh-root {
+  --ally: #56b4e9;
+  --enemy: #e66100;
+  --hp-self: #f0e442;
+  --hp-ally: #56b4e9;
+  --hp-enemy: #e66100;
+  --positive: #56b4e9;
+  --danger: #e66100;
+}
+body.bs-colorblind #bsh-root .bsh-bar > i.hp {
+  background: linear-gradient(180deg, #fff58c, #e6c619 60%, #b89808);
+}
+body.bs-colorblind #bsh-root .bsh-bar > b {
+  color: #ffffff;
+  text-shadow: 0 1px 3px #000000, 0 0 2px #000000;
+}
+body.bs-colorblind #bsh-root .bsh-np.champ.me .nt { color: #fff48a; }
+body.bs-colorblind #bsh-root .bsh-np.champ.ally .nt { color: #8ad4ff; }
+body.bs-colorblind #bsh-root .bsh-np.champ.foe .nt { color: #ff9a4d; }
+body.bs-colorblind #bsh-root .bsh-np.champ.foe .lv { border-color: #ff7a1f; color: #ffd4b0; }
+body.bs-colorblind #bsh-root .bsh-np.champ.ally .lv { border-color: #56b4e9; color: #d8f2ff; }
+body.bs-colorblind #bsh-root .bsh-kb { color: #56b4e9; }
+body.bs-colorblind #bsh-root .bsh-kr { color: #ff7a1f; }
+body.bs-colorblind #bsh-root .bsh-mmbox {
+  border-color: #56b4e9;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(240, 228, 66, 0.45);
+}
+body.bs-colorblind #bsh-root .bsh-hidepill {
+  color: #bae6fd;
+  background: rgba(6, 20, 32, 0.94);
+  border-color: #56b4e9;
+}
