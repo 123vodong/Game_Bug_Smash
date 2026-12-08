@@ -402,3 +402,47 @@ export function situationalCountersFor(champDef) {
   }
   return out;
 }
+
+export const MAX_ITEM_SET_SLOTS = 6;
+
+/**
+ * Sanitize a custom item-set list into a legal 0..6 slot build order:
+ * - Drops unknown IDs and consumables (e.g. 'coffee').
+ * - Deduplicates identical item IDs (keeping first occurrence).
+ * - Enforces at most one 'boots' group item and at most one 'active' item.
+ * - Caps length to MAX_ITEM_SET_SLOTS (6).
+ */
+export function sanitizeItemSet(rawIds) {
+  if (!Array.isArray(rawIds)) return [];
+  const out = [];
+  const seen = new Set();
+  let hasBoots = false;
+  let hasActive = false;
+  for (let i = 0; i < rawIds.length && out.length < MAX_ITEM_SET_SLOTS; i++) {
+    const id = typeof rawIds[i] === 'string' ? rawIds[i].trim() : '';
+    const it = id ? ITEMS[id] : null;
+    if (!it || it.consumable || seen.has(id)) continue;
+    if (it.group === 'boots') {
+      if (hasBoots) continue;
+      hasBoots = true;
+    }
+    if (it.group === 'active' || it.active) {
+      if (hasActive) continue;
+      hasActive = true;
+    }
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+/**
+ * Resolve the effective build path for a champion: custom saved set if non-empty,
+ * otherwise the champion's default `CHAMPIONS[id].build` filtered to valid ITEMS.
+ */
+export function resolveBuildOrder(defaultBuild, customSet) {
+  const custom = sanitizeItemSet(customSet);
+  if (custom.length > 0) return custom;
+  if (!Array.isArray(defaultBuild)) return [];
+  return defaultBuild.filter((id) => !!ITEMS[id]).slice(0, MAX_ITEM_SET_SLOTS);
+}

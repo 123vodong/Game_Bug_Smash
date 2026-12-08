@@ -25,7 +25,8 @@
   - **`missingComponents(inventory, targetId)`:** Computes `{ ownedFlags, missingIds, consumedSlots }` in `recipePlan`'s exact slot-consumption order (handles duplicate components such as `['mouse', 'mouse']` and `['caffeine', 'caffeine']`).
   - **`itemMatchesFilter(item, filterKey)`:** Evaluates shop browse/stat filters (`all`, `consumable`, `basic`, `core`, `ad`, `ap`, `as`, `tank`, `util`, `boots`, `active`).
   - **`situationalCountersFor(champDef)`:** Generates a curated 6-item list of situational counter/defensive Core items tailored to the champion's AP/AD profile and role, excluding items already in `champDef.build`.
-  - **Automated Verification:** All Smart-Buy, multi-component atomic buy, `TeamRoom`/`OfflineSim` 100% Undo parity, filter, and counter contracts are covered by `server/tests/shop_smartbuy_smoke.mjs` (run by `npm run check`).
+  - **Per-Champion Custom Saved Item Sets (`sanitizeItemSet`, `resolveBuildOrder` + `SaveManager`):** Players can customize, reorder, and save a 6-slot build per champion (`SaveManager.getItemSet` / `setItemSet` / `resetItemSet` / `onItemSetChange`). `sanitizeItemSet()` enforces valid Core/Basic IDs, unique `group: 'boots'` and `group: 'active'` caps (replacing older boots/active slot on conflict), and `<= 6` slots; `resolveBuildOrder(champId, customSets)` overrides `CHAMPIONS[champId].build` when a non-empty saved set exists. Both the 3D shop (`src/three/hud/shop.js`) and 2D shop (`src/ui/moba/ShopPanel.js`) expose inline 6-slot Custom Build editors (`CUSTOM` / `RESET DEFAULT`, add/remove/reorder, sticky across tabs) that feed both `RECOMMENDED` Core Build and the AoV Quick-Buy bar.
+  - **Automated Verification:** All Smart-Buy, multi-component atomic buy, Custom Saved Item Sets, `TeamRoom`/`OfflineSim` 100% Undo parity, filter, and counter contracts are covered by `server/tests/shop_smartbuy_smoke.mjs` and `server/tests/content_solo_smoke.mjs` (run by `npm run check`).
 - **41 Full-Color Programmer-Office Item Emblems:**
   - Authored as `48x48` painted vector SVGs split across `src/three/hud/item-icons-a.js` (21 icons) and `src/three/hud/item-icons-b.js` (20 icons + `ITEM_FALLBACK_SVG`), containing **292 unique per-item `bi-<id>-*` SVG gradient/clip IDs** (zero DOM ID collisions, zero raw Unicode emojis).
   - Styled with role-coded metallic card frames for consumables, basic gear, and core items, plus a **prismatic cyan-gold diamond-pip border** distinguishing the 3 Active `[1]` items (`freeze_frame`, `git_revert`, `shadow_proxy`).
@@ -402,6 +403,8 @@ Using Section 2's Basic Gear baseline (`AD = 29.17g`, `AP = 16.00g`, `HP = 2.50g
   - Resolves `{ mode: 'full' | 'component' | 'blocked' | 'need_gold', buyId, cost, fullCost, targetId, plan, missing }` so right-click / double-click / `+` Smart-Buy and the Quick-Buy bar share identical purchase logic across 2D and 3D clients.
 - **`itemMatchesFilter(item, filterKey)` & `situationalCountersFor(champDef)`:**
   - Powers shop category/stat filter pills (`ad`, `ap`, `as`, `tank`, `util`, `boots`, `active`) and curated 6-item situational counter lists per champion (verified by `server/tests/shop_smartbuy_smoke.mjs`).
+- **`sanitizeItemSet(ids, fallback)` & `resolveBuildOrder(champId, customSets)`:**
+  - Validates and clamps per-champion Custom Saved Item Sets to `<= 6` slots while preserving single-boots and single-active group uniqueness; returns the player's saved build order or falls back cleanly to `CHAMPIONS[champId].build` across both 3D `shop.js` and 2D `ShopPanel.js`.
 
 ### 13.2. Verified Purchase, Combine & Sell Scenarios
 1. **Empty Inventory Direct Core Buy:**
@@ -426,8 +429,8 @@ Using Section 2's Basic Gear baseline (`AD = 29.17g`, `AP = 16.00g`, `HP = 2.50g
    - *Input:* `inv = ['caffeine','mouse','','','','']`, buy `energy_crate` (`['caffeine','caffeine']`).
    - *Result:* Only 1 `caffeine` is matched (`discount = 350g`, `cost = 900g`, `consumedSlots = [0]`); slot `1` (`mouse`) stays untouched.
    - *Input:* `inv = ['caffeine','caffeine','','','','']` -> `discount = 700g`, `cost = 550g`, `consumedSlots = [0, 1]`.
-8. **Sell Refund:**
-   - Every sell refunds `Math.floor(cost * 0.75)`; there is no time-based undo (`SELL_UNDO_MS = 0`).
+8. **Sell Refund & Fountain Undo:**
+   - Every sell refunds `Math.floor(cost * 0.75)` (`SELL_REFUND_PCT = 0.75`, `SELL_UNDO_MS = 0` legacy time-window); accidental buys/combines/sells inside the fountain remain reversible at `100%` via the authoritative `undo` / `shopUndo` stack (depth `8`, cleared on leaving fountain alive, combat, consumable drink, or spell/skill cast).
 9. **Consumable Stack Purchase (`Coffee`):**
    - `Coffee` (`50g`) bypasses the 6-slot inventory (`consumable: true`), is usable even at `6/6` slots, and stacks up to `3` active regens on server (`COFFEE_MAX_STACK = 3`).
 10. **Fountain & Death Shop Gate:**
@@ -488,7 +491,7 @@ Because every champion can carry at most **1 Active Item (`[1]`)** alongside Boo
 ### 14.4. Consumable & Component Slot Planning Summary
 - **Early Efficiency Rule:** Two Basic items (`mouse` `350g` + `caffeine` `350g` = `700g`) convert cleanly with `0g` wasted sell penalty into **7** distinct Core Gear items (`RGB Keyboard`, `Ultrawide Monitor`, `JIT Compiler`, `CORS Bypass`, `Shadow Proxy`, or pivot into `Git Blame Gauntlet` / `Kanban Board` / `Second Monitor`).
 - **Support Mana Bridge:** Starting `Power Bank` (`350g`, `+2.5 MP/s`) eliminates early-game OOM recalls and discounts `Rubber Duck` (`1,100g -> 300g` combine once `Pomodoro` is owned) or `Team Lunch` (`1,500g -> 750g` combine once `Chair` is owned).
-- **Sell Rule:** Selling any item refunds `75%` of its cost; there is no undo button or time-based full refund (`SELL_UNDO_MS = 0`).
+- **Sell & Undo Rule:** Selling any item refunds `75%` of its cost (`SELL_REFUND_PCT = 0.75`); non-consumable buys, combines, smart-buys, and accidental sells inside the fountain remain `100%` reversible via the authoritative `UNDO` stack (`undo` / `shopUndo`, cleared immediately on leaving fountain alive, combat, or casting).
 
 
 ---
@@ -533,3 +536,27 @@ Because every champion can carry at most **1 Active Item (`[1]`)** alongside Boo
 
 - **Shared Cooldown Variable (`c._activeCd`):** All active items store cooldown on `_activeCd = t + act.cd * 1000`. Selling an active item refunds `75%` of its cost and clears `ownedActiveItem()` immediately.
 - **No Haste Scaling:** Item Haste and Blue Buff (`15%`) never reduce Active Item cooldowns (`60s` / `50s` fixed).
+
+---
+
+## 16. Item Active/Passive & Code Augment Combat VFX Contracts (`TeamRoom.js`, `OfflineSim.js`, `statusfx.js`)
+
+All 13 item active, item passive, and Code Augment combat procs emit synchronized wire events across `TeamRoom.js` and `OfflineSim.js` with **zero Colyseus schema changes** (persistent states ride `TeamChamp.buffs`; transient procs ride `fx` with victim-driven Fog-of-War sanitization in `TeamRoom._fx` so hidden bush attackers never leak `sid`/`x0`/`y0`):
+
+| # | Trigger | Wire Channel / Payload | Persistent `TeamChamp.buffs` Tag | Visual & Audio Feedback (`statusfx.js`, `MobaFx.js`, `AudioManager.js`) |
+| :---: | :--- | :--- | :---: | :--- |
+| 1 | `freeze_frame` (`stasis`) | `fx` `{ k: 'itemAct', item: 'stasis', sid, id, ms, x, y }` | `stasis` | Golden crystalline icosahedron dome + frozen clockwork sigil + paused 3D rig + `AudioManager.itemStasis()` |
+| 2 | `git_revert` (`cleanse`) | `fx` `{ k: 'itemAct', item: 'cleanse', sid, id, ms, x, y }` | - | Counter-clockwise emerald astrolabe rewind shockwave + rising glints + `AudioManager.itemCleanse()` |
+| 3 | `shadow_proxy` (`veil`) | `fx` `{ k: 'itemAct', item: 'veil', sid, id, ms, x, y }` (emitted pre-stealth) | `stealth` | Violet-cyan digital vanish burst + translucent `0.38` stealth cloak + hex halo + `AudioManager.itemVeil()` |
+| 4 | `ultrawide` (`crit`) / `crit_compiler` (`crit3`) | `fx` `{ k: 'itemProc', proc: 'crit'\|'crit3', sid, id, x, y, dmg }` | - | Orange-red lightning flash + oversized `NNN!` floating callout (`180 ms` duplicate suppression) + melee trail boost + `AudioManager.critHit()` |
+| 5 | `guardian_backup` (`lifeline`) | `fx` `{ k: 'itemProc', proc: 'lifeline', sid, id, x, y, ms: 3000 }` | - | Rapid-pop golden protective energy dome + hex shockwave at `< 30%` HP (`45s` CD) |
+| 6 | `thornmail_rack` (`thorns`) | `fx` `{ k: 'itemProc', proc: 'thorns', sid, id, x0, y0, x1, y1, x, y, dmg }` (`>= 250 ms`) | - | High-voltage amber reflected lightning arc back to attacker (origin stripped if defender is in FoW) |
+| 7 | `frost_cache` (`frost`) | `fx` `{ k: 'itemProc', proc: 'frost', sid, id, x, y, ms: 1500 }` (`>= 400 ms`) | - | Ice-cyan crystalline burst + persistent `1.5s` counter-rotating frost slow ring following target |
+| 8 | `grievous_linter` (`grievous`) | `fx` `{ k: 'itemProc', proc: 'grievous', sid, id, x, y, ms: 3000 }` (`>= 1500 ms`) | `grievous` | Crimson red-lint X-slash + persistent overhead Canvas2D anti-heal vector warning sigil (zero emojis) |
+| 9 | `gauntlet` (`execute`) | `fx` `{ k: 'itemProc', proc: 'execute', sid, id, x, y }` (`>= 350 ms`, `< 35%` HP) | - | Crimson arc ribbon sweep + diagonal execute slash flare + shard burst |
+| 10 | `shield_breaker` (`anti_shield`) | `fx` `{ k: 'itemProc', proc: 'anti_shield', sid, id, x, y, broke }` (`>= 300 ms`) | - | Shattering cyan-magenta hex-crystal shards; `broke: true` adds `SHIELD BREAK` callout + `AudioManager.shieldBreak()` |
+| 11 | `chain_reaction` (Augment) | `fx` `{ k: 'augProc', aug: 'chain_reaction', sid, id, x, y, r: 140, targets, cascade }` | - | Electric-cyan `140 px` burst + chained fractal lightning arcs across up to 4 FoW-filtered nearby targets |
+| 12 | `overload` (Augment) + `stackoverflow` (`overclock`) | `fx` `{ k: 'augProc', aug: 'overload', sid, id, x, y }` & `{ k: 'itemProc', proc: 'overclock', ... }` | - | Rising electric-violet oscilloscope waveform halo on every 4th skill cast (plus compact violet flare on `> 50%` HP skill hits) |
+| 13 | `last_stand` (Augment) | `fx` `{ k: 'augProc', aug: 'last_stand', sid, id, x, y, ms: 3000 }` | `lastStand` | Reinforced amber defensive half-dome + counter-rotating hex ground ring for `3.0s` below `30%` HP (`45s` CD) |
+
+Verified end-to-end across both `TeamRoom` and `OfflineSim` (including FoW source stripping and zero-emoji hygiene) by `server/tests/vfx_overhaul_smoke.mjs`.

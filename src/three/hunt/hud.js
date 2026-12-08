@@ -1,7 +1,8 @@
-// Hunt HUD: pure DOM over the canvas. createHuntHud(root, {level, onPause, onMute}) -> {layer, update(sim), ...}.
-// DEADLINE timer + urgency bar, BUGS n/total + hiding, SCORE, combo badge, hint line, pause, coach pill, skill chips,
-// toast, pause card and the minimal win / lose overlays (stars, FAIL_MESSAGE, DEV/PM line, RETRY / MENU).
-import { comboMult, comboColor } from './sim.js';
+// Hunt HUD: pure DOM over the canvas. createHuntHud({level, onPause, onMute}) -> {layer, update(sim), ...}.
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
+// DEADLINE timer + urgency bar, BUGS n/total + hiding + Active Perks tray, SCORE, 4-tier combo badge + decay bar,
+// hint line, pause, coach pill, skill chips, toast, perk picker modal, pause card, and win / lose overlays.
+import { comboColor, comboLabel, comboTier, HUNT_PERKS, HUNT_PERK_IDS } from './sim.js';
 
 const CSS = `
 .hx-root{position:fixed;inset:0;pointer-events:none;overflow:hidden;font-family:'Arial Black',Arial,sans-serif;color:#fff;user-select:none;-webkit-user-select:none}
@@ -13,37 +14,145 @@ const CSS = `
 .hx-time{font-size:24px;color:#ffd23f;line-height:1.1}
 .hx-bar{height:6px;margin-top:4px;background:rgba(0,0,0,.7);border:1px solid #555a6a;border-radius:3px;overflow:hidden}
 .hx-bar>i{display:block;height:100%;width:100%;background:#7ed957;transform-origin:left}
-.hx-left{position:absolute;top:26px;left:16px}.hx-right{position:absolute;top:26px;right:16px;text-align:right}
+.hx-left{position:absolute;top:24px;left:16px;display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+.hx-right{position:absolute;top:24px;right:16px;text-align:right}
 .hx-big{font-size:20px}.hx-sm{font-size:11px;color:#9aa3b2}
-.hx-combo{position:absolute;top:84px;left:50%;transform:translateX(-50%);font-size:22px;white-space:nowrap;display:none}
+.hx-wave-pill{display:inline-block;padding:2px 8px;border:1px solid rgba(34,211,238,.65);background:rgba(8,15,25,.85);color:#22d3ee;font-size:11px;letter-spacing:1px;border-radius:3px}
+.hx-perks{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;max-width:min(320px,44vw)}
+.hx-perk-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 7px 3px 5px;background:rgba(8,15,25,.88);border:1.5px solid #ffd23f;border-radius:4px;font-size:11px;letter-spacing:.4px;box-shadow:0 2px 8px rgba(0,0,0,.45)}
+.hx-perk-pill svg{display:block;flex:0 0 auto}
+.hx-perk-pill .pk-n{color:#e2e8f0;font-weight:700}
+.hx-perk-pill .pk-s{padding:1px 5px;border-radius:3px;background:rgba(255,255,255,.12);font-weight:900}
+.hx-combo{position:absolute;top:76px;left:50%;transform:translateX(-50%);display:none;flex-direction:column;align-items:center;gap:4px;padding:5px 14px 6px;min-width:220px;background:rgba(8,15,25,.88);border:1.5px solid #ffd23f;border-radius:6px;box-shadow:0 4px 18px rgba(0,0,0,.55);white-space:nowrap}
+.hx-combo[data-tier="4"]{box-shadow:0 0 22px rgba(232,121,249,.55),0 4px 18px rgba(0,0,0,.6)}
+.hx-combo-row{display:flex;align-items:center;gap:8px;line-height:1.1}
+.hx-combo-cnt{font-size:20px}
+.hx-combo-lbl{font-size:10px;letter-spacing:1px;padding:2px 6px;border:1px solid;border-radius:3px;background:rgba(255,255,255,.07);font-weight:700}
+.hx-combo-mult{font-size:13px;font-weight:700;opacity:.95}
+.hx-combo-bar{width:100%;height:5px;background:rgba(255,255,255,.12);border-radius:3px;overflow:hidden}
+.hx-combo-bar>i{display:block;height:100%;width:100%;background:#ffd23f;transition:width 40ms linear}
 .hx-hint{position:absolute;right:14px;bottom:10px;font-size:11px;color:#6a7088}
 .hx-pause{position:absolute;top:12px;left:calc(50% + min(190px,34vw));width:40px;height:40px;border-radius:50%;background:rgba(5,8,15,.75);border:2px solid #9aa3b2;color:#e8f4ff;font-size:16px;pointer-events:auto;cursor:pointer;display:flex;align-items:center;justify-content:center}
 .hx-coach{position:absolute;left:50%;bottom:110px;transform:translateX(-50%);text-align:center;max-width:min(760px,92vw)}
 .hx-coach .p{display:inline-block;background:rgba(5,12,24,.78);padding:10px 16px;font-size:20px;white-space:pre-line;border-radius:4px;transition:transform .15s}
 .hx-coach .n{font-size:12px;color:#7ec8ff;margin-bottom:6px}
-.hx-chips{position:absolute;top:112px;left:50%;transform:translateX(-50%);display:flex;gap:8px}
+.hx-chips{position:absolute;top:144px;left:50%;transform:translateX(-50%);display:flex;gap:8px}
 .hx-chip{position:relative;width:130px;height:30px;border:2px solid;border-radius:3px;overflow:hidden;background:rgba(0,0,0,.35);font-size:11px;display:flex;align-items:center;gap:6px;padding-left:6px}
 .hx-chip i{position:absolute;left:0;top:0;bottom:0;opacity:.45}.hx-chip img{width:20px;height:20px;z-index:1}.hx-chip span{z-index:1}
-.hx-toast{position:absolute;top:150px;left:50%;transform:translateX(-50%);font-size:18px;color:#ffd23f;opacity:0;transition:opacity .25s;white-space:nowrap}
+.hx-toast{position:absolute;top:182px;left:50%;transform:translateX(-50%);font-size:18px;color:#ffd23f;opacity:0;transition:opacity .25s;white-space:nowrap}
 .hx-fl{position:absolute;left:0;top:0;white-space:nowrap;font-weight:900;text-shadow:-1px -1px 0 #000,1px -1px 0 #000,-1px 1px 0 #000,1px 1px 0 #000;will-change:transform}
 .hx-flash{position:absolute;inset:0;opacity:0}
 .hx-modal{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center;pointer-events:auto;padding:16px;overflow:hidden;overscroll-behavior:none}
-.hx-modal h1{font-size:clamp(36px,8vw,64px);margin:0;line-height:1}
-.hx-stars{font-size:44px;letter-spacing:6px;color:#3a4050}.hx-stars b{color:#ffd23f;font-weight:900}
-.hx-btns{display:flex;gap:14px;margin-top:14px;flex-wrap:wrap;justify-content:center}
-.hx-btn{pointer-events:auto;cursor:pointer;border:3px solid #000;border-radius:8px;padding:10px 22px;font:900 18px 'Arial Black',Arial,sans-serif;color:#10131a}
+.hx-modal h1{font-size:clamp(32px,7vw,58px);margin:0;line-height:1.05}
+.hx-stars{display:flex;align-items:center;justify-content:center;gap:10px;margin-bottom:4px}
+.hx-stars svg{display:block}
+.hx-btns{display:flex;gap:12px;margin-top:14px;flex-wrap:wrap;justify-content:center}
+.hx-btn{pointer-events:auto;cursor:pointer;border:3px solid #000;border-radius:8px;padding:10px 20px;font:900 17px 'Arial Black',Arial,sans-serif;color:#10131a;transition:transform .1s ease}
+.hx-btn:hover{transform:translateY(-2px)}
 .hx-talk{display:flex;gap:14px;margin-top:10px;flex-wrap:wrap;justify-content:center}
 .hx-bub{background:#fff;color:#111;border:3px solid #000;border-radius:10px;padding:8px 12px;max-width:260px;font-size:14px;text-align:left}
 .hx-bub b{display:inline-block;color:#fff;border-radius:4px;padding:0 6px;margin-right:6px;font-size:11px}
+.hx-perk-modal{background:rgba(5,10,18,.88);backdrop-filter:blur(4px)}
+.hx-perk-kicker{font-size:12px;letter-spacing:2px;color:#22d3ee;padding:3px 10px;border:1px solid rgba(34,211,238,.55);border-radius:4px;background:rgba(12,24,42,.8)}
+.hx-perk-sub{font-size:12px;color:#94a3b8;margin-bottom:8px}
+.hx-perk-grid{display:grid;grid-template-columns:repeat(3,minmax(190px,240px));gap:14px;max-width:min(780px,96vw);width:100%;justify-content:center}
+.hx-perk-card{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:14px 14px 16px;text-align:left;background:linear-gradient(180deg,rgba(14,24,38,.96),rgba(8,14,24,.96));border:2px solid var(--pk-col,#ffd23f);border-radius:8px;color:#f8fafc;cursor:pointer;pointer-events:auto;box-shadow:0 8px 24px rgba(0,0,0,.55);transition:transform .12s ease,box-shadow .12s ease,background .12s ease}
+.hx-perk-card:hover,.hx-perk-card:focus-visible{transform:translateY(-4px);box-shadow:0 0 22px rgba(34,211,238,.35),0 12px 26px rgba(0,0,0,.65);background:linear-gradient(180deg,rgba(20,34,54,.98),rgba(10,18,32,.98));outline:none}
+.hx-perk-head{display:flex;align-items:center;justify-content:space-between;width:100%;font-size:11px}
+.hx-perk-key{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:22px;padding:0 6px;border-radius:4px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.28);color:#e2e8f0;font-weight:700}
+.hx-perk-lv{font-weight:700;color:var(--pk-col,#ffd23f)}
+.hx-perk-mid{display:flex;align-items:center;gap:10px;width:100%}
+.hx-perk-mid svg{display:block;flex:0 0 auto}
+.hx-perk-name{font-size:15px;line-height:1.15;color:#fff}
+.hx-perk-tag{font-size:10px;letter-spacing:.7px;color:var(--pk-col,#ffd23f);margin-top:2px}
+.hx-perk-desc{font-size:12px;line-height:1.4;color:#cbd5e1;font-family:Consolas,'Courier New',monospace}
 .hx-guide{position:absolute;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:rgba(0,0,0,.85);pointer-events:auto;cursor:pointer;padding:24px}
 .hx-guide img{max-width:calc(100vw - 80px);max-height:calc(100vh - 140px);object-fit:contain;border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,.6)}
 .hx-guide .cap{font:14px Consolas,'Courier New',monospace;color:#ccc}
-@media (max-width:700px){.hx-time{font-size:20px}.hx-big{font-size:16px}.hx-hint{display:none}.hx-coach .p{font-size:15px}.hx-chip{width:104px}}
+@media (max-width:700px){.hx-time{font-size:20px}.hx-big{font-size:16px}.hx-hint{display:none}.hx-coach .p{font-size:15px}.hx-chip{width:104px}.hx-perk-grid{grid-template-columns:1fr;max-width:340px}.hx-combo{min-width:185px;padding:4px 10px}.hx-combo-cnt{font-size:16px}}
 `;
 
 const el = (tag, cls, parent, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; if (parent) parent.appendChild(e); return e; };
 const fmt = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
 const css = (n) => '#' + n.toString(16).padStart(6, '0');
+
+const PERK_SHORT = {
+  overclock_swing: 'SWING',
+  caffeine_dash: 'DASH',
+  debugger_nova: 'NOVA',
+  rubber_duck_shield: 'DUCK',
+  turbo_coffee: 'COFFEE',
+};
+
+function pauseSvg() {
+  return '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">'
+    + '<rect x="4" y="3" width="4" height="14" rx="1.2" fill="#e8f4ff"/>'
+    + '<rect x="12" y="3" width="4" height="14" rx="1.2" fill="#e8f4ff"/></svg>';
+}
+
+function starSvg(earned, size = 40, idx = 0) {
+  const gid = `bhpk-star-${idx}`;
+  if (earned) {
+    return `<svg viewBox="0 0 36 36" width="${size}" height="${size}" fill="none" aria-hidden="true">`
+      + `<defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">`
+      + '<stop offset="0%" stop-color="#fff4b8"/><stop offset="48%" stop-color="#ffd23f"/><stop offset="100%" stop-color="#d97706"/>'
+      + '</linearGradient></defs>'
+      + `<polygon points="18,3 22.6,12.4 33,13.9 25.5,21.2 27.3,31.6 18,26.7 8.7,31.6 10.5,21.2 3,13.9 13.4,12.4" fill="url(#${gid})" stroke="#1f1304" stroke-width="2" stroke-linejoin="round"/>`
+      + '<polygon points="18,7 20.8,13.3 27.6,14.3 22.7,19.1 23.9,25.9 18,22.8" fill="#ffffff" fill-opacity="0.22"/></svg>';
+  }
+  return `<svg viewBox="0 0 36 36" width="${size}" height="${size}" fill="none" aria-hidden="true">`
+    + '<polygon points="18,3 22.6,12.4 33,13.9 25.5,21.2 27.3,31.6 18,26.7 8.7,31.6 10.5,21.2 3,13.9 13.4,12.4" fill="#1e2636" stroke="#475569" stroke-width="2" stroke-linejoin="round"/></svg>';
+}
+
+export function perkIconSvg(id, size = 36, slot = 'i') {
+  const uid = `bhpk-${id.replace(/_/g, '-')}-${slot}`;
+  if (id === 'overclock_swing') {
+    return `<svg viewBox="0 0 36 36" width="${size}" height="${size}" fill="none" aria-hidden="true">`
+      + `<defs><linearGradient id="${uid}-bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2b1808"/><stop offset="100%" stop-color="#110b08"/></linearGradient>`
+      + `<linearGradient id="${uid}-arc" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#fff4b8"/><stop offset="55%" stop-color="#ff9800"/><stop offset="100%" stop-color="#ea580c"/></linearGradient></defs>`
+      + `<rect x="1.5" y="1.5" width="33" height="33" rx="6" fill="url(#${uid}-bg)" stroke="#ff9800" stroke-width="1.8"/>`
+      + `<path d="M7 26C11 14 20 8 29 7" stroke="url(#${uid}-arc)" stroke-width="3" stroke-linecap="round"/>`
+      + '<rect x="12" y="12" width="14" height="10" rx="1.8" transform="rotate(-14 19 17)" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5"/>'
+      + '<path d="M12 24L27 20.5L29 24.5L13 28Z" fill="#94a3b8" stroke="#0f172a" stroke-width="1"/>'
+      + '<path d="M23 10L27 12.5L24.5 15L29 17" stroke="#ffd23f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  }
+  if (id === 'caffeine_dash') {
+    return `<svg viewBox="0 0 36 36" width="${size}" height="${size}" fill="none" aria-hidden="true">`
+      + `<defs><linearGradient id="${uid}-bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#072536"/><stop offset="100%" stop-color="#09111e"/></linearGradient></defs>`
+      + `<rect x="1.5" y="1.5" width="33" height="33" rx="6" fill="url(#${uid}-bg)" stroke="#22d3ee" stroke-width="1.8"/>`
+      + '<path d="M6 14L11 18L6 22M11 14L16 18L11 22" stroke="#22d3ee" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>'
+      + '<rect x="17" y="13" width="10" height="13" rx="2" fill="#e2e8f0" stroke="#0e7490" stroke-width="1.4"/>'
+      + '<path d="M27 15.5H29.2C30.4 15.5 31 16.4 31 17.8C31 19.2 30.2 20.2 29 20.2H27" stroke="#e2e8f0" stroke-width="1.8" stroke-linecap="round"/>'
+      + '<path d="M19.5 9.5C19.5 8 21 8 21 6.5M23.5 10C23.5 8.5 25 8.5 25 7" stroke="#67e8f9" stroke-width="1.6" stroke-linecap="round"/></svg>';
+  }
+  if (id === 'debugger_nova') {
+    return `<svg viewBox="0 0 36 36" width="${size}" height="${size}" fill="none" aria-hidden="true">`
+      + `<defs><radialGradient id="${uid}-bg" cx="50%" cy="50%" r="55%"><stop offset="0%" stop-color="#3b1d6a"/><stop offset="100%" stop-color="#0e0a1c"/></radialGradient></defs>`
+      + `<rect x="1.5" y="1.5" width="33" height="33" rx="6" fill="url(#${uid}-bg)" stroke="#b084ff" stroke-width="1.8"/>`
+      + '<circle cx="18" cy="18" r="11.5" stroke="#b084ff" stroke-width="1.5" stroke-dasharray="4 2.5"/>'
+      + '<circle cx="18" cy="18" r="7.2" stroke="#e879f9" stroke-width="1.5"/>'
+      + '<polygon points="18,11 25,18 18,25 11,18" fill="#d8b4fe" stroke="#581c87" stroke-width="1.4"/>'
+      + '<circle cx="18" cy="18" r="2.4" fill="#ffffff"/></svg>';
+  }
+  if (id === 'rubber_duck_shield') {
+    return `<svg viewBox="0 0 36 36" width="${size}" height="${size}" fill="none" aria-hidden="true">`
+      + `<defs><linearGradient id="${uid}-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#2c2409"/><stop offset="100%" stop-color="#110f09"/></linearGradient></defs>`
+      + `<rect x="1.5" y="1.5" width="33" height="33" rx="6" fill="url(#${uid}-bg)" stroke="#ffd23f" stroke-width="1.8"/>`
+      + '<polygon points="18,5 29,10 29,21 18,31 7,21 7,10" fill="#1e293b" stroke="#ffd23f" stroke-width="1.8" stroke-linejoin="round"/>'
+      + '<circle cx="17" cy="14" r="4.2" fill="#ffd23f"/>'
+      + '<path d="M12.5 20.5C12.5 17.8 14.8 17 18.2 17C21.5 17 24 18.2 24 20.8C24 23.2 21.8 24.6 18 24.6C14.5 24.6 12.5 23.1 12.5 20.5Z" fill="#ffd23f"/>'
+      + '<polygon points="21,13.2 25.2,14.5 21,15.8" fill="#ff7a00"/>'
+      + '<circle cx="18.3" cy="13.2" r="1" fill="#0f172a"/></svg>';
+  }
+  return `<svg viewBox="0 0 36 36" width="${size}" height="${size}" fill="none" aria-hidden="true">`
+    + `<defs><linearGradient id="${uid}-bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0f2918"/><stop offset="100%" stop-color="#09130f"/></linearGradient></defs>`
+    + `<rect x="1.5" y="1.5" width="33" height="33" rx="6" fill="url(#${uid}-bg)" stroke="#7ed957" stroke-width="1.8"/>`
+    + '<path d="M11 10V19C11 22.9 14.1 26 18 26C21.9 26 25 22.9 25 19V10" stroke="#7ed957" stroke-width="3.6" stroke-linecap="round"/>'
+    + '<rect x="9" y="8" width="4.2" height="4" rx="1" fill="#e2e8f0"/>'
+    + '<rect x="22.8" y="8" width="4.2" height="4" rx="1" fill="#e2e8f0"/>'
+    + '<circle cx="18" cy="16" r="2.8" fill="#ffd23f"/>'
+    + '<path d="M18 7V11" stroke="#bef264" stroke-width="1.6" stroke-linecap="round"/></svg>';
+}
 
 export function createHuntHud({ level, onPause, onMute }) {
   if (!document.getElementById('hx-style')) { const s = el('style'); s.id = 'hx-style'; s.textContent = CSS; document.head.appendChild(s); }
@@ -52,39 +161,107 @@ export function createHuntHud({ level, onPause, onMute }) {
   const lbl = el('div', 'hx-dl hx-mono hx-txt', top, 'DEADLINE');
   const time = el('div', 'hx-time hx-txt', top, '01:00');
   const bar = el('div', 'hx-bar', top); const fill = el('i', '', bar);
+
   const left = el('div', 'hx-left', root);
-  const bugs = el('div', 'hx-big hx-txt', left, 'BUGS'); const hiding = el('div', 'hx-sm hx-mono', left, '');
+  const wavePill = el('div', 'hx-wave-pill hx-mono', left, ''); wavePill.style.display = 'none';
+  const bugs = el('div', 'hx-big hx-txt', left, 'BUGS');
+  const hiding = el('div', 'hx-sm hx-mono', left, '');
+  const perksTray = el('div', 'hx-perks', left);
+
   const right = el('div', 'hx-right', root);
   const score = el('div', 'hx-big hx-txt', right, 'SCORE 0'); score.style.color = '#ffd23f';
-  el('div', 'hx-sm hx-mono', right, level.name);
-  const combo = el('div', 'hx-combo hx-txt', root);
+  const levelSub = el('div', 'hx-sm hx-mono', right, level.name);
+
+  const combo = el('div', 'hx-combo', root);
+  const comboRow = el('div', 'hx-combo-row', combo);
+  const comboCnt = el('span', 'hx-combo-cnt hx-txt', comboRow, '');
+  const comboLbl = el('span', 'hx-combo-lbl hx-mono', comboRow, '');
+  const comboMultEl = el('span', 'hx-combo-mult hx-mono', comboRow, '');
+  const comboBar = el('div', 'hx-combo-bar', combo);
+  const comboFill = el('i', '', comboBar);
+
   const chips = el('div', 'hx-chips', root);
   const coach = el('div', 'hx-coach', root); coach.style.display = 'none';
   const coachN = el('div', 'n hx-mono hx-txt', coach); const coachP = el('div', 'p hx-txt', coach);
   const toast = el('div', 'hx-toast hx-txt', root);
   el('div', 'hx-hint hx-mono', root, '[hold] smash  [P] pause  [H] guide  [M] mute  [ESC] menu');
-  const pb = el('div', 'hx-pause', root, '||'); pb.setAttribute('aria-label', 'pause');
+  const pb = el('div', 'hx-pause', root); pb.innerHTML = pauseSvg(); pb.setAttribute('aria-label', 'pause');
   pb.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); onPause && onPause(); });
   const layer = el('div', '', root); layer.style.cssText = 'position:absolute;inset:0;pointer-events:none';
-  let modal = null, guide = null, toastT = 0, lastChips = '', lastCoach = '';
+  let modal = null, guide = null, toastT = 0, lastChips = '', lastCoach = '', lastPerks = '', lastLevelName = level.name;
 
   function update(sim, tMs) {
-    const pct = Math.max(0, sim.timeLeftMs / sim.level.timeLimitMs);
+    const pct = Math.max(0, Math.min(1, sim.timeLeftMs / Math.max(1, sim.level.timeLimitMs)));
     fill.style.transform = `scaleX(${pct})`;
     fill.style.background = pct > 0.5 ? '#7ed957' : pct > 0.25 ? '#ffd23f' : pct > 0.1 ? '#ff9800' : '#ff5252';
     const secs = Math.ceil(sim.timeLeftMs / 1000);
     time.textContent = fmt(sim.timeLeftMs);
     time.style.color = secs <= 5 ? '#ff5252' : secs <= 15 ? '#ff9800' : '#ffd23f';
     time.style.transform = secs <= 10 ? `scale(${1 + Math.sin(tMs / 110) * 0.08})` : '';
-    lbl.textContent = sim.clockHeld ? 'DEADLINE · starts at your first fix' : 'DEADLINE';
+    lbl.textContent = sim.state === 'perk_pick'
+      ? 'DEADLINE · PAUSED FOR PERK PICK'
+      : (sim.clockHeld ? 'DEADLINE · starts at your first fix' : 'DEADLINE');
     const c = sim.counts();
-    bugs.textContent = `BUGS ${c.remaining}/${sim.totalBugs}`;
+    if (sim.endless) {
+      wavePill.style.display = 'inline-block';
+      wavePill.textContent = `ENDLESS · WAVE ${sim.wave}`;
+      bugs.textContent = `BUGS ${c.remaining}/${sim.waveBugs || sim.totalBugs}`;
+    } else {
+      wavePill.style.display = 'none';
+      bugs.textContent = `BUGS ${c.remaining}/${sim.totalBugs}`;
+    }
     hiding.textContent = c.hidden > 0 ? `${c.hidden} hiding` : '';
     score.textContent = `SCORE ${sim.score}`;
+    if (sim.level.name !== lastLevelName) { lastLevelName = sim.level.name; levelSub.textContent = sim.level.name; }
+
+    // Active perks tray (rebuilt only when perk stacks change)
+    const pSig = HUNT_PERK_IDS.map((id) => sim.perkStacks(id)).join(',');
+    if (pSig !== lastPerks) {
+      lastPerks = pSig;
+      perksTray.textContent = '';
+      for (const id of HUNT_PERK_IDS) {
+        const stacks = sim.perkStacks(id);
+        if (!stacks) continue;
+        const def = HUNT_PERKS[id], col = css(def.color);
+        const pill = el('div', 'hx-perk-pill hx-mono', perksTray);
+        pill.style.borderColor = col;
+        pill.title = `${def.name} (${stacks}/${def.maxStacks}): ${def.desc}`;
+        const ico = el('span', '', pill);
+        ico.innerHTML = perkIconSvg(id, 20, 'tray');
+        el('span', 'pk-n', pill, PERK_SHORT[id] || def.name.toUpperCase());
+        const st = el('span', 'pk-s', pill, `x${stacks}`);
+        st.style.color = col;
+      }
+    }
+
+    // Upgraded 4-tier combo multiplier + decay bar
     if (sim.combo >= 2) {
-      combo.style.display = 'block'; combo.textContent = `COMBO x${sim.combo}  ·  ${comboMult(sim.combo).toFixed(1)}× SCORE`;
-      combo.style.color = comboColor(sim.combo); combo.style.transform = `translateX(-50%) scale(${1 + Math.sin(tMs / 90) * 0.05})`;
-    } else combo.style.display = 'none';
+      const col = comboColor(sim.combo);
+      const tier = comboTier(sim.combo);
+      const tLbl = comboLabel(sim.combo);
+      const mult = sim.effectiveComboMult ? sim.effectiveComboMult() : 1;
+      combo.style.display = 'flex';
+      combo.style.borderColor = col;
+      combo.dataset.tier = String(tier);
+      comboCnt.textContent = `COMBO x${sim.combo}`;
+      comboCnt.style.color = col;
+      if (tLbl) {
+        comboLbl.style.display = 'inline-block';
+        comboLbl.textContent = tLbl;
+        comboLbl.style.color = col;
+        comboLbl.style.borderColor = col;
+      } else {
+        comboLbl.style.display = 'none';
+      }
+      comboMultEl.textContent = `${mult.toFixed(2)}x`;
+      comboMultEl.style.color = col;
+      comboFill.style.width = `${(sim.comboProgress() * 100).toFixed(1)}%`;
+      comboFill.style.background = col;
+      combo.style.transform = `translateX(-50%) scale(${1 + Math.sin(tMs / (tier >= 4 ? 70 : 90)) * (0.035 + tier * 0.01)})`;
+    } else {
+      combo.style.display = 'none';
+    }
+
     // skill chips (rebuilt only when the set changes; bar width every frame)
     const ids = Object.keys(sim.effects), key = ids.join(',');
     if (key !== lastChips) {
@@ -98,7 +275,7 @@ export function createHuntHud({ level, onPause, onMute }) {
     }
     for (const ch of chips.children) {
       const a = sim.effects[ch.dataset.id]; if (!a) continue;
-      ch.firstChild.style.width = `${Math.max(0, (a.endsAt - sim.now) / a.def.durationMs) * 100}%`;
+      ch.firstChild.style.width = `${Math.max(0, (a.endsAt - sim.now) / Math.max(1, a.def.durationMs)) * 100}%`;
     }
     // coach pill
     if (sim.coach) {
@@ -135,39 +312,103 @@ export function createHuntHud({ level, onPause, onMute }) {
       const b = el('div', 'hx-bub', row); const t = el('b', '', b, who); t.style.background = col; b.appendChild(document.createTextNode(txt || ''));
     }
   }
+  function showPerkModal(wave, choices, onPick, opts = {}) {
+    clearModal();
+    modal = el('div', 'hx-modal hx-perk-modal', root);
+    el('div', 'hx-perk-kicker hx-mono', modal, opts.banner || `WAVE ${wave} MILESTONE`);
+    const title = el('h1', 'hx-txt', modal, 'CHOOSE AN OFFICE PERK');
+    title.style.color = '#ffd23f';
+    el('div', 'hx-perk-sub hx-mono', modal, 'Press [1] [2] [3] or click a card to stack an upgrade');
+    const grid = el('div', 'hx-perk-grid', modal);
+    let picked = false;
+    choices.forEach((c, idx) => {
+      const col = css(c.color);
+      const card = el('button', 'hx-perk-card', grid);
+      card.type = 'button';
+      card.style.setProperty('--pk-col', col);
+      const cur = c.stacks || 0;
+      const next = c.nextStacks || (cur + 1);
+      const head = el('div', 'hx-perk-head hx-mono', card);
+      el('span', 'hx-perk-key', head, `[${idx + 1}]`);
+      el('span', 'hx-perk-lv', head, `LV ${cur} -> ${next}/${c.maxStacks}`);
+      const mid = el('div', 'hx-perk-mid', card);
+      const ico = el('span', '', mid);
+      ico.innerHTML = perkIconSvg(c.id, 36, `card${idx}`);
+      const meta = el('div', '', mid);
+      el('div', 'hx-perk-name', meta, c.name);
+      el('div', 'hx-perk-tag hx-mono', meta, c.tag);
+      el('div', 'hx-perk-desc', card, c.desc);
+      card.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (picked) return;
+        picked = true;
+        if (onPick) onPick(c.id);
+      });
+    });
+  }
   function showPause(quitAsk, a) {
     clearModal(); modal = el('div', 'hx-modal', root); modal.style.background = 'rgba(0,0,0,.65)';
     const h = el('h1', 'hx-txt', modal, quitAsk ? 'LEAVE THE LEVEL?' : 'PAUSED'); h.style.color = '#ffd23f';
     el('div', 'hx-mono', modal, quitAsk ? "This attempt won't be saved. ESC again = keep smashing." : 'press P to resume').style.color = '#9aa3b2';
-    buttons(modal, [{ label: quitAsk ? 'KEEP SMASHING' : 'RESUME', color: '#7ed957', action: a.resume }, { label: quitAsk ? 'QUIT TO MENU' : 'MENU', color: '#2d6cdf', action: a.menu }]);
+    const list = [{ label: quitAsk ? 'KEEP SMASHING' : 'RESUME', color: '#7ed957', action: a.resume }];
+    if (!quitAsk && a.endless) list.push({ label: 'ENDLESS WAVES', color: '#22d3ee', action: a.endless });
+    list.push({ label: quitAsk ? 'QUIT TO MENU' : 'MENU', color: '#2d6cdf', action: a.menu });
+    buttons(modal, list);
   }
   function showWin(r, info, a) {
     hideGameplay(); clearModal(); modal = el('div', 'hx-modal', root); modal.style.background = 'rgba(0,0,0,.78)';
-    const stars = el('div', 'hx-stars hx-txt', modal);
-    for (let i = 0; i < 3; i++) stars.appendChild(i < r.stars ? el('b', '', null, '★') : el('span', '', null, '★'));
+    const stars = el('div', 'hx-stars', modal);
+    for (let i = 0; i < 3; i++) {
+      const slot = el('span', '', stars);
+      slot.innerHTML = starSvg(i < r.stars, 42, i);
+    }
     const tag = info && (info.newBest ? 'NEW BEST!' : info.firstClear ? 'FIRST CLEAR!' : '');
     if (tag) el('div', 'hx-txt', modal, tag).style.color = '#7ed957';
-    if (r.stars < 3) el('div', 'hx-mono', modal, r.stars < 2 ? '2★ = 25% time left' : '3★ = 45% time left').style.color = '#9aa3b2';
+    if (r.stars < 3) el('div', 'hx-mono', modal, r.stars < 2 ? '2 STARS = 25% TIME LEFT' : '3 STARS = 45% TIME LEFT').style.color = '#9aa3b2';
     el('h1', 'hx-txt', modal, 'YOU WIN').style.color = '#7ed957';
     el('div', 'hx-txt', modal, r.title).style.color = '#ccffcc';
     el('div', 'hx-mono', modal, r.subtitle).style.color = '#9be59b';
-    el('div', 'hx-mono', modal, `SCORE  ${r.baseScore}    TIME BONUS  +${r.timeBonus}    TOTAL  ${r.score}`).style.color = '#ffd23f';
-    const rew = [...((info && info.missions) || []).map((m) => `Daily mission complete: ${m.text}`), ...((info && info.hats) || []).map((h) => `New hat unlocked: ${h.emoji || ''} ${h.name}`)];
+    const comboNote = r.bestCombo >= 3 ? `    BEST COMBO x${r.bestCombo}` : '';
+    el('div', 'hx-mono', modal, `SCORE  ${r.baseScore}    TIME BONUS  +${r.timeBonus}    TOTAL  ${r.score}${comboNote}`).style.color = '#ffd23f';
+    const rew = [
+      ...((info && info.missions) || []).map((m) => `DAILY MISSION COMPLETE: ${m.text}`),
+      ...((info && info.hats) || []).map((h) => `NEW HAT: ${h.name}`),
+    ];
     if (rew.length) el('div', 'hx-txt', modal, rew.join('\n')).style.cssText = 'color:#7ed957;white-space:pre-line;font-size:14px';
     talk(modal, r.talk);
-    buttons(modal, r.hasNext ? [{ label: 'NEXT LEVEL', color: '#7ed957', action: a.next }, { label: 'MENU', color: '#2d6cdf', action: a.menu }]
-      : [{ label: 'PLAY AGAIN', color: '#7ed957', action: a.again }, { label: 'MENU', color: '#2d6cdf', action: a.menu }]);
+    const list = r.hasNext
+      ? [{ label: 'NEXT LEVEL', color: '#7ed957', action: a.next }]
+      : [{ label: 'PLAY AGAIN', color: '#7ed957', action: a.again }];
+    if (a.endless) list.push({ label: 'ENDLESS WAVES', color: '#22d3ee', action: a.endless });
+    list.push({ label: 'MENU', color: '#2d6cdf', action: a.menu });
+    buttons(modal, list);
   }
   function showLose(r, a) {
     hideGameplay(); clearModal(); modal = el('div', 'hx-modal', root); modal.style.background = 'rgba(48,0,0,.82)';
+    if (r.endless) {
+      el('h1', 'hx-txt', modal, 'ENDLESS RUN ENDED').style.color = '#ff8a3d';
+      el('div', 'hx-txt', modal, `DEADLINE OVERRUN AT WAVE ${r.wave}`).style.color = '#ffd6b8';
+      el('div', 'hx-mono', modal, r.failMessage).style.color = '#ffaaaa';
+      el('div', 'hx-mono', modal, `WAVES CLEARED ${r.wavesCleared}   BUGS FIXED ${r.totalKilled}   BEST COMBO x${r.bestCombo || 0}   SCORE ${r.score}`).style.color = '#ffd6d6';
+      talk(modal, r.talk);
+      const list = [{ label: 'RETRY ENDLESS (R)', color: '#f5a623', action: a.retry }];
+      if (a.campaign) list.push({ label: 'CAMPAIGN', color: '#7ed957', action: a.campaign });
+      list.push({ label: 'MENU (ESC)', color: '#2d6cdf', action: a.menu });
+      buttons(modal, list);
+      return;
+    }
     el('h1', 'hx-txt', modal, 'YOU LOSE').style.color = '#ff8a3d';
     el('div', 'hx-txt', modal, 'Better luck next time!').style.color = '#ffd6b8';
     el('div', 'hx-mono', modal, r.failMessage).style.color = '#ffaaaa';
-    el('div', 'hx-mono', modal, `bugs unfixed ${r.unfixed}     bugs hiding ${r.hiding}     score ${r.score}`).style.color = '#ffd6d6';
+    const comboStr = r.bestCombo >= 3 ? `     best combo x${r.bestCombo}` : '';
+    el('div', 'hx-mono', modal, `bugs unfixed ${r.unfixed}     bugs hiding ${r.hiding}     score ${r.score}${comboStr}`).style.color = '#ffd6d6';
     talk(modal, r.talk);
-    buttons(modal, [{ label: 'RETRY (R)', color: '#f5a623', action: a.retry }, { label: 'MENU (ESC)', color: '#2d6cdf', action: a.menu }]);
+    const list = [{ label: 'RETRY (R)', color: '#f5a623', action: a.retry }];
+    if (a.endless) list.push({ label: 'ENDLESS WAVES', color: '#22d3ee', action: a.endless });
+    list.push({ label: 'MENU (ESC)', color: '#2d6cdf', action: a.menu });
+    buttons(modal, list);
   }
-  function dispose() { closeGuide(); root.remove(); }
+  function dispose() { closeGuide(); clearModal(); root.remove(); }
   void onMute;
-  return { root, layer, update, showToast, showPause, showWin, showLose, showGuide, closeGuide, clearModal, showGameplay, hideGameplay, dispose, get modalOpen() { return !!modal; }, get guideOpen() { return !!guide; } };
+  return { root, layer, update, showToast, showPerkModal, showPause, showWin, showLose, showGuide, closeGuide, clearModal, showGameplay, hideGameplay, dispose, get modalOpen() { return !!modal; }, get guideOpen() { return !!guide; } };
 }

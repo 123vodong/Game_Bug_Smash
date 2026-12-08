@@ -93,7 +93,13 @@ export default {
 
   nests: [
     { id: 'n_server', room: 'server', at: { x: 1250, y: 720 }, spawns: ['bug_null', 'bug_beetle', 'bug_null'], everyMs: 5000, cap: 5,
-      drops: { kind: 'keycard', key: 'blue' } },
+      spawnsBoss: { kind: 'boss_legacy', drops: { kind: 'keycard', key: 'blue' } } },
+  ],
+
+  bosses: [
+    { kind: 'boss_pm', room: 'office', at: { x: 3600, y: 740 },
+      drops: [{ kind: 'gold', amount: 140 }, { kind: 'coffee' }] },
+    { kind: 'boss_deadline', room: 'records', at: { x: 6350, y: 780 } },
   ],
 
   npcs: [
@@ -124,10 +130,11 @@ export default {
       office: [{ who: 'duck', line: 'Bugs everywhere. Plants hide you: bugs cannot see you inside one.' }],
       break: [{ who: 'duck', line: 'The break room heals you, and the vending machine takes gold. Press P to shop.' }],
       server: [{ who: 'duck', line: 'A bug nest! The door locked behind us. Smash the nest and everything it spawns.' }],
-      records: [{ who: 'duck', line: 'The stairwell! Walk onto the stairs when you are ready to go up.' }],
+      records: [{ who: 'duck', line: 'THE DEADLINE is guarding the stairwell! Take it down to unlock the stairs up.' }],
       manager: [{ who: 'duck', line: 'Somebody is still here. Walk up and talk to them.' }],
     },
-    nestDown: [{ who: 'duck', line: 'The nest is down and it dropped the blue keycard. Grab it!' }],
+    nestDown: [{ who: 'duck', line: 'The nest collapsed — watch out! Legacy Boss erupted from the rubble with the blue keycard!' }],
+    bossLegacyDown: [{ who: 'duck', line: 'Legacy Boss is down and it dropped the blue keycard. Grab it!' }],
     keycard: [{ who: 'duck', line: 'Blue keycard! It opens the Records Archive door, north side of the hallway.' }],
     doorOpen: [{ who: 'duck', line: 'Door open. The stairs up are inside.' }],
     locked: [{ who: 'duck', line: 'Locked. That door needs the blue keycard.' }],

@@ -8,7 +8,7 @@
 //   ip.open(sid?) / ip.close() / ip.toggle(sid?) / ip.isOpen / ip.sid
 //   ip.update({ c, srvNow, buffPct })   c = TeamChamp-shaped object (live), refreshed ~4 Hz while open
 //   ip.destroy()
-import { CHAMPIONS } from '../../../shared/moba/champions.js';
+import { CHAMPIONS, parseKitTags, resolveSkill } from '../../../shared/moba/champions.js';
 import { SPELLS } from '../../../shared/moba/spells.js';
 import { tText } from '../../core/I18n.js';
 import { itemStats, ITEMS } from '../../../shared/moba/items.js';
@@ -119,7 +119,7 @@ export class InfoPanel {
       else if (b.kind === 'spell') applySpellIcon(this.s, b.img, b.txt, b.spellId, b.size, b.fallback);
     }
   }
-  _showSkillTip(def, slot, x, y) { this._hideSkillTip(); this._skillTip = showSkillTipPanel(this.s, def, slot, { x, y, depth: 95 }); }
+  _showSkillTip(def, slot, x, y, stance = '') { this._hideSkillTip(); this._skillTip = showSkillTipPanel(this.s, def, slot, { x, y, depth: 95, stance }); }
   _hideSkillTip() { this._skillTip?.destroy(); this._skillTip = null; }
 
   _t(x, y, str, style = {}, ox = 0, oy = 0) {
@@ -142,8 +142,9 @@ export class InfoPanel {
     if (!def) return;
     // Layout is rebuilt only when the scaled numbers change (champ, level, stats, items, spells,
     // team buff); HP / mana / cooldowns are live texts updated in place (_refresh).
+    const stance = parseKitTags(c.buffs || '').stance || '';
     const key = [c.champ, c.level, c.ad, c.ap, c.armor, c.ms, c.as, c.range, c.maxHp, c.maxMana,
-      toArr(c.items).join('|'), c.spellD, c.spellF, buffPct, c.team].join(';');
+      toArr(c.items).join('|'), c.spellD, c.spellF, buffPct, c.team, stance].join(';');
     if (key !== this._key) {
       this._key = key;
       this._hideSkillTip();
@@ -248,8 +249,9 @@ export class InfoPanel {
     let ay = 104;
     this._t(ax, ay - 4, 'ABILITIES', { fontFamily: FONT, fontSize: 13, color: '#ffd23f' });
     ay += 18;
+    const stance = parseKitTags(c.buffs || '').stance || '';
     for (const slot of ['q', 'w', 'e', 'r']) {
-      const sk = def.skills?.[slot];
+      const sk = resolveSkill(def, slot, stance);
       if (!sk) continue;
       const K = slot.toUpperCase();
       const cdTot = cooldownMs(sk.cd, haste), left = Math.max(0, (c['cd' + K] || 0) - srvNow);
@@ -258,14 +260,14 @@ export class InfoPanel {
       const box = s.add.rectangle(ax, ay, aw, 66, col, 0.08).setOrigin(0).setStrokeStyle(1, col, 0.45)
         .setInteractive({ useHandCursor: true });
       const rowY = ay;
-      box.on('pointerover', () => { box.setFillStyle(col, 0.16).setStrokeStyle(2, 0xffffff, 0.85); this._showSkillTip(def, slot, this.x0 + ax + aw / 2, this.y0 + rowY - 6); });
+      box.on('pointerover', () => { box.setFillStyle(col, 0.16).setStrokeStyle(2, 0xffffff, 0.85); this._showSkillTip(def, slot, this.x0 + ax + aw / 2, this.y0 + rowY - 6, stance); });
       box.on('pointerout', () => { box.setFillStyle(col, 0.08).setStrokeStyle(1, col, 0.45); this._hideSkillTip(); });
       this.body.add(box);
       const iconImg = s.add.image(ax + 26, ay + 33, '__DEFAULT').setVisible(false);
       const iconFallback = s.add.text(ax + 26, ay + 33, sk.icon || '·', { fontSize: 24 }).setOrigin(0.5);
       this.body.add([iconImg, iconFallback]);
-      this._iconBindings.push({ kind: 'skill', img: iconImg, txt: iconFallback, champId: def.id, slot, size: 38, fallback: sk.icon || '·', stance: '' });
-      applySkillIcon(s, iconImg, iconFallback, def.id, slot, 38, sk.icon || '·');
+      this._iconBindings.push({ kind: 'skill', img: iconImg, txt: iconFallback, champId: def.id, slot, size: 38, fallback: sk.icon || '·', stance });
+      applySkillIcon(s, iconImg, iconFallback, def.id, slot, 38, sk.icon || '·', stance);
       this._t(ax + 52, ay + 6, `[${K}] ${sk.name}`, { fontFamily: FONT, fontSize: 13, color: css(sk.color ?? 0xffffff), stroke: '#000', strokeThickness: 3 });
       const meta = `💧${sk.mana} · ⏱ ${s1(cdTot)}${haste ? ` (${sk.cd}s base)` : ''}${left > 0 ? ` · ready in ${s1(left)}` : (locked ? '' : ' · READY')}${locked ? ` · 🔒 Lv ${ULT_UNLOCK_LEVEL}` : ''}`;
       const mt = this._t(ax + aw - 8, ay + 8, meta, { fontSize: 11, color: left > 0 || locked ? '#ffb347' : '#7ed957' }, 1, 0);

@@ -4,6 +4,7 @@
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import * as THREE from 'three';
 import { CRUNCH_MS } from '../../../shared/moba/rules.js';
+import { EPIC_SPOTS } from '../../../shared/moba/map.js';
 import { IS_MOBILE } from '../core/Quality.js';
 import { makeGround, makePads, disposeTree, S } from './ground.js';
 import { createVisionGrid } from './vision.js';
@@ -99,9 +100,27 @@ export function createWorld({ scene, source, renderer, quality, mode } = {}) {
     return mediaReducedMotion;
   };
 
-  const deriveAtmosphereMode = (st, srvNow) => {
+  const PIT_MOOD_DIST_SQ = 1350 * 1350;
+  const deriveAtmosphereMode = (st, srvNow, focusSimX, focusSimY) => {
     if (!st || !is5v5World || st.phase !== 'playing') return 'normal';
     if (st.startedAt > 0 && srvNow > 0 && (srvNow - st.startedAt) >= CRUNCH_MS) return 'crunch';
+    if (epics && typeof epics.getEngagement === 'function' && Number.isFinite(focusSimX) && Number.isFinite(focusSimY)) {
+      const eng = epics.getEngagement();
+      if (eng.upper >= 0.35) {
+        const ddx = focusSimX - EPIC_SPOTS.deadline.x;
+        const ddy = focusSimY - EPIC_SPOTS.deadline.y;
+        if (ddx * ddx + ddy * ddy <= PIT_MOOD_DIST_SQ) {
+          return eng.upperKind === 'herald' ? 'pit_herald' : 'pit_deadline';
+        }
+      }
+      if (eng.golden >= 0.35) {
+        const dgx = focusSimX - EPIC_SPOTS.golden.x;
+        const dgy = focusSimY - EPIC_SPOTS.golden.y;
+        if (dgx * dgx + dgy * dgy <= PIT_MOOD_DIST_SQ) {
+          return 'pit_golden';
+        }
+      }
+    }
     if (st.buffBlue === 'deadline' && srvNow < (st.buffBlueUntil || 0)) return 'deadline_blue';
     if (st.buffRed === 'deadline' && srvNow < (st.buffRedUntil || 0)) return 'deadline_red';
     return 'normal';
@@ -144,8 +163,11 @@ export function createWorld({ scene, source, renderer, quality, mode } = {}) {
       const localId = source ? source.localId : null;
       const rawPred = c.pred || (c.camera && c.camera.userData && c.camera.userData.pred) || null;
       const pred = (!source || source.kind === 'online' || c.pred) ? rawPred : null;
-      const atmoMode = deriveAtmosphereMode(c.state, c.srvNow || 0);
       const reducedMotion = resolveReducedMotion(c);
+      const me = c.state && c.state.champions && c.state.champions.get && c.state.champions.get(localId);
+      const camTarget = c.camera && c.camera.userData && c.camera.userData.cam && c.camera.userData.cam.target;
+      const focusSimX = (camTarget && Number.isFinite(camTarget.x)) ? (camTarget.x / S) : (me ? me.x : NaN);
+      const focusSimY = (camTarget && Number.isFinite(camTarget.z)) ? (camTarget.z / S) : (me ? me.y : NaN);
 
       vision.update(c, dt, pred);
 
@@ -155,13 +177,13 @@ export function createWorld({ scene, source, renderer, quality, mode } = {}) {
           if (codeUni && codeUni.uTime) codeUni.uTime.value = t;
           if (bushUni && bushUni.uTime) bushUni.uTime.value = t;
           if (camps) camps.update(c, localId);
-          if (epics) epics.update(c);
+          if (epics) epics.update(c, dt * 2, reducedMotion);
           if (relics) relics.update(c);
         }
         if (walls && walls.update) walls.update(dt, t);
         if (bushFx) bushFx.update(c, dt);
-        const me = c.state && c.state.champions && c.state.champions.get && c.state.champions.get(localId);
         if (me) lights.follow(me.x * S, me.y * S);
+        const atmoMode = deriveAtmosphereMode(c.state, c.srvNow || 0, focusSimX, focusSimY);
         if (lights && lights.setAtmosphere) lights.setAtmosphere(atmoMode, dt, t, reducedMotion);
         return;
       }
@@ -174,10 +196,10 @@ export function createWorld({ scene, source, renderer, quality, mode } = {}) {
       if (walls && walls.update) walls.update(dt, t);
       if (bushFx) bushFx.update(c, dt);
       if (camps) camps.update(c, localId);
-      if (epics) epics.update(c);
+      if (epics) epics.update(c, dt, reducedMotion);
       if (relics) relics.update(c);
-      const me = c.state && c.state.champions && c.state.champions.get && c.state.champions.get(localId);
       if (me) lights.follow(me.x * S, me.y * S);
+      const atmoMode = deriveAtmosphereMode(c.state, c.srvNow || 0, focusSimX, focusSimY);
       if (lights && lights.setAtmosphere) lights.setAtmosphere(atmoMode, dt, t, reducedMotion);
       if (lights && lights.update) lights.update(dt, t);
     },

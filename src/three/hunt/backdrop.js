@@ -98,13 +98,17 @@ export function createBackdrop({ scene, glyphCount = 16 }) {
     s.userData = { x: (Math.random() - 0.5) * 12, z: (Math.random() - 0.5) * 6.4, sp: 0.15 + Math.random() * 0.3, ph: Math.random() * 6.28 };
     s.position.set(s.userData.x, 0.12, s.userData.z); group.add(s); gl.push(s);
   }
-  let t = 0;
+  let t = 0, comboTier = 0;
+  function setComboTier(tier) { comboTier = Math.max(0, Math.min(4, tier | 0)); }
   function update(dtMs) {
     const dt = Math.min(dtMs, 100) / 1000; t += dt;
-    ctex.offset.y -= (14 * dt) / TH; // ~14 px/s upward scroll
+    const scrollPx = 14 + comboTier * 4;
+    ctex.offset.y -= (scrollPx * dt) / TH; // ~14..30 px/s upward scroll reactive to combo tier
+    const glyphOp = 0.22 + comboTier * 0.035;
     for (const s of gl) {
-      const d = s.userData; d.z -= d.sp * dt; if (d.z < -3.5) { d.z = 3.5; d.x = (Math.random() - 0.5) * 12; }
+      const d = s.userData; d.z -= d.sp * (1 + comboTier * 0.14) * dt; if (d.z < -3.5) { d.z = 3.5; d.x = (Math.random() - 0.5) * 12; }
       s.position.set(d.x + Math.sin(t * 0.6 + d.ph) * 0.25, 0.12, d.z);
+      s.material.opacity = glyphOp;
     }
   }
   function dispose() {
@@ -112,5 +116,5 @@ export function createBackdrop({ scene, glyphCount = 16 }) {
     group.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
     for (const d of disposables) d.dispose();
   }
-  return { update, dispose };
+  return { update, setComboTier, dispose };
 }

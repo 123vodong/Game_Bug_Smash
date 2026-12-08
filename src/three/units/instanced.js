@@ -345,6 +345,7 @@ export function makeBatches(scene) {
     melee: new Batch(scene, mg.melee, std({ roughness: 0.50, metalness: 0.20 }), 160),
     ranged: new Batch(scene, mg.ranged, std({ roughness: 0.36, metalness: 0.14 }), 160),
     siege: new Batch(scene, mg.siege, std({ roughness: 0.48, metalness: 0.28 }), 40),
+    superMinion: new Batch(scene, mg.superMinion, std({ roughness: 0.36, metalness: 0.42 }), 32),
     siege_bot: new Batch(scene, buildSiegeBotGeometry(), std({ roughness: 0.38, metalness: 0.44 }), 8),
     monster: new Batch(scene, mg.monster, std(), 120),
     misc: new Batch(scene, mg.misc, std({ roughness: 0.45, metalness: 0.08 }), 160),
@@ -369,11 +370,14 @@ export function makeBatches(scene) {
     herald: new Batch(scene, buildCIRunnerGeometry(), std({ emissive: 0x0c1a22, metalness: 0.48, roughness: 0.36 }), 4),
     clock: new Batch(scene, cg.clock, std({ emissive: 0x1e0406, metalness: 0.42, roughness: 0.38 }), 4),
 
-    // Server-Rack Towers, Production Core Nexus, Rubble & Damage Smoke
+    // Server-Rack Towers, Deploy Gate Inhibitors, Production Core Nexus, Rubble & Damage Smoke
     tBody: new Batch(scene, tg.body, std(rack), 24),
     tLedBay: new Batch(scene, tg.ledBay, ledMat(), 24, { shadow: false }),
     tCrystal: new Batch(scene, tg.crystal, turretMat(), 24),
     tRing: new Batch(scene, tg.ring, ringMat(), 24, { shadow: false }),
+    iBody: new Batch(scene, tg.ibody, std(rack), 8),
+    iCrystal: new Batch(scene, tg.icrystal, turretMat(), 8),
+    iRings: new Batch(vfxRoot, tg.iRings, holoRingMat(), 16, { shadow: false }),
     cBody: new Batch(scene, tg.cbody, std(rack), 4),
     cCrystal: new Batch(scene, tg.ccrystal, turretMat(), 4),
     cRings: new Batch(vfxRoot, tg.cRings, holoRingMat(), 8, { shadow: false }),

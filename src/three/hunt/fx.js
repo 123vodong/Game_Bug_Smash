@@ -1,4 +1,5 @@
-// Hunt FX: pooled particles (one Points), shockwave rings, DOM hit numbers / code-glyph fragments, flash, shake.
+// Hunt FX: pooled particles (one Points), shockwave rings (12), additive impact flash-discs (8), DOM hit numbers / code-glyphs, flash, shake.
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
 // All pools are fixed-size: nothing grows. Sim px (1280x720) <-> world units: x*0.01, z*0.01 (centred).
 import * as THREE from 'three';
 
@@ -6,8 +7,12 @@ export const SC = 0.01;
 export const wx = (x) => (x - 640) * SC;
 export const wz = (y) => (y - 360) * SC;
 const GLYPHS = ['{', '}', ';', '/*', '*/', '0', '1', 'NULL', 'ERR', '0xFF', '++', '<>'];
+const RING_POOL_SIZE = 12;
+const DISC_POOL_SIZE = 8;
+const FLOATER_POOL_SIZE = 36;
 
-export function createFx({ scene, camera, layer, maxParticles = 300, project }) {
+export function createFx({ scene, camera, layer, maxParticles = 420, project }) {
+  void camera;
   // ---- particles (single Points, ring-buffer) ----
   const N = maxParticles;
   const pos = new Float32Array(N * 3), col = new Float32Array(N * 3), vel = new Float32Array(N * 3), life = new Float32Array(N), maxLife = new Float32Array(N);
@@ -15,7 +20,7 @@ export function createFx({ scene, camera, layer, maxParticles = 300, project }) 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  const pts = new THREE.Points(geo, new THREE.PointsMaterial({ size: 0.14, vertexColors: true, transparent: true, opacity: 0.95, depthWrite: false, sizeAttenuation: true }));
+  const pts = new THREE.Points(geo, new THREE.PointsMaterial({ size: 0.145, vertexColors: true, transparent: true, opacity: 0.95, depthWrite: false, sizeAttenuation: true }));
   pts.frustumCulled = false; scene.add(pts);
   let head = 0;
   const tmpC = new THREE.Color();
@@ -31,12 +36,14 @@ export function createFx({ scene, camera, layer, maxParticles = 300, project }) 
     }
   }
 
-  // ---- shockwave rings (pool of 6) ----
+  // ---- shockwave rings (fixed pool of 12) ----
   const rings = [];
-  const ringGeo = new THREE.RingGeometry(0.85, 1, 40); ringGeo.rotateX(-Math.PI / 2);
-  for (let i = 0; i < 6; i++) {
-    const m = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0, depthWrite: false }));
-    m.visible = false; m.position.y = 0.03; scene.add(m); rings.push({ m, t: 0, dur: 0.45, max: 1 });
+  const ringGeo = new THREE.RingGeometry(0.84, 1, 44); ringGeo.rotateX(-Math.PI / 2);
+  for (let i = 0; i < RING_POOL_SIZE; i++) {
+    const m = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({
+      color: 0xffd23f, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending,
+    }));
+    m.visible = false; m.position.y = 0.032; scene.add(m); rings.push({ m, t: 0, dur: 0.45, max: 1 });
   }
   let ringHead = 0;
   function shockwave(x, y, color = 0xffd23f, maxR = 1.4, dur = 0.45) {
@@ -44,9 +51,52 @@ export function createFx({ scene, camera, layer, maxParticles = 300, project }) 
     r.m.material.color.set(color); r.m.position.x = wx(x); r.m.position.z = wz(y); r.m.visible = true; r.t = 0; r.dur = dur; r.max = maxR;
   }
 
-  // ---- DOM floaters (hit numbers + glyph fragments), pool of 28 ----
+  // ---- additive impact flash-discs (fixed pool of 8) ----
+  const discs = [];
+  const discGeo = new THREE.CircleGeometry(0.5, 24); discGeo.rotateX(-Math.PI / 2);
+  for (let i = 0; i < DISC_POOL_SIZE; i++) {
+    const m = new THREE.Mesh(discGeo, new THREE.MeshBasicMaterial({
+      color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending,
+    }));
+    m.visible = false; m.position.y = 0.036; scene.add(m); discs.push({ m, t: 0, dur: 0.12, max: 0.8 });
+  }
+  let discHead = 0;
+  function impactFlash(x, y, color = 0xffffff, maxR = 0.85, dur = 0.12) {
+    const d = discs[discHead]; discHead = (discHead + 1) % discs.length;
+    d.m.material.color.set(color); d.m.position.x = wx(x); d.m.position.z = wz(y);
+    d.m.scale.set(0.25, 1, 0.25); d.m.visible = true; d.t = 0; d.dur = dur; d.max = maxR;
+  }
+
+  // ---- composite tier kill & nova helpers ----
+  function killBurst(x, y, color = 0xffd23f, tier = 0) {
+    const t = Math.max(0, Math.min(4, tier | 0));
+    const accent = t >= 4 ? 0xe879f9 : (t >= 3 ? 0xffd23f : 0xffffff);
+    burst(x, y, color, 12 + t * 4, 3.3 + t * 0.4, 2.7 + t * 0.25);
+    burst(x, y, accent, 6 + t * 2, 4.1 + t * 0.45, 3.9 + t * 0.35);
+    impactFlash(x, y, t >= 4 ? 0xe879f9 : color, 0.85 + t * 0.18, 0.12 + t * 0.01);
+    shockwave(x, y, color, 1.1 + t * 0.2, 0.42);
+    if (t >= 2) {
+      shockwave(x, y, t >= 4 ? 0xffd23f : 0xffffff, 1.65 + t * 0.24, 0.52);
+    }
+    if (t >= 4) {
+      shockwave(x, y, 0xe879f9, 2.35, 0.62);
+      flash('#e879f9', 0.16, 110);
+    }
+  }
+
+  function novaPulse(x, y, rWorld = 1.6, color = 0xb084ff) {
+    const rw = Math.max(0.8, rWorld);
+    shockwave(x, y, color, rw, 0.52);
+    shockwave(x, y, 0xe879f9, Math.max(0.55, rw * 0.68), 0.36);
+    impactFlash(x, y, color, Math.max(0.75, rw * 0.55), 0.16);
+    burst(x, y, color, 22, 4.4, 2.6);
+    burst(x, y, 0xffffff, 10, 3.2, 3.4);
+    glyphs(x, y, 10);
+  }
+
+  // ---- DOM floaters (hit numbers + glyph fragments), pool of 36 ----
   const fl = [];
-  for (let i = 0; i < 28; i++) {
+  for (let i = 0; i < FLOATER_POOL_SIZE; i++) {
     const d = document.createElement('div'); d.className = 'hx-fl'; d.style.display = 'none'; layer.appendChild(d);
     fl.push({ d, on: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, life: 0, max: 1, rot: 0, vr: 0 });
   }
@@ -87,7 +137,15 @@ export function createFx({ scene, camera, layer, maxParticles = 300, project }) 
       if (!r.m.visible) continue;
       r.t += dt; const k = r.t / r.dur;
       if (k >= 1) { r.m.visible = false; continue; }
-      const s = 0.1 + (r.max - 0.1) * (1 - Math.pow(1 - k, 3)); r.m.scale.set(s, 1, s); r.m.material.opacity = 0.9 * (1 - k);
+      const s = 0.1 + (r.max - 0.1) * (1 - Math.pow(1 - k, 3)); r.m.scale.set(s, 1, s); r.m.material.opacity = 0.92 * (1 - k);
+    }
+    for (const d of discs) {
+      if (!d.m.visible) continue;
+      d.t += dt; const k = d.t / d.dur;
+      if (k >= 1) { d.m.visible = false; continue; }
+      const s = 0.22 + (d.max - 0.22) * (1 - Math.pow(1 - k, 2));
+      d.m.scale.set(s, 1, s);
+      d.m.material.opacity = 0.72 * (1 - k) * (1 - k);
     }
     for (const f of fl) {
       if (!f.on) continue;
@@ -105,7 +163,8 @@ export function createFx({ scene, camera, layer, maxParticles = 300, project }) 
   function dispose() {
     scene.remove(pts); geo.dispose(); pts.material.dispose();
     for (const r of rings) { scene.remove(r.m); r.m.material.dispose(); } ringGeo.dispose();
+    for (const d of discs) { scene.remove(d.m); d.m.material.dispose(); } discGeo.dispose();
     for (const f of fl) f.d.remove(); flashEl.remove();
   }
-  return { burst, shockwave, number, floater, glyphs, flash, shake, update, dispose, shakeOff };
+  return { burst, shockwave, impactFlash, killBurst, novaPulse, number, floater, glyphs, flash, shake, update, dispose, shakeOff };
 }

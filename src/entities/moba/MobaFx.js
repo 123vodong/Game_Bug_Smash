@@ -27,6 +27,7 @@ const NORMAL = 0;
 const NUM_STYLE = {
   dealt: { color: '#ffffff', size: 20, stroke: '#000000', rise: 46, life: 0.85 },
   big:   { color: '#ffe08a', size: 25, stroke: '#3a2400', rise: 52, life: 0.95 },
+  crit:  { color: '#ff5a1f', size: 28, stroke: '#2b0800', rise: 60, life: 1.05 },
   self:  { color: '#ff4d4d', size: 24, stroke: '#2a0000', rise: 50, life: 0.95 },
   ally:  { color: '#c3d2e8', size: 15, stroke: '#000000', rise: 36, life: 0.7 },
   heal:  { color: '#7ed957', size: 20, stroke: '#002a00', rise: 44, life: 0.95 },
@@ -43,6 +44,7 @@ export class MobaFx {
     this.nums = []; this.numPool = [];
     this.shots = [];
     this.zones = [];
+    this.coins = [];
     this.low = false; this._maxParts = MAX_PARTS; this._maxNums = MAX_NUMS; this._skip = 0;
     // v6 kit fx: persistent entities keyed by oid / tid / lid / sid (`obj:ob_3`, `tether:t1` ...)
     this.live = new Map();
@@ -411,9 +413,134 @@ export class MobaFx {
     if (mine) this.number(x, y - 150, 'LEVEL UP!', 'info');
   }
 
-  gold(x, y, n) {
-    this.number(x, y - 60, `+${n} 🪙`, 'gold');
+  gold(x, y, n, targetId = null) {
+    this.number(x, y - 60, `+${n}g`, 'gold');
     if (this.onScreen(x, y)) this.sparks(x, y - 50, 0xffd23f, 4, 90);
+    if (targetId == null || !this.posOf) return;
+    const tp = this.posOf(targetId);
+    if (!tp) return;
+    const dist = Math.hypot(tp.x - x, tp.y - y);
+    if (dist < 30 || dist > 1650) return;
+    const count = this.low ? 1 : (n >= 120 ? 3 : (n >= 45 ? 2 : 1));
+    for (let i = 0; i < count; i++) {
+      if (this.coins.length >= 16) break;
+      const img = this._img('moba-disc', 0xffd23f, ADD, D.fxTop);
+      img.setDisplaySize(14, 14).setAlpha(0.95).setPosition(x, y - 36);
+      this.coins.push({
+        img, sx: x, sy: y - 36, ex: tp.x, ey: tp.y - 38, targetId,
+        t: -(i * 0.05), dur: 0.42 + i * 0.04, apex: 54 + i * 16,
+        lat: (i - (count - 1) * 0.5) * 34,
+      });
+    }
+  }
+
+  /** 2D parity VFX for active [1] items (`stasis`, `cleanse`, `veil`). */
+  itemAct(m) {
+    const p = (m.id != null ? this.posOf(m.id) : null) || (Number.isFinite(m.x) && Number.isFinite(m.y) ? { x: m.x, y: m.y } : null);
+    if (!p || !this.onScreen(p.x, p.y, 200)) return;
+    if (m.item === 'stasis') {
+      this.part(p.x, p.y - 24, { tex: 'moba-ring', tint: 0xffd23f, add: true, s0: 40, s1: 145, a0: 1, life: 0.45 });
+      this.sparks(p.x, p.y - 28, 0xfff3a8, 10, 170);
+      this.number(p.x, p.y - 104, 'STASIS', 'info');
+    } else if (m.item === 'cleanse') {
+      this.part(p.x, p.y, { tex: 'moba-ring', tint: 0x39ff14, add: true, s0: 36, s1: 175, h: 0.45, a0: 1, life: 0.42, depth: D.ground + 0.6 });
+      this.sparks(p.x, p.y - 30, 0x6cffd6, 10, 190);
+      this.number(p.x, p.y - 104, 'CLEANSED', 'heal');
+    } else if (m.item === 'veil') {
+      this.part(p.x, p.y - 24, { tex: 'moba-ring', tint: 0xb084ff, add: true, s0: 45, s1: 155, a0: 0.9, life: 0.40 });
+      this.sparks(p.x, p.y - 30, 0xb084ff, 10, 160);
+    }
+  }
+
+  /** 2D parity VFX for core item passives (`crit`/`crit3`/`lifeline`/`thorns`/`frost`/`grievous`/`execute`/`anti_shield`/`overclock`). */
+  itemProc(m) {
+    const p = (m.id != null ? this.posOf(m.id) : null) || (Number.isFinite(m.x) && Number.isFinite(m.y) ? { x: m.x, y: m.y } : null);
+    if (!p) return;
+    switch (m.proc) {
+      case 'crit':
+      case 'crit3':
+        if (this.onScreen(p.x, p.y, 160)) {
+          this.part(p.x, p.y - 30, { tex: 'moba-slash', tint: 0xff5a1f, add: true, rot: 0.65, s0: 72, s1: 108, a0: 1, life: 0.22 });
+          this.sparks(p.x, p.y - 30, 0xff9800, 8, 210);
+          if (Number.isFinite(m.dmg) && m.dmg >= 1) this.number(p.x, p.y - 54, `${Math.round(m.dmg)}!`, 'crit');
+        }
+        break;
+      case 'lifeline':
+        this.burst(p.x, p.y - 24, 96, 0xffd23f);
+        break;
+      case 'thorns':
+        if (Number.isFinite(m.x0) && Number.isFinite(m.y0)) {
+          const x1 = Number.isFinite(m.x1) ? m.x1 : p.x;
+          const y1 = Number.isFinite(m.y1) ? m.y1 : p.y;
+          this.zap(m.x0, m.y0 - 30, x1, y1 - 30, 0xffb833);
+        }
+        if (this.onScreen(p.x, p.y, 160)) this.sparks(p.x, p.y - 30, 0xffb833, 6, 160);
+        break;
+      case 'frost':
+        if (this.onScreen(p.x, p.y, 160)) {
+          this.part(p.x, p.y, { tex: 'moba-ring', tint: 0x38bdf8, add: true, s0: 45, s1: 130, h: 0.45, a0: 0.95, life: 0.42, depth: D.ground + 0.6 });
+          this.sparks(p.x, p.y - 24, 0x72f6ff, 6, 150);
+        }
+        break;
+      case 'grievous':
+        if (this.onScreen(p.x, p.y, 160)) this.sparks(p.x, p.y - 36, 0xff2e4c, 6, 140);
+        break;
+      case 'execute':
+        if (this.onScreen(p.x, p.y, 160)) {
+          this.part(p.x, p.y - 32, { tex: 'moba-slash', tint: 0xff1e3c, add: true, rot: 0.72, s0: 84, s1: 122, a0: 1, life: 0.24 });
+          this.sparks(p.x, p.y - 32, 0xff1e3c, 8, 190);
+        }
+        break;
+      case 'anti_shield':
+        if (this.onScreen(p.x, p.y, 160)) {
+          this.sparks(p.x, p.y - 32, 0x38e8ff, 6, 180);
+          this.sparks(p.x, p.y - 32, 0xff4fa3, 6, 190);
+          if (m.broke) {
+            this.part(p.x, p.y - 26, { tex: 'moba-ring', tint: 0xff4fa3, add: true, s0: 45, s1: 155, a0: 0.95, life: 0.36 });
+            this.number(p.x, p.y - 102, 'SHIELD BREAK', 'info');
+          }
+        }
+        break;
+      case 'overclock':
+        if (this.onScreen(p.x, p.y, 160)) {
+          this.part(p.x, p.y - 24, { tex: 'moba-ring', tint: 0xc44dff, add: true, s0: 40, s1: 115, a0: 0.9, life: 0.30 });
+          this.sparks(p.x, p.y - 24, 0xe879f9, 5, 140);
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  /** 2D parity VFX for Code Augment procs (`chain_reaction`, `overload`/`overclock`, `last_stand`). */
+  augProc(m) {
+    const p = (m.id != null ? this.posOf(m.id) : (m.sid != null ? this.posOf(m.sid) : null))
+      || (Number.isFinite(m.x) && Number.isFinite(m.y) ? { x: m.x, y: m.y } : null);
+    if (!p) return;
+    if (m.aug === 'chain_reaction') {
+      const r = Number.isFinite(m.r) ? m.r : 140;
+      this.burst(p.x, p.y, r, m.cascade ? 0xc44dff : 0x00e5ff);
+      const targets = Array.isArray(m.targets) ? m.targets : [];
+      let prev = p;
+      for (let i = 0; i < targets.length && i < 4; i++) {
+        const t = targets[i];
+        if (!t) continue;
+        const tp = (t.id != null ? this.posOf(t.id) : null) || (Number.isFinite(t.x) && Number.isFinite(t.y) ? { x: t.x, y: t.y } : null);
+        if (!tp) continue;
+        this.zap(prev.x, prev.y - 30, tp.x, tp.y - 30, 0x00e5ff);
+        prev = tp;
+      }
+    } else if (m.aug === 'overload' || m.aug === 'overclock') {
+      if (this.onScreen(p.x, p.y, 180)) {
+        this.part(p.x, p.y, { tex: 'moba-ring', tint: 0xc44dff, add: true, s0: 45, s1: 165, h: 0.45, a0: 1, life: 0.44, depth: D.ground + 0.6 });
+        this.sparks(p.x, p.y - 36, 0xe879f9, 10, 190);
+      }
+    } else if (m.aug === 'last_stand') {
+      if (this.onScreen(p.x, p.y, 180)) {
+        this.part(p.x, p.y, { tex: 'moba-ring', tint: 0xff9800, add: true, s0: 48, s1: 155, h: 0.45, a0: 1, life: 0.45, depth: D.ground + 0.6 });
+        this.sparks(p.x, p.y - 32, 0xffd23f, 8, 170);
+      }
+    }
   }
 
   // ───────────────────────── v2: zones, knockbacks, pet zaps ─────────────────────────
@@ -690,6 +817,8 @@ export class MobaFx {
     this._clearGpings(true);
     for (const ev of this._loops || []) ev.remove(false); // style loops (SkillFx.loop) still running
     this._loops = [];
+    for (const c of this.coins) this._release(c.img);
+    this.coins.length = 0;
     this.ccInfo.clear(); this.ccFxAt.clear(); this.missAt.clear(); this.ghostUntil.clear();
   }
 
@@ -841,6 +970,9 @@ export class MobaFx {
         if (e) this._endLive(e.key, false);
         break;
       }
+      case 'itemAct': this.itemAct(m); break;
+      case 'itemProc': this.itemProc(m); break;
+      case 'augProc': this.augProc(m); break;
       default: if (!handleB3(this, m)) handleB1(this, m); break; // roster batch 1 kinds; anything else is ignored on purpose
     }
   }
@@ -904,6 +1036,29 @@ export class MobaFx {
       n.txt.setScale(pop);
       n.txt.setPosition(n.x, n.y - n.rise * (1 - (1 - k) * (1 - k)));
       n.txt.setAlpha(k < 0.6 ? 1 : 1 - (k - 0.6) / 0.4);
+    }
+
+    const coins = this.coins;
+    for (let i = coins.length - 1; i >= 0; i--) {
+      const c = coins[i];
+      c.t += dt;
+      if (c.t < 0) { c.img.setVisible(false); continue; }
+      c.img.setVisible(true);
+      const tp = c.targetId != null && this.posOf ? this.posOf(c.targetId) : null;
+      if (tp) { c.ex = tp.x; c.ey = tp.y - 38; }
+      const u = clamp(c.t / Math.max(0.05, c.dur), 0, 1);
+      if (u >= 1) {
+        this._release(c.img);
+        if (this.onScreen(c.ex, c.ey)) this.sparks(c.ex, c.ey, 0xffd23f, 2, 85);
+        coins[i] = coins[coins.length - 1];
+        coins.pop();
+        continue;
+      }
+      const e = u * u * (3 - 2 * u);
+      const sArc = Math.sin(u * Math.PI);
+      const cx = c.sx + (c.ex - c.sx) * e + c.lat * sArc;
+      const cy = c.sy + (c.ey - c.sy) * e - sArc * c.apex;
+      c.img.setPosition(cx, cy).setAlpha(1 - u * 0.25);
     }
 
     const shots = this.shots;

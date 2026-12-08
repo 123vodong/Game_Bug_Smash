@@ -1,11 +1,13 @@
 // HuntView: Three.js 2.5D renderer + input for HuntSim. Tilted camera over the IDE plane; bugs / hunter / pickups are
 // billboard sprites (assets/bugs/*.png, assets/characters/stickman/*.svg, assets/skill_icons/*.svg).
-// createHuntView({canvas, sim, hooks:{onWin(result)->info, onLose(result), retry(), next(), again(), menu()}, quality}) -> {start(), stop(), togglePause()}
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
+// createHuntView({canvas, sim, hooks:{onWin(result)->info, onLose(result), retry(), next(), again(), endless(), campaign(), menu()}, quality}) -> {start(), stop(), togglePause(), openPerkPicker(...)}
 import * as THREE from 'three';
 import { Quality, qualityFromUrl, IS_MOBILE } from '../core/Quality.js';
 import { createBackdrop } from './backdrop.js';
-import { createFx, wx, wz } from './fx.js';
+import { createFx, SC, wx, wz } from './fx.js';
 import { createHuntHud } from './hud.js';
+import { comboColor, comboLabel, comboTier } from './sim.js';
 import { SKILL_IDS } from '../../data/skills.js';
 import { BUGS } from '../../data/bugs.js';
 import { AudioManager } from '../../core/AudioManager.js';
@@ -64,7 +66,8 @@ export async function createHuntView({ canvas, sim, hooks = {}, quality }) {
   const hud = createHuntHud({ level: sim.level, onPause: () => togglePause(), onMute: null });
   const v3 = new THREE.Vector3();
   const project = (x, y, z) => { v3.set(x, y, z).project(camera); return { x: (v3.x * 0.5 + 0.5) * (canvas.clientWidth || innerWidth), y: (-v3.y * 0.5 + 0.5) * (canvas.clientHeight || innerHeight) }; };
-  const fx = createFx({ scene, camera, layer: hud.layer, maxParticles: q.settings.particles ? Math.min(q.settings.particles, 400) : 300, project });
+  const particleCap = IS_MOBILE ? 220 : 420;
+  const fx = createFx({ scene, camera, layer: hud.layer, maxParticles: q.settings.particles ? Math.min(q.settings.particles, particleCap) : particleCap, project });
   const backdrop = createBackdrop({ scene });
 
   // ---------- shared meshes ----------
@@ -74,6 +77,12 @@ export async function createHuntView({ canvas, sim, hooks = {}, quality }) {
   const hunterMat = new THREE.SpriteMaterial({ map: poseTex.idle, transparent: true, depthWrite: false });
   const hunter = new THREE.Sprite(hunterMat); hunter.scale.set(HUNTER_W, HUNTER_H, 1); scene.add(hunter);
   const hShadow = mkShadow(1.5);
+
+  // Zero-alloc pulsing Hunter Combo Aura Ring (tracks combo tier color/scale + perk surges)
+  const auraGeo = new THREE.RingGeometry(0.45, 0.58, 36); auraGeo.rotateX(-Math.PI / 2);
+  const auraMat = new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending });
+  const aura = new THREE.Mesh(auraGeo, auraMat); aura.position.y = 0.04; aura.visible = false; scene.add(aura);
+
   const xhGeo = new THREE.RingGeometry(0.34, 0.4, 28); xhGeo.rotateX(-Math.PI / 2);
   const xh = new THREE.Mesh(xhGeo, new THREE.MeshBasicMaterial({ color: 0xff4a4a, transparent: true, opacity: 0.9, depthWrite: false })); xh.position.y = 0.05; xh.visible = false; scene.add(xh);
 
@@ -101,7 +110,8 @@ export async function createHuntView({ canvas, sim, hooks = {}, quality }) {
 
   // ---------- state ----------
   let raf = 0, last = 0, tMs = 0, paused = false, guidePaused = false, ended = false, stopped = false, hover = null, endTimer = 0, hoverOn = false, sq = 0;
-  let infoReady = false, winHasNext = false, slowMo = null;
+  let infoReady = false, winHasNext = false, slowMo = null, auraSurge = 0;
+  let perkOpen = false, perkChoices = null, perkPickCb = null;
   const ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hit = new THREE.Vector3(), ndc = new THREE.Vector2();
   const toSim = (e) => {
     const r = canvas.getBoundingClientRect(); ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
@@ -110,15 +120,43 @@ export async function createHuntView({ canvas, sim, hooks = {}, quality }) {
   };
   const mouse = { x: -999, y: -999 };
 
+  function openPerkPicker(wave, choices, onPick, opts) {
+    if (stopped || !choices || !choices.length) return;
+    perkOpen = true;
+    perkChoices = choices;
+    perkPickCb = onPick;
+    sim.setHold(false);
+    hud.showPerkModal(wave, choices, (id) => {
+      if (!perkOpen) return;
+      const cb = perkPickCb;
+      perkOpen = false; perkChoices = null; perkPickCb = null;
+      hud.clearModal();
+      if (cb) cb(id);
+    }, opts);
+  }
+
   // ---------- input ----------
-  const down = (e) => { if (paused || ended) return; try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ } tryA(() => AudioManager.prime()); const p = toSim(e); if (p) { sim.setTarget(p.x, p.y); mouse.x = p.x; mouse.y = p.y; } sim.setHold(true); e.preventDefault(); };
-  const move = (e) => { const p = toSim(e); if (!p) return; mouse.x = p.x; mouse.y = p.y; if (!paused) sim.setTarget(p.x, p.y); };
+  const down = (e) => { if (paused || ended || perkOpen) return; try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ } tryA(() => AudioManager.prime()); const p = toSim(e); if (p) { sim.setTarget(p.x, p.y); mouse.x = p.x; mouse.y = p.y; } sim.setHold(true); e.preventDefault(); };
+  const move = (e) => { const p = toSim(e); if (!p) return; mouse.x = p.x; mouse.y = p.y; if (!paused && !perkOpen) sim.setTarget(p.x, p.y); };
   const up = () => sim.setHold(false);
   canvas.addEventListener('pointerdown', down); canvas.addEventListener('pointermove', move);
   canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up); canvas.addEventListener('lostpointercapture', up);
   const key = (e) => {
     const k = e.key.toLowerCase();
-    if (e.code === 'KeyH' && !ended) { toggleGuide(); return; }
+    if (perkOpen && perkChoices && perkPickCb) {
+      const idx = e.key === '1' ? 0 : e.key === '2' ? 1 : e.key === '3' ? 2 : -1;
+      if (idx >= 0 && perkChoices[idx]) {
+        e.preventDefault();
+        const chosen = perkChoices[idx].id;
+        const cb = perkPickCb;
+        perkOpen = false; perkChoices = null; perkPickCb = null;
+        hud.clearModal();
+        cb(chosen);
+        return;
+      }
+      if (k === 'escape' || k === 'p' || k === 'enter' || k === ' ') return;
+    }
+    if (e.code === 'KeyH' && !ended && !perkOpen) { toggleGuide(); return; }
     if (k === 'escape' && hud.guideOpen) { toggleGuide(); return; }
     if (k === 'p') { if (hud.guideOpen) toggleGuide(); else togglePause(); }
     else if (k === 'escape') { if (ended) { if (sim.state === 'lost' || infoReady) hooks.menu && hooks.menu(); } else togglePause(true); }
@@ -134,7 +172,7 @@ export async function createHuntView({ canvas, sim, hooks = {}, quality }) {
   addEventListener('keydown', key);
 
   function toggleGuide() {
-    if (ended || stopped) return;
+    if (ended || stopped || perkOpen) return;
     if (hud.guideOpen) {
       hud.closeGuide();
       if (guidePaused) { guidePaused = false; paused = false; tryA(() => AudioManager.resume()); }
@@ -145,31 +183,97 @@ export async function createHuntView({ canvas, sim, hooks = {}, quality }) {
   }
 
   function togglePause(quitAsk = false) {
-    if (ended || stopped) return;
+    if (ended || stopped || perkOpen) return;
     if (hud.guideOpen) hud.closeGuide();
     guidePaused = false;
-    if (!paused) { paused = true; sim.setHold(false); tryA(() => AudioManager.pause()); hud.showPause(quitAsk, { resume: () => togglePause(), menu: () => hooks.menu && hooks.menu() }); }
-    else { paused = false; hud.clearModal(); tryA(() => AudioManager.resume()); }
+    if (!paused) {
+      paused = true; sim.setHold(false); tryA(() => AudioManager.pause());
+      hud.showPause(quitAsk, { resume: () => togglePause(), endless: hooks.endless, menu: () => hooks.menu && hooks.menu() });
+    } else { paused = false; hud.clearModal(); tryA(() => AudioManager.resume()); }
   }
 
   // ---------- sim events -> fx/audio ----------
   const off = [];
   const on = (n, f) => off.push(sim.on(n, f));
-  on('smash', ({ bug, killed }) => {
+  on('smash', ({ bug, killed, fromNova }) => {
     sq = 0.2;
-    fx.burst(bug.x, bug.y, killed ? 0xffd23f : 0xffffff, killed ? 16 : 6, killed ? 3.4 : 2);
-    fx.shake(killed ? 180 : 80, killed ? 0.07 : 0.025);
-    if (killed) { fx.shockwave(bug.x, bug.y, 0xffd23f, 1.1); fx.number(bug.x, bug.y - 10, `+${bug.score}`, '#ffd23f', 20); fx.glyphs(bug.x, bug.y, 6); tryA(() => AudioManager.bugKill()); }
-    else { fx.number(bug.x, bug.y - 10, `${bug.hp}/${bug.maxHp}`, '#ffffff', 13); tryA(() => AudioManager.smashHit()); }
+    if (!fromNova && sim.perkStacks('overclock_swing') > 0) auraSurge = Math.max(auraSurge, 0.72);
+    if (!killed) {
+      const c = fromNova ? 0xb084ff : 0xffffff;
+      fx.burst(bug.x, bug.y, c, 6, 2);
+      fx.impactFlash(bug.x, bug.y, c, 0.55, 0.1);
+      fx.shake(80, 0.025);
+      fx.number(bug.x, bug.y - 10, `${bug.hp}/${bug.maxHp}`, fromNova ? '#d8b4fe' : '#ffffff', 13);
+      if (!fromNova) tryA(() => AudioManager.smashHit());
+    }
   });
-  on('kill', (k) => { if (k.tierUp) tryA(() => AudioManager.combo(k.tier)); });
-  on('combo', (c) => fx.number(c.x, c.y - 34, `COMBO x${c.combo}!`, comboCss(c.combo), 16));
-  on('pickup', ({ pickup: p, def }) => { fx.number(p.x, p.y - 24, def.name.toUpperCase(), '#' + def.color.toString(16).padStart(6, '0'), 16); fx.shockwave(p.x, p.y, def.color, 1); fx.burst(p.x, p.y, def.color, 14); tryA(() => AudioManager.skillPickup(def.category)); if (def.effect.respawnAllBugs) fx.flash('#' + def.color.toString(16).padStart(6, '0'), 0.25, 200); dropPick(p.uid); });
+  on('kill', (k) => {
+    const col = k.tier >= 1 ? comboColor(k.combo) : '#ffd23f';
+    fx.killBurst(k.bug.x, k.bug.y, col, k.tier);
+    fx.shake(170 + k.tier * 25, 0.065 + k.tier * 0.014);
+    fx.number(k.bug.x, k.bug.y - 10, `+${k.gain}`, col, 19 + Math.min(6, k.tier * 2));
+    fx.glyphs(k.bug.x, k.bug.y, 6 + k.tier * 2);
+    if (!k.fromNova) tryA(() => AudioManager.bugKill());
+    if (k.tierUp) tryA(() => AudioManager.combo(k.tier));
+  });
+  on('combo', (c) => {
+    const lbl = comboLabel(c.combo);
+    fx.number(c.x, c.y - 36, lbl ? `COMBO x${c.combo} ${lbl}!` : `COMBO x${c.combo}!`, comboColor(c.combo), c.tier >= 4 ? 19 : 16);
+  });
+  on('pickup', ({ pickup: p, def, blocked }) => {
+    if (blocked) { dropPick(p.uid); return; }
+    fx.number(p.x, p.y - 24, def.name.toUpperCase(), '#' + def.color.toString(16).padStart(6, '0'), 16);
+    fx.shockwave(p.x, p.y, def.color, 1);
+    fx.impactFlash(p.x, p.y, def.color, 0.8, 0.12);
+    fx.burst(p.x, p.y, def.color, 14);
+    tryA(() => AudioManager.skillPickup(def.category));
+    if (def.effect.respawnAllBugs) fx.flash('#' + def.color.toString(16).padStart(6, '0'), 0.25, 200);
+    dropPick(p.uid);
+  });
   on('pickupExpire', ({ pickup: p }) => dropPick(p.uid));
-  on('teleport', ({ x, y }) => { fx.burst(x, y, 0x8aa9ff, 14); fx.shockwave(x, y, 0x7ec8ff, 1); });
+  on('teleport', ({ x, y }) => { fx.burst(x, y, 0x8aa9ff, 14); fx.shockwave(x, y, 0x7ec8ff, 1); fx.impactFlash(x, y, 0x7ec8ff, 0.85, 0.12); });
   on('skillEnd', () => tryA(() => AudioManager.skillExpire()));
   on('glitch', ({ from, to }) => { fx.shockwave(from.x, from.y, 0xff66aa, 0.7, 0.25); fx.shockwave(to.x, to.y, 0x66aaff, 0.9, 0.3); fx.glyphs(to.x, to.y, 4); });
   on('bugRespawn', ({ bug }) => fx.burst(bug.x, bug.y, 0x7ec8ff, 5, 1.5));
+  on('perkOffer', ({ wave, choices }) => {
+    tryA(() => AudioManager.uiClick());
+    openPerkPicker(wave, choices, (id) => sim.pickPerk(id), { banner: `WAVE ${wave} MILESTONE` });
+  });
+  on('perkPicked', ({ perk, stacks }) => {
+    const h = sim.hunter;
+    const hex = '#' + perk.color.toString(16).padStart(6, '0');
+    auraSurge = 1;
+    tryA(() => AudioManager.reward());
+    fx.burst(h.x, h.y, perk.color, 26, 4.0, 3.2);
+    fx.shockwave(h.x, h.y, perk.color, 1.85, 0.5);
+    fx.impactFlash(h.x, h.y, perk.color, 1.15, 0.16);
+    hud.showToast(`${perk.name.toUpperCase()} LV ${stacks}`, hex);
+  });
+  on('perkProc', (e) => {
+    if (e.perk === 'debugger_nova') {
+      fx.novaPulse(e.x, e.y, e.r * SC, 0xb084ff);
+      fx.shake(220, 0.09);
+      fx.number(e.x, e.y - 28, 'DEBUGGER NOVA!', '#d8b4fe', 17);
+      tryA(() => AudioManager.combo(2));
+    } else if (e.perk === 'caffeine_dash') {
+      auraSurge = 1;
+      fx.burst(e.x, e.y, 0x22d3ee, 14, 3.6, 1.8);
+      fx.shockwave(e.x, e.y, 0x22d3ee, 1.15, 0.32);
+      fx.impactFlash(e.x, e.y, 0x22d3ee, 0.72, 0.12);
+    } else if (e.perk === 'rubber_duck_shield') {
+      auraSurge = 0.9;
+      fx.shockwave(e.x, e.y, 0xffd23f, 1.45, 0.42);
+      fx.burst(e.x, e.y, 0xffd23f, 18, 3.2, 2.4);
+      fx.impactFlash(e.x, e.y, 0xffd23f, 0.95, 0.14);
+      fx.number(e.x, e.y - 30, 'BLOCKED!', '#ffd23f', 18);
+      tryA(() => AudioManager.skillPickup('buff'));
+    }
+  });
+  on('waveStart', ({ wave }) => {
+    tryA(() => AudioManager.combo(1));
+    fx.flash('#22d3ee', 0.15, 150);
+    hud.showToast(`WAVE ${wave}`, '#22d3ee');
+  });
   on('warn', () => tryA(() => AudioManager.timerWarning())); on('tick', () => tryA(() => AudioManager.timerTick()));
   on('coach', () => tryA(() => AudioManager.uiClick()));
   on('win', (r) => {
@@ -184,15 +288,18 @@ export async function createHuntView({ canvas, sim, hooks = {}, quality }) {
       slowMo = null;
       const info = hooks.onWin ? hooks.onWin(r) : null;
       infoReady = true;
-      hud.showWin(r, info, { next: hooks.next, again: hooks.again, menu: hooks.menu });
+      hud.showWin(r, info, { next: hooks.next, again: hooks.again, endless: hooks.endless, menu: hooks.menu });
     }, 1050);
   });
   on('lose', (r) => {
     ended = true; sim.setHold(false); fx.flash('#ff0000', 0.4, 220); fx.shake(400, 0.12); tryA(() => AudioManager.failure());
     if (hooks.onLose) hooks.onLose(r);
-    endTimer = setTimeout(() => { if (stopped) return; infoReady = true; hud.showLose(r, { retry: hooks.retry, menu: hooks.menu }); }, 700);
+    endTimer = setTimeout(() => {
+      if (stopped) return;
+      infoReady = true;
+      hud.showLose(r, { retry: hooks.retry, endless: hooks.endless, campaign: hooks.campaign, menu: hooks.menu });
+    }, 700);
   });
-  function comboCss(c) { return c >= 10 ? '#ff5252' : c >= 5 ? '#ff9800' : '#ffd23f'; }
 
   // ---------- per-frame sync ----------
   function sync(dtMs) {
@@ -204,6 +311,24 @@ export async function createHuntView({ canvas, sim, hooks = {}, quality }) {
     const bob = h.speed > 30 ? Math.sin(tMs / 70) * 0.04 : 0, sk = 1 + sq * 0.9;
     hunter.scale.set((h.facingLeft ? -1 : 1) * HUNTER_W * (2 - sk), HUNTER_H * sk, 1);
     hunter.position.set(wx(h.x), HUNTER_H / 2 - 0.05 + bob, wz(h.y)); hShadow.position.set(wx(h.x), 0.02, wz(h.y));
+
+    // hunter combo aura ring (zero-alloc)
+    auraSurge = Math.max(0, auraSurge - dtMs / 260);
+    const cTier = comboTier(sim.combo);
+    if (backdrop.setComboTier) backdrop.setComboTier(cTier);
+    const dashOn = !!h.dashing;
+    const showAura = (cTier >= 1 || dashOn || auraSurge > 0.02) && sim.state !== 'lost';
+    aura.visible = showAura;
+    if (showAura) {
+      aura.position.set(wx(h.x), 0.04, wz(h.y));
+      auraMat.color.set(dashOn ? 0x22d3ee : (cTier >= 1 ? comboColor(sim.combo) : 0xff9800));
+      const reachMul = 1 + 0.25 * sim.perkStacks('overclock_swing');
+      const pulse = 1 + Math.sin(tMs / (cTier >= 4 ? 70 : cTier >= 3 ? 95 : 130)) * (0.07 + cTier * 0.02);
+      const aScale = reachMul * pulse * (1 + auraSurge * 0.32 + (dashOn ? 0.28 : 0));
+      aura.scale.set(aScale, 1, aScale);
+      auraMat.opacity = Math.min(0.92, (cTier >= 1 ? 0.36 + cTier * 0.12 : 0.2) + auraSurge * 0.36 + (dashOn ? 0.34 : 0));
+    }
+
     // bugs
     hover = null; let bd = 46;
     for (const b of sim.bugs) {
@@ -236,7 +361,7 @@ export async function createHuntView({ canvas, sim, hooks = {}, quality }) {
     }
     if (bugViews.size > 64) for (const [uid, v] of bugViews) if (v.deadAt && tMs - v.deadAt > 400) { scene.remove(v.s, v.sh); v.s.material.dispose(); bugViews.delete(uid); }
     // hover crosshair
-    xh.visible = !!hover && !paused && !ended;
+    xh.visible = !!hover && !paused && !ended && !perkOpen;
     if (hover) { xh.position.set(wx(hover.x), 0.05, wz(hover.y)); xh.scale.setScalar(1 + Math.sin(tMs / 110) * 0.08); }
     if (!!hover !== hoverOn) { hoverOn = !!hover; canvas.style.cursor = hoverOn ? CURSOR : ''; }
   }
@@ -282,10 +407,13 @@ export async function createHuntView({ canvas, sim, hooks = {}, quality }) {
     removeEventListener('keydown', key); removeEventListener('resize', onResize);
     canvas.removeEventListener('pointerdown', down); canvas.removeEventListener('pointermove', move); canvas.removeEventListener('pointerup', up); canvas.removeEventListener('pointercancel', up); canvas.removeEventListener('lostpointercapture', up);
     canvas.style.cursor = '';
-    for (const v of bugViews.values()) v.s.material.dispose(); for (const v of pickViews.values()) { v.s.material.dispose(); v.glow.material.dispose(); }
+    for (const v of bugViews.values()) { scene.remove(v.s, v.sh); v.s.material.dispose(); }
+    for (const v of pickViews.values()) { scene.remove(v.s, v.glow); v.s.material.dispose(); v.glow.material.dispose(); }
+    scene.remove(hunter, hShadow, aura, xh);
+    hunterMat.dispose(); shGeo.dispose(); shMat.dispose(); auraGeo.dispose(); auraMat.dispose(); xhGeo.dispose(); xh.material.dispose();
     for (const t of [...Object.values(bugTex), ...Object.values(poseTex), ...Object.values(skillTex)]) t.dispose();
     fx.dispose(); backdrop.dispose(); hud.dispose(); gl.dispose();
   }
-  const api = { start, stop, togglePause, sim, hud, renderer: gl, camera };
+  const api = { start, stop, togglePause, openPerkPicker, sim, hud, renderer: gl, camera };
   return api;
 }

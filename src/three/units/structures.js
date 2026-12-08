@@ -5,7 +5,7 @@
 // Pooled overlays (range rings, targeting laser beams, invulnerable hex-firewall domes) mount in vfxRootGroup.
 import * as THREE from 'three';
 import {
-  TOWER, CORE, TURRET_PLATES, TURRET_PLATE_END_MS, turretPlatesRemaining,
+  TOWER, INHIBITOR, CORE, TURRET_PLATES, TURRET_PLATE_END_MS, turretPlatesRemaining, parseInhibitorRespawns,
 } from '../../../shared/moba/rules.js';
 import { S, TEAM_COL } from '../world/ground.js';
 
@@ -466,6 +466,7 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
   const matchMs = (opts && Number.isFinite(opts.matchMs))
     ? opts.matchMs
     : (st.startedAt > 0 ? Math.max(0, srvNow - st.startedAt) : 0);
+  const inhibRespawns = parseInhibitorRespawns(st.objectivesJson);
 
   if (pendingPlateFlashes.length > 0) {
     for (let i = 0; i < pendingPlateFlashes.length; i++) {
@@ -473,7 +474,7 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
       let bestId = null;
       let bestD = 180;
       st.structures.forEach((s, key) => {
-        if (!s || s.kind === 'core' || s.alive === false) return;
+        if (!s || s.kind === 'core' || s.kind === 'inhibitor' || s.alive === false) return;
         const d = Math.hypot((s.x || 0) - pf.x, (s.y || 0) - pf.y);
         if (d < bestD) { bestD = d; bestId = s.id || key; }
       });
@@ -500,6 +501,7 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
     const col = TEAM_COL[s.team] || TEAM_COL.neutral;
     const dead = s.alive === false || s.hp <= 0;
     const isCore = s.kind === 'core';
+    const isInhib = s.kind === 'inhibitor';
     const x = s.x * S;
     const z = s.y * S;
     const nearCam = !hasCam || ((x - camX) * (x - camX) + (z - camZ) * (z - camZ) <= OVERLAY_CULL_DIST_SQ);
@@ -545,7 +547,7 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
 
     // Resolve live attack target (if any) once so both optical turret head and targeting laser share it
     let tgt = null;
-    if (!dead && nearCam && s.targetId) {
+    if (!dead && !isInhib && nearCam && s.targetId) {
       const cand = findTarget(st, s.targetId);
       if (cand && Number.isFinite(cand.x) && Number.isFinite(cand.y) && !cand.dead && cand.alive !== false) {
         tgt = cand;
@@ -553,11 +555,44 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
     }
 
     if (dead) {
-      const k = isCore ? 2.25 : 1.38;
+      const k = isCore ? 2.25 : isInhib ? 1.24 : 1.38;
       b.rubble.add(x, 0, z, seed * 3.7, k, k, k, 0xbec4d2, fl);
       if (!isLite && nearCam) {
-        emitSmokePlume(b, x, 0.24, z, t, isCore ? 1.45 : 0.92, seed, 3, true);
+        emitSmokePlume(b, x, 0.24, z, t, isCore ? 1.45 : isInhib ? 0.78 : 0.92, seed, isInhib ? 2 : 3, true);
         emitRuinedArcSpark(b, x, z, t, seed, isCore);
+      }
+      if (isInhib && b.iRings && nearCam) {
+        const respawnAt = inhibRespawns[id] || 0;
+        const remMs = respawnAt - srvNow;
+        if (remMs > 0) {
+          const totalMs = INHIBITOR.respawnMs || 300000;
+          const prog = Math.max(0.05, Math.min(1, 1 - remMs / totalMs));
+          const imminent = remMs <= (INHIBITOR.warnBeforeMs || 15000);
+          const ringScale = 0.50 + prog * 0.62;
+          const ringY = 0.28 + prog * 1.25;
+          const spin = imminent ? (t * 2.8 + seed) : (t * 1.15 + seed);
+          _c.setHex(imminent ? 0xffcf40 : col).multiplyScalar(imminent ? (1.05 + 0.35 * pulse) : (0.55 + 0.30 * prog));
+          b.iRings.add(x, ringY, z, spin, ringScale, ringScale, ringScale, _c, 0, 0.14, 0);
+        }
+      }
+    } else if (isInhib) {
+      if (b.iBody) b.iBody.add(x, 0, z, 0, 1.0, 1.0, 1.0, _bodyCol, fl);
+      const bobY = 0.07 * Math.sin(t * 2.0 + seed);
+      const crystalMult = s.invulnerable ? 0.40 : (1.22 + 0.22 * pulse);
+      _c.set(col).multiplyScalar(crystalMult);
+      if (b.iCrystal) b.iCrystal.add(x, bobY, z, t * 0.95 + seed, 1.0, 1.0, 1.0, _c, fl * 0.4);
+      if (b.iRings && nearCam) {
+        const ringY = 1.65 + bobY;
+        const ringHex = !s.invulnerable && hpRatio < 0.35 ? 0xff4654 : col;
+        const ringMult = s.invulnerable ? 0.32 : (0.92 + 0.20 * pulse);
+        _c.set(ringHex).multiplyScalar(ringMult);
+        b.iRings.add(x, ringY, z, -t * 1.05 + seed, 1.0, 1.0, 1.0, _c, 0, 0.28, 0.08);
+      }
+      if (!isLite && nearCam && hpRatio < 0.45) {
+        emitSmokePlume(b, x + 0.42, 0.92, z, t, 0.68, seed + 1.5, 2, false);
+        if (hpRatio < 0.25) {
+          emitChassisSpark(b, x - 0.34, 1.25, z + 0.26, t, seed);
+        }
       }
     } else if (isCore) {
       const coreScale = 1.1;
@@ -668,9 +703,9 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
       _plateHpOpts.plates = platesActive ? TURRET_PLATES : 0;
       hp.add(
         x,
-        isCore ? 4.3 : 5.3,
+        isCore ? 4.3 : isInhib ? 3.2 : 5.3,
         z,
-        isCore ? 2.4 : 1.8,
+        isCore ? 2.4 : isInhib ? 1.9 : 1.8,
         platesActive ? 0.155 : 0.13,
         hpRatio,
         s.team === myTeam ? cols.ally : cols.foe,
@@ -681,8 +716,8 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
     if (!dead && pool && nearCam) {
       const atkRange = isCore ? (CORE.range || 650) : (TOWER.range || 600);
 
-      // 1. Crisp tactical ground attack-range ring when local champion approaches enemy structure
-      if (me && !me.dead && s.team && s.team !== myTeam) {
+      // 1. Crisp tactical ground attack-range ring when local champion approaches enemy structure (skip non-attacking Inhibitors)
+      if (!isInhib && me && !me.dead && s.team && s.team !== myTeam) {
         const d = Math.hypot(me.x - s.x, me.y - s.y);
         if (d <= atkRange + RANGE_WARN_PAD) {
           const ring = nextRing(pool, isLite);
@@ -780,7 +815,7 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
       // 3. Fresnel-rimmed hexagonal firewall dome for invulnerable structures (simple translucent dome on lite)
       if (s.invulnerable) {
         const dome = nextDome(pool, isLite);
-        const rad = (isCore ? 2.18 : 1.48) * (1 + 0.018 * Math.sin(t * 3.0 + seed));
+        const rad = (isCore ? 2.18 : isInhib ? 1.38 : 1.48) * (1 + 0.018 * Math.sin(t * 3.0 + seed));
         dome.position.set(x, 0.02, z);
         dome.scale.set(rad, rad * 1.18, rad);
         if (isLite) {

@@ -48,7 +48,8 @@ import { AudioManager } from '../core/AudioManager.js';
 import { SaveManager } from '../core/SaveManager.js';
 import { t, getLang, toggleLang, onLangChange } from '../core/I18n.js';
 import { getPid, takeover, joinError, saveMatch, clearMatch, CLOSE_TAKEN_OVER, DUP_TAB_TEXT } from '../core/Identity.js';
-import { ITEMS, buyBlocker, recipePlan, smartBuyPlan, missingComponents } from '../../shared/moba/items.js';
+import { ITEMS, buyBlocker, recipePlan, smartBuyPlan, missingComponents, resolveBuildOrder } from '../../shared/moba/items.js';
+import { createEmoteWheel } from '../three/hud/emotewheel.js';
 import { ensureMobaTextures, D, FONT, BAR, teamColor, teamCss, toArr, approach, setLooks, projectileTex, fmtTime, shakeCam } from '../entities/moba/mobaGfx.js';
 import { MobaMap } from '../entities/moba/MobaMap.js';
 import { ChampionView } from '../entities/moba/ChampionView.js';
@@ -194,6 +195,8 @@ export default class TeamModeScene extends Phaser.Scene {
     this._phase = null; this._ended = false; this._endPending = null;
     this._lastMatchStats = null; this._progressionRecorded = false; this._endPayload = null;
     this._lastEmoteAt = -1e9; this._activeEmotes = new Map();
+    this._emoteWheel = null; this._emoteSess = null; this._emoteMoveFn = null; this._emoteBlurFn = null;
+    this._rawClientX = 0; this._rawClientY = 0; this._itemSetUnsub = null;
     this._pred = null; this._moveDest = null; this._dashUntil = 0;
     this._lastOrderAt = 0; this._pendingOrder = null; this._lastCastAt = 0; this._pendingCast = null; this._castQueue = [];
     this._mine = new Map(); this._myCastAt = -1e9; this._minePrunedAt = 0;
@@ -206,6 +209,7 @@ export default class TeamModeScene extends Phaser.Scene {
     this._lastOfferJson = ''; this._cachedOffer = null;
     this._lastAugCsv = ''; this._cachedAugs = [];
     this._lastRelicsJson = ''; this._cachedRelics = null;
+    this._lastObjJson = ''; this._cachedInhibRespawns = null;
     this._fogWatchers = [];
     this._sbOpen = false; this._chatActive = false; this._lastChatAt = 0;
     this._camInit = false; this._grayFx = null; this._meDead = false; this._hudChamp = null; this._lastPnow = 0;
@@ -297,6 +301,13 @@ export default class TeamModeScene extends Phaser.Scene {
     });
     this._initQuality();
     this.hud.setCamLocked?.(this._camLocked);
+    if (typeof SaveManager.onItemSetChange === 'function') {
+      this._itemSetUnsub = SaveManager.onItemSetChange((cid) => {
+        if (this._shuttingDown) return;
+        const me = this._me();
+        if (me && me.champ === cid) this._tickBuyNudge(me, this._canShop(me));
+      });
+    }
     try { this.info = new InfoPanel(this, { onClose: () => { } }); } catch (e) { console.warn('[TeamMode] InfoPanel failed:', e?.message); this.info = null; }
     try {
       this.augmentPanel = new AugmentPanel(this, {
@@ -592,6 +603,7 @@ export default class TeamModeScene extends Phaser.Scene {
     this._lastOfferJson = ''; this._cachedOffer = null;
     this._lastAugCsv = ''; this._cachedAugs = [];
     this._lastRelicsJson = ''; this._cachedRelics = null;
+    this._lastObjJson = ''; this._cachedInhibRespawns = null;
     for (const v of this.views.champs.values()) { try { v.destroy(); } catch (_) { /* gone */ } }
     for (const v of this.views.units.values()) { try { v.destroy(); } catch (_) { /* gone */ } }
     for (const v of this.views.structs.values()) { try { v.destroy(); } catch (_) { /* gone */ } }
@@ -660,8 +672,18 @@ export default class TeamModeScene extends Phaser.Scene {
         AudioManager.uiClick?.();
       }],
     ]);
-    const map = Object.fromEntries([...row1, ...row2]);
+    const row3 = mkRow(78, [
+      ['resetCd', 66, 'RESET CD', 0x39ff14, () => { this._send('resetCd', {}); AudioManager.uiClick?.(); }],
+      ['towerInvuln', 72, '', 0x7ec8ff, () => { this._send('setTowerInvuln', { enabled: !this._sim.towersInvuln }); this._syncPracticeBar(); AudioManager.uiClick?.(); }],
+      ['spawnWave', 52, 'WAVE', 0xb084ff, () => { this._send('spawnWave', {}); AudioManager.uiClick?.(); }],
+      ['epicGolden', 62, 'GOLDEN', 0xffd23f, () => { this._send('spawnEpic', { kind: 'golden' }); AudioManager.uiClick?.(); }],
+      ['epicHerald', 58, 'CI RUN', 0xff9800, () => { this._send('spawnEpic', { kind: 'herald' }); AudioManager.uiClick?.(); }],
+      ['epicDeadline', 72, 'DEADLINE', 0xc77dff, () => { this._send('spawnEpic', { kind: 'deadline' }); AudioManager.uiClick?.(); }],
+      ['resetDps', 62, 'RST DPS', 0xff8a8a, () => { this._send('resetDps', {}); AudioManager.uiClick?.(); }],
+    ]);
+    const map = Object.fromEntries([...row1, ...row2, ...row3]);
     this._pracBar = { ...map, all: Object.values(map) };
+    this.hud?.status?.setY?.(100);
     this._pracLangUnsub = onLangChange(() => this._syncPracticeBar());
     this._syncPracticeBar();
   }
@@ -682,6 +704,11 @@ export default class TeamModeScene extends Phaser.Scene {
     syncToggle(p.cd, t('prac.noCd'), this._sim.noCd, 0x39ff14, '#39ff14');
     syncToggle(p.mp, t('prac.noMana'), this._sim.noMana, 0x39c2ff, '#39c2ff');
     syncToggle(p.hp, t('prac.noDmg'), this._sim.godMode, 0x7ed957, '#7ed957');
+    if (p.towerInvuln) {
+      const inv = !!this._sim.towersInvuln;
+      p.towerInvuln._label?.setText(inv ? 'TW:INV' : 'TW:LIVE').setColor(inv ? '#7ec8ff' : '#8a98b0');
+      p.towerInvuln._bg?.setStrokeStyle(1.8, inv ? 0x7ec8ff : 0x4b5a73, inv ? 0.95 : 0.7);
+    }
     this.hud?.setStatus(t('prac.status'), '#ffb347');
   }
 
@@ -781,11 +808,25 @@ export default class TeamModeScene extends Phaser.Scene {
         if (!this._vote) this._voteMine = null;
         break;
       case 'gold':
-        if (Number.isFinite(m.n) && Number.isFinite(m.x) && Number.isFinite(m.y)) this.fx.gold(m.x, m.y, Math.round(m.n));
+        if (Number.isFinite(m.n) && Number.isFinite(m.x) && Number.isFinite(m.y)) {
+          const recipientId = m.id ?? this.localId;
+          this.fx.gold(m.x, m.y, Math.round(m.n), recipientId);
+          if (!m.id || m.id === this.localId) AudioManager.coinCollect?.();
+        }
         break;
-      case 'dummyDps':
-        this.hud.setStatus(`DUMMY · Hit: ${m.dmg} · 3s: ${m.total} · DPS: ${m.dps}`, '#7ed957');
+      case 'dummyDps': {
+        const dps = Math.round(Number(m.dps) || 0);
+        const peak = Math.round(Number(m.peakBurst ?? m.total) || 0);
+        const dmg = Math.round(Number(m.dmg) || 0);
+        const total = Math.round(Number(m.sessionTotal ?? m.total) || 0);
+        const hits = Math.max(0, Math.round(Number(m.hits) || 0));
+        const dtype = String(m.dmgType || 'physical').toUpperCase();
+        this.hud.setStatus(
+          `DUMMY | DPS: ${dps}/s | Peak 3s: ${peak} | Last: ${dmg} (${dtype}) | Total: ${total} (${hits} hits)`,
+          '#7ed957',
+        );
         break;
+      }
       case 'chat':
         this.hud.chat({ name: m.name, text: m.text, kind: m.kind, mine: !!this.localId && m.sid === this.localId });
         break;
@@ -805,12 +846,17 @@ export default class TeamModeScene extends Phaser.Scene {
         }
         break;
       case 'emote': {
-        if (!m || m.denied || m.kind !== 'mastery') break;
+        if (!m || m.denied) break;
+        const kind = (typeof m.kind === 'string' && R.EMOTE_KINDS.includes(m.kind)) ? m.kind : '';
+        if (!kind) break;
         const lv = Math.max(1, Math.min(7, Math.floor(Number(m.level) || 1)));
-        this._showMasteryEmote(m.sid, m.x, m.y, lv);
+        this._showEmoteBadge(m.sid, m.x, m.y, kind, lv);
         const mine = !!this.localId && m.sid === this.localId;
         const pt = this._aimOf(m.sid) || (Number.isFinite(m.x) && Number.isFinite(m.y) ? { x: m.x, y: m.y } : null);
-        if (mine || (pt && this.fx.onScreen(pt.x, pt.y, 240))) AudioManager.masteryEmote?.(lv);
+        if (mine || (pt && this.fx.onScreen(pt.x, pt.y, 240))) {
+          if (typeof AudioManager.officeEmote === 'function') AudioManager.officeEmote(kind, lv);
+          else AudioManager.masteryEmote?.(lv);
+        }
         break;
       }
       case 'draftModeDeny':
@@ -863,7 +909,9 @@ export default class TeamModeScene extends Phaser.Scene {
 
   _onFx(m) {
     B3In.onFx(this, m);
-    if (m.sid && m.sid === this.localId && m.k !== 'spell' && m.k !== 'hit' && m.k !== 'knock' && m.k !== 'cc' && m.k !== 'suppress' && m.k !== 'gping') this._castSfx(m.slot);
+    if (m.sid && m.sid === this.localId && m.k !== 'spell' && m.k !== 'hit' && m.k !== 'knock'
+      && m.k !== 'cc' && m.k !== 'suppress' && m.k !== 'gping'
+      && m.k !== 'itemAct' && m.k !== 'itemProc' && m.k !== 'augProc') this._castSfx(m.slot);
     // v6.1: the local champion's CC timer rings (HUD status row); every v6.1 kind then reaches fx.handle through the default branch
     if ((m.k === 'cc' || m.k === 'ccBreak') && m.id && m.id === this.localId) this.hud.onCcFx?.(m);
     else if (m.k === 'revive' && m.id === this.localId) this.hud.onCcFx?.({ k: 'ccBreak', id: m.id, type: 'revive' });
@@ -1062,6 +1110,40 @@ export default class TeamModeScene extends Phaser.Scene {
         }
         break;
       }
+      case 'itemAct': {
+        this.fx.itemAct?.(m);
+        const p = this._aimOf(m.id) || (Number.isFinite(m.x) && Number.isFinite(m.y) ? { x: m.x, y: m.y } : null);
+        const audible = (!!this.localId && (m.sid === this.localId || m.id === this.localId))
+          || (p && this.fx.onScreen(p.x, p.y, 260));
+        if (audible) {
+          if (m.item === 'stasis') AudioManager.itemStasis?.();
+          else if (m.item === 'cleanse') AudioManager.itemCleanse?.();
+          else if (m.item === 'veil') AudioManager.itemVeil?.();
+        }
+        break;
+      }
+      case 'itemProc': {
+        this.fx.itemProc?.(m);
+        const p = this._aimOf(m.id) || (Number.isFinite(m.x) && Number.isFinite(m.y) ? { x: m.x, y: m.y } : null);
+        const audible = (!!this.localId && (m.sid === this.localId || m.id === this.localId))
+          || (p && this.fx.onScreen(p.x, p.y, 260));
+        if (m.proc === 'crit' || m.proc === 'crit3') {
+          if (m.id != null) {
+            const sup = (this._critSuppressUntil ||= new Map());
+            if (sup.size > 16) sup.clear();
+            sup.set(m.id, this.time.now + 180);
+          }
+          if (m.sid === this.localId && m.id) this._markMine(m.id);
+          if (audible) AudioManager.critHit?.();
+        } else if (m.proc === 'anti_shield' && m.broke && audible) {
+          AudioManager.shieldBreak?.();
+        }
+        break;
+      }
+      case 'augProc': {
+        this.fx.augProc?.(m);
+        break;
+      }
       default: this.fx.handle?.(m); break; // v6 kit fx kinds (charge, obj, tp, rewind ...): VFX developer owns handle()
     }
   }
@@ -1077,7 +1159,8 @@ export default class TeamModeScene extends Phaser.Scene {
   _onFeed(m) {
     if (!m.text) return;
     const me = this.localId;
-    this.hud.feed({ text: String(m.text), color: m.color, mine: !!me && (m.a === me || m.b === me) });
+    const bounty = Math.max(0, Math.round(Number(m.bounty) || 0));
+    this.hud.feed({ text: String(m.text), color: m.color, mine: !!me && (m.a === me || m.b === me), bounty });
     // EP-09 highlight: the first champion death of the match (a = killer champion, b = victim).
     if (!this._firstBloodDone && m.b && this._isChampSid(m.b)) {
       this._firstBloodDone = true;
@@ -1115,6 +1198,14 @@ export default class TeamModeScene extends Phaser.Scene {
   _canAct() { const me = this._me(); return !!me && !me.dead && !this._blocked(); }
 
   _onPointerDown(p, over) {
+    if (p?.event && Number.isFinite(p.event.clientX)) {
+      this._rawClientX = p.event.clientX;
+      this._rawClientY = p.event.clientY;
+    }
+    if (this._emoteSess && p.rightButtonDown?.()) {
+      this._cancelEmoteWheel();
+      return;
+    }
     if (this._shuttingDown || (over && over.length)) return;
     // Pass 2 RP-08: middle-button drag pans the camera (and frees it).
     if (p.middleButtonDown?.() && !this._isTouch && WORLD_PHASES.has(this._phase)) {
@@ -1143,6 +1234,13 @@ export default class TeamModeScene extends Phaser.Scene {
   }
 
   _onPointerMove(p) {
+    if (p?.event && Number.isFinite(p.event.clientX)) {
+      this._rawClientX = p.event.clientX;
+      this._rawClientY = p.event.clientY;
+    }
+    if (this._emoteSess && this._emoteWheel) {
+      this._emoteWheel.update(this._rawClientX, this._rawClientY);
+    }
     if (this._midDrag) {
       if (!p.middleButtonDown?.()) this._midDrag = null;
       else {
@@ -1173,17 +1271,30 @@ export default class TeamModeScene extends Phaser.Scene {
   _onKeyDown(ev) {
     if (this._shuttingDown || this._chatActive) return;
     const code = ev.code;
-    if (code === 'Escape') { if (this._held) { this._cancelHeld(); return; } this._onEscape(); return; }
+    if (code === 'Escape') {
+      if (this._emoteSess) { this._cancelEmoteWheel(); return; }
+      if (this._held) { this._cancelHeld(); return; }
+      this._onEscape();
+      return;
+    }
     if (this.hud.modalOpen) return;
     if (code === 'Tab') { ev.preventDefault?.(); this._setScoreboard(true); return; }
     if (code === 'Enter') { this._openChat(); return; }
     if (ev.ctrlKey && (code === 'Digit6' || code === 'Numpad6')) {
       ev.preventDefault?.();
       ev.stopPropagation?.();
-      if (!ev.repeat) this._triggerEmote();
+      if (!ev.repeat) this._triggerEmote('mastery');
       return;
     }
     if (ev.repeat) return;
+    const emoteCode = SaveManager.getKeybinds?.().emote || 'KeyT';
+    if (code === emoteCode && this.scene?.key !== 'StoryWorldScene' && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+      if (!this._emoteSess) {
+        ev.preventDefault?.();
+        this._openEmoteWheel(code);
+      }
+      return;
+    }
     switch (code) {
       case 'KeyQ': case 'KeyW': case 'KeyE': case 'KeyR': {
         const sl = code[3].toLowerCase();
@@ -1215,6 +1326,10 @@ export default class TeamModeScene extends Phaser.Scene {
   }
 
   _onKeyUp(ev) {
+    if (this._emoteSess && ev.code === this._emoteSess.keyCode) {
+      this._commitEmoteWheel();
+      return;
+    }
     if (ev.code === 'Tab') this._setScoreboard(false); // key events only come from real keyboards
     if (this._held && (ev.code === 'KeyQ' || ev.code === 'KeyW' || ev.code === 'KeyE' || ev.code === 'KeyR')) this._releaseCast(ev.code[3].toLowerCase());
     if (ev.code === 'KeyZ' && this._centerHeld) { // released: a free camera stays on your champion
@@ -1290,10 +1405,12 @@ export default class TeamModeScene extends Phaser.Scene {
       const cdLbl = () => `${t('prac.noCd')}: ${this._sim?.noCd ? 'ON' : 'OFF'}`;
       const mpLbl = () => `${t('prac.noMana')}: ${this._sim?.noMana ? 'ON' : 'OFF'}`;
       const hpLbl = () => `${t('prac.noDmg')}: ${this._sim?.godMode ? 'ON' : 'OFF'}`;
+      const twLbl = () => `TOWERS: ${this._sim?.towersInvuln ? 'INVULN' : 'LIVE'}`;
       btns.push(
         { label: cdLbl(), color: 0x39c2ff, fn: (btn) => { this._sim.receive('setNoCd', { enabled: !this._sim.noCd }); btn?._label?.setText(cdLbl()); this._syncPracticeBar(); AudioManager.uiClick?.(); } },
         { label: mpLbl(), color: 0x7ec8ff, fn: (btn) => { this._sim.receive('setNoMana', { enabled: !this._sim.noMana }); btn?._label?.setText(mpLbl()); this._syncPracticeBar(); AudioManager.uiClick?.(); } },
         { label: hpLbl(), color: 0x7ed957, fn: (btn) => { this._sim.receive('setGodMode', { enabled: !this._sim.godMode }); btn?._label?.setText(hpLbl()); this._syncPracticeBar(); AudioManager.uiClick?.(); } },
+        { label: twLbl(), color: 0x7ec8ff, fn: (btn) => { this._send('setTowerInvuln', { enabled: !this._sim.towersInvuln }); btn?._label?.setText(twLbl()); this._syncPracticeBar(); AudioManager.uiClick?.(); } },
         { label: t('prac.swap'), color: 0xffb347, fn: () => this._openChampSwapModal() },
       );
     }
@@ -1535,7 +1652,8 @@ export default class TeamModeScene extends Phaser.Scene {
         }
       }
 
-      const build = CHAMPIONS[me.champ]?.build || [];
+      const build = this.shop?.getBuild?.()
+        || resolveBuildOrder(CHAMPIONS[me.champ]?.build, SaveManager.getItemSet?.(me.champ));
       for (const id of build) {
         if (cards.length >= 2) break;
         if (id === pinned) continue;
@@ -1751,7 +1869,10 @@ export default class TeamModeScene extends Phaser.Scene {
     this._moveDest = null;
     this.fx.clickMark(view.x, view.y, true);
     this._markMine(view.id);
-    if (view instanceof StructureView && view.invulnerable) this.hud.toast('🛡️ That Firewall is still protected', '#9fdcff');
+    if (view instanceof StructureView && view.invulnerable) {
+      const sName = view.kind === 'core' ? 'Production Server' : view.kind === 'inhibitor' ? 'Deploy Gate' : 'Firewall';
+      this.hud.toast(`That ${sName} is still protected`, '#9fdcff');
+    }
   }
 
   _attackNearest() {
@@ -2135,9 +2256,10 @@ export default class TeamModeScene extends Phaser.Scene {
       if (c.dead) { this._selectedId = null; this.hud.setTarget(null); return; }
       const def = CHAMPIONS[c.champ];
       const rel = c.team === this.myTeam ? 'ally' : 'enemy';
+      const bounty = Math.max(0, Math.round(Number(parseKitTags(c.buffs).bounty) || 0));
       this.hud.setTarget({
         name: `${c.name || def?.name || 'Champion'}`,
-        sub: `Lv.${c.level || 1} · ${def?.role || ''}`,
+        sub: `Lv.${c.level || 1} · ${def?.role || ''}${bounty > 0 ? ` · BOUNTY +${bounty}g` : ''}`,
         rel,
         hp: c.hp, maxHp: c.maxHp, mana: c.mana, maxMana: c.maxMana,
         stats: `AD ${Math.round(c.ad || 0)} · AP ${Math.round(c.ap || 0)} · ARM ${Math.round(c.armor || 0)} · MS ${Math.round(c.ms || 0)}`,
@@ -2164,12 +2286,17 @@ export default class TeamModeScene extends Phaser.Scene {
       const rel = s.team === this.myTeam ? 'ally' : 'enemy';
       const matchMs = st.startedAt ? Math.max(0, this._srvNow() - st.startedAt) : 0;
       const plates = R.turretPlatesRemaining(s, matchMs);
+      const isInhib = s.kind === 'inhibitor';
       this.hud.setTarget({
-        name: s.kind === 'core' ? 'Production Server' : 'Firewall Tower',
+        name: s.kind === 'core' ? 'Production Server' : isInhib ? 'Deploy Gate' : 'Firewall Tower',
         sub: s.invulnerable ? 'INVULNERABLE' : (plates > 0 ? `PLATES ${plates}/${R.TURRET_PLATES}` : rel.toUpperCase()),
         rel,
         hp: s.hp, maxHp: s.maxHp, mana: 0, maxMana: 0,
-        stats: s.kind === 'core' ? 'Core Objective · Destroy to win' : `ATK ${R.TOWER?.dmgChamp || 155} · RNG ${R.TOWER?.range || 600}${plates > 0 ? ` · +${(R.TURRET_PLATES - plates) * R.TURRET_PLATE_RESIST_PER_LOST} ARM` : ''}`,
+        stats: s.kind === 'core'
+          ? 'Core Objective · Destroy to win'
+          : isInhib
+            ? `ARM ${R.INHIBITOR?.armor ?? 20} · MR ${R.INHIBITOR?.mr ?? 20} · REBOOT ${fmtTime(R.INHIBITOR?.respawnMs || 300000)}`
+            : `ATK ${R.TOWER?.dmgChamp || 155} · RNG ${R.TOWER?.range || 600}${plates > 0 ? ` · +${(R.TURRET_PLATES - plates) * R.TURRET_PLATE_RESIST_PER_LOST} ARM` : ''}`,
       });
       return;
     }
@@ -2218,9 +2345,10 @@ export default class TeamModeScene extends Phaser.Scene {
     let w = 84, h = 104, cx = v.x, cy = v.y - 46;
     if (v instanceof StructureView) {
       const isCore = v.kind === 'core';
-      w = isCore ? 188 : 124;
-      h = isCore ? 192 : 128;
-      cy = v.y - (isCore ? 86 : 54);
+      const isInhib = v.kind === 'inhibitor';
+      w = isCore ? 188 : isInhib ? 132 : 124;
+      h = isCore ? 192 : isInhib ? 116 : 128;
+      cy = v.y - (isCore ? 86 : isInhib ? 48 : 54);
     } else if (v instanceof UnitView) {
       const sz = v.size || 48;
       w = Math.max(54, sz * 1.45);
@@ -2438,6 +2566,13 @@ export default class TeamModeScene extends Phaser.Scene {
       cr.x0 = wv.x - CULL_PAD; cr.y0 = wv.y - CULL_PAD - 120; cr.x1 = wv.right + CULL_PAD; cr.y1 = wv.bottom + CULL_PAD;
       const low = this._lowFx;
       const matchMs = st.startedAt ? Math.max(0, srvNow - st.startedAt) : 0;
+      const simNow = this._sim ? this._sim.t : srvNow;
+      const rawObjJson = st.objectivesJson || '';
+      if (rawObjJson !== this._lastObjJson) {
+        this._lastObjJson = rawObjJson;
+        this._cachedInhibRespawns = R.parseInhibitorRespawns(st);
+      }
+      const inhibRespawns = this._cachedInhibRespawns || {};
 
       st.structures?.forEach((s, id) => {
         let v = this.views.structs.get(id);
@@ -2450,9 +2585,24 @@ export default class TeamModeScene extends Phaser.Scene {
             this.fx.explosion(v.x, v.y - v.height * 0.4, v.kind === 'core');
             if (this.fx.onScreen(v.x, v.y, 200)) shakeCam(this, 280, 0.005);
             AudioManager.towerDown?.(v.team === this.myTeam);
+          } else if (!was && v.alive && this.fx.onScreen(v.x, v.y, 260)) {
+            const rCol = teamColor(v.team);
+            this.fx.burst?.(v.x, v.y - v.height * 0.4, 140, rCol);
+            this.fx.sparks?.(v.x, v.y - v.height * 0.4, rCol, 14, 220);
           }
         }
         this._syncTurretPlates(v, s, matchMs);
+        if (s.kind === 'inhibitor' && !v.alive && v.label) {
+          const rAt = inhibRespawns[id] || 0;
+          const remS = rAt > simNow ? Math.ceil((rAt - simNow) / 1000) : 0;
+          if (v._rebootSec !== remS) {
+            v._rebootSec = remS;
+            if (remS > 0) v.label.setText(`REBOOT ${fmtTime(remS * 1000)}`).setColor(remS <= 15 ? '#ffb347' : '#ff8a8a');
+            else v.label.setText('DEPLOY GATE DOWN').setColor('#ff8a8a');
+          }
+        } else if (v._rebootSec) {
+          v._rebootSec = 0;
+        }
         v._seen = f;
         if (s.kind === 'tower' || s.kind === 'core') {
           const tv = s.targetId ? this._viewOf(s.targetId) : null;
@@ -2477,7 +2627,6 @@ export default class TeamModeScene extends Phaser.Scene {
       }
       if (Array.isArray(relics)) {
         if (!this._relicViews) this._relicViews = new Map();
-        const simNow = this._sim ? this._sim.t : srvNow;
         for (const rl of relics) {
           let rv = this._relicViews.get(rl.id);
           if (!rv) {
@@ -2500,7 +2649,11 @@ export default class TeamModeScene extends Phaser.Scene {
         const watchers = this._fogWatchers;
         watchers.length = 0;
         st.champions?.forEach((c) => { if (c.team === this.myTeam && !c.dead) watchers.push({ x: c.x, y: c.y, r: 1100 }); });
-        st.structures?.forEach((s) => { if (s.team === this.myTeam && s.alive) watchers.push({ x: s.x, y: s.y, r: 1050 }); });
+        st.structures?.forEach((s) => {
+          if (s.team === this.myTeam && s.alive) {
+            watchers.push({ x: s.x, y: s.y, r: s.kind === 'inhibitor' ? (R.INHIBITOR?.vision || 750) : 1050 });
+          }
+        });
         st.units?.forEach((u) => { if (u.team === this.myTeam && u.alive && u.kind !== 'pet') watchers.push({ x: u.x, y: u.y, r: u.kind === 'ward' ? 750 : 680 }); });
         this.map.updateFog(watchers, now);
       }
@@ -2685,6 +2838,7 @@ export default class TeamModeScene extends Phaser.Scene {
 
       _dmgNumber(v, d) {
         if (d < 1) return;
+        if (v?.id != null && (this._critSuppressUntil?.get(v.id) || 0) > this.time.now) return;
         const p = v.aimPoint();
         this.fx.number(p.x, p.y - 24, `-${Math.round(d)}`, d >= 150 ? 'big' : 'dealt');
       }
@@ -2707,8 +2861,9 @@ export default class TeamModeScene extends Phaser.Scene {
         if (isMe) { this._numSide = -(this._numSide || 1); nx = p.x + this._numSide * (52 + Math.random() * 18); ny = p.y + 6; }
         if (d >= 1) {
           v.flash();
+          const critSup = !isMe && v?.id != null && (this._critSuppressUntil?.get(v.id) || 0) > now;
           const kind = isMe ? 'self' : (v.team === this.myTeam ? null : (d >= 150 ? 'big' : 'dealt'));
-          if (kind) this.fx.number(nx, ny, `-${Math.round(d)}`, kind);
+          if (kind && !critSup) this.fx.number(nx, ny, `-${Math.round(d)}`, kind);
         } else if (-d >= 40 && c.maxHp === oldMax && (isMe || v.team === this.myTeam)) {
           this.fx.number(nx, ny, `+${Math.round(-d)}`, 'heal');
         }
@@ -2834,7 +2989,7 @@ export default class TeamModeScene extends Phaser.Scene {
         if (hvAlive) {
           const rel = this._entityRel(hv);
           const col = rel === 'enemy' ? 0xff4a4a : (rel === 'neutral' ? 0xffd23f : 0x39c2ff);
-          const rw = hv instanceof StructureView ? (hv.kind === 'core' ? 196 : 128) : (hv instanceof UnitView ? Math.max(60, (hv.size || 44) * 1.5) : 90);
+          const rw = hv instanceof StructureView ? (hv.kind === 'core' ? 196 : hv.kind === 'inhibitor' ? 136 : 128) : (hv instanceof UnitView ? Math.max(60, (hv.size || 44) * 1.5) : 90);
           const showMark = hv !== tv;
           if (this._hoverMark.visible !== showMark) this._hoverMark.setVisible(showMark);
           this._hoverMark.setPosition(hv.x, hv.y + 4);
@@ -3603,9 +3758,10 @@ export default class TeamModeScene extends Phaser.Scene {
         });
       }
 
-      /** Trigger local champion's Ctrl+6 Mastery Emote (rate-limited to EMOTE_COOLDOWN_MS). */
-      _triggerEmote() {
+      /** Trigger local champion's Office Emote (rate-limited to EMOTE_COOLDOWN_MS). */
+      _triggerEmote(kind = 'mastery') {
         if (!this._canAct()) return;
+        const validKind = (typeof kind === 'string' && R.EMOTE_KINDS.includes(kind)) ? kind : 'mastery';
         const now = this.time.now;
         const cd = R.EMOTE_COOLDOWN_MS || 4000;
         if (now - (this._lastEmoteAt || -1e9) < cd) return;
@@ -3614,7 +3770,196 @@ export default class TeamModeScene extends Phaser.Scene {
         const m = SaveManager.getChampMastery?.(champId);
         const rawLv = Number(m?.level) || masteryLevelForPoints(m?.points || 0).level || 1;
         const level = Math.max(1, Math.min(7, Math.floor(rawLv)));
-        this._send('emote', { kind: 'mastery', level });
+        this._send('emote', { kind: validKind, level });
+      }
+
+      /** Lazily mount the DOM radial 5-sticker Emote Wheel (shared with 3D mode, zero Three.js deps). */
+      _ensureEmoteWheel() {
+        if (this._emoteWheel || typeof document === 'undefined' || !document.body) return this._emoteWheel;
+        this._emoteWheel = createEmoteWheel({ root: document.body });
+        return this._emoteWheel;
+      }
+
+      _openEmoteWheel(keyCode) {
+        if (!this._canAct() || this.scene?.key === 'StoryWorldScene') return;
+        const cd = R.EMOTE_COOLDOWN_MS || 4000;
+        if (this.time.now - (this._lastEmoteAt || -1e9) < cd) return;
+        const wheel = this._ensureEmoteWheel();
+        if (!wheel) return;
+        const champId = this._me()?.champ || this.myChamp || '';
+        const m = SaveManager.getChampMastery?.(champId);
+        const rawLv = Number(m?.level) || masteryLevelForPoints(m?.points || 0).level || 1;
+        wheel.setMasteryLevel(Math.max(1, Math.min(7, Math.floor(rawLv))));
+        const sx = this._rawClientX || (typeof window !== 'undefined' ? window.innerWidth / 2 : 0);
+        const sy = this._rawClientY || (typeof window !== 'undefined' ? window.innerHeight / 2 : 0);
+        this._emoteSess = { keyCode };
+        wheel.open(sx, sy, { allowCancel: false });
+        if (typeof window !== 'undefined') {
+          this._emoteMoveFn = (e) => {
+            this._rawClientX = e.clientX;
+            this._rawClientY = e.clientY;
+            if (this._emoteSess && this._emoteWheel) this._emoteWheel.update(e.clientX, e.clientY);
+          };
+          this._emoteBlurFn = () => this._cancelEmoteWheel();
+          window.addEventListener('pointermove', this._emoteMoveFn, { passive: true });
+          window.addEventListener('blur', this._emoteBlurFn);
+        }
+      }
+
+      _detachEmoteListeners() {
+        if (typeof window !== 'undefined') {
+          if (this._emoteMoveFn) { window.removeEventListener('pointermove', this._emoteMoveFn); this._emoteMoveFn = null; }
+          if (this._emoteBlurFn) { window.removeEventListener('blur', this._emoteBlurFn); this._emoteBlurFn = null; }
+        }
+      }
+
+      _commitEmoteWheel() {
+        if (!this._emoteSess) return;
+        const wheel = this._emoteWheel;
+        const kind = wheel ? wheel.getKind() : 'mastery';
+        this._emoteSess = null;
+        this._detachEmoteListeners();
+        wheel?.close();
+        if (kind && kind !== 'cancel') this._triggerEmote(kind);
+      }
+
+      _cancelEmoteWheel() {
+        this._emoteSess = null;
+        this._detachEmoteListeners();
+        this._emoteWheel?.close();
+      }
+
+      /** Dispatch any of the 5 Office Emotes (`mastery`, `lgtm`, `shipit`, `coffee`, `hotfix`). */
+      _showEmoteBadge(sid, x, y, kind, level) {
+        if (kind === 'mastery') {
+          this._showMasteryEmote(sid, x, y, level);
+          return;
+        }
+        if (this._shuttingDown) return;
+        const meta = R.EMOTE_META?.[kind];
+        if (!meta) return;
+        const key = sid || `${Math.round(x || 0)}:${Math.round(y || 0)}`;
+        const prev = this._activeEmotes?.get(key);
+        if (prev) {
+          prev._riseTween?.stop?.();
+          this.tweens.killTweensOf(prev);
+          if (prev.scene) prev.destroy();
+          this._activeEmotes.delete(key);
+        }
+        const v = sid ? this.views.champs.get(sid) : null;
+        const bx = v ? v.x : x;
+        const by = v ? (v.y - 110) : ((y || 0) - 92);
+        if (!Number.isFinite(bx) || !Number.isFinite(by)) return;
+
+        const palMap = {
+          lgtm:   { bg: 0x062415, rim: 0x4ade80, hi: 0x86efac, text: '#dcfce7' },
+          shipit: { bg: 0x062030, rim: 0x22d3ee, hi: 0x67e8f9, text: '#cffafe' },
+          coffee: { bg: 0x2b1806, rim: 0xf59e0b, hi: 0xfde68a, text: '#fef3c7' },
+          hotfix: { bg: 0x2d0910, rim: 0xff4757, hi: 0xffa502, text: '#ffe4e6' },
+        };
+        const pal = palMap[kind] || { bg: 0x101c2c, rim: meta.hex || 0xf0d58a, hi: 0xffffff, text: '#ffffff' };
+
+        const c = this.add.container(bx, by).setDepth(D.numbers + 1);
+        const glow = this.add.image(0, 0, 'moba-glow').setTint(pal.rim)
+          .setDisplaySize(96, 96).setAlpha(0.52).setBlendMode(1);
+        const g = this.add.graphics();
+
+        // Chamfered obsidian sticker plate with colored double border
+        g.fillStyle(pal.bg, 0.96);
+        g.lineStyle(2.8, pal.rim, 1);
+        g.fillRoundedRect(-30, -28, 60, 52, 9);
+        g.strokeRoundedRect(-30, -28, 60, 52, 9);
+        g.lineStyle(1.1, pal.hi, 0.45);
+        g.strokeRoundedRect(-26, -24, 52, 44, 6);
+
+        if (kind === 'lgtm') {
+          // Green approval stamp checkmark
+          g.lineStyle(4.5, 0x4ade80, 1);
+          g.beginPath();
+          g.moveTo(-14, -4); g.lineTo(-4, 6); g.lineTo(15, -14);
+          g.strokePath();
+        } else if (kind === 'shipit') {
+          // Cyan diagonal deploy rocket + golden exhaust cone
+          g.fillStyle(0xf59e0b, 0.95);
+          g.fillTriangle(-14, 7, -6, 1, -10, 13);
+          g.fillStyle(0xe0f2fe, 0.98);
+          g.lineStyle(2, 0x22d3ee, 1);
+          g.beginPath();
+          g.moveTo(13, -17); g.lineTo(6, -1); g.lineTo(-7, 4); g.lineTo(-1, -10);
+          g.closePath(); g.fillPath(); g.strokePath();
+          g.fillStyle(0x22d3ee, 1);
+          g.fillCircle(4, -8, 2.8);
+        } else if (kind === 'coffee') {
+          // Steaming amber ceramic office mug
+          g.fillStyle(0xfef3c7, 0.96);
+          g.lineStyle(2, 0xf59e0b, 1);
+          g.fillRoundedRect(-12, -8, 20, 19, 3);
+          g.strokeRoundedRect(-12, -8, 20, 19, 3);
+          g.lineStyle(2.4, 0xf59e0b, 1);
+          g.strokeRoundedRect(8, -4, 7, 10, 3);
+          g.lineStyle(1.8, 0xfde68a, 0.85);
+          g.beginPath();
+          g.moveTo(-7, -12); g.lineTo(-5, -18);
+          g.moveTo(-1, -12); g.lineTo(1, -19);
+          g.moveTo(5, -12); g.lineTo(7, -18);
+          g.strokePath();
+        } else if (kind === 'hotfix') {
+          // Crimson flame halo + crossed steel wrench
+          g.fillStyle(0xff4757, 0.85);
+          g.fillTriangle(0, -21, -14, 5, 14, 5);
+          g.fillStyle(0xffa502, 0.9);
+          g.fillTriangle(0, -13, -8, 5, 8, 5);
+          g.lineStyle(3.2, 0xe2e8f0, 1);
+          g.beginPath();
+          g.moveTo(-11, 8); g.lineTo(10, -12);
+          g.strokePath();
+          g.fillStyle(0xe2e8f0, 1);
+          g.fillCircle(10, -12, 4.2);
+          g.fillStyle(pal.bg, 1);
+          g.fillCircle(12, -14, 2.1);
+        }
+
+        // Bottom crisp text banner
+        const bannerW = kind === 'coffee' ? 74 : 58;
+        g.fillStyle(0x050912, 0.95);
+        g.lineStyle(1.4, pal.rim, 0.95);
+        g.fillRoundedRect(-bannerW / 2, 14, bannerW, 16, 4);
+        g.strokeRoundedRect(-bannerW / 2, 14, bannerW, 16, 4);
+
+        const lbl = this.add.text(0, 22, meta.label, {
+          fontFamily: FONT, fontSize: 9.5, color: pal.text, stroke: '#000000', strokeThickness: 3,
+        }).setOrigin(0.5);
+
+        c.add([glow, g, lbl]);
+        c.setScale(0.2).setAlpha(0);
+        this._activeEmotes?.set(key, c);
+
+        if (this.fx.onScreen(bx, by, 240)) {
+          this.fx.sparks(bx, by, pal.rim, 10, 175);
+          this.fx.sparks(bx, by, pal.hi, 6, 130);
+        }
+
+        const state = { rise: 0 };
+        this.tweens.add({ targets: c, scale: 1.06, alpha: 1, duration: 220, ease: 'Back.easeOut' });
+        c._riseTween = this.tweens.add({
+          targets: state,
+          rise: 54,
+          duration: 1850,
+          ease: 'Cubic.easeOut',
+          onUpdate: (tw) => {
+            if (!c.scene) return;
+            const liveV = sid ? this.views.champs.get(sid) : null;
+            const ax = liveV && !liveV.dead ? liveV.x : bx;
+            const ay = liveV && !liveV.dead ? (liveV.y - 110) : by;
+            c.setPosition(ax, ay - state.rise);
+            const prog = tw.progress;
+            if (prog > 0.76) c.setAlpha(Math.max(0, 1 - (prog - 0.76) / 0.24));
+          },
+          onComplete: () => {
+            if (this._activeEmotes?.get(key) === c) this._activeEmotes.delete(key);
+            if (c.scene) c.destroy();
+          },
+        });
       }
 
       /** Rising Lv 1-7 programmer-office Mastery Crest badge above a champion sprite. */
@@ -3823,6 +4168,9 @@ export default class TeamModeScene extends Phaser.Scene {
         this._setHoverCursor?.('');
         if (this._relicViews) { for (const rv of this._relicViews.values()) rv.c.destroy(); this._relicViews.clear(); }
         if (this._activeEmotes) { for (const em of this._activeEmotes.values()) { em?._riseTween?.stop?.(); if (em?.scene) em.destroy(); } this._activeEmotes.clear(); }
+        this._cancelEmoteWheel?.();
+        if (this._emoteWheel) { this._emoteWheel.dispose(); this._emoteWheel = null; }
+        if (this._itemSetUnsub) { this._itemSetUnsub(); this._itemSetUnsub = null; }
         this._endPayload = null;
         // Flag first so Colyseus callbacks firing during room.leave() become no-ops.
         this._shuttingDown = true;
@@ -3949,7 +4297,7 @@ export default class TeamModeScene extends Phaser.Scene {
           const d = Math.hypot(v.x - pos.x, v.y - pos.y);
           if (d > sp.range + 120) continue;
           const cls = R.EPICS[v.kind] ? 3 : v.campId ? 2 : 1;
-          const score = cls * 10000 + (v.campId || R.EPICS[v.kind] ? v.maxHp : 0) - d;
+          const score = cls * 10000 + (v.campId || R.EPICS[v.kind] ? v.maxHp : (v.kind === 'super' ? 600 : 0)) - d;
           if (score > bScore) { bScore = score; best = v; }
         }
         return best;

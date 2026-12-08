@@ -1,4 +1,4 @@
-﻿// Practice Ground launcher & collapsible 3D QA telemetry overlay.
+﻿// Practice Ground launcher, Practice Tool 2.0 controls, Combat Telemetry / DPS Meter, & 3D QA overlay.
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import * as THREE from 'three';
 import { isChampionId } from '../../shared/moba/champions.js';
@@ -111,6 +111,107 @@ const QA_CSS = `
     bottom: auto;
   }
 }
+#bs-dps-meter {
+  position: fixed;
+  left: calc(8px + env(safe-area-inset-left, 0px));
+  bottom: calc(272px + env(safe-area-inset-bottom, 0px));
+  z-index: 9380;
+  width: 236px;
+  padding: 8px 10px;
+  border-radius: 5px;
+  background: rgba(7, 13, 20, 0.92);
+  border: 1px solid rgba(200, 155, 60, 0.72);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.62), inset 0 0 0 1px rgba(240, 213, 138, 0.08);
+  color: #e6ecf4;
+  font: 600 11px/1.3 Consolas, "Courier New", monospace;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  pointer-events: auto;
+  box-sizing: border-box;
+}
+#bs-dps-meter[hidden] { display: none !important; }
+#bs-dps-meter .dps-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-bottom: 5px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid rgba(200, 155, 60, 0.35);
+  color: #f0d58a;
+  letter-spacing: 0.08em;
+  font-size: 10px;
+}
+#bs-dps-meter .dps-hacts { display: inline-flex; gap: 4px; }
+#bs-dps-meter .dps-hbtn {
+  border: 1px solid rgba(114, 158, 182, 0.42);
+  background: #0d1824;
+  color: #b7ccd9;
+  border-radius: 3px;
+  padding: 1px 6px;
+  font: 700 9.5px/1.3 Consolas, monospace;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+}
+#bs-dps-meter .dps-hbtn:hover { border-color: #f0d58a; color: #fff; }
+#bs-dps-meter .dps-kpi {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+#bs-dps-meter .dps-card {
+  padding: 4px 6px;
+  border-radius: 3px;
+  background: rgba(12, 23, 36, 0.85);
+  border: 1px solid rgba(72, 114, 132, 0.34);
+}
+#bs-dps-meter .dps-lbl { display: block; font-size: 9px; color: #8ea5b8; letter-spacing: 0.06em; }
+#bs-dps-meter .dps-big { display: block; font-size: 15px; font-weight: 800; color: #5fe07a; line-height: 1.2; }
+#bs-dps-meter .dps-big.peak { color: #f5b841; }
+#bs-dps-meter .dps-sub {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 8px;
+  margin-bottom: 6px;
+  font-size: 10.5px;
+}
+#bs-dps-meter .dps-v { display: block; font-weight: 700; color: #eef4fa; }
+#bs-dps-meter .dps-tag { font-size: 9px; margin-left: 3px; opacity: 0.85; }
+#bs-dps-meter .dps-mix {
+  display: flex;
+  width: 100%;
+  height: 4px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+}
+#bs-dps-meter .dps-mix > i { display: block; height: 100%; }
+#bs-dps-meter .dps-mix .m-phys { background: #f59e0b; }
+#bs-dps-meter .dps-mix .m-mag { background: #a78bfa; }
+#bs-dps-meter .dps-mix .m-true { background: #e9f1f5; }
+#bs-dps-meter .dps-leg {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 3px;
+  font-size: 9px;
+  color: #8ea5b8;
+}
+.bs-prac2-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+@media (max-width: 900px), (pointer: coarse) {
+  #bs-dps-meter {
+    width: 196px;
+    top: calc(108px + env(safe-area-inset-top, 0px));
+    right: calc(8px + env(safe-area-inset-right, 0px));
+    left: auto;
+    bottom: auto;
+  }
+}
 `;
 
 let disposeQaOverlay = null;
@@ -194,8 +295,192 @@ function mountPracticeQa(handle) {
   const btnRm = chip.querySelector('[data-qa="rm"]');
   const btnFog = chip.querySelector('[data-qa="fog"]');
 
-  // Place compact zero-emoji QA button inside the Practice toolbar (.bsx-sbx-row) when available
+  const toggleClickCleanups = [];
+  const source = handle && handle.source;
+  const sbxBox = document.querySelector('#bsh-root .bsx-sbx');
   const toolbarRow = document.querySelector('#bsh-root .bsx-sbx .bsx-sbx-row');
+  const isCompactVp = (typeof window !== 'undefined' && (window.innerWidth <= 900 || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches)));
+
+  // Live Combat Telemetry / DPS Meter widget (#bs-dps-meter; skipped if extras.js already mounted it)
+  let dpsEl = document.getElementById('bs-dps-meter');
+  let ownsDpsEl = false;
+  let dpsOpen = !isCompactVp;
+  let dpsBtn = null;
+  let towersBtn = null;
+  let prac2Row = null;
+  let towersInvuln = !!(source && source.sim && source.sim.towersInvuln);
+  let fbSessionTotal = 0;
+  let fbPeakBurst = 0;
+  let fbHits = 0;
+  let offDps = null;
+
+  if (!dpsEl) {
+    ownsDpsEl = true;
+    dpsEl = document.createElement('aside');
+    dpsEl.id = 'bs-dps-meter';
+    dpsEl.setAttribute('aria-label', 'Combat Telemetry');
+    dpsEl.hidden = !dpsOpen;
+    dpsEl.innerHTML =
+      '<div class="dps-hd"><span>COMBAT TELEMETRY</span><span class="dps-hacts">'
+      + '<button type="button" class="dps-hbtn" data-d="rst">RESET</button>'
+      + '<button type="button" class="dps-hbtn" data-d="cls" title="Collapse">x</button>'
+      + '</span></div>'
+      + '<div class="dps-kpi">'
+      + '<div class="dps-card"><span class="dps-lbl">DPS</span><span class="dps-big" data-d="dps">0 /s</span></div>'
+      + '<div class="dps-card"><span class="dps-lbl">3S PEAK</span><span class="dps-big peak" data-d="peak">0</span></div>'
+      + '</div>'
+      + '<div class="dps-sub">'
+      + '<div><span class="dps-lbl">LAST HIT</span><span class="dps-v" data-d="last">0<span class="dps-tag">[PHYS]</span></span></div>'
+      + '<div><span class="dps-lbl">TOTAL DMG</span><span class="dps-v" data-d="tot">0 (0 hits)</span></div>'
+      + '</div>'
+      + '<div class="dps-mix"><i class="m-phys" style="width:0%"></i><i class="m-mag" style="width:0%"></i><i class="m-true" style="width:0%"></i></div>'
+      + '<div class="dps-leg"><span data-d="lp">P 0%</span><span data-d="lm">M 0%</span><span data-d="lt">T 0%</span></div>';
+    document.body.appendChild(dpsEl);
+  }
+
+  const dDps = dpsEl.querySelector('[data-d="dps"]');
+  const dPeak = dpsEl.querySelector('[data-d="peak"]');
+  const dLast = dpsEl.querySelector('[data-d="last"]');
+  const dTot = dpsEl.querySelector('[data-d="tot"]');
+  const dMixP = dpsEl.querySelector('.m-phys');
+  const dMixM = dpsEl.querySelector('.m-mag');
+  const dMixT = dpsEl.querySelector('.m-true');
+  const dLegP = dpsEl.querySelector('[data-d="lp"]');
+  const dLegM = dpsEl.querySelector('[data-d="lm"]');
+  const dLegT = dpsEl.querySelector('[data-d="lt"]');
+  const dBtnRst = dpsEl.querySelector('[data-d="rst"]');
+  const dBtnCls = dpsEl.querySelector('[data-d="cls"]');
+
+  const fmtInt = (n) => Math.max(0, Math.round(Number(n) || 0)).toLocaleString('en-US');
+  const DMG_COLORS = { physical: '#f59e0b', magic: '#a78bfa', true: '#ffffff' };
+  const DMG_TAGS = { physical: 'PHYS', magic: 'MAG', true: 'TRUE' };
+
+  function paintDps(m) {
+    if (!m || !ownsDpsEl) return;
+    const dmg = Math.max(0, Math.round(Number(m.dmg) || 0));
+    const total3s = Math.max(0, Math.round(Number(m.total) || 0));
+    const dps = Math.max(0, Math.round(Number(m.dps) || 0));
+    if (dmg > 0) {
+      fbSessionTotal += dmg;
+      fbHits += 1;
+      fbPeakBurst = Math.max(fbPeakBurst, total3s);
+    } else if (m.hits === 0) {
+      fbSessionTotal = 0;
+      fbHits = 0;
+      fbPeakBurst = 0;
+    }
+    const peak = Number.isFinite(m.peakBurst) ? m.peakBurst : fbPeakBurst;
+    const sess = Number.isFinite(m.sessionTotal) ? m.sessionTotal : fbSessionTotal;
+    const hits = Number.isFinite(m.hits) ? m.hits : fbHits;
+    const dtKey = DMG_COLORS[m.dmgType] ? m.dmgType : 'physical';
+    const hasMix = Number.isFinite(m.physPct) || Number.isFinite(m.magicPct) || Number.isFinite(m.truePct);
+    const pPct = hasMix ? Math.max(0, Math.min(100, m.physPct | 0)) : (sess > 0 ? 100 : 0);
+    const mPct = hasMix ? Math.max(0, Math.min(100, m.magicPct | 0)) : 0;
+    const tPct = hasMix ? Math.max(0, Math.min(100, m.truePct | 0)) : 0;
+
+    if (dDps) dDps.textContent = `${fmtInt(dps)} /s`;
+    if (dPeak) dPeak.textContent = fmtInt(peak);
+    if (dLast) {
+      dLast.style.color = DMG_COLORS[dtKey];
+      dLast.innerHTML = `${fmtInt(dmg)}<span class="dps-tag">[${DMG_TAGS[dtKey]}]</span>`;
+    }
+    if (dTot) dTot.textContent = `${fmtInt(sess)} (${hits} hits)`;
+    if (dMixP) dMixP.style.width = `${pPct}%`;
+    if (dMixM) dMixM.style.width = `${mPct}%`;
+    if (dMixT) dMixT.style.width = `${tPct}%`;
+    if (dLegP) dLegP.textContent = `P ${pPct}%`;
+    if (dLegM) dLegM.textContent = `M ${mPct}%`;
+    if (dLegT) dLegT.textContent = `T ${tPct}%`;
+  }
+
+  function setDpsOpen(next) {
+    dpsOpen = !!next;
+    if (ownsDpsEl && dpsEl) dpsEl.hidden = !dpsOpen;
+    if (dpsBtn) {
+      dpsBtn.textContent = dpsOpen ? 'DPS: ON' : 'DPS';
+      dpsBtn.classList.toggle('on', dpsOpen);
+    }
+  }
+
+  function resetDpsTelemetry() {
+    fbSessionTotal = 0;
+    fbPeakBurst = 0;
+    fbHits = 0;
+    paintDps({ dmg: 0, total: 0, dps: 0, peakBurst: 0, sessionTotal: 0, hits: 0, dmgType: 'physical', physPct: 0, magicPct: 0, truePct: 0 });
+    try { source && source.send && source.send('resetDps', {}); } catch (_) { /* ignore */ }
+  }
+
+  if (ownsDpsEl && source && typeof source.on === 'function') {
+    offDps = source.on('dummyDps', (m) => {
+      if (disposed || !m) return;
+      if (!dpsOpen && (m.dmg > 0 || m.hits > 0)) setDpsOpen(true);
+      paintDps(m);
+    });
+  }
+  if (ownsDpsEl && dBtnRst) {
+    const fn = (e) => { e.stopPropagation(); resetDpsTelemetry(); };
+    dBtnRst.addEventListener('click', fn);
+    toggleClickCleanups.push(() => dBtnRst.removeEventListener('click', fn));
+  }
+  if (ownsDpsEl && dBtnCls) {
+    const fn = (e) => { e.stopPropagation(); setDpsOpen(false); };
+    dBtnCls.addEventListener('click', fn);
+    toggleClickCleanups.push(() => dBtnCls.removeEventListener('click', fn));
+  }
+
+  // Mount Practice Tool 2.0 quick-action buttons if extras.js has not already rendered them
+  if (sbxBox && !sbxBox.querySelector('[data-prac2]')) {
+    const addSbBtn = (parent, label, color, onClick) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'bsh-btn bsx-sb';
+      btn.dataset.prac2 = '1';
+      if (color) btn.style.setProperty('--c', color);
+      btn.textContent = label;
+      const wrapped = (e) => { e.stopPropagation(); onClick(btn); };
+      btn.addEventListener('click', wrapped);
+      toggleClickCleanups.push(() => btn.removeEventListener('click', wrapped));
+      parent.appendChild(btn);
+      return btn;
+    };
+
+    if (toolbarRow) {
+      addSbBtn(toolbarRow, 'RESET CD', '#38e8ff', () => {
+        try { source && source.send && source.send('resetCd', {}); } catch (_) { /* ignore */ }
+        try { source && source.sim && source.sim.debug && source.sim.debug('ready'); } catch (_) { /* ignore */ }
+      });
+      dpsBtn = addSbBtn(toolbarRow, dpsOpen ? 'DPS: ON' : 'DPS', '#5fe07a', () => setDpsOpen(!dpsOpen));
+      dpsBtn.classList.toggle('on', dpsOpen);
+    }
+
+    prac2Row = document.createElement('div');
+    prac2Row.className = 'bsx-sbx-row bs-prac2-row';
+    prac2Row.dataset.prac2 = '1';
+    towersBtn = addSbBtn(prac2Row, towersInvuln ? 'TOWERS: INVULN' : 'TOWERS: LIVE', '#f5b841', () => {
+      towersInvuln = !towersInvuln;
+      try { source && source.send && source.send('setTowerInvuln', { enabled: towersInvuln }); } catch (_) { /* ignore */ }
+      if (towersBtn) {
+        towersBtn.textContent = towersInvuln ? 'TOWERS: INVULN' : 'TOWERS: LIVE';
+        towersBtn.classList.toggle('on', towersInvuln);
+      }
+    });
+    towersBtn.classList.toggle('on', towersInvuln);
+    addSbBtn(prac2Row, 'SPAWN WAVE', '#39c2ff', () => {
+      try { source && source.send && source.send('spawnWave', {}); } catch (_) { /* ignore */ }
+    });
+    addSbBtn(prac2Row, 'GOLDEN BUG', '#ffd23f', () => {
+      try { source && source.send && source.send('spawnEpic', { kind: 'golden' }); } catch (_) { /* ignore */ }
+    });
+    addSbBtn(prac2Row, 'CI RUNNER', '#ff9800', () => {
+      try { source && source.send && source.send('spawnEpic', { kind: 'herald' }); } catch (_) { /* ignore */ }
+    });
+    addSbBtn(prac2Row, 'DEADLINE', '#ff5e5e', () => {
+      try { source && source.send && source.send('spawnEpic', { kind: 'deadline' }); } catch (_) { /* ignore */ }
+    });
+    sbxBox.appendChild(prac2Row);
+  }
+
+  // Place compact zero-emoji QA button inside the Practice toolbar (.bsx-sbx-row) when available
   let toggleBtn = null;
   if (toolbarRow) {
     toggleBtn = document.createElement('button');
@@ -403,6 +688,17 @@ function mountPracticeQa(handle) {
     btnSil.removeEventListener('click', onSil);
     btnRm.removeEventListener('click', onRm);
     btnFog.removeEventListener('click', onFog);
+    if (typeof offDps === 'function') { try { offDps(); } catch (_) { /* ignore */ } offDps = null; }
+    for (let i = 0; i < toggleClickCleanups.length; i++) {
+      try { toggleClickCleanups[i](); } catch (_) { /* ignore */ }
+    }
+    toggleClickCleanups.length = 0;
+    if (prac2Row) prac2Row.remove();
+    if (dpsBtn) dpsBtn.remove();
+    if (toolbarRow) {
+      toolbarRow.querySelectorAll('[data-prac2]').forEach((el) => el.remove());
+    }
+    if (ownsDpsEl && dpsEl) dpsEl.remove();
     toggleBtn.remove();
     chip.remove();
   };

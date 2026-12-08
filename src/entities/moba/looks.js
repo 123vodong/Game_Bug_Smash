@@ -829,6 +829,45 @@ unit('bot-printer', (ctx) => {                               // Printer Tank (si
   dot(ctx, 34, 28, 1.6, '#7ed957', null); dot(ctx, 39, 28, 1.6, '#ffb347', null);
   line(ctx, 12, 39, 48, 39, '#5d6470', 1.6);
 }, { top: 0.05 });
+unit('bot-prod-mech', (ctx) => {                             // Production Mech (super minion)
+  // Heavy armored bipedal legs + wide stabilizer boots
+  rr(ctx, 18, 43, 10, 12, 2.4); paint(ctx, DARK);
+  rr(ctx, 36, 43, 10, 12, 2.4); paint(ctx, DARK);
+  rr(ctx, 15, 53, 14, 5, 2); paint(ctx, '#4b5563');
+  rr(ctx, 35, 53, 14, 5, 2); paint(ctx, '#4b5563');
+  rr(ctx, 19.5, 45.5, 7, 3.5, 1); paint(ctx, '#ffd23f', INK, 0.8);
+  rr(ctx, 37.5, 45.5, 7, 3.5, 1); paint(ctx, '#ffd23f', INK, 0.8);
+
+  // Twin hydraulic punch gauntlets flanking the torso
+  rr(ctx, 4, 24, 11, 18, 3.2); paint(ctx, BOT_D);
+  rr(ctx, 49, 24, 11, 18, 3.2); paint(ctx, BOT_D);
+  rr(ctx, 3, 35, 13, 8.5, 2.4); paint(ctx, BOT);
+  rr(ctx, 48, 35, 13, 8.5, 2.4); paint(ctx, BOT);
+  ctx.fillStyle = '#ffb347';
+  ctx.fillRect(5, 39.5, 9, 2.4);
+  ctx.fillRect(50, 39.5, 9, 2.4);
+
+  // Heavy chamfered armored torso + shoulder pauldrons
+  poly(ctx, [16, 19, 48, 19, 45, 44, 19, 44]); paint(ctx, BOT);
+  rr(ctx, 11, 17, 11, 9, 3); paint(ctx, '#384457');
+  rr(ctx, 42, 17, 11, 9, 3); paint(ctx, '#384457');
+  line(ctx, 13, 21.5, 20, 21.5, '#ffd23f', 1.6);
+  line(ctx, 44, 21.5, 51, 21.5, '#ffd23f', 1.6);
+
+  // Glowing Production Reactor Core on chest
+  rr(ctx, 23, 25, 18, 13, 3); paint(ctx, SCREEN);
+  dot(ctx, 32, 31.5, 4.6, '#ffd23f', INK, 0.8);
+  dot(ctx, 32, 31.5, 2.6, '#5ff3ff', null);
+  dot(ctx, 30.8, 30.4, 1, '#ffffff', null);
+
+  // Twin uplink antennae + armored visor helm
+  line(ctx, 25, 9, 23, 3.5, DARK, 1.5); dot(ctx, 23, 3, 1.8, '#ffd23f', INK, 0.7);
+  line(ctx, 39, 9, 41, 3.5, DARK, 1.5); dot(ctx, 41, 3, 1.8, '#ffd23f', INK, 0.7);
+  rr(ctx, 21, 8, 22, 12, 4.5); paint(ctx, BOT_D);
+  rr(ctx, 24, 11.5, 16, 5.2, 2.2); paint(ctx, SCREEN, null);
+  ctx.fillStyle = '#ffd23f';
+  ctx.fillRect(26, 13, 12, 2.2);
+}, { top: 0.04 });
 unit('bot-drone', (ctx) => {                                 // Coffee Drone (small camp)
   line(ctx, 32, 26, 11, 17, DARK, 2.2); line(ctx, 32, 26, 53, 17, DARK, 2.2);
   for (const x of [11, 53]) { ell(ctx, x, 15, 10, 2.6); ctx.fillStyle = 'rgba(200,214,222,0.65)'; ctx.fill(); dot(ctx, x, 15.6, 2, DARK, null); }

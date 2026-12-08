@@ -27,11 +27,20 @@ const COLS = { ally: 0x5fe36a, foe: 0xff4f5f, me: 0x39e8ff, neutral: 0xffd23f };
 const each = (m, fn) => { if (m && m.forEach) m.forEach(fn); };
 
 const HOVER_COL = { enemy: 0xff4a4a, ally: 0x5fe36a, neutral: 0xffd23f };
-const HOVER_R = { champ: 0.62, core: 1.45, tower: 1.0, deadline: 1.3, golden: 0.9, herald: 1.15, siege_bot: 1.0 };
+const HOVER_R = { champ: 0.62, core: 1.45, inhibitor: 0.92, tower: 1.0, deadline: 1.3, golden: 0.9, herald: 1.15, siege_bot: 1.0, super: 0.78 };
 const CHAMP_CULL_LITE_SQ = 20 * 20;
 const CHAMP_CULL_STD_SQ = 28 * 28;
 const UNIT_UI_CULL_SQ = 24 * 24;
-const STRUCTURE_SHADOW_KEYS = new Set(['tBody', 'tCrystal', 'cBody', 'cCrystal', 'rubble']);
+const STRUCTURE_SHADOW_KEYS = new Set(['tBody', 'tCrystal', 'iBody', 'iCrystal', 'cBody', 'cCrystal', 'rubble']);
+
+function hasBuffTag(buffs, tag) {
+  if (!buffs || typeof buffs !== 'string') return false;
+  return buffs === tag || buffs.startsWith(tag + ',') || buffs.endsWith(',' + tag) || buffs.includes(',' + tag + ',');
+}
+
+function isStealthed(c) {
+  return !!(c && (c.stealthed || hasBuffTag(c.buffs, 'stealth')));
+}
 
 const CAMP_BATCH = Object.freeze({
   small: 'drone',
@@ -451,7 +460,7 @@ export function createUnits({
       const culled = hasCam && ((cwx - camX) * (cwx - camX) + (cwz - camZ) * (cwz - camZ) > champCullSq);
       v.setCulled(culled);
       v.update(pc, dt, srvNow);
-      const visible = !culled && !(c.stealthed && c.team !== team);
+      const visible = !culled && !(isStealthed(c) && c.team !== team);
       v.root.visible = visible && !(hideLocal && id === myId) && !hideActor?.(id);
 
       if (!c.dead && visible) {
@@ -554,6 +563,10 @@ export function createUnits({
         b.siege.add(px, bob * 0.3, pz, ms.yaw, 1.2, 1.2, 1.2, col, fl);
         top = 0.9;
         w = 0.7;
+      } else if (u.kind === 'super') {
+        b.superMinion.add(px, bob * 0.25, pz, ms.yaw, 1.42, 1.42, 1.42, col, fl);
+        top = 1.55;
+        w = 0.92;
       } else if (u.kind === 'siege_bot') {
         const k = SIEGE_BOT_SCALE;
         b.siege_bot.add(px, bob * 0.25, pz, ms.yaw, k, k, k, col, fl);
@@ -585,16 +598,16 @@ export function createUnits({
       }
 
       const unitNearCam = !hasCam || ((px - camX) * (px - camX) + (pz - camZ) * (pz - camZ) <= UNIT_UI_CULL_SQ);
-      if (unitNearCam && (u.hp < u.maxHp || u.team === 'neutral' || u.kind === 'siege_bot') && !hideChampBars) {
+      if (unitNearCam && (u.hp < u.maxHp || u.team === 'neutral' || u.kind === 'siege_bot' || u.kind === 'super') && !hideChampBars) {
         const uFrac = u.maxHp > 0 ? u.hp / u.maxHp : 0;
         const isEpic = u.kind === 'deadline' || u.kind === 'golden' || u.kind === 'herald';
-        const isBoss = isEpic || u.kind === 'siege_bot' || u.kind === 'big';
+        const isBoss = isEpic || u.kind === 'siege_bot' || u.kind === 'super' || u.kind === 'big';
         if (isBoss) {
           _hpOpts.shield = u.shield || 0;
           _hpOpts.maxHp = u.maxHp || 0;
           _hpOpts.lag = stepHpLag(id, uFrac, dt);
         }
-        const barH = isEpic ? 0.11 : u.kind === 'siege_bot' ? 0.095 : 0.07;
+        const barH = isEpic ? 0.11 : (u.kind === 'siege_bot' || u.kind === 'super') ? 0.095 : 0.07;
         hp.add(
           px,
           top,
@@ -615,17 +628,18 @@ export function createUnits({
       }
     }
 
-    // Server-rack towers, Production Core Nexus, progressive damage states, and VFX-root overlays.
+    // Server-rack towers, Deploy Gate Inhibitors, Production Core Nexus, progressive damage states, and VFX-root overlays.
     _structOpts.lite = curLite;
     _structOpts.camX = camX;
     _structOpts.camZ = camZ;
     _structOpts.hasCam = hasCam;
     _structOpts.hideBars = hideChampBars;
+    _structOpts.srvNow = srvNow;
     syncStructures(st, b, hp, flashes, dt, t, team, COLS, overlayRoot, _structOpts);
 
     if (hoverId) {
       const he = entity(hoverId);
-      if (!he || he.dead || he.alive === false || (he.stealthed && he.team !== team)) {
+      if (!he || he.dead || he.alive === false || (isStealthed(he) && he.team !== team)) {
         setHover(null);
       } else {
         const cv = champs.get(hoverId);
@@ -655,12 +669,12 @@ export function createUnits({
       const d = Math.hypot(e.x - x, e.y - y);
       if (d < r && d < bd) { bd = d; best = e.id || key; }
     };
-    each(st.champions, (c, k) => test(c, k, 90, c.team !== team && !c.dead && !c.stealthed));
+    each(st.champions, (c, k) => test(c, k, 90, c.team !== team && !c.dead && !isStealthed(c)));
     each(st.units, (u, k) => {
-      const r = u.kind === 'deadline' || u.kind === 'golden' || u.kind === 'herald' ? 115 : u.kind === 'siege_bot' ? 95 : 70;
+      const r = u.kind === 'deadline' || u.kind === 'golden' || u.kind === 'herald' ? 115 : u.kind === 'siege_bot' ? 95 : u.kind === 'super' ? 88 : 70;
       test(u, k, r, u.team !== team && u.alive !== false && u.kind !== 'pet' && !u.invulnerable);
     });
-    each(st.structures, (s, k) => test(s, k, s.kind === 'core' ? 150 : 110, s.team !== team && s.alive !== false));
+    each(st.structures, (s, k) => test(s, k, s.kind === 'core' ? 150 : s.kind === 'inhibitor' ? 105 : 110, s.team !== team && s.alive !== false));
     return best;
   }
 
@@ -677,12 +691,12 @@ export function createUnits({
       const d = Math.hypot(e.x - x, e.y - y);
       if (d < r && d < bd) { bd = d; best = { id: e.id || key, rel: relOf(e), kind, x: e.x, y: e.y, r }; }
     };
-    each(st.champions, (c, k) => test(c, k, 90, 'champ', !c.dead && !(c.stealthed && c.team !== team)));
+    each(st.champions, (c, k) => test(c, k, 90, 'champ', !c.dead && !(isStealthed(c) && c.team !== team)));
     each(st.units, (u, k) => {
-      const r = u.kind === 'deadline' || u.kind === 'golden' || u.kind === 'herald' ? 115 : u.kind === 'siege_bot' ? 95 : 70;
+      const r = u.kind === 'deadline' || u.kind === 'golden' || u.kind === 'herald' ? 115 : u.kind === 'siege_bot' ? 95 : u.kind === 'super' ? 88 : 70;
       test(u, k, r, u.kind || 'unit', u.alive !== false && u.kind !== 'pet');
     });
-    each(st.structures, (s, k) => test(s, k, s.kind === 'core' ? 150 : 110, s.kind === 'core' ? 'core' : 'tower', s.alive !== false));
+    each(st.structures, (s, k) => test(s, k, s.kind === 'core' ? 150 : s.kind === 'inhibitor' ? 105 : 110, s.kind === 'core' ? 'core' : s.kind === 'inhibitor' ? 'inhibitor' : 'tower', s.alive !== false));
     return best;
   }
 

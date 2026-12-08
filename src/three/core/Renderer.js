@@ -962,6 +962,10 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
         get: () => (mods.hud && mods.hud.pingWheel) || null,
         configurable: true,
       });
+      Object.defineProperty(input.hooks, 'emoteWheel', {
+        get: () => (mods.hud && mods.hud.emoteWheel) || null,
+        configurable: true,
+      });
       input.hooks.minimapScreenToWorld = (clientX, clientY) => (
         mods.hud && typeof mods.hud.minimapScreenToWorld === 'function'
           ? mods.hud.minimapScreenToWorld(clientX, clientY)
@@ -1049,6 +1053,20 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
           if (m.wall) {
             sfx('cc', 150, () => AudioManager.champSkill?.({ champId: ch?.champ || '', kind: 'knock', wall: true, color: m.color, spatial: sp }));
           }
+          return;
+        }
+        if (m.k === 'itemAct') {
+          if (m.item === 'stasis') sfx('itemStasis', 180, () => AudioManager.itemStasis?.(sp));
+          else if (m.item === 'cleanse') sfx('itemCleanse', 180, () => AudioManager.itemCleanse?.(sp));
+          else if (m.item === 'veil') sfx('itemVeil', 180, () => AudioManager.itemVeil?.(sp));
+          return;
+        }
+        if (m.k === 'itemProc') {
+          if (m.proc === 'crit' || m.proc === 'crit3') sfx('critHit', 95, () => AudioManager.critHit?.(sp));
+          else if (m.proc === 'anti_shield' && m.broke) sfx('shieldBreak', 140, () => AudioManager.shieldBreak?.(sp));
+          return;
+        }
+        if (m.k === 'augProc') {
           return;
         }
         if (!SKILL_FX.has(m.k)) return;

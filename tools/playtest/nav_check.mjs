@@ -11,7 +11,7 @@ import { Mover } from '../../server/game/moba/Mover.js';
 
 const problems = [];
 // Clearances tuned for organic cliffs + curved Baron/Dragon pit horseshoes + 3-gate base ramparts.
-const CLEAR = { lane: 175, river: 135, struct: 185, camp: 125, epic: 110, fountain: 880, gap: 105 };
+const CLEAR = { lane: 175, river: 135, struct: 185, camp: 125, epic: 110, fountain: 880, gap: 135 };
 
 // Distance from a wall's surface to a point / polyline.
 const wPoint = (w, p) => wallDist(p.x, p.y, w);

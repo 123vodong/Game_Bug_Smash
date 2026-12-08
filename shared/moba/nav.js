@@ -19,9 +19,16 @@
 // exports below are the 5v5 map's instance: same walls, same algorithm, same results as before.
 import { MAP_W, MAP_H, WALLS, distToSeg } from './map.js';
 
-export const NAV_CELL = 60;
+export const NAV_CELL = 40;
 const EPS = 0.5;
-const GRID_MARGIN = 13;           // px of extra clearance (> NAV_CELL/2 * sqrt(2) - CHAMP_RADIUS) so diagonal vertices never poke between adjacent cells
+const VIS_WINDOW = Math.max(4, Math.ceil(240 / NAV_CELL)); // preserve +/-240 px world-space cell search radius
+const OPEN_BFS_DEPTH = Math.ceil(1200 / NAV_CELL);
+
+/** Exact minimal integer inflation so orthogonal NAV_CELL steps never graze a wall corner. */
+export function gridMarginFor(r) {
+  const rad = Math.max(0, r || 0);
+  return Math.ceil(Math.hypot(rad, NAV_CELL * 0.5) - rad);
+}
 
 const BUCKET_CELL = 240;
 
@@ -599,14 +606,19 @@ export function createNav({ walls = [], w: width = MAP_W, h: height = MAP_H } = 
     const dx = x1 - x0, dy = y1 - y0;
     const len = Math.sqrt(dx * dx + dy * dy);
     const steps = Math.max(1, Math.ceil(len / 4));
-    let lx = x0, ly = y0;
+    let loT = 0, hiT = 1, hit = false;
     for (let i = 1; i <= steps; i++) {
       const t = i / steps;
-      const px = x0 + dx * t, py = y0 + dy * t;
-      if (isBlocked(px, py, r)) return { x: lx, y: ly, hit: true };
-      lx = px; ly = py;
+      if (isBlocked(x0 + dx * t, y0 + dy * t, r)) { hiT = t; hit = true; break; }
+      loT = t;
     }
-    return { x: x1, y: y1, hit: false };
+    if (!hit) return { x: x1, y: y1, hit: false };
+    for (let k = 0; k < 5; k++) {
+      const mid = (loT + hiT) * 0.5;
+      if (isBlocked(x0 + dx * mid, y0 + dy * mid, r)) hiT = mid;
+      else loT = mid;
+    }
+    return { x: x0 + dx * loT, y: y0 + dy * loT, hit: true };
   }
 
   /** Farthest point from (x0,y0) toward (x1,y1) a circle of radius r reaches before a wall. */
@@ -674,16 +686,29 @@ export function createNav({ walls = [], w: width = MAP_W, h: height = MAP_H } = 
       x0 = p.x; y0 = p.y;
     }
     if (segmentClear(x0, y0, x1, y1, r)) return { x: x1, y: y1, hit: false };
-    const h = clipMarch(x0, y0, x1, y1, r);
-    const rx = x1 - h.x, ry = y1 - h.y;
-    if (rx * rx + ry * ry < 0.25) return { x: h.x, y: h.y, hit: true };
-    const { nx, ny } = wallNormalAt(h.x, h.y);
-    const dot = rx * nx + ry * ny;
-    const tx = dot < 0 ? rx - dot * nx : rx;
-    const ty = dot < 0 ? ry - dot * ny : ry;
-    if (tx * tx + ty * ty < 0.25) return { x: h.x, y: h.y, hit: true };
-    const slid = clipMove(h.x, h.y, h.x + tx, h.y + ty, r);
-    return { x: slid.x, y: slid.y, hit: true };
+    const origDx = x1 - x0, origDy = y1 - y0;
+    let cx = x0, cy = y0, rx = origDx, ry = origDy, anyHit = false;
+    for (let pass = 0; pass < 3; pass++) {
+      if (rx * rx + ry * ry < 0.0625) break;
+      const h = clipMarch(cx, cy, cx + rx, cy + ry, r);
+      rx -= h.x - cx;
+      ry -= h.y - cy;
+      cx = h.x;
+      cy = h.y;
+      if (!h.hit) break;
+      anyHit = true;
+      const rLen2 = rx * rx + ry * ry;
+      if (rLen2 < 0.0625) break;
+      const rLen = Math.sqrt(rLen2);
+      const { nx, ny } = wallNormalAt(cx + (rx / rLen) * 0.5, cy + (ry / rLen) * 0.5);
+      const dot = rx * nx + ry * ny;
+      if (dot < 0) {
+        rx -= dot * nx;
+        ry -= dot * ny;
+      }
+      if (rx * origDx + ry * origDy <= 0) break;
+    }
+    return { x: cx, y: cy, hit: anyHit };
   }
 
   /** Closest free position to (x, y) for a circle of radius r. */
@@ -750,11 +775,12 @@ export function createNav({ walls = [], w: width = MAP_W, h: height = MAP_H } = 
     const key = Math.round(r);
     let g = grids.get(key);
     if (g) return g;
+    const eff = key + gridMarginFor(key);
     g = new Uint8Array(N);
     for (let cy = 0; cy < GH; cy++) {
       for (let cx = 0; cx < GW; cx++) {
         const x = (cx + 0.5) * NAV_CELL, y = (cy + 0.5) * NAV_CELL;
-        if (isBlocked(x, y, key + GRID_MARGIN)) g[cy * GW + cx] = 1; // margin: legs between cell centers never graze a wall end
+        if (isBlocked(x, y, eff)) g[cy * GW + cx] = 1; // exact orthogonal chord clearance margin
       }
     }
     grids.set(key, g);
@@ -773,7 +799,7 @@ export function createNav({ walls = [], w: width = MAP_W, h: height = MAP_H } = 
     if (!g[i]) return i;
     const visited = new Set([i]);
     let frontier = [i];
-    for (let depth = 0; depth < 20 && frontier.length; depth++) {
+    for (let depth = 0; depth < OPEN_BFS_DEPTH && frontier.length; depth++) {
       const next = [];
       for (const c of frontier) {
         const cx = c % GW, cy = (c - cx) / GW;
@@ -796,13 +822,13 @@ export function createNav({ walls = [], w: width = MAP_W, h: height = MAP_H } = 
     const c0 = cellOf(x, y);
     const cx0 = c0 % GW, cy0 = (c0 - cx0) / GW;
     let best = -1, bestD2 = Infinity;
-    for (let oy = -4; oy <= 4; oy++) {
+    for (let oy = -VIS_WINDOW; oy <= VIS_WINDOW; oy++) {
       const ny = cy0 + oy;
       if (ny < 0 || ny >= GH) continue;
       const row = ny * GW;
       const cy = (ny + 0.5) * NAV_CELL;
       const dy = cy - y;
-      for (let ox = -4; ox <= 4; ox++) {
+      for (let ox = -VIS_WINDOW; ox <= VIS_WINDOW; ox++) {
         const nx = cx0 + ox;
         if (nx < 0 || nx >= GW) continue;
         const n = row + nx;
@@ -930,7 +956,8 @@ export function createNav({ walls = [], w: width = MAP_W, h: height = MAP_H } = 
     WALLS_ = dyn.size ? [...base, ...dyn.values()] : base;
     rebuildWalls();
     for (const [key, g] of grids) {
-      const pad = key + GRID_MARGIN + NAV_CELL;
+      const eff = key + gridMarginFor(key);
+      const pad = eff + NAV_CELL;
       for (const ww of [old, wall]) {
         if (!ww) continue;
         const [x0, y0, x1, y1] = wallBounds(ww);
@@ -938,7 +965,7 @@ export function createNav({ walls = [], w: width = MAP_W, h: height = MAP_H } = 
         const cy0 = Math.max(0, Math.floor((y0 - pad) / NAV_CELL)), cy1 = Math.min(GH - 1, Math.floor((y1 + pad) / NAV_CELL));
         for (let cy = cy0; cy <= cy1; cy++) {
           for (let cx = cx0; cx <= cx1; cx++) {
-            g[cy * GW + cx] = isBlocked((cx + 0.5) * NAV_CELL, (cy + 0.5) * NAV_CELL, key + GRID_MARGIN) ? 1 : 0;
+            g[cy * GW + cx] = isBlocked((cx + 0.5) * NAV_CELL, (cy + 0.5) * NAV_CELL, eff) ? 1 : 0;
           }
         }
       }

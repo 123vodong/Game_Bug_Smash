@@ -81,17 +81,17 @@ export class UnitView {
     this._flashUntil = 0; this._punchUntil = 0; this._lunge = null;
     this._myAd = 0;
 
-    const size = info.size, col = teamColor(u.team), isBoss = u.kind === 'deadline';
+    const size = info.size, col = teamColor(u.team), isBoss = u.kind === 'deadline', isSuper = u.kind === 'super';
     const c = scene.add.container(u.x, u.y).setDepth(depthAt(u.y));
     this.c = c;
     this.ring = this.isPet
       ? scene.add.ellipse(0, 2, size * 1.2, size * 0.42, col, 0.22).setStrokeStyle(2, col, 0.9)
-      : scene.add.ellipse(0, size * 0.42, size * 1.25, size * 0.5, col, this.rel === 'neutral' ? 0.16 : 0.36)
-        .setStrokeStyle(2, col, 0.95);
+      : scene.add.ellipse(0, size * 0.42, size * 1.25, size * 0.5, col, this.rel === 'neutral' ? 0.16 : isSuper ? 0.48 : 0.36)
+        .setStrokeStyle(isSuper ? 3 : 2, isSuper ? 0xffd23f : col, 0.95);
     c.add(this.ring);
-    if (info.cls === 'epic') {
+    if (info.cls === 'epic' || isSuper) {
       this.glow = scene.add.image(0, -size * 0.1, 'moba-glow').setTint(isBoss ? 0xff2a2a : 0xffd700)
-        .setDisplaySize(size * 2.6, size * 2.6).setAlpha(0.5);
+        .setDisplaySize(size * (isSuper ? 1.9 : 2.6), size * (isSuper ? 1.9 : 2.6)).setAlpha(isSuper ? 0.34 : 0.5);
       c.add(this.glow);
     }
     const key = isBoss ? 'boss-deadline' : info.sprite;
@@ -124,8 +124,8 @@ export class UnitView {
     this._hover = this.isPet ? 7 : (key === 'bot-drone' ? 4 : 0);   // flying units float
     if (this.isObj) this._hover = 0;
     const epic = info.cls === 'epic';
-    const bw = epic ? 140 : Math.max(36, Math.round(size * 0.92)), bh = epic ? 10 : 5;
-    const by = Math.round(visTop) - (epic ? 14 : 8);
+    const bw = epic ? 140 : isSuper ? 78 : Math.max(36, Math.round(size * 0.92)), bh = epic ? 10 : isSuper ? 7 : 5;
+    const by = Math.round(visTop) - (epic ? 14 : isSuper ? 10 : 8);
     this.barW = bw;
     this.hpBg = scene.add.rectangle(0, by, bw + 2, bh + 2, 0x000000, 0.78);
     this.hpFill = scene.add.rectangle(-bw / 2, by, bw, bh, BAR[this.rel] || BAR.neutral, 1).setOrigin(0, 0.5);

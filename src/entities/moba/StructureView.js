@@ -14,7 +14,7 @@ export class StructureView {
   constructor(scene, id, s, myTeam) {
     this.scene = scene;
     this.id = id;
-    this.kind = s.kind === 'core' ? 'core' : 'tower';
+    this.kind = s.kind === 'core' ? 'core' : s.kind === 'inhibitor' ? 'inhibitor' : 'tower';
     this.team = s.team;
     this.x = s.x; this.y = s.y;
     this.hp = s.hp; this.maxHp = Math.max(1, s.maxHp || 1);
@@ -23,14 +23,15 @@ export class StructureView {
     this.rel = relation(s.team, myTeam);
     this._phase = Math.random() * 1000;
     const isCore = this.kind === 'core';
+    const isInhib = this.kind === 'inhibitor';
     const col = teamColor(s.team);
-    this.height = isCore ? 190 : 140;
-    this.hitRadius = isCore ? 125 : 78;
+    this.height = isCore ? 190 : isInhib ? 112 : 140;
+    this.hitRadius = isCore ? 125 : isInhib ? 68 : 78;
 
     const c = scene.add.container(s.x, s.y).setDepth(depthAt(s.y));
     this.c = c;
-    const shadow = scene.add.ellipse(0, 6, isCore ? 210 : 116, isCore ? 56 : 36, 0x000000, 0.45);
-    const pad = scene.add.ellipse(0, 4, isCore ? 236 : 128, isCore ? 74 : 44, col, 0.22).setStrokeStyle(3, col, 0.7);
+    const shadow = scene.add.ellipse(0, 6, isCore ? 210 : isInhib ? 122 : 116, isCore ? 56 : isInhib ? 38 : 36, 0x000000, 0.45);
+    const pad = scene.add.ellipse(0, 4, isCore ? 236 : isInhib ? 132 : 128, isCore ? 74 : isInhib ? 46 : 44, col, 0.22).setStrokeStyle(3, col, 0.7);
     c.add([shadow, pad]);
     this._baseTint = null;
     if (isCore) {
@@ -42,17 +43,28 @@ export class StructureView {
         fontFamily: FONT, fontSize: 14, color: teamCss(s.team), stroke: '#000', strokeThickness: 4,
       }).setOrigin(0.5);
       c.add(this.label);
+    } else if (isInhib) {
+      const inhibTex = `moba-inhib-${s.team}`;
+      const hasTex = scene.textures && scene.textures.exists(inhibTex);
+      this.body = scene.add.image(0, 14, hasTex ? inhibTex : `moba-tower-${s.team}`).setOrigin(0.5, 1);
+      if (!hasTex) this.body.setScale(1.06, 0.72);
+      this.crystalGlow = scene.add.image(0, -102, 'moba-glow').setTint(col).setDisplaySize(90, 90).setAlpha(0.46).setBlendMode(1);
+      c.add([this.crystalGlow, this.body]);
+      this.label = scene.add.text(0, -124, 'DEPLOY GATE', {
+        fontFamily: FONT, fontSize: 12, color: teamCss(s.team), stroke: '#000', strokeThickness: 3,
+      }).setOrigin(0.5);
+      c.add(this.label);
     } else {
       this.body = scene.add.image(0, 14, `moba-tower-${s.team}`).setOrigin(0.5, 1);
       this.crystalGlow = scene.add.image(0, -148, 'moba-glow').setTint(col).setDisplaySize(78, 78).setAlpha(0.45).setBlendMode(1);
       c.add([this.crystalGlow, this.body]);
     }
     this._origScaleY = this.body.scaleY || 1;
-    this.laserG = scene.add.graphics().setDepth(D.fx);
+    this.laserG = isInhib ? null : scene.add.graphics().setDepth(D.fx);
     this.targetPos = null;
     this.targetIsMe = false;
     // Invulnerability bubble.
-    const bubbleY = isCore ? -90 : -62, bubbleR = isCore ? 135 : 86;
+    const bubbleY = isCore ? -90 : isInhib ? -54 : -62, bubbleR = isCore ? 135 : isInhib ? 78 : 86;
     this.bubble = scene.add.image(0, bubbleY, 'moba-ring').setDisplaySize(bubbleR * 2, bubbleR * 2)
       .setTint(0xa8e2ff).setAlpha(0.6);
     this.bubbleFill = scene.add.image(0, bubbleY, 'moba-disc').setDisplaySize(bubbleR * 2, bubbleR * 2)
@@ -60,12 +72,12 @@ export class StructureView {
     this.lock = scene.add.text(bubbleR * 0.62, bubbleY - bubbleR * 0.62, '🛡️', { fontSize: 18 }).setOrigin(0.5);
     c.add([this.bubbleFill, this.bubble, this.lock]);
     // HP bar.
-    const bw = isCore ? 160 : 100, bh = isCore ? 12 : 9;
-    const by = isCore ? -CORE_TEX_H - 40 : -172;
+    const bw = isCore ? 160 : isInhib ? 112 : 100, bh = isCore ? 12 : isInhib ? 10 : 9;
+    const by = isCore ? -CORE_TEX_H - 40 : isInhib ? -144 : -172;
     this.barW = bw;
     this.hpBg = scene.add.rectangle(0, by, bw + 4, bh + 4, 0x000000, 0.8).setStrokeStyle(1, 0xffffff, 0.25);
     this.hpFill = scene.add.rectangle(-bw / 2, by, bw, bh, BAR[this.rel] || BAR.neutral, 1).setOrigin(0, 0.5);
-    this.hpText = isCore ? scene.add.text(0, by, '', {
+    this.hpText = (isCore || isInhib) ? scene.add.text(0, by, '', {
       fontFamily: FONT, fontSize: 10, color: '#ffffff', stroke: '#000', strokeThickness: 3,
     }).setOrigin(0.5) : null;
     c.add([this.hpBg, this.hpFill]);
@@ -150,7 +162,8 @@ export class StructureView {
         this._hadLaser = false;
       }
     }
-    // Structure range ring: only for enemy towers / core when you're close.
+    // Structure range ring: only for enemy towers / core when you're close (Deploy Gate Inhibitors do not attack).
+    if (this.kind === 'inhibitor') return;
     const atkRange = this.kind === 'core' ? (CORE.range || 640) : TOWER.range;
     const near = me && !me.dead && me.team !== this.team
       && Math.hypot(me.x - this.x, me.y - this.y) < atkRange + 320;
@@ -191,7 +204,9 @@ export class StructureView {
     if (this.fire) this.fire.setVisible(false);
     if (this.leds) for (const led of this.leds) { led.setFillStyle(0xff3b3b, 1); led.setAlpha(0.35); }
     const s = this.scene;
-    if (this.label) this.label.setText('💀 PRODUCTION IS DOWN').setColor('#ff8a8a');
+    if (this.label) {
+      this.label.setText(this.kind === 'inhibitor' ? 'DEPLOY GATE DOWN' : 'PRODUCTION IS DOWN').setColor('#ff8a8a');
+    }
     const baseSy = this.body.scaleY || 1;
     const end = this.kind === 'core'
       ? { scaleY: baseSy * 0.55, angle: -12 }
@@ -207,7 +222,7 @@ export class StructureView {
     }
   }
 
-  /** Restore a respawned Tier-3 Core Firewall from rubble back to full operational state. */
+  /** Restore a respawned Deploy Gate Inhibitor or tower from rubble back to full operational state. */
   _setRebuilt() {
     this.scene.tweens.killTweensOf(this.body);
     this.body.clearTint();
@@ -215,6 +230,9 @@ export class StructureView {
     this.body.setScale(this.body.scaleX, this._origScaleY || 1);
     this.hpBg.setVisible(true); this.hpFill.setVisible(true); this.hpText?.setVisible(true);
     if (this.fire) this.fire.setVisible(true);
+    if (this.label && this.kind === 'inhibitor') {
+      this.label.setText('DEPLOY GATE').setColor(teamCss(this.team));
+    }
     this._applyHp();
     this._applyInvuln();
     this.flash();

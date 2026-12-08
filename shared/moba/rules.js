@@ -50,11 +50,30 @@ export const PASSIVE_GOLD_DELAY_MS = 30000;
 export const KILL_GOLD = 300;               // champion kill
 export const ASSIST_GOLD = 150;             // split between assisters
 export const FIRST_BLOOD_BONUS = 100;
-/** Comeback shutdown bounty bonus when killing a champion on a 3+ kill streak. */
-export function bountyBonus(streak) {
+export const SHUTDOWN_BOUNTY_MIN_STREAK = 3;
+export const SHUTDOWN_BOUNTY_CAP = 700;
+
+/**
+ * Shutdown bonus gold awarded on top of KILL_GOLD (300g) when ending a champion's
+ * 3+ kill streak. Displayed identically on overhead nameplates, scoreboards, and kill feed.
+ *   streak 0..2 ->   0g (no badge)
+ *   streak 3    -> 300g (+300g badge; 600g total kill gold)
+ *   streak 4    -> 450g (+450g badge; 750g total kill gold)
+ *   streak 5    -> 600g (+600g badge; 900g total kill gold)
+ *   streak 6+   -> 700g (+700g badge cap; 1000g total kill gold)
+ */
+export function shutdownBountyGold(streak) {
   const s = Math.max(0, Math.floor(streak || 0));
-  if (s < 3) return 0;
-  return Math.min(600, (s - 2) * 150);
+  if (s < SHUTDOWN_BOUNTY_MIN_STREAK) return 0;
+  if (s === 3) return 300;
+  if (s === 4) return 450;
+  if (s === 5) return 600;
+  return SHUTDOWN_BOUNTY_CAP;
+}
+
+/** Comeback shutdown bounty bonus alias used by simulation callers. */
+export function bountyBonus(streak) {
+  return shutdownBountyGold(streak);
 }
 export const TOWER_GOLD_TEAM = 120;         // to every member of the destroying team
 export const ASSIST_WINDOW_MS = 10000;      // damage within this window = assist
@@ -136,7 +155,25 @@ export const MINIONS = {
   melee:  { sprite: 'bot-vacuum', fallback: 'bug-ladybug', name: 'Robo-Vacuum', hp: 460, dmg: 14, range: 70,  atkMs: 1250, speed: 170, gold: 21, xp: 60, size: 46 },
   ranged: { sprite: 'bot-project', fallback: 'bug-null', name: 'Project Bot', hp: 300, dmg: 24, range: 330, atkMs: 1550, speed: 170, gold: 15, xp: 30, size: 42 },
   siege:  { sprite: 'bot-printer', fallback: 'bug-robot', name: 'Printer Tank', hp: 950, dmg: 42, range: 320, atkMs: 2000, speed: 170, gold: 60, xp: 92, size: 60 },
+  super:  {
+    sprite: 'bot-prod-mech', fallback: 'bug-robot', name: 'Production Mech',
+    hp: 1650, armor: 80, mr: 0, dmg: 190, range: 85, atkMs: 1200, speed: 190, gold: 90, xp: 97, size: 72,
+    auraRadius: 500, auraDmgPct: 0.25, auraArmor: 20,
+  },
 };
+
+/**
+ * Deterministic lane wave composition shared by TeamRoom and OfflineSim.
+ * - Normal wave: 3 melee + 3 ranged (+1 siege every SIEGE_EVERY_N_WAVES).
+ * - Lane enemy Inhibitor down (1 or 2 total down): 1 Production Super Minion leads the wave (replaces siege).
+ * - All 3 enemy Inhibitors down: 2 Production Super Minions lead every lane's wave.
+ */
+export function buildWaveKinds(waveNo, laneInhibDown, allInhibsDown) {
+  if (allInhibsDown) return ['super', 'super', ...WAVE_COMPOSITION];
+  if (laneInhibDown) return ['super', ...WAVE_COMPOSITION];
+  const siege = (waveNo > 0) && (waveNo % SIEGE_EVERY_N_WAVES === 0);
+  return siege ? [...WAVE_COMPOSITION, 'siege'] : [...WAVE_COMPOSITION];
+}
 export const MINION_AGGRO_RANGE = 520;
 
 // ── Structures ──
@@ -149,13 +186,24 @@ export const ATK_PROJ_SPEED = 1500;
 // longest champion range (500) + ~40 or ranged champions siege for free.
 export const TOWER = {
   range: 600, atkMs: 1000, dmgChamp: 155, dmgChampByTier: { 1: 155, 2: 195, 3: 260 }, dmgChampRampPct: 0.25, // +25 % per consecutive hit on the same champ
-  dmgMinionPctMaxHp: 0.28, dmgSiegeBotPctMaxHp: 0.10, armor: 40,
+  dmgMinionPctMaxHp: 0.28, dmgSiegeBotPctMaxHp: 0.10, dmgSuperPctMaxHp: 0.08, armor: 40,
   hp: { 1: 2100, 2: 2500, 3: 2900 },  // tier 1 outer, 2 inner, 3 high-ground core firewall
-  tier3RespawnMs: 180000,             // Tier-3 Core Firewalls rebuild 3 minutes after destruction
+  tier3RespawnMs: 0,                  // T3 Firewalls stay down permanently; Deploy Gate Inhibitors own the 5-min respawn loop
+};
+export const INHIBITOR = {
+  hp: 4000,
+  armor: 20,
+  regenPerSec: 15,         // passive out-of-combat repair while alive and damaged
+  regenDelayMs: 5000,      // ms after taking damage before regen resumes
+  respawnMs: 300000,       // 5:00 (300s) authoritative respawn timer
+  warnBeforeMs: 15000,     // 15s pre-respawn announcer warning
+  goldTeam: 50,            // global gold to every member of destroying team
+  goldKiller: 50,          // bonus last-hit gold to destroying champion
+  sightRadius: 750,        // base vision radius while standing
 };
 export const CORE = {
   hp: 5000, armor: 30,
-  range: 640, atkMs: 950, dmgChamp: 300, dmgChampRampPct: 0.25, dmgMinionPctMaxHp: 0.32, dmgSiegeBotPctMaxHp: 0.10,
+  range: 640, atkMs: 950, dmgChamp: 300, dmgChampRampPct: 0.25, dmgMinionPctMaxHp: 0.32, dmgSiegeBotPctMaxHp: 0.10, dmgSuperPctMaxHp: 0.08,
 };
 // Structure damage taken without allied minions nearby is reduced ("backdoor" guard).
 export const BACKDOOR_RADIUS = 700;
@@ -317,6 +365,45 @@ export function parseObjectivesState(state) {
   }
 }
 
+/** Safe parser for active Deploy Gate Inhibitor respawn epoch timestamps in TeamState.objectivesJson. */
+export function parseInhibitorRespawns(state) {
+  const raw = typeof state === 'string' ? state : (state && state.objectivesJson);
+  if (!raw) return {};
+  try {
+    const o = JSON.parse(raw);
+    if (!o || typeof o !== 'object' || !o.inhibs || typeof o.inhibs !== 'object') return {};
+    const out = {};
+    for (const [id, ts] of Object.entries(o.inhibs)) {
+      if (typeof id === 'string' && id.endsWith('_inhib')) {
+        const n = Number(ts);
+        if (Number.isFinite(n) && n > 0) out[id] = Math.round(n);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** Safe parser for Fog-of-War-safe active champion shutdown bounties in TeamState.objectivesJson. */
+export function parseBounties(state) {
+  const raw = typeof state === 'string' ? state : (state && state.objectivesJson);
+  if (!raw) return {};
+  try {
+    const o = JSON.parse(raw);
+    if (!o || typeof o !== 'object' || !o.bounties || typeof o.bounties !== 'object') return {};
+    const out = {};
+    for (const [id, val] of Object.entries(o.bounties)) {
+      if (!id) continue;
+      const n = Math.floor(Number(val) || 0);
+      if (n >= 300) out[id] = Math.min(SHUTDOWN_BOUNTY_CAP, n);
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 /** Camp variant for a camp id from map.js CAMPS (e.g. 'blue_bj_small'): top-jungle
  *  camps (tj_*) use variant 0 (robots), bot-jungle camps (bj_*) variant 1 (bugs).
  *  Stable per camp and identical for mirrored camps (fair + recognisable). */
@@ -418,10 +505,18 @@ export const DRAFT_HIGH_THREAT_BANS = [
   'sprint', 'cache', 'lex', 'closer', 'router', 'viral',
 ];
 
-// Mastery emote rules (shared by TeamRoom, OfflineSim, and clients).
-export const EMOTE_KINDS = ['mastery'];
+// Office emote rules (shared by TeamRoom, OfflineSim, and clients).
+export const EMOTE_KINDS = ['mastery', 'lgtm', 'shipit', 'coffee', 'hotfix'];
 export const EMOTE_COOLDOWN_MS = 4000;
 export const EMOTE_DURATION_MS = 2200;
+
+export const EMOTE_META = {
+  mastery: { kind: 'mastery', label: 'MASTERY',     short: 'MASTERY', color: '#f0d58a', hex: 0xf0d58a, pos: 'c' },
+  lgtm:    { kind: 'lgtm',    label: 'LGTM',        short: 'LGTM',    color: '#4ade80', hex: 0x4ade80, pos: 'n' },
+  shipit:  { kind: 'shipit',  label: 'SHIP IT',     short: 'SHIP IT', color: '#22d3ee', hex: 0x22d3ee, pos: 'e' },
+  coffee:  { kind: 'coffee',  label: 'NEED COFFEE', short: 'COFFEE',  color: '#f59e0b', hex: 0xf59e0b, pos: 's' },
+  hotfix:  { kind: 'hotfix',  label: 'HOTFIX',      short: 'HOTFIX',  color: '#ff4757', hex: 0xff4757, pos: 'w' },
+};
 
 export function isDraftMode(m) { return m === 'blind' || m === 'draft'; }
 export function normalizeDraftMode(m) { return m === 'draft' ? 'draft' : DEFAULT_DRAFT_MODE; }

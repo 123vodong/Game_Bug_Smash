@@ -513,9 +513,15 @@ function resolveDesiredStance(champId, explicitStance, kitTags) {
   return 'default';
 }
 
+function hasBuffTag(buffs, tok) {
+  if (!buffs) return false;
+  const s = String(buffs);
+  return s === tok || s.startsWith(tok + ',') || s.endsWith(',' + tok) || s.includes(',' + tok + ',');
+}
+
 function resolveCcState(c, tags, now) {
   if (tags) {
-    if (tags.includes('cc:knockup') || tags.includes('cc:airborne')) return 'knockup';
+    if (hasBuffTag(tags, 'cc:air') || tags.includes('cc:knockup') || tags.includes('cc:airborne')) return 'knockup';
   }
   if ((c.stunnedUntil || 0) > now || (tags && (tags.includes('cc:stun') || tags.includes('cc:suppress')))) {
     return 'stun';
@@ -1071,7 +1077,10 @@ export class ChampView {
     for (let i = 0; i < this.mats.length; i++) {
       const m = this.mats[i];
       if (!m || !m.emissive) continue;
-      if (m.userData && m.userData.isAccentRole && accentBase) {
+      if (this._stasis) {
+        _tmpCol.setHex(0xffd23f).multiplyScalar(0.34);
+        m.emissive.copy(_tmpCol);
+      } else if (m.userData && m.userData.isAccentRole && accentBase) {
         if (this._hoverCol) {
           _tmpCol.copy(accentBase).lerp(_tmpCol2.setHex(this._hoverCol), 0.42);
           m.emissive.copy(_tmpCol);
@@ -1264,20 +1273,25 @@ export class ChampView {
     animCtx.recallP = (recalling && (c.recallUntil || 0) > now)
       ? THREE.MathUtils.clamp(1 - (c.recallUntil - now) / RECALL_MS, 0, 1)
       : 0;
+    const inStasis = !this.dead && hasBuffTag(tags, 'stasis');
+    if (inStasis !== !!this._stasis) {
+      this._stasis = inStasis;
+      if (this.flashT <= 0) this._applyBaseEmissive();
+    }
     animCtx.yawVel = yawVel;
     animCtx.reducedMotion = this._reducedMotion;
-    animCtx.paused = dt <= 0;
+    animCtx.paused = dt <= 0 || inStasis;
 
     if (this.rig) {
       this.rig.update(dt, this.speed, this.dead, animCtx);
     }
-    this._stepPropAnim(dt);
+    if (!inStasis) this._stepPropAnim(dt);
 
     // Stealth / untargetable / friendly bush translucency across all 3 PBR materials.
     const st = src && src.state && src.state();
     const me = st && st.champions && st.champions.get && st.champions.get(src.localId);
     const isOwnTeam = !me || c.team === me.team;
-    const ghosted = !!c.stealthed || (!!tags && (tags.includes('cc:untarget') || tags.includes('cc:ghost')));
+    const ghosted = !!c.stealthed || hasBuffTag(tags, 'stealth') || (!!tags && (tags.includes('cc:untarget') || tags.includes('cc:ghost')));
     const bushHidden = !this.dead && !!c.inBush && isOwnTeam;
     const wantA = ghosted ? 0.38 : bushHidden ? 0.48 : 1;
     if (wantA !== this._alpha) {

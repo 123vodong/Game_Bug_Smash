@@ -34,34 +34,38 @@ export function laneFor(team, lane) {
   return team === 'blue' ? pts : [...pts].reverse();
 }
 
-// ── Structures (blue side; red = mirrored). tier 1 outer, 2 inner, 3 high-ground core firewall ──
+// ── Structures (blue side; red = mirrored). tier 1 outer, 2 inner, 3 high-ground core firewall, 4 deploy gate inhibitor, 5 core ──
 const BLUE_STRUCTURES = [
-  { id: 'top_1', kind: 'tower', lane: 'top',  tier: 1, x: 650,  y: 2000 },
-  { id: 'top_2', kind: 'tower', lane: 'top',  tier: 2, x: 650,  y: 3500 },
-  { id: 'top_3', kind: 'tower', lane: 'top',  tier: 3, x: 850,  y: 4650 },
-  { id: 'mid_1', kind: 'tower', lane: 'mid',  tier: 1, x: 2250, y: 3750 },
-  { id: 'mid_2', kind: 'tower', lane: 'mid',  tier: 2, x: 1650, y: 4350 },
-  { id: 'mid_3', kind: 'tower', lane: 'mid',  tier: 3, x: 1200, y: 4800 },
-  { id: 'bot_1', kind: 'tower', lane: 'bot',  tier: 1, x: 4000, y: 5350 },
-  { id: 'bot_2', kind: 'tower', lane: 'bot',  tier: 2, x: 2500, y: 5350 },
-  { id: 'bot_3', kind: 'tower', lane: 'bot',  tier: 3, x: 1350, y: 5150 },
-  { id: 'core',  kind: 'core',  lane: 'base', tier: 4, x: 850,  y: 5150 },
+  { id: 'top_1',     kind: 'tower',     lane: 'top',  tier: 1, x: 650,  y: 2000 },
+  { id: 'top_2',     kind: 'tower',     lane: 'top',  tier: 2, x: 650,  y: 3500 },
+  { id: 'top_3',     kind: 'tower',     lane: 'top',  tier: 3, x: 850,  y: 4650 },
+  { id: 'top_inhib', kind: 'inhibitor', lane: 'top',  tier: 4, x: 850,  y: 4880 },
+  { id: 'mid_1',     kind: 'tower',     lane: 'mid',  tier: 1, x: 2250, y: 3750 },
+  { id: 'mid_2',     kind: 'tower',     lane: 'mid',  tier: 2, x: 1650, y: 4350 },
+  { id: 'mid_3',     kind: 'tower',     lane: 'mid',  tier: 3, x: 1200, y: 4800 },
+  { id: 'mid_inhib', kind: 'inhibitor', lane: 'mid',  tier: 4, x: 1040, y: 4960 },
+  { id: 'bot_1',     kind: 'tower',     lane: 'bot',  tier: 1, x: 4000, y: 5350 },
+  { id: 'bot_2',     kind: 'tower',     lane: 'bot',  tier: 2, x: 2500, y: 5350 },
+  { id: 'bot_3',     kind: 'tower',     lane: 'bot',  tier: 3, x: 1350, y: 5150 },
+  { id: 'bot_inhib', kind: 'inhibitor', lane: 'bot',  tier: 4, x: 1120, y: 5150 },
+  { id: 'core',      kind: 'core',      lane: 'base', tier: 5, x: 850,  y: 5150 },
 ];
-/** All structures with team + globally unique id (e.g. 'blue_top_1', 'red_core'). */
+/** All structures with team + globally unique id (e.g. 'blue_top_1', 'blue_mid_inhib', 'red_core'). */
 export const STRUCTURES = [
   ...BLUE_STRUCTURES.map((s) => ({ ...s, team: 'blue', id: `blue_${s.id}` })),
   ...BLUE_STRUCTURES.map((s) => ({ ...s, ...mirror(s), team: 'red', id: `red_${s.id}` })),
 ];
-export const STRUCTURE_RADIUS = { tower: 70, core: 115 };
+export const STRUCTURE_RADIUS = { tower: 70, inhibitor: 62, core: 115 };
 /**
  * Invulnerability chain: a structure can only be damaged once its
  * prerequisite is destroyed. Returns the prerequisite id(s) — ANY one of them
  * destroyed unlocks it — or [] if it's open from the start.
- *   lane tier 2 ← same-lane tier 1 · lane tier 3 ← same-lane tier 2 · core ← any tier 3
+ *   lane tier 2 <- tier 1 · lane tier 3 <- tier 2 · lane inhibitor <- tier 3 · core <- any inhibitor
  */
 export function unlockedBy(struct) {
   const t = struct.team;
-  if (struct.kind === 'core') return [`${t}_top_3`, `${t}_mid_3`, `${t}_bot_3`];
+  if (struct.kind === 'core') return [`${t}_top_inhib`, `${t}_mid_inhib`, `${t}_bot_inhib`];
+  if (struct.kind === 'inhibitor') return [`${t}_${struct.lane}_3`];
   if (struct.tier === 3) return [`${t}_${struct.lane}_2`];
   if (struct.tier === 2) return [`${t}_${struct.lane}_1`];
   return [];
@@ -118,7 +122,7 @@ const BLUE_JUNGLE_POLYS = [
   poly('cubicles',  [[929, 2729], [1021, 2740], [1056, 2810], [1067, 2890], [998, 2960], [837, 2833], [837, 2740]]),
   poly('partition', [[1979, 3017], [2048, 3075], [2129, 3260], [2117, 3513], [2060, 3594], [1979, 3560], [2025, 3329]]),
   poly('cubicles',  [[837, 3052], [917, 3121], [894, 3444], [1010, 3675], [929, 3767], [837, 3767], [871, 3502], [837, 3398]]),
-  poly('shelf',     [[1529, 3121], [1690, 3144], [1806, 3271], [1806, 3433], [1679, 3571], [1587, 3571], [1679, 3421], [1644, 3306], [1529, 3225], [1379, 3260]]),
+  poly('shelf',     [[1529, 3150], [1690, 3168], [1806, 3278], [1806, 3430], [1679, 3546], [1587, 3546], [1679, 3418], [1644, 3306], [1529, 3242], [1379, 3268]]),
   poly('shelf',     [[1113, 3167], [1148, 3167], [1217, 3433], [1367, 3606], [1552, 3698], [1840, 3675], [1898, 3721], [1887, 3779], [1621, 4033], [1494, 3940], [1183, 3813], [1206, 3663], [1079, 3444]]),
   poly('glass',     [[3029, 3329], [3225, 3548], [3467, 3698], [3248, 3640], [3110, 3548], [2971, 3398]]),
   poly('glass',     [[2833, 3525], [3179, 3790], [3179, 3917], [3075, 3917], [2971, 3744], [2844, 3721], [2694, 3825], [2683, 3987], [2763, 4090], [2683, 4090], [2637, 3998], [2463, 3871]]),

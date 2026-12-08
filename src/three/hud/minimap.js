@@ -4,7 +4,7 @@
 // epic boss emblems + <60s radial spawn countdowns, champion monogram pips, ping ripples,
 // and perspective camera frustum trapezoid. Zero raw emojis.
 // Author: Duke Nguyen <duc.nguyen@onethesis.com>
-import { TEAM_INFO, EPICS, parseObjectivesState } from '../../../shared/moba/rules.js';
+import { TEAM_INFO, EPICS, INHIBITOR, parseObjectivesState, parseInhibitorRespawns } from '../../../shared/moba/rules.js';
 import { LANES, LANE_WIDTH, RIVER, RIVER_PATH, CAMPS, EPIC_SPOTS, BASE_RADIUS } from '../../../shared/moba/map.js';
 import { IS_MOBILE } from '../core/Quality.js';
 
@@ -115,6 +115,18 @@ function drawDiamond(g, x, y, r) {
   g.lineTo(x + r, y);
   g.lineTo(x, y + r);
   g.lineTo(x - r, y);
+  g.closePath();
+}
+
+function drawOctagon(g, x, y, r) {
+  g.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4 + Math.PI / 8;
+    const px = x + Math.cos(a) * r;
+    const py = y + Math.sin(a) * r;
+    if (i === 0) g.moveTo(px, py);
+    else g.lineTo(px, py);
+  }
   g.closePath();
 }
 
@@ -483,6 +495,61 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
     }
   }
 
+  function drawInhibitor(g, x, y, col, alive, hpFrac, invuln, remMs, now) {
+    const r = 4.3;
+    if (!alive) {
+      g.save();
+      g.fillStyle = 'rgba(6, 11, 18, 0.72)';
+      drawOctagon(g, x, y, r);
+      g.fill();
+      g.strokeStyle = 'rgba(110, 130, 145, 0.45)';
+      g.lineWidth = 1.05;
+      g.stroke();
+      if (remMs > 0) {
+        const total = INHIBITOR.respawnMs || 300000;
+        const prog = Math.max(0.03, Math.min(1, 1 - remMs / total));
+        const imminent = remMs <= (INHIBITOR.warnBeforeMs || 15000);
+        g.strokeStyle = imminent ? '#ffcf40' : col;
+        g.lineWidth = 1.7;
+        g.beginPath();
+        g.arc(x, y, r + 2.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * prog);
+        g.stroke();
+        if (remMs <= 60000) {
+          g.fillStyle = imminent ? '#ffe89e' : '#e9f1f5';
+          g.font = '700 7px Consolas, monospace';
+          g.textAlign = 'center';
+          g.textBaseline = 'middle';
+          g.fillText(String(Math.ceil(remMs / 1000)), x, y + 0.3);
+        }
+      }
+      g.restore();
+      return;
+    }
+    if (invuln) {
+      const pulse = 0.5 + 0.5 * Math.sin(now * 0.0045);
+      g.strokeStyle = `rgba(240, 213, 138, ${(0.36 + 0.34 * pulse).toFixed(2)})`;
+      g.lineWidth = 1.15;
+      g.beginPath(); g.arc(x, y, r + 2.2, 0, Math.PI * 2); g.stroke();
+    } else if (hpFrac < 0.995) {
+      g.strokeStyle = 'rgba(6, 11, 18, 0.85)';
+      g.lineWidth = 2.4;
+      g.beginPath(); g.arc(x, y, r + 2.3, 0, Math.PI * 2); g.stroke();
+      g.strokeStyle = hpFrac < 0.35 ? '#f59e0b' : col;
+      g.lineWidth = 1.5;
+      g.beginPath();
+      g.arc(x, y, r + 2.3, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.03, hpFrac));
+      g.stroke();
+    }
+    drawOctagon(g, x, y, r + 0.8);
+    g.fillStyle = '#060c14';
+    g.fill();
+    drawOctagon(g, x, y, r);
+    g.fillStyle = col;
+    g.fill();
+    g.fillStyle = '#e9f1f5';
+    g.beginPath(); g.arc(x, y, 1.45, 0, Math.PI * 2); g.fill();
+  }
+
   function drawCore(g, x, y, col, alive, hpFrac, invuln, now) {
     const r = 6.2;
     if (!alive) {
@@ -675,13 +742,21 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
       });
     }
 
-    // 2. Structures (Server Rack towers & Production Core)
+    // 2. Structures (Server Rack towers, Deploy Gate Inhibitors & Production Core)
+    const inhibRespawns = parseInhibitorRespawns(st.objectivesJson);
     if (st.structures) {
-      st.structures.forEach((t) => {
+      st.structures.forEach((t, key) => {
         const hpFrac = t.maxHp > 0 ? Math.max(0, Math.min(1, (t.hp || 0) / t.maxHp)) : 1;
         const col = teamCol(t.team);
-        if (t.kind === 'core') drawCore(g, t.x * k, t.y * k, col, t.alive !== false, hpFrac, !!t.invulnerable, now);
-        else drawTower(g, t.x * k, t.y * k, col, t.alive !== false, hpFrac);
+        if (t.kind === 'core') {
+          drawCore(g, t.x * k, t.y * k, col, t.alive !== false, hpFrac, !!t.invulnerable, now);
+        } else if (t.kind === 'inhibitor') {
+          const sid = t.id || key;
+          const remMs = t.alive === false && inhibRespawns[sid] > srvNow ? (inhibRespawns[sid] - srvNow) : 0;
+          drawInhibitor(g, t.x * k, t.y * k, col, t.alive !== false, hpFrac, !!t.invulnerable, remMs, now);
+        } else {
+          drawTower(g, t.x * k, t.y * k, col, t.alive !== false, hpFrac);
+        }
       });
     }
 
@@ -718,9 +793,26 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
           return;
         }
         if (u.team === 'blue' || u.team === 'red') {
-          g.fillStyle = teamCol(u.team);
-          const r = u.kind === 'siege' ? 2.1 : 1.5;
-          g.beginPath(); g.arc(ux, uy, r, 0, Math.PI * 2); g.fill();
+          const col = teamCol(u.team);
+          if (u.kind === 'super') {
+            g.save();
+            drawDiamond(g, ux, uy, 3.6);
+            g.fillStyle = '#060c14';
+            g.fill();
+            drawDiamond(g, ux, uy, 3.1);
+            g.fillStyle = col;
+            g.fill();
+            g.strokeStyle = '#ffffff';
+            g.lineWidth = 0.9;
+            g.stroke();
+            g.fillStyle = '#ffd23f';
+            g.beginPath(); g.arc(ux, uy, 1.1, 0, Math.PI * 2); g.fill();
+            g.restore();
+          } else {
+            g.fillStyle = col;
+            const r = u.kind === 'siege' ? 2.1 : 1.5;
+            g.beginPath(); g.arc(ux, uy, r, 0, Math.PI * 2); g.fill();
+          }
         } else {
           g.fillStyle = '#e6b33c';
           drawDiamond(g, ux, uy, u.kind === 'big' ? 3.1 : 2.1);

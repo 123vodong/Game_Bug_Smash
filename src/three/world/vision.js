@@ -3,7 +3,7 @@
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import * as THREE_NS from 'three';
 import { MAP_W, MAP_H, BUSHES, FOUNTAIN, bushAt, distToSeg } from '../../../shared/moba/map.js';
-import { WARD, TOWER, CORE } from '../../../shared/moba/rules.js';
+import { WARD, TOWER, CORE, INHIBITOR } from '../../../shared/moba/rules.js';
 
 const GRID = 64;
 const CELLS = GRID * GRID;
@@ -22,6 +22,7 @@ const R_TOWER = 850;
 const R_TOWER_BUSH = (TOWER && TOWER.range) || 600;
 const R_CORE = 1050;
 const R_CORE_BUSH = (CORE && CORE.range) || 640;
+const R_INHIBITOR = (INHIBITOR && INHIBITOR.sightRadius) || 750;
 const R_FOUNTAIN = 900;
 const R_WARD = (WARD && WARD.sightRadius) || 750;
 const R_DRONE_DEFAULT = 750;
@@ -247,7 +248,7 @@ export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = 
     if (!u || u.team !== curTeam) return;
     if (u.alive === false || (u.hp != null && u.hp <= 0)) return;
     const k = u.kind;
-    if (k === 'melee' || k === 'ranged' || k === 'siege') {
+    if (k === 'melee' || k === 'ranged' || k === 'siege' || k === 'super' || k === 'siege_bot') {
       stampDisc(u.x, u.y, R_MINION);
       return;
     }
@@ -284,6 +285,9 @@ export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = 
     } else if (s.kind === 'core') {
       stampDisc(s.x, s.y, R_CORE);
       if (bushesList.length > 0) markBushesOverlapped(s.x, s.y, R_CORE_BUSH);
+    } else if (s.kind === 'inhibitor') {
+      stampDisc(s.x, s.y, R_INHIBITOR);
+      if (bushesList.length > 0) markBushesOverlapped(s.x, s.y, R_INHIBITOR * 0.75);
     }
   };
 

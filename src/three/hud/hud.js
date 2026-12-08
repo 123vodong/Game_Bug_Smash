@@ -28,6 +28,7 @@ import { createAugments } from './augments.js';
 import { createEndScreen } from './endscreen.js';
 import { createNameplates } from './nameplates.js';
 import { createPingWheel } from './pingwheel.js';
+import { createEmoteWheel } from './emotewheel.js';
 import { createSpectatorHud } from './spectator.js';
 import { IS_MOBILE } from '../core/Quality.js';
 
@@ -201,6 +202,7 @@ export function createHud({ source, project, mode, opts = {} }) {
   const feeds = createFeed({ source, root, left, onBannerShow: opts.onBannerShow || null });
   const target = createTarget({ parent: root });
   const pingWheel = createPingWheel({ root });
+  const emoteWheel = createEmoteWheel({ root });
 
   // ---- bottom overlays ----
   const kit = el(root, 'div', 'bsh-kit bsh-stroke'), ccRow = el(root, 'div', 'bsh-ccrow bsh-stroke');
@@ -436,7 +438,7 @@ export function createHud({ source, project, mode, opts = {} }) {
   const bScaleDn = el(scaleBox, 'button', 'bsh-scb', '-'); bScaleDn.title = 'Decrease HUD size';
   let myMasteryLv = 1, myMasteryChamp = '', emoteCdUntil = 0;
   const bEmote = el(scaleBox, 'button', 'bsh-scb bsh-emote-btn', `${masteryCrestSvg(1, 16)}<i class="em-cd" hidden></i>`);
-  bEmote.title = 'Flash Mastery Crest (Ctrl+6)';
+  bEmote.title = 'Emote Wheel (Hold T) / Flash Mastery Crest (Ctrl+6)';
   const bEmoteCd = bEmote.querySelector('.em-cd');
   const setUserScale = (delta) => {
     userScale = Math.round(Math.max(0.7, Math.min(1.25, userScale + delta)) * 100) / 100;
@@ -476,6 +478,7 @@ export function createHud({ source, project, mode, opts = {} }) {
       scoreboardOpen: () => sbd.isOpen(),
       shop,
       pingWheel,
+      emoteWheel,
       setTargetChampsOnly,
       getTargetChampsOnly: () => targetChampsOnly,
       onExit: () => (hooksOut.onExit ? hooksOut.onExit() : (location.href = location.pathname + '?scene=menu&renderer=3d')),
@@ -959,9 +962,10 @@ export function createHud({ source, project, mode, opts = {} }) {
       myMasteryChamp = me.champ || '';
       const info = SaveManager.getChampMastery ? SaveManager.getChampMastery(myMasteryChamp) : null;
       myMasteryLv = (info && info.level) || 1;
+      emoteWheel.setMasteryLevel(myMasteryLv);
       const svgNode = bEmote.querySelector('svg');
       if (svgNode) svgNode.outerHTML = masteryCrestSvg(myMasteryLv, 16);
-      bEmote.title = `Flash Mastery Lv ${myMasteryLv} Crest (Ctrl+6)`;
+      bEmote.title = `Emote Wheel (Hold T) / Flash Mastery Lv ${myMasteryLv} Crest (Ctrl+6)`;
     }
     if (bEmoteCd) setHidden(bEmoteCd, (ctx.now || Date.now()) >= emoteCdUntil);
     updateKit(me, def, ctx.now);
@@ -1250,6 +1254,7 @@ export function createHud({ source, project, mode, opts = {} }) {
     closePanels: extras.closePanels,
     panelOpen: extras.panelOpen,
     pingWheel,
+    emoteWheel,
     minimapScreenToWorld: (cx, cy) => mm.screenToWorld(cx, cy),
     setTargetChampsOnly,
     update,
@@ -1271,6 +1276,7 @@ export function createHud({ source, project, mode, opts = {} }) {
       if (cs) { cs.destroy(); cs = null; }
       spectatorHud.dispose();
       pingWheel.dispose();
+      emoteWheel.dispose();
       nameplates.dispose();
       removeEventListener('resize', fit);
       extras.dispose();

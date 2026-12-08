@@ -4,8 +4,40 @@
 // Author: Duke Nguyen <duc.nguyen@onethesis.com>
 import { ROLLBACK_FROM_MS } from '../../../shared/moba/rules.js';
 import { EPIC_SPOTS } from '../../../shared/moba/map.js';
-import { hudIconHtml } from './shop.js';
+import { HUD_ICONS, hudIconHtml } from './shop.js';
 import { esc } from './tooltip.js';
+
+const FEED_EXT_CSS_ID = 'bsx-feed-bounty-css';
+const FEED_EXT_CSS = `
+#bsh-root .bsh-feed > div.shutdown {
+  border-left: 2px solid #f0d58a;
+  padding-left: 6px;
+  background: linear-gradient(90deg, rgba(74, 52, 8, 0.56), rgba(6, 11, 18, 0.22));
+  border-radius: 2px;
+}
+#bsh-root .bsh-feed .feed-bounty {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #4a3408, #241703);
+  border: 1px solid #f0d58a;
+  color: #ffe89e;
+  font: 800 10px/1.1 Consolas, "Courier New", monospace;
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
+}
+`;
+
+function ensureFeedExtCss() {
+  if (typeof document === 'undefined' || document.getElementById(FEED_EXT_CSS_ID)) return;
+  const st = document.createElement('style');
+  st.id = FEED_EXT_CSS_ID;
+  st.textContent = FEED_EXT_CSS;
+  document.head.appendChild(st);
+}
 
 const FEED_MAX = 6, FEED_TTL = 10000, CHAT_MAX = 7, CHAT_TTL = 14000;
 const VOTE_MS = 20000; // mirrors shared/moba/rules.js ROLLBACK_VOTE_MS (bar length only)
@@ -37,6 +69,9 @@ const BANNER_CUE_ICON = {
   golden: 'goldenBug',
   tower_down: 'tower',
   tower_respawn: 'tower',
+  inhib_down: 'inhibitor',
+  inhib_soon: 'hourglass',
+  inhib_respawn: 'inhibitor',
   crunch: 'warn',
   rollback: 'flag',
   match_end: 'trophy',
@@ -92,6 +127,11 @@ function inferBannerCue(b) {
   if (t.includes('GOLDEN BUG')) return 'golden';
   if (t.includes('CRUNCH')) return 'crunch';
   if (t.includes('ROLLBACK')) return 'rollback';
+  if (t.includes('DEPLOY GATE') || t.includes('INHIBITOR')) {
+    if (t.includes('REBOOT') || t.includes('15S')) return 'inhib_soon';
+    if (t.includes('ONLINE') || t.includes('RESPAWN')) return 'inhib_respawn';
+    return 'inhib_down';
+  }
   if (t.includes('TOWER') || t.includes('FIREWALL') || t.includes('RACK')) return 'tower_down';
   return '';
 }
@@ -110,6 +150,7 @@ function inferZoneName(x, y) {
 }
 
 export function createFeed({ source, root, left, onBannerShow = null, now: clock = () => Date.now() }) {
+  ensureFeedExtCss();
   const offs = [], timers = new Set();
   const later = (fn, ms) => { const t = setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); return t; };
   let dead = false;
@@ -121,9 +162,19 @@ export function createFeed({ source, root, left, onBannerShow = null, now: clock
   function addFeed(m) {
     if (!m || !m.text) return;
     const me = source.localId;
-    const clean = stripAllEmojis(String(m.text)).slice(0, 96);
+    const clean = stripAllEmojis(String(m.text)).slice(0, 120);
     if (!clean) return;
-    const d = el('div', me && (m.a === me || m.b === me) ? 'mine' : '', clean);
+    const matchB = clean.match(/\s*\[SHUTDOWN\s+\+(\d+)g\]/i);
+    const bounty = (Number(m.bounty) > 0 ? Math.floor(Number(m.bounty)) : (matchB ? Number(matchB[1]) : 0));
+    const baseText = (matchB ? clean.replace(/\s*\[SHUTDOWN\s+\+\d+g\]/i, '').trim() : clean).slice(0, 96);
+    if (!baseText && !(bounty > 0)) return;
+    const cls = [me && (m.a === me || m.b === me) ? 'mine' : '', bounty > 0 ? 'shutdown' : ''].filter(Boolean).join(' ');
+    const d = el('div', cls);
+    if (bounty > 0) {
+      d.innerHTML = `<span>${esc(baseText)}</span><span class="feed-bounty">${hudIconHtml('gold', 11, '#ffd23f')}SHUTDOWN +${bounty}g</span>`;
+    } else {
+      d.textContent = baseText;
+    }
     if (m.color) d.style.color = m.color;
     d._born = clock(); feed.push(d); feedEl.appendChild(d);
     while (feed.length > FEED_MAX) feed.shift().remove();
@@ -220,7 +271,8 @@ export function createFeed({ source, root, left, onBannerShow = null, now: clock
     bannerEl.replaceChildren();
     const t = el('div', 'bt');
     t.style.color = col;
-    const iconKey = BANNER_CUE_ICON[cue] || '';
+    const rawIconKey = BANNER_CUE_ICON[cue] || '';
+    const iconKey = rawIconKey ? (HUD_ICONS[rawIconKey] ? rawIconKey : 'tower') : '';
     const iconSize = b.big ? 26 : 20;
     t.innerHTML = iconKey
       ? `<span class="bt-badge">${hudIconHtml(iconKey, iconSize, col)}</span><span>${esc(cleanTitle)}</span>`
@@ -378,7 +430,11 @@ export function createFeed({ source, root, left, onBannerShow = null, now: clock
     }
     if (Number.isFinite(m.x) && Number.isFinite(m.y)) addPingLog(m);
   });
-  sub('dummyDps', (m) => setStatus(`DUMMY · Hit: ${m.dmg} · 3s: ${m.total} · DPS: ${m.dps}`, '#7ed957'));
+  sub('dummyDps', (m) => {
+    if (!m) return;
+    const peak = Number.isFinite(m.peakBurst) ? ` · Peak 3s: ${m.peakBurst}` : '';
+    setStatus(`DUMMY · Hit: ${m.dmg | 0} · 3s: ${m.total | 0} · DPS: ${m.dps | 0}${peak}`, '#7ed957');
+  });
   sub('vote', (m) => {
     if (!m || !Number.isFinite(m.endsAt)) return;
     const fresh = !vote || vote.endsAt !== m.endsAt;

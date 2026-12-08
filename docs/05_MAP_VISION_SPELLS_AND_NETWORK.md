@@ -22,38 +22,42 @@
 | **River ("Data Stream")** | S-curved `RIVER_PATH` from northwest to southeast; envelope `(700,700)` to `(5300,5300)` | `420 px` | Central neutral corridor housing both Epic Pits |
 | **Bases / Fountains** | Blue `(380,5620)` / Red `(5620,380)` | `BASE_RADIUS = 1150 px`, `FOUNTAIN_RADIUS = 520 px` | Heal/Shop safe zone + `1200 DPS` enemy fountain laser |
 
-### 1.3. Structures (`20` Total = `10` per Team)
-- **Breakdown per Team:** `3` Tier-1 Towers + `3` Tier-2 Towers + `3` Tier-3 High-Ground Core Firewalls (`9` Towers total per team, `3` per lane) + `1` Production Server Core = **`10` Structures per team** (`18` Towers + `2` Cores = `20` total).
-- **Collision Radii:** `STRUCTURE_RADIUS.tower = 70 px`, `STRUCTURE_RADIUS.core = 115 px`.
+### 1.3. Structures (`26` Total = `13` per Team)
+- **Breakdown per Team:** `3` Tier-1 Towers + `3` Tier-2 Towers + `3` Tier-3 High-Ground Core Firewalls (`9` Towers per team, `3` per lane) + `3` non-attacking **Deploy Gate Inhibitors (`kind: 'inhibitor'`, `tier: 4`)** + `1` Production Server Core (`tier: 5`) = **`13` Structures per team** (`18` Towers + `6` Deploy Gate Inhibitors + `2` Cores = **`26` total**).
+- **Collision Radii:** `STRUCTURE_RADIUS.tower = 70 px`, `STRUCTURE_RADIUS.inhibitor = 62 px`, `STRUCTURE_RADIUS.core = 115 px`.
 - **Invulnerability Chain (`unlockedBy`):**
   1. `tier 1` (`top_1`, `mid_1`, `bot_1`) -> vulnerable from `0:00`.
   2. `tier 2` (`top_2`, `mid_2`, `bot_2`) -> unlocked strictly when **same-lane** `tier 1` falls.
-  3. `tier 3` (`top_3`, `mid_3`, `bot_3` Core Firewalls) -> unlocked strictly when **same-lane** `tier 2` falls (no cross-lane skipping). Each rebuilds after `180s` (`TOWER.tier3RespawnMs`).
-  4. `core` (`core`) -> unlocked when **any** lane's `tier 3` Core Firewall is down (re-locks if all `3` Tier-3 Core Firewalls respawn).
+  3. `tier 3` (`top_3`, `mid_3`, `bot_3` Core Firewalls) -> unlocked strictly when **same-lane** `tier 2` falls (no cross-lane skipping; `TOWER.tier3RespawnMs = 0`).
+  4. `tier 4` (`top_inhib`, `mid_inhib`, `bot_inhib` **Deploy Gate Inhibitors**) -> unlocked strictly when **same-lane** `tier 3` falls; each rebuilds automatically after **`300s`** (`5 min`, `INHIBITOR.respawnMs = 300000`) with a `15s` pre-respawn warning (`inhib_soon`).
+  5. `tier 5` (`core`, **Production Server**) -> unlocked when **any** same-team Deploy Gate Inhibitor is down (re-locks immediately if all `3` Deploy Gate Inhibitors are standing again).
 
 | Blue Structure ID | Kind | Lane | Tier | Coordinates `(x, y)` | Red Mirror `(x, y)` |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | `blue_top_1` | Tower | `top` | 1 | `(650, 2000)` | `(2000, 650)` |
 | `blue_top_2` | Tower | `top` | 2 | `(650, 3500)` | `(3500, 650)` |
 | `blue_top_3` | Tower (Core Firewall) | `top` | 3 | `(850, 4650)` | `(4650, 850)` |
+| `blue_top_inhib` | Deploy Gate Inhibitor | `top` | 4 | `(850, 4880)` | `(4880, 850)` |
 | `blue_mid_1` | Tower | `mid` | 1 | `(2250, 3750)` | `(3750, 2250)` |
 | `blue_mid_2` | Tower | `mid` | 2 | `(1650, 4350)` | `(4350, 1650)` |
 | `blue_mid_3` | Tower (Core Firewall) | `mid` | 3 | `(1200, 4800)` | `(4800, 1200)` |
+| `blue_mid_inhib` | Deploy Gate Inhibitor | `mid` | 4 | `(1040, 4960)` | `(4960, 1040)` |
 | `blue_bot_1` | Tower | `bot` | 1 | `(4000, 5350)` | `(5350, 4000)` |
 | `blue_bot_2` | Tower | `bot` | 2 | `(2500, 5350)` | `(5350, 2500)` |
 | `blue_bot_3` | Tower (Core Firewall) | `bot` | 3 | `(1350, 5150)` | `(5150, 1350)` |
-| `blue_core` | Core (Attacks `640 px`) | `base` | 4 | `(850, 5150)` | `(5150, 850)` |
+| `blue_bot_inhib` | Deploy Gate Inhibitor | `bot` | 4 | `(1120, 5150)` | `(5150, 1120)` |
+| `blue_core` | Core (Attacks `640 px`) | `base` | 5 | `(850, 5150)` | `(5150, 850)` |
 
 ### 1.4. Jungle Camps (`12`), Epic Pits (`2`), Walls (`50`) & Bushes (`34`)
 - **Jungle camps:** Six blue-side camps are authored in `CAMPS`; their red counterparts are rotated 180 degrees. Exact coordinates are listed in §7.1.
 - **Epic Pits:** Upper river pit (`deadline`) at `(1995, 1645)` hosts **CI Runner (`herald`)** from `6:00` to `13:00` before handing over to **THE DEADLINE (`deadline`)** at `13:00`; lower river pit (`golden`) at `(4005, 4355)` hosts **THE CEO'S GOLDEN BUG** (`3:00` first / `3:00` respawn, granting Sprint Stacks `1..4` -> **Release Soul**).
-- **Walls:** `50` polygon obstacles (`25` authored and rotated 180 degrees for the opposite side). Exact shapes are maintained in `shared/moba/map.js`.
+- **Walls:** `50` polygon obstacles (`25` authored and rotated 180 degrees for the opposite side). A targeted Wolf-alcove shelf trim on `w8` (auto-mirrored to `w33`) guarantees a global minimum wall-to-wall gap of **`142.5 px`** (`>= CLEAR.gap = 135 px` in `nav_check.mjs`) across all 50 walls so every visible gap is reliably passable at `CHAMP_RADIUS = 30`.
 - **Bushes & Tactical Ward Spots:** `34` bushes total (`17` authored and rotated 180 degrees for the opposite side: capsule segments and circles), paired with `16` verified walkable `WARD_SPOTS` (`server/game/moba/MobaBots.js`) covering mid-river pixel bushes (`b5`/`b8`/`b22`/`b25`), both epic pits/approaches, and defensive jungle chokes for proactive bot CCTV warding.
 
 ---
 
 ## 2. Navigation & Wall Collision Engine (`shared/moba/nav.js`)
-- **Grid Resolution:** `NAV_CELL = 60 px` (`100 x 100 = 10,000` cells across `6000 x 6000`), baked lazily per entity radius (`CHAMP_RADIUS = 30`, `MINION_RADIUS = 22`, `PET_RADIUS = 16`) with `GRID_MARGIN = 6 px` extra wall clearance.
+- **Grid Resolution & Radius-Aware Margin:** `NAV_CELL = 40 px` (`150 x 150 = 22,500` cells across `6000 x 6000`), baked lazily per entity radius (`CHAMP_RADIUS = 30`, `MINION_RADIUS = 22`, `PET_RADIUS = 16`) using the exact minimal corner-clearance margin `gridMarginFor(r) = Math.ceil(Math.hypot(r, NAV_CELL * 0.5) - r)` (`7 px` for `r = 30`, `8 px` for `r = 22`, `10 px` for `r = 16`). Search windows scale cleanly with `NAV_CELL` (`VIS_WINDOW = 6`, `OPEN_BFS_DEPTH = 30`).
 - **Pathfinding (`findPath`):**
   1. Fast-path: if `segmentClear(x0, y0, x1, y1, r)` is true, returns `[goal]` directly without A*.
   2. Otherwise runs 8-neighbor A* (`SQ2` diagonal cost, **no corner cutting** across blocked cardinal neighbors) followed by line-of-sight string-pulling smoothing.
@@ -61,9 +65,10 @@
 - **Collision & Movement Primitives:**
   - `isBlocked(x, y, r)`: Checks polygon containment and edge distance, plus supported `circle`, `seg` (capsule), and `rect` wall shapes.
   - `pushOut(x, y, r)`: Runs up to `4` resolution passes to push overlapping walkers cleanly out of wall corners.
-  - `clipMove(x0, y0, x1, y1, r)`: Computes farthest free point `{ x, y, hit }` along a dash or knockback segment; returns `hit = true` when stopped by a wall (triggering `wallStun` on knockbacks).
+  - `clipMove(x0, y0, x1, y1, r)` & `clipMarch`: Uses `4 px` coarse marching followed by `5` binary-search bisections (`0.125 px` accuracy) to compute the farthest free point `{ x, y, hit }` along a dash or knockback segment; returns `hit = true` when stopped by a wall (triggering `wallStun` on knockbacks).
+  - `moveSlide(x0, y0, x1, y1, r)`: Runs a 3-pass iterative slide (`1` initial contact + up to `2` tangent slides) that probes `wallNormalAt` `0.5 px` ahead along the blocked remainder direction and enforces non-reversing forward progress, shared across `server/game/moba/Mover.js` and `OfflineSim.js` so champions glide cleanly through narrow 2-wall gaps without snagging on opposite lips.
   - `nearestFree(x, y, r)`: Used by `blink` skills and `Alt+Tab` Flash so blinks cross walls cleanly when targeting beyond wall thickness.
-  - `setDynamic(id, wall | null)`: Runtime wall mutation updating only affected local grid cells.
+  - `setDynamic(id, wall | null)`: Runtime wall mutation updating only affected local grid cells using `gridMarginFor(key)`.
 
 ---
 
@@ -84,7 +89,7 @@
 ---
 
 ## 4. Vision, Fog of War & Ward Trinket
-- **Sight Radii:** Friendly Champions `1100 px`, Friendly Structures `1050 px`, Ward Trinkets `750 px`, Friendly Minions `680 px`, Allied `CI Runner Siege Bot` (`siege_bot`) `650 px`.
+- **Sight Radii:** Friendly Champions `1100 px`, Friendly Towers & Production Core `1050 px`, Friendly **Deploy Gate Inhibitors `750 px`** (`INHIBITOR.sightRadius`, matching trap sight in `TeamRoom`, `OfflineSim`, 3D `vision.js`, and 2D `TeamModeScene.js`), Ward Trinkets `750 px`, Friendly Minions `680 px`, Allied `CI Runner Siege Bot` (`siege_bot`) `650 px`.
 - **Ward Trinket (Key `[4]`):** Places a `3 HP` stealth ward within `550 px` (`750 px` sight, `45s` duration, `90s` CD, max `2` active wards per player; placing a 3rd expires the oldest ward). Wards inside a bush share that bush (`sameBush = true`) and reveal enemies inside to the entire team.
 - **Shadow Proxy Stealth:** Veil active grants `1.8s` stealth, invisible beyond `280 px` and broken immediately on basic attack or skill cast.
 - **Bush Mechanics:** Standing in any of the `34` bushes hides the unit from opponents unless: (a) an opposing champion or ward occupies the same bush, (b) the unit attacks or casts (`BUSH_REVEAL_MS = 1500 ms`), or (c) `Bush Hacker` reveals within `750 px` (`2s`). Own-team units in bushes render at `HIDDEN_ALPHA = 0.5` with `LEAF_TINT`.
@@ -192,12 +197,12 @@ Team structures use diagonal mirroring. Camps, walls, and bushes on the red side
 
 ## 8. Client-Server Wire Protocol, Schema Extensions & Draft Ban-Pick
 
-### 8.0. Additive `TeamState` Schema Fields (`server/game/moba/schema.js`)
-Three low-frequency primitive `string` fields are appended strictly at the tail of `TeamState` (immediately after `spectatorsJson`, preserving all existing Colyseus wire indices and avoiding `StateView` `ArraySchema` `refId` churn; mirrored in `OfflineSim`):
+### 8.0. Zero-Schema-Change Wire Contract & `TeamState` JSON Fields (`server/game/moba/schema.js`)
+**`server/game/moba/schema.js` wire indices are frozen.** All Endgame, Combat VFX, Bounty, and Emote extensions reuse the existing three low-frequency primitive `string` fields at the tail of `TeamState` (immediately after `spectatorsJson`), existing `TeamChamp.buffs` comma-separated tags (`stasis`, `grievous`, `lastStand`, `stealth`, `kit:bounty:<gold>`), and existing room message channels (mirrored in `OfflineSim`):
 
 | Field | Type | Default | Wire Shape & Update Cadence |
 | :--- | :---: | :---: | :--- |
-| `objectivesJson` | `string` | `''` | `{ b, r, heraldAt, heraldUp, heraldDone }` — Golden Bug Sprint Stacks (`0..4`) and CI Runner pit timer/state; mutated only on match start, Golden Bug kill, and CI Runner spawn/kill/despawn (`parseObjectivesState`). |
+| `objectivesJson` | `string` | `''` | `{ b, r, heraldAt, heraldUp, heraldDone, inhibs?, bounties? }` — Golden Bug Sprint Stacks (`0..4`) and CI Runner pit timer/state (`parseObjectivesState`), plus optional `inhibs` (`{ [inhibId]: respawnEpochMs }`, `parseInhibitorRespawns`) and `bounties` (`{ [champId]: gold }`, `parseBounties`) for FoW-safe respawn timers and TAB scoreboard bounties. |
 | `draftMode` | `string` | `'blind'` | `'blind' \| 'draft'` — Custom Room host toggle (Quick Play always `'blind'`; exposed in `GET /api/team/rooms` metadata). |
 | `draftJson` | `string` | `''` | `{ banEndsAt, banSeats: { blue, red }, banned, roles }` — Ban Phase countdown, 3v3 ban seat hovers/locks, deduplicated banned champion IDs, and canonical seat role tags (`parseDraftJson`). |
 
@@ -223,7 +228,8 @@ Three low-frequency primitive `string` fields are appended strictly at the tail 
 | `active` | `{}` | - | Triggers equipped `group: 'active'` item (`[1]`): Stasis / Cleanse / Veil |
 | `ward` | `{ x, y }` | - | Places `45s` stealth ward within `550 px` (`90s` CD, max `2` live/player) |
 | `ping` | `{ kind, x, y, targetId? }` | Token bucket (`4` / `1.5s`) | Team-synced tactical pings (`default`, `danger`, `missing`, `omw`, `assist`) with FoW target sanitization |
-| `emote` | `{ kind: 'mastery', level?: 1..7 }` | `4,000 ms` (`EMOTE_COOLDOWN_MS`) | Alive human champions in `playing` phase (`Ctrl+6` / HUD trigger). Sends `{ sid, name, champ, team, kind, level, tier, x, y, ts }` to own team + spectators always, and to opposing team **only** if `canSee(enemyTeam, ch, now)` (zero FoW vision leak; cooldown denial `{ denied: true, reason: 'cooldown', retryMs }`; mirrored in `OfflineSim`) |
+| `emote` | `{ kind: 'mastery'\|'lgtm'\|'shipit'\|'coffee'\|'hotfix', level?: 1..7 }` | `4,000 ms` (`EMOTE_COOLDOWN_MS`) | Alive human champions in `playing` phase (hold-`T` Emote Wheel or `Ctrl+6` Mastery quick-fire). Validates against `EMOTE_KINDS`, sends `{ sid, name, champ, team, kind, level, tier, x, y, ts }` to own team + spectators always, and to opposing team **only** if `canSee(enemyTeam, ch, now)` (zero FoW vision leak; cooldown denial `{ denied: true, reason: 'cooldown', retryMs }`; mirrored in `OfflineSim`) |
+| `spawnEpic` / `spawnWave` / `setTowerInvuln` / `resetCd` / `resetDps` | Sandbox-only (`OfflineSim` Practice Tool 2.0) | - | Strictly gated by `if (!this.sandbox) return;` in `OfflineSim.receive()` and never registered on online `TeamRoom.js`. Spawns/resets epics (`golden`/`herald`/`deadline`), spawns immediate waves, toggles global structure invulnerability, resets all cooldowns/HP/Mana, and resets live `dummyDps` telemetry |
 | `augmentPick` / `augmentReroll` | `{ id }` / `{}` | - | Picks 1 of 3 offered Augments or consumes the single shared milestone reroll (Lv 5/10/15) |
 | `buy` / `sell` / `undo` | `{ item }` / `{ slot }` / `{}` | `100 ms` | Requires fountain (`<= 520 px`) or dead; atomic `smartBuyPlan`, `sellValue`, and fountain purchase undo |
 | `recall` | `{}` | `300 ms` | Starts `4.0s` channel (`2.6s` with `Recall Optimization`) |
@@ -234,17 +240,18 @@ Three low-frequency primitive `string` fields are appended strictly at the tail 
 ### 8.2. Server -> Client Events
 - **`welcome`:** `{ serverNow, team, champ, reconnectS: 300, spectator? }`
 - **`atk`:** Batched auto-attack / tower shot origins & targets (`{ f, t, r }`), filtered by `INTEREST_RADIUS = 1600 px` and visibility.
-- **`fx`:** Skill telegraphs & objective effects (`proj`, `circle`, `zone`, `dash`, `blink`, `buff`, `heal`, `hit`, `knock`, `petatk`, `spell`, `plateBreak`, `soulProc`, `heraldSpawn`, `heraldCharge`, `heraldSlam`), filtered so hidden bush casts never leak.
-- **`announce` / `gold`:** Match milestones (First Blood, Multi-Kills, Shutdown, Ace, Tower Down, `plates_fall`, `release_soul`, `herald` CI Runner spawn/deploy, Epic Spawn/Kill, Augment Unlock, Ward Placed, Gold popups).
-- **`emote`:** FoW-filtered Mastery Crest flash (`{ sid, name, champ, team, kind: 'mastery', level, tier, x, y, ts }`) or sender-only cooldown denial.
+- **`fx`:** Skill telegraphs, combat item/augment procs, & objective effects (`proj`, `circle`, `zone`, `dash`, `blink`, `buff`, `heal`, `hit`, `knock`, `petatk`, `spell`, `itemAct`, `itemProc`, `augProc`, `plateBreak`, `soulProc`, `heraldSpawn`, `heraldCharge`, `heraldSlam`), filtered via victim-driven FoW sanitization (`TeamRoom._fx`) so hidden bush attackers never leak `sid`/`x0`/`y0`.
+- **`announce` / `feed` / `gold`:** Match milestones (First Blood, Multi-Kills, Shutdown, Ace, Tower Down, `inhib_down`, `inhib_soon`, `inhib_respawn`, `plates_fall`, `release_soul`, `herald` CI Runner spawn/deploy, Epic Spawn/Kill, Augment Unlock, Ward Placed), kill feed (`feed.bounty` for Shutdown `+Xg` highlights), and unicast `gold` popups extended with `{ id, src }` for 3D parabolic gold coin arcs.
+- **`emote`:** FoW-filtered 5-sticker Office Emote flash (`{ sid, name, champ, team, kind, level, tier, x, y, ts }`) or sender-only cooldown denial.
+- **`dummyDps` (Sandbox Only):** Live Combat Telemetry payload `{ dmg, dmgType, total, dps, peakBurst, sessionTotal, hits, physPct, magicPct, truePct }` emitted by `OfflineSim` on dummy hits and `resetDps`.
 - **`ping` / `deathRecap` / `matchStats` / `shopUndo`:** Team tactical pings, rolling 12s lethal Death Recap, end/live telemetry (`matchStats` includes `matchId`, `draftMode`, `custom`, and per-row `role` for `shared/moba/progression.js`), and fountain purchase undo confirmation.
 - **`draftModeDeny` / `banDeny` / `pickDeny`:** Sender-only draft validation errors.
 
 ### 8.3. Synced Client Transport Message Allowlists
-All three client transport bridges maintain synchronized message registration lists so online Colyseus events match `OfflineSim`:
+All three client transport bridges maintain synchronized 23-entry message registration lists so online Colyseus events match `OfflineSim`:
 - **`src/three/core/SimSource.js` (`RoomSource` `types` — 23 types):** `welcome`, `time`, `atk`, `fx`, `feed`, `announce`, `gold`, `chat`, `chatHistory`, `vote`, `voteEnd`, `voteDeny`, `rank`, `dummyDps`, `story`, `ping`, `deathRecap`, `matchStats`, `shopUndo`, `emote`, `draftModeDeny`, `banDeny`, `pickDeny`.
 - **`src/three/net/room.js` (`TYPES` — 23 types):** Identical 23-entry allowlist for the reconnecting `createNetSource` facade.
-- **`src/scenes/TeamModeScene.js` (`MSG_TYPES` — 19 in-match types):** `welcome`, `time`, `atk`, `fx`, `feed`, `announce`, `gold`, `chat`, `chatHistory`, `vote`, `voteEnd`, `voteDeny`, `rank`, `ping`, `deathRecap`, `matchStats`, `shopUndo`, `emote`, `draftModeDeny` (with `banDeny`/`pickDeny` handled directly in `TeamSelectScene.js` during draft phases).
+- **`src/scenes/TeamModeScene.js` (`MSG_TYPES` — 23 types):** Identical 23-entry allowlist in the 2D Phaser client.
 
 ---
 
@@ -281,7 +288,7 @@ The current map defines `BLUE_JUNGLE_POLYS` and `BLUE_BUSHES` in `shared/moba/ma
 | **`B` / `P` / `C`** | Recall / Shop / Info | `P` toggles `ShopPanel`; `C` toggles champion stat & skill breakdown |
 | **`S` / `Space`** | Stop / Attack Nearest | `S` halts movement; `Space` targets nearest visible enemy in range |
 | **`G` / `Alt + LMB`** | Tactical Ping Wheel | Broadcasts world ping (`PROD OUTAGE`, `404 MISSING`, `DEPLOYING`, `CODE REVIEW`) |
-| **`Ctrl + 6`** | Mastery Crest Emote | Flashes Lv 1–7 Mastery Crest overhead (`4s` CD, FoW-safe, also on HUD/touch rail) |
+| **`T` (Hold) / `Ctrl + 6`** | Office Emote Wheel / Mastery | Hold `T` opens 5-sticker Emote Wheel (`mastery`, `lgtm`, `shipit`, `coffee`, `hotfix`; MOBA only, `T` remains NPC talk in Story Mode); `Ctrl+6` quick-fires Mastery Crest (`4s` CD, FoW-safe) |
 | **`A` / `~` (`Backquote`)** | Attack-Move / Target Champs Only | Cursor-nearest `attackMove` and hold/toggle champion-only target filter |
 | **`Y` / `Z`** | Camera Lock / Center | `Y` toggles Camera Lock (`bugsmash.team.camLock`); hold `Z` to center on champion |
 | **`Tab` / `Enter` / `Esc`** | Scoreboard / Chat / Menu | `Esc` closes Shop/Info first, then opens Pause/Settings menu |
@@ -301,7 +308,7 @@ All items below define the staged verification suite required before declaring o
 
 1. **Syntax & Shared-Module Integrity:**
    - `node --check` passes across `shared/moba/*.js`, `server/rooms/TeamRoom.js`, `server/game/moba/*.js`, `src/entities/moba/*.js`, `src/scenes/TeamModeScene.js`, and `src/ui/moba/*.js`.
-   - Navmesh validation (`nav_check.mjs`) confirms `0` blocked lane waypoints, `0` trapped jungle camp spawns, and valid `nearestFree` exits around all `50` walls.
+   - Navmesh validation (`nav_check.mjs` + `server/tests/nav_passability_smoke.mjs`) confirms `0` blocked lane waypoints across all 84 fountain paths (including the 6 Deploy Gate Inhibitors), `0` trapped jungle camp spawns, `>= 135 px` wall-to-wall gap clearance (`142.5 px` minimum), and valid `moveSlide` / `nearestFree` exits around all `50` walls.
 2. **Server Authoritative Load Benchmark (`10 x 5v5` Rooms = `100 CCU`):**
    - Spawn `10` concurrent `TeamRoom` instances with active `MobaBots` and full wave/camp/epic simulation.
    - Measure mean tick duration (target `< 25 ms`), `P99` tick duration (target `< 45 ms` within `50 ms` tick budget), heap RSS stability over `20` minutes, and `StateView` delta patch bandwidth per client (`< 15 KB/s` average).
@@ -348,7 +355,7 @@ function isHiddenFrom(entity e, team):
        if dist2(ward, e) <= 750^2 && sameBush -> return false
   7. if !sameBush -> return true (hidden in unwarded/unoccupied bush)
   8. for each living ally structure on `team`:
-       if dist2(struct, e) <= 1050^2 -> return false
+       if dist2(struct, e) <= (struct.kind === 'inhibitor' ? 750 : 1050)^2 -> return false
   9. for each living ally minion (`kind !== 'pet' && kind !== 'ward'`) on `team`:
        if dist2(minion, e) <= 680^2 -> return false
  10. return true (in Fog of War)
@@ -441,9 +448,10 @@ Every module in `server/` and `src/` shares the identical obstacle and pathing m
 | **`isBlocked`** | `(x, y, r = 0)` | Returns `true` if circle `(x, y, r)` overlaps any wall via `wallDist < r` |
 | **`pushOut`** | `(x, y, r = 0)` | Runs up to `4` iterative minimum-penetration pushes to resolve corner overlap |
 | **`segmentClear`** | `(x0, y0, x1, y1, r = 0)` | Exact segment-to-wall distance (`segWallDist`); bypasses A* when straight line is clear |
-| **`clipMove`** | `(x0, y0, x1, y1, r = 0)` | Binary/stepped segment clip returning `{ x, y, hit }`; used by dashes & knockbacks |
+| **`clipMove`** | `(x0, y0, x1, y1, r = 0)` | `4 px` coarse march + `5` binary-search bisections (`0.125 px`) returning `{ x, y, hit }`; used by dashes & knockbacks |
+| **`moveSlide`** | `(x0, y0, x1, y1, r = 0)` | 3-pass iterative slide with `0.5 px` probe-ahead normal resolution and forward progress guard; used by `Mover.js` & `OfflineSim.js` |
 | **`nearestFree`** | `(x, y, r = 0)` | Expanding ring/grid search returning nearest valid walkable coordinate; used by blinks |
-| **`findPath`** | `(x0, y0, x1, y1, r = 0)` | Lazy `60 px` cell A* (`GRID_MARGIN = 6`, no corner cutting) + string-pull smoothing |
+| **`findPath`** | `(x0, y0, x1, y1, r = 0)` | Lazy `40 px` cell A* with exact `gridMarginFor(r)` (`7/8/10 px`, no corner cutting) + string-pull smoothing |
 | **`pathLength`** | `(x0, y0, pts)` | Computes total polyline distance from `(x0, y0)` through returned waypoints |
 
 ### 16.3. HUD Responsive Anchoring Invariant (`MobaHud.js`)
@@ -454,11 +462,12 @@ Every module in `server/` and `src/` shares the identical obstacle and pathing m
 - `_syncScaledHud()` enforces this invariant automatically on startup and inside every `adjustHudScale(delta)` call for `buyNudge`, `recallBox`, `hideBox`, `_layoutToasts`, and hover tooltips.
 
 ### 16.4. Cross-Document Architecture Map
-- **[01_GAME_RULES_AND_MECHANICS.md](./01_GAME_RULES_AND_MECHANICS.md):** Combat math, XP/respawn, economy, waves/camps/epics, Bot AI, Ranked/MMR, and Offline/Online parity.
-- **[02_CHAMPIONS_AND_SKILLS.md](./02_CHAMPIONS_AND_SKILLS.md):** 18 Champions, skills, unique passives, balance matrix, Lv 1–18 progressions, and kit power-budget counterplay audit.
-- **[03_ITEMS_AND_PASSIVES.md](./03_ITEMS_AND_PASSIVES.md):** 41 items, Basic -> Core combine recipes, stat valuation, active trade-offs, and 18-champion recommended builds.
+- **[01_GAME_RULES_AND_MECHANICS.md](./01_GAME_RULES_AND_MECHANICS.md):** Combat math, XP/respawn, economy, waves/Super Minions, Deploy Gate Inhibitors, Shutdown Bounties, camps/epics, Bot AI, Practice Tool 2.0, solo modes, and Offline/Online parity.
+- **[02_CHAMPIONS_AND_SKILLS.md](./02_CHAMPIONS_AND_SKILLS.md):** Kit systems, CC/delivery states, visual recipes, and champion sheets (36-champion roster in `shared/moba/champions.js`).
+- **[03_ITEMS_AND_PASSIVES.md](./03_ITEMS_AND_PASSIVES.md):** 41 items, Basic -> Core combine recipes, Custom Saved Item Sets, stat valuation, active trade-offs, and all 13 Item/Augment VFX contracts.
 - **[04_CODE_AUGMENTS.md](./04_CODE_AUGMENTS.md):** 26 Augments (100% Epic coverage), Lv 10 Epic pity, 1 shared milestone reroll, 3 synergies, and champion build lists.
-- **[05_MAP_VISION_SPELLS_AND_NETWORK.md](./05_MAP_VISION_SPELLS_AND_NETWORK.md):** Open Office geometry, `nav.js`, Summoner Spells, Wards/Fog/Visibility, Client-Server protocol, 100-CCU & 4-Stage Playtest Plan.
+- **[05_MAP_VISION_SPELLS_AND_NETWORK.md](./05_MAP_VISION_SPELLS_AND_NETWORK.md):** Open Office geometry (26 structures, 50 walls), `NAV_CELL = 40` `nav.js`, Summoner Spells, Wards/Fog/Visibility, zero-schema-change Client-Server protocol, and 100-CCU & 4-Stage Playtest Plan.
+- **[06_3D_RENDERER_AND_VFX_ARCHITECTURE.md](./06_3D_RENDERER_AND_VFX_ARCHITECTURE.md):** Smart-default Three.js r160 renderer, `VfxPool`, `battlefield.js`, 3D CC overlays, Epic Pit mood lighting, 235 SVG emblems, 5-sticker Emote Wheel, 3D Story 2.0 & Bug Hunt, and 12 automated smoke suites.
 
 
 ---
@@ -476,6 +485,11 @@ For rapid combat, UI, and regression testing without spinning up a full multipla
 | **`kill`** | `()` | Inflicts lethal debug death on local player to inspect death overlay & respawn timer |
 | **`end`** | `(winnerTeam)` | Transitions match immediately to `'ended'` phase for `EndScreen` & ranking checks |
 | **`fight`** | `()` | Pulls nearby red champions into combat proximity to test teamfight FPS, CC DR, and VFX |
+| **`spawnEpic`** | `('golden'\|'herald'\|'deadline')` | Sandbox-only: spawns or resets the requested epic boss immediately (clamped inside Practice Ground) |
+| **`spawnWave`** | `()` | Sandbox-only: spawns an immediate 3-lane wave (or balanced 3v3 clash in Practice Ground) |
+| **`towerInvuln`** | `(enabled?)` | Sandbox-only: toggles global structure invulnerability (`setTowerInvuln`) |
+| **`ready`** | `()` | Sandbox-only (`resetCd`): zeros all Q/W/E/R/D/F, active item, and ward cooldowns + restores full HP/Mana |
+| **`resetDps`** | `()` | Sandbox-only: clears Practice Dummy rolling DPS / 3s peak / session totals and restores dummy HP |
 
 ### 17.2. Automated Geometry & Balance Sanity Commands
 - **Map Navmesh Verification:** Run after any modification to `WALLS`, `LANES`, or `CAMPS` in `shared/moba/map.js`:

@@ -544,8 +544,10 @@ function make5v5Walls(world, aniso, lite) {
       buildTechPolyWall(w, st, lite, bodyArrs, metalArrs, aoArrs, metalTarget, ledGeos);
     } else if (w.kind === 'seg') {
       const x1 = w.x1 * S, z1 = w.y1 * S, x2 = w.x2 * S, z2 = w.y2 * S;
-      const dx = x2 - x1, dz = z2 - z1, len = Math.hypot(dx, dz) || 0.1;
-      const yaw = -Math.atan2(dz, dx), th = Math.max(0.28, (w.w || 40) * S * 0.55);
+      const dx = x2 - x1, dz = z2 - z1;
+      const th = Math.max(0.28, (w.w || 40) * S);
+      const len = (Math.hypot(dx, dz) || 0.1) + th;
+      const yaw = -Math.atan2(dz, dx);
       const mx = (x1 + x2) * 0.5, mz = (z1 + z2) * 0.5;
       const bt = biomeTint(mx, mz, false);
       pushBox(bodyGeos, len, 0.16, th, mx, 0.08, mz, yaw, bt.plinth, bt.plinth, true, 0.45);
@@ -774,8 +776,8 @@ export function makeWalls(world, aniso = 8, lite = false) {
       buildTechPolyWall(w, { ...st, h }, lite, bodyArrs, metalArrs, aoArrs, metalTarget, trim);
     } else if (w.kind === 'seg') {
       const dx = (w.x2 - w.x1) * S, dz = (w.y2 - w.y1) * S;
-      const len = Math.hypot(dx, dz) + (w.w || 30) * S * 0.5;
-      const th = (w.w || 30) * S * 0.5;
+      const th = (w.w || 30) * S;
+      const len = Math.hypot(dx, dz) + th;
       const mx = (w.x1 + w.x2) * 0.5 * S, mz = (w.y1 + w.y2) * 0.5 * S;
       const yaw = -Math.atan2(dz, dx);
 
