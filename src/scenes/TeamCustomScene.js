@@ -17,10 +17,11 @@
 // `?room=<roomId>`, main.js) → joins that room right away; 🔗 INVITE copies `<origin>/?room=<id>`.
 // NOTE: we never send 'hello' here (answered once per client; TeamModeScene needs that 'welcome').
 import { TEAM_INFO, TEAM_SIZE, ROOM_NAME_MAX, ROOM_MAX_HUMANS } from '../../shared/moba/rules.js';
+import { BOT_LEVEL_ORDER, DEFAULT_BOT_LEVEL, normalizeBotLevel, nextBotLevel, getBotLevelMeta } from '../../shared/moba/botLevels.js';
 import { SaveManager } from '../core/SaveManager.js';
 import { getPid, takeover, joinError, CLOSE_TAKEN_OVER, DUP_TAB_TEXT } from '../core/Identity.js';
 import { AudioManager } from '../core/AudioManager.js';
-import { t } from '../core/I18n.js';
+import { t, tText } from '../core/I18n.js';
 import {
   FONT_TITLE, FONT_MONO, NEON, glow, drawPanel, makeButton, clipName, fillRR, strokeRR,
   fadeToScene, teamServerUrl, startClockSync,
@@ -704,7 +705,7 @@ export default class TeamCustomScene extends Phaser.Scene {
       onClick: () => this._leaveRoom(),
     });
     this._botBtn = makeButton(this, {
-      x: 416, y: 668, w: 244, h: 56, label: '🤖 BOT: EASY', sub: 'host · B', color: NEON.green, fontSize: 16,
+      x: 416, y: 668, w: 244, h: 56, label: 'BOT: BEGINNER', sub: 'host · B', color: NEON.teal, fontSize: 16,
       onClick: () => this._cycleBotLevel(),
     });
     this._infoT = this.add.text(740, 668, '', {
@@ -769,7 +770,7 @@ export default class TeamCustomScene extends Phaser.Scene {
       if (e.host) hostName = e.name;
     });
     for (const t of ['blue', 'red']) sides[t].sort((a, b) => (b.host - a.host));
-    const botLevel = (st.botLevel === 'easy' || st.botLevel === 'normal' || st.botLevel === 'hard') ? st.botLevel : 'easy';
+    const botLevel = normalizeBotLevel(st.botLevel, DEFAULT_BOT_LEVEL);
     return {
       phase: st.phase || '', roomName: String(st.roomName || ''), hostId, isHost: !!hostId && hostId === me,
       hostName, sides, myTeam, humans: sides.blue.length + sides.red.length, botLevel,
@@ -820,14 +821,14 @@ export default class TeamCustomScene extends Phaser.Scene {
         .setDimmed(mine || full || pend);
     }
     const bots = Math.max(0, PER_SIDE * 2 - s.humans);
-    const botMeta = s.botLevel === 'hard'
-      ? { label: '🤖 BOT: HARD', color: NEON.red }
-      : s.botLevel === 'normal'
-        ? { label: '🤖 BOT: NORMAL', color: NEON.cyan }
-        : { label: '🤖 BOT: EASY', color: NEON.green };
-    this._botBtn.setLabel(botMeta.label)
-      .setSub(s.isHost ? 'click to change · B' : 'host sets bot level')
+    const botMeta = getBotLevelMeta(s.botLevel);
+    const botLabel = String(tText(`bot.${botMeta.id}`, botMeta.shortLabel || botMeta.name || s.botLevel)).toUpperCase();
+    const botIdx = BOT_LEVEL_ORDER.indexOf(botMeta.id) + 1;
+    this._botBtn.setLabel(`BOT: ${botLabel}`)
+      .setSub(s.isHost ? `tier ${botIdx}/${BOT_LEVEL_ORDER.length} · click / B` : 'host sets bot level')
       .setDimmed(!s.isHost);
+    this._botBtn.label.setColor(botMeta.css);
+    glow(this._botBtn.label, botMeta.color, 7);
     this._infoT.setText(`👤 ${s.humans}/${ROOM_MAX_HUMANS} humans · 🤖 ${bots} bot${bots === 1 ? '' : 's'}\nnext: champion draft → loading → match`);
     this._startBtn.root.setVisible(s.isHost);
     setTreeInput(this._startBtn.root, s.isHost);
@@ -853,9 +854,8 @@ export default class TeamCustomScene extends Phaser.Scene {
   _cycleBotLevel() {
     const s = this._roomRead();
     if (!s || s.phase !== 'room') return;
-    if (!s.isHost) { this._botBtn?.shake(); this._toast('Only the host 👑 can change bot level', '#ffd23f'); return; }
-    const order = ['easy', 'normal', 'hard'];
-    const next = order[(order.indexOf(s.botLevel) + 1) % order.length];
+    if (!s.isHost) { this._botBtn?.shake(); this._toast('Only the host can change bot level', '#ffd23f'); return; }
+    const next = nextBotLevel(s.botLevel);
     try { this._room.send('botLevel', { level: next }); } catch (e) { console.warn('[TeamCustom] botLevel failed', e?.message); return; }
     AudioManager.uiClick();
   }

@@ -28,8 +28,9 @@ const hasBuff = (buffs, tok) => {
   return s === tok || s.startsWith(tok + ',') || s.endsWith(',' + tok) || s.includes(',' + tok + ',');
 };
 
-export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPIONS, addShake, flair, depthShared = null, atlas = null, rng = null, isLite = false }) {
+export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPIONS, addShake, isNearCam = null, flair, depthShared = null, atlas = null, rng = null, isLite = false }) {
   const root = new THREE.Group(); root.name = 'fx-objects'; scene.add(root);
+  const nearCam = (x, y) => (typeof isNearCam === 'function' ? isNearCam(x, y) : true);
   const tc = new THREE.Color(), whiteCol = new THREE.Color(1, 1, 1);
   const rngFn = typeof rng === 'function' ? rng : createSeededRng(2026);
   let disposed = false, time = 0, gen = 0;
@@ -126,9 +127,11 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
     if (!built) return false;
     rec.builder = useWallPortal ? 'wp' : 'tp';
     const wx = m.x * S, wz = m.y * S;
-    sh.add({ type: SH.FLASH, x: wx, y: wz, z: 0.5, sx: 1.6, dur: 0.14, color: 0xffffff, prio: 1 });
-    sh.add({ type: SH.RING, x: wx, y: wz, sx: Math.max(1.8, rec.r * S * 2), dur: 0.5, color: rec.col, prio: 1 });
-    addShake(0.04);
+    if (nearCam(m.x, m.y)) {
+      sh.add({ type: SH.FLASH, x: wx, y: wz, z: 0.5, sx: 1.6, dur: 0.14, color: 0xffffff, prio: 1 });
+      sh.add({ type: SH.RING, x: wx, y: wz, sx: Math.max(1.8, rec.r * S * 2), dur: 0.5, color: rec.col, prio: 1 });
+      addShake(0.03);
+    }
     objs.set(m.oid, rec);
     if (kind === 'portal') {
       let mate = null;
@@ -157,16 +160,17 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
     return true;
   }
   function dropObj(rec, boom) {
+    const near = nearCam(rec.x, rec.y);
     if (rec.builder === 'wp') {
-      if (boom) {
+      if (boom && near) {
         sh.add({ type: SH.FLASH, x: rec.x * S, y: rec.y * S, z: 0.6, sx: 1.8, dur: 0.3, color: 0xffffff, prio: 1 });
         sh.add({ type: SH.RING, x: rec.x * S, y: rec.y * S, sx: Math.max(1.8, rec.r * S * 1.6), dur: 0.4, color: rec.col, prio: 1 });
-        addShake(0.08);
+        addShake(0.05);
       }
-      wallPortals.release(rec, !!boom);
+      wallPortals.release(rec, !!(boom && near));
     } else {
-      if (boom) addShake(0.08);
-      trapPins.release(rec, !!boom);
+      if (boom && near) addShake(0.05);
+      trapPins.release(rec, !!(boom && near));
     }
     if (rec.tid) { tg.end(rec.tid); rec.tid = null; }
     objs.delete(rec.oid);
@@ -524,7 +528,7 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
       // windup marker at the TRUE radius for instant circles (delayed ones already get the router's own windup telegraph)
       if (m.k === 'circle' && fin(m.x, m.y) && !(m.delay > 40)) tg.tele({ x: m.x, y: m.y, mode: 0, a: Math.max(0.8, (m.r || 100) * S), ext: Math.max(0.8, (m.r || 100) * S) * 1.1, color, delay: ult ? 0.3 : 0.2 });
       if (sk && sk.icon && icons.length < ICON_MAX && (local || ult || size)) { const s = sprite(sk.icon, color, ult ? 1.5 : 1.0, ult ? 1.5 : 1.0, 96, 96, '64px "Segoe UI Emoji", "Apple Color Emoji", sans-serif'); s.position.set(wx, 2.4, wz); icons.push({ s, t: 0, dur: ult ? 1.0 : 0.7, base: ult ? 1.5 : 1.0 }); }
-      addShake(ult ? (local ? 0.24 : 0.14) : (local ? 0.07 : 0.03));
+      addShake(ult ? (local ? 0.16 : 0.04) : (local ? 0.04 : 0));
       if (ult && local) edgeFlash(color);
     }
     if (sk && sk.mark && m.k === 'circle' && fin(m.x, m.y)) { const st = source.state(); if (st && st.champions) st.champions.forEach((e, k) => { if (e.team !== c.team && !e.dead && Math.hypot(e.x - m.x, e.y - m.y) <= (m.r || 100) + 40) addMark(e.id || k, { tag: sk.mark.tag, max: sk.mark.max || 1, ms: (sk.mark.ms || 5000) / 1000 }, color); }); }
@@ -554,7 +558,7 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
       switch (m.k) {
         case 'obj': return addObj(m);
         case 'objUpd': return updObj(m);
-        case 'objEnd': { const r = objs.get(m.oid); if (r) { dropObj(r, !!m.boom); return true; } if (m.boom) { const u = ent(m.oid); if (u) { sh.add({ type: SH.FLASH, x: u.x * S, y: u.y * S, z: 0.6, sx: 2.0, dur: 0.3, color: 0xffb347, prio: 1 }); sh.add({ type: SH.RING, x: u.x * S, y: u.y * S, sx: 2.6, dur: 0.4, color: 0xff9800, prio: 1 }); addShake(0.1); } } return true; }
+        case 'objEnd': { const r = objs.get(m.oid); if (r) { dropObj(r, !!m.boom); return true; } if (m.boom) { const u = ent(m.oid); if (u && nearCam(u.x, u.y)) { sh.add({ type: SH.FLASH, x: u.x * S, y: u.y * S, z: 0.6, sx: 2.0, dur: 0.3, color: 0xffb347, prio: 1 }); sh.add({ type: SH.RING, x: u.x * S, y: u.y * S, sx: 2.6, dur: 0.4, color: 0xff9800, prio: 1 }); addShake(0.06); } } return true; }
         case 'objHeat': heatOf.set(m.oid, m.h || 0); return true;
         case 'shot': if (m.oid) { if (fin(m.x, m.y, m.tx, m.ty)) angOf.set(m.oid, Math.atan2(m.ty - m.y, m.tx - m.x)); kickOf.set(m.oid, 1); if (fin(m.x, m.y)) sh.add({ type: SH.RING, x: m.x * S, y: m.y * S, sx: 1.1, dur: 0.25, color: fin(m.color) ? m.color : 0xff9800, alpha: 0.8, prio: 0 }); } return false;
         case 'shadow': addShadow(m); return true;

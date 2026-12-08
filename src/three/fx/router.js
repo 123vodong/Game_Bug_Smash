@@ -87,6 +87,15 @@ const ATK_STYLE = {
   em: { swing: 'cleave', hitFb: 'impactGold', hitCol: 0x4a7bd0, hitSh: SH.HEX, hitSz: 1.2 },
   cabler: { swing: 'jab', hitFb: 'vfSmallHit', hitCol: 0xf2a900, hitSh: SH.RAYS, hitSz: 1.2 },
 };
+const PERSISTENT_FX = new Set([
+  'obj', 'objUpd', 'objEnd', 'objHeat', 'shadow', 'shadowEnd', 'tether', 'tetherEnd',
+  'link', 'linkEnd', 'timebox', 'timeboxEnd', 'echo', 'echoFire', 'charge', 'chargeEnd',
+  'suppress', 'suppressEnd', 'reload', 'reloadEnd', 'zone', 'trapEnd', 'pinBoom',
+  'stance', 'pkg', 'cc', 'ccBlock', 'ccBreak', 'arena', 'arenaEnd', 'attach', 'attachEnd',
+]);
+const VFX_CULL_DIST = 2050; // sim px from camera ground center (~20.5 world units; viewport half-span ~11u)
+const NEAR_ULT_SHAKE_DIST = 750; // non-local ultimate micro-shake radius (sim px)
+const SCREEN_FX_COOLDOWN_MS = 550; // prevents full-screen post-FX stacking during rapid combos
 const QUIET = new Set(['chargeEnd', 'shadowEnd', 'objHeat', 'linkShare', 'ccBlock', 'ccBreak', 'pkg', 'tetherEnd', 'linkEnd', 'objEnd', 'pinBoom']);
 const STANCE_COL = { main: 0x5c7cfa, hotfix: 0xff4f8b, feature: 0x39ff9a, mop: 0x39c2ff, bucket: 0xffd23f };
 const CC_COL = { charm: 0xff6ec7, fear: 0x9b59b6, taunt: 0xff3b3b, blind: 0x22283a, disarm: 0xff8c42, stun: 0xffe14a, root: 0xffe14a, airborne: 0xffe14a };
@@ -172,10 +181,196 @@ export function createFx({
     const u = l.userData; u.t = 0; u.dur = dur > 0 ? dur : 0.25; u.peak = peak;
     l.intensity = peak; l.visible = true;
   }
+  // Camera ground-focus & active VFX dispatch scope (zero-alloc).
+  // Prevents off-screen lane fights (Top/Mid while player is Bot) and basic Q/W/E spam
+  // from triggering full-screen camera shake, shockwave distortion, impact frames, or bloom flashes.
+  const _camPosW = new THREE.Vector3();
+  const _camDirW = new THREE.Vector3();
+  const _camFocus = { x: 3000, y: 3000, valid: false };
+  const _fxScope = { local: false, ult: false, dist: 0, near: true, x: 3000, y: 3000 };
+  let _lastImpactPostMs = -1e9;
+  let _lastBloomPulseMs = -1e9;
+
+  function updateCamFocus() {
+    if (cameraRef) {
+      cameraRef.getWorldPosition(_camPosW);
+      cameraRef.getWorldDirection(_camDirW);
+      if (Math.abs(_camDirW.y) > 1e-4) {
+        const t = -_camPosW.y / _camDirW.y;
+        if (t > 0 && t < 160) {
+          _camFocus.x = (_camPosW.x + _camDirW.x * t) / S;
+          _camFocus.y = (_camPosW.z + _camDirW.z * t) / S;
+          _camFocus.valid = true;
+          return _camFocus;
+        }
+      }
+    }
+    const me = source.localId != null ? ent(source.localId) : null;
+    if (me && fin(me.x, me.y)) {
+      _camFocus.x = me.x;
+      _camFocus.y = me.y;
+      _camFocus.valid = true;
+      return _camFocus;
+    }
+    _camFocus.valid = false;
+    return _camFocus;
+  }
+
+  function distToCamSim(x, y) {
+    if (!fin(x, y)) return 0;
+    const cf = updateCamFocus();
+    if (!cf.valid) return 0;
+    return Math.hypot(x - cf.x, y - cf.y);
+  }
+
+  function isNearCamSim(x, y, radius = VFX_CULL_DIST) {
+    if (!fin(x, y)) return true;
+    return distToCamSim(x, y) <= radius;
+  }
+
+  function resolveMsgScope(m) {
+    const localId = source.localId;
+    const isLocal = !!(localId != null && (
+      m.sid === localId || m.id === localId || m.tid === localId || m.to === localId
+    ));
+    const isUlt = m.slot === 'r' || m.turretCommand === 'r';
+    const cf = updateCamFocus();
+    let bestD = Infinity;
+    let bestX = cf.x, bestY = cf.y;
+    const checkPt = (px, py) => {
+      if (!fin(px, py)) return;
+      const d = cf.valid ? Math.hypot(px - cf.x, py - cf.y) : 0;
+      if (d < bestD) { bestD = d; bestX = px; bestY = py; }
+    };
+    checkPt(m.x, m.y);
+    checkPt(m.x0, m.y0);
+    checkPt(m.x1, m.y1);
+    checkPt(m.x2, m.y2);
+    checkPt(m.tx, m.ty);
+    if (m.sid != null) { const e = ent(m.sid); if (e) checkPt(e.x, e.y); }
+    if (m.id != null) { const e = ent(m.id); if (e) checkPt(e.x, e.y); }
+    if (m.tid != null) { const e = ent(m.tid); if (e) checkPt(e.x, e.y); }
+    if (m.to != null) { const e = ent(m.to); if (e) checkPt(e.x, e.y); }
+    if (!Number.isFinite(bestD)) bestD = 0;
+    _fxScope.local = isLocal;
+    _fxScope.ult = isUlt;
+    _fxScope.dist = bestD;
+    _fxScope.near = isLocal || bestD <= VFX_CULL_DIST;
+    _fxScope.x = bestX;
+    _fxScope.y = bestY;
+    return _fxScope;
+  }
+
+  function withFxScope(local, ult, x, y, fn) {
+    const prevLocal = _fxScope.local, prevUlt = _fxScope.ult, prevDist = _fxScope.dist;
+    const prevNear = _fxScope.near, prevX = _fxScope.x, prevY = _fxScope.y;
+    const d = distToCamSim(x, y);
+    _fxScope.local = !!local;
+    _fxScope.ult = !!ult;
+    _fxScope.dist = d;
+    _fxScope.near = !!local || d <= VFX_CULL_DIST;
+    _fxScope.x = x;
+    _fxScope.y = y;
+    try {
+      return fn();
+    } finally {
+      _fxScope.local = prevLocal;
+      _fxScope.ult = prevUlt;
+      _fxScope.dist = prevDist;
+      _fxScope.near = prevNear;
+      _fxScope.x = prevX;
+      _fxScope.y = prevY;
+    }
+  }
+
   const addShake = (a) => {
-    if (reducedMotion) { shake = 0; return; }
-    shake = Math.min(0.35, shake + a);
+    if (reducedMotion || !(a > 0)) { if (reducedMotion) shake = 0; return; }
+    // Local player gets crisp controlled shake (subtle on Q/W/E, punchy on R).
+    // Other champions NEVER shake the screen from off-screen or basic skills;
+    // only an adjacent ultimate within NEAR_ULT_SHAKE_DIST gives a tiny tactile nudge.
+    if (_fxScope.local) {
+      const cap = _fxScope.ult ? 0.16 : 0.055;
+      const scaled = Math.min(cap, a * (_fxScope.ult ? 0.72 : 0.45));
+      shake = Math.min(0.18, shake + scaled);
+      return;
+    }
+    if (!_fxScope.ult || _fxScope.dist > NEAR_ULT_SHAKE_DIST) return;
+    const falloff = Math.max(0, 1 - _fxScope.dist / NEAR_ULT_SHAKE_DIST);
+    const subtle = Math.min(0.04, a * 0.22 * falloff);
+    if (subtle > 0.004) shake = Math.min(0.10, shake + subtle);
   };
+
+  const _gatedImpArg = {
+    worldPos: null, camera: null, dur: undefined, washA: undefined, washB: undefined,
+    shockwave: 0, shockDur: undefined, flash: 0, colorWash: 0, chroma: 0,
+    impactFrame: 0, impactDur: undefined, impactMode: undefined, impactAngle: undefined,
+    heatHaze: 0, bubbleDistort: 0, bubbleRadius: 0, blackHoleMass: 0, blackHoleRadius: 0,
+  };
+  const gatedImpactController = impactController ? {
+    trigger(opts) {
+      if (!opts || reducedMotion || typeof impactController.trigger !== 'function') return;
+      // Full-screen post-FX are strictly reserved for the local player.
+      // Never distort, flash, or wash the player's screen because of a bot in another lane.
+      if (!_fxScope.local) return;
+      const nowMs = performance.now();
+      const isUlt = _fxScope.ult;
+      // Enforce cooldown so rapid Q/W/E combos never spam screen-wide distortion.
+      if (!isUlt && (nowMs - _lastImpactPostMs) < SCREEN_FX_COOLDOWN_MS) return;
+      if (isUlt && (nowMs - _lastImpactPostMs) < 280) return;
+
+      _gatedImpArg.worldPos = opts.worldPos || null;
+      _gatedImpArg.camera = opts.camera || cameraRef || null;
+      _gatedImpArg.dur = opts.dur;
+      _gatedImpArg.washA = opts.washA;
+      _gatedImpArg.washB = opts.washB;
+      _gatedImpArg.shockDur = opts.shockDur;
+      _gatedImpArg.impactDur = opts.impactDur;
+      _gatedImpArg.impactMode = opts.impactMode;
+      _gatedImpArg.impactAngle = opts.impactAngle;
+      _gatedImpArg.bubbleRadius = opts.bubbleRadius || 0;
+      _gatedImpArg.blackHoleRadius = opts.blackHoleRadius || 0;
+
+      if (isUlt) {
+        // Local Ultimate (R): allow signature full-screen punch (restrained so it stays readable).
+        _gatedImpArg.shockwave = Math.min(0.75, (opts.shockwave || 0) * 0.85);
+        _gatedImpArg.flash = Math.min(0.40, (opts.flash || 0) * 0.65);
+        _gatedImpArg.colorWash = Math.min(0.32, (opts.colorWash || 0) * 0.65);
+        _gatedImpArg.chroma = Math.min(0.45, (opts.chroma || 0) * 0.65);
+        _gatedImpArg.impactFrame = Math.min(0.45, (opts.impactFrame || 0) * 0.6);
+        _gatedImpArg.heatHaze = Math.min(0.55, (opts.heatHaze || 0) * 0.8);
+        _gatedImpArg.bubbleDistort = Math.min(0.55, (opts.bubbleDistort || 0) * 0.8);
+        _gatedImpArg.blackHoleMass = Math.min(0.65, (opts.blackHoleMass || 0) * 0.8);
+      } else {
+        // Local basic skill (Q/W/E): NO impactFrame, NO colorWash, NO chroma, NO screen flash.
+        // Only allow subtle localized spatial distortion (shockwave/heatHaze/bubble/lensing).
+        _gatedImpArg.shockwave = Math.min(0.28, (opts.shockwave || 0) * 0.45);
+        _gatedImpArg.flash = 0;
+        _gatedImpArg.colorWash = 0;
+        _gatedImpArg.chroma = 0;
+        _gatedImpArg.impactFrame = 0;
+        _gatedImpArg.heatHaze = Math.min(0.30, (opts.heatHaze || 0) * 0.5);
+        _gatedImpArg.bubbleDistort = Math.min(0.30, (opts.bubbleDistort || 0) * 0.5);
+        _gatedImpArg.blackHoleMass = Math.min(0.35, (opts.blackHoleMass || 0) * 0.5);
+      }
+      const hasAny = _gatedImpArg.shockwave > 0.01 || _gatedImpArg.flash > 0.01
+        || _gatedImpArg.colorWash > 0.01 || _gatedImpArg.chroma > 0.01
+        || _gatedImpArg.impactFrame > 0.01 || _gatedImpArg.heatHaze > 0.01
+        || _gatedImpArg.bubbleDistort > 0.01 || _gatedImpArg.blackHoleMass > 0.01;
+      if (!hasAny) return;
+      _lastImpactPostMs = nowMs;
+      impactController.trigger(_gatedImpArg);
+    },
+    setReducedMotion(flag) { if (typeof impactController.setReducedMotion === 'function') impactController.setReducedMotion(flag); },
+    reset() { if (typeof impactController.reset === 'function') impactController.reset(); },
+  } : null;
+
+  const gatedBloomPulse = typeof bloomPulse === 'function' ? (peakStrength, durSec) => {
+    if (reducedMotion || !_fxScope.local || !_fxScope.ult) return;
+    const nowMs = performance.now();
+    if (nowMs - _lastBloomPulseMs < 500) return;
+    _lastBloomPulseMs = nowMs;
+    bloomPulse(Math.min(0.50, peakStrength || 0.45), durSec);
+  } : null;
 
   function ent(id) {
     const st = source.state(); if (!st || id == null) return null;
@@ -194,17 +389,19 @@ export function createFx({
     sh, parts, SH, S, rng, rnd, mix, lite: isLite, pos, ent,
     units: units || null,
     vfxPool,
-    impactController: impactController || null,
-    bloomPulse: bloomPulse || null,
+    impactController: gatedImpactController,
+    bloomPulse: gatedBloomPulse,
     lightWorld: light,
     addShake,
     tg,
     camera: cameraRef,
     getCamera: () => cameraRef,
+    getFxScope: () => _fxScope,
+    withFxScope,
   });
   const statusFx = createStatusFx({ pos, kit });
   const spr = createSprites({ THREE, scene: vfxTarget, S, lite: isLite, ent, pos, source });
-  const objects = createObjects({ THREE, scene: vfxTarget, source, sh, SH, tg, S, ent, CHAMPIONS, addShake, flair: (sid) => flairOf(sid).c2, depthShared: depthShared || null, atlas, rng, isLite });
+  const objects = createObjects({ THREE, scene: vfxTarget, source, sh, SH, tg, S, ent, CHAMPIONS, addShake, isNearCam: isNearCamSim, flair: (sid) => flairOf(sid).c2, depthShared: depthShared || null, atlas, rng, isLite });
   const styleOf = (m) => { if (!m || !m.sid || !m.slot) return null; const c = ent(m.sid); return (c && c.champ && resolveSkill(c.champ, m.slot)) || null; };
   const castStyle = (st, m) => { if (!st || !st.cast) return false; try { return st.cast(kit, m) === true; } catch (_) { return false; } };
   const landStyle = (st, m, x, y) => { if (st && st.land) { try { st.land(kit, m, x, y); } catch (_) { /* style bug must never break fx */ } } };
@@ -366,6 +563,20 @@ export function createFx({
   // 'fx' kinds
   function onFx(m) {
     if (disposed || !m || typeof m !== 'object') return;
+    const scope = resolveMsgScope(m);
+    // Off-screen camera culling: never burn VFX pool slots or trigger flashes from other lanes.
+    // Persistent world objects (walls/portals/pins/shadows/tethers/zones) still sync state quietly
+    // so they appear intact if the player pans or walks to that lane later.
+    if (!scope.near) {
+      if (m.k === 'objEnd' && themedTurrets.delete(m.oid)) {
+        objects.onFx({ ...m, boom: false });
+        return;
+      }
+      if (PERSISTENT_FX.has(m.k)) {
+        try { objects.onFx(m); } catch (_) { /* ignore */ }
+      }
+      return;
+    }
     const st = m.k === 'spell' ? null : styleOf(m);
     const sp = m.k === 'spell' ? resolveSpell(m.spell) : null;
     const isUpgraded = !!(st && st.upgraded) || !!(sp && sp.upgraded);
@@ -605,7 +816,8 @@ export function createFx({
       if (!e || !fin(e.x, e.y, e.hp)) return;
       const id = e.id || key;
       const prev = hpSeen.get(id); hpSeen.set(id, e.hp);
-      if (prev !== undefined) {
+      const near = id === source.localId || isNearCamSim(e.x, e.y);
+      if (prev !== undefined && near) {
         const d = prev - e.hp;
         if (d >= 1 && d < 5000) floatNumber(e.x * S, e.y * S, id === source.localId ? 1.9 : 1.7, String(Math.round(d)), id === source.localId ? '#ff5a5a' : (d > 150 ? '#ffb347' : '#ffffff'));
         else if (d <= -20 && e.champ) floatNumber(e.x * S, e.y * S, 1.9, '+' + Math.round(-d), '#7ed957');
@@ -613,7 +825,7 @@ export function createFx({
       if (e.champ) {
         const curLv = e.level || 1, prevLv = lvSeen.get(id);
         lvSeen.set(id, curLv);
-        if (prevLv !== undefined && curLv > prevLv) {
+        if (prevLv !== undefined && curLv > prevLv && near) {
           ringAt(e.x, e.y, 0xffd23f, 2.4, 0.7, 1);
           sh.add({ type: SH.RING, x: e.x * S, y: e.y * S, z: 0.14, sx: 1.6, dur: 0.55, delay: 0.08, color: 0xfff3a8, alpha: 0.9, prio: 1 });
           sh.add({ type: SH.RAYS, x: e.x * S, y: e.y * S, z: 0.85, sx: 1.9, dur: 0.65, color: 0xffd23f, prio: 1 });
@@ -625,7 +837,7 @@ export function createFx({
         }
         const curDead = !!e.dead, prevDead = deadSeen.get(id);
         deadSeen.set(id, curDead);
-        if (prevDead === true && !curDead) {
+        if (prevDead === true && !curDead && near) {
           ringAt(e.x, e.y, 0x39e8ff, 2.4, 0.75, 1);
           sh.add({ type: SH.RING, x: e.x * S, y: e.y * S, z: 0.14, sx: 1.6, dur: 0.6, delay: 0.1, color: 0xffd23f, alpha: 0.9, prio: 1 });
           sh.add({ type: SH.RAYS, x: e.x * S, y: e.y * S, z: 1.0, sx: 2.1, dur: 0.7, color: 0x39e8ff, prio: 1 });
@@ -691,8 +903,18 @@ export function createFx({
 
   function onAtk(arr) {
     if (disposed || !Array.isArray(arr)) return;
+    const localId = source.localId;
     for (const a of arr) {
       if (!a) continue; const f = ent(a.f), t = ent(a.t); if (!f || !t || !fin(f.x, f.y, t.x, t.y)) continue;
+      const isLocalAtk = localId != null && (a.f === localId || a.t === localId);
+      const minD = Math.min(distToCamSim(f.x, f.y), distToCamSim(t.x, t.y));
+      if (!isLocalAtk && minD > VFX_CULL_DIST) continue;
+      _fxScope.local = isLocalAtk;
+      _fxScope.ult = false;
+      _fxScope.dist = minD;
+      _fxScope.near = true;
+      _fxScope.x = t.x;
+      _fxScope.y = t.y;
       const fx = f.x * S, fz = f.y * S, tx = t.x * S, tz = t.y * S;
       const dx0 = t.x - f.x, dy0 = t.y - f.y, dist = Math.hypot(dx0, dy0) || 1, dx = dx0 / dist, dy = dy0 / dist, ang = Math.atan2(dy0, dx0);
       const def = f.champ ? CHAMPIONS[f.champ] : null, st = f.champ ? ATK_STYLE[f.champ] : null;
@@ -832,7 +1054,8 @@ export function createFx({
   }
   function onGold(m) {
     if (disposed || !m || !fin(m.n, m.x, m.y)) return;
-    floatNumber(m.x * S, m.y * S, 1.4, '+' + Math.round(m.n), '#ffd23f'); 
+    if (m.id !== source.localId && !isNearCamSim(m.x, m.y)) return;
+    floatNumber(m.x * S, m.y * S, 1.4, '+' + Math.round(m.n), '#ffd23f');
   }
 
   function clickMark(x, y, attack) {

@@ -34,6 +34,7 @@ import {
   STRUCTURES, CAMPS, EPIC_SPOTS, STRUCTURE_RADIUS, CHAMP_RADIUS, MINION_RADIUS, laneFor, unlockedBy, distToSeg,
 } from '../../../shared/moba/map.js';
 import { SPELLS, DEFAULT_SPELLS, ROLE_SPELLS, validSpellPair, spellCooldownMs, spellInitialCharges } from '../../../shared/moba/spells.js';
+import { getBotLevelMeta, normalizeBotLevel, DEFAULT_BOT_LEVEL } from '../../../shared/moba/botLevels.js';
 import { WORLD_5V5 } from './world.js';
 import * as B1 from './OfflineBatch1.js';
 import { B3Sim } from './OfflineBatch3.js';
@@ -67,8 +68,10 @@ const SELF_TYPES = new Set(['circle', 'zone', 'cone', 'line', 'arc']);
 const angDiff = (a, b) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; else if (d < -Math.PI) d += Math.PI * 2; return d; };
 
 export class OfflineSim {
-  constructor({ champ, name, emit, lobbyMs = 0, spells = null, allies = null, enemies = null, hat = '', world = null, sandbox = false, practiceGround = false }) {
+  constructor({ champ, name, emit, lobbyMs = 0, spells = null, allies = null, enemies = null, hat = '', world = null, sandbox = false, practiceGround = false, botLevel = DEFAULT_BOT_LEVEL }) {
     this.localId = 'me';
+    this.botLevel = normalizeBotLevel(botLevel, DEFAULT_BOT_LEVEL);
+    this._botCfg = getBotLevelMeta(this.botLevel);
     this._emitRaw = emit; // unfiltered channel (gping goes to BOTH teams even when the caster is in fog)
     // 2026-11-25: the floor (size, fountains, bushes, nav). Story Mode passes its own; 5v5 = the Open Office.
     this.world = world || WORLD_5V5;
@@ -98,6 +101,7 @@ export class OfflineSim {
     this.state = {
       phase: 'lobby', lobbyEndsAt: this.t + lobbyMs, startedAt: 0, winner: '', blueKills: 0, redKills: 0,
       buffBlue: '', buffBlueUntil: 0, buffRed: '', buffRedUntil: 0, epicGoldenAt: 0, epicDeadlineAt: 0,
+      botLevel: this.botLevel,
       champions: new Map(), units: new Map(), structures: new Map(),
     };
     // The local player's view: hidden enemy champions / units are absent (rebuilt every update).
@@ -971,23 +975,31 @@ export class OfflineSim {
 
   _botThink(c) {
     if (this.t < c._thinkAt) return;
-    c._thinkAt = this.t + 350 + Math.random() * 300;
+    const cfg = this._botCfg;
+    const [tMin, tMax] = cfg.think;
+    c._thinkAt = this.t + tMin + Math.random() * (tMax - tMin);
     const f = this.world.fountain[c.team];
-    if (c.hp < c.maxHp * 0.25 && dist(c, f) > 900) { c._order = { type: 'move', x: f.x, y: f.y }; c.targetId = ''; return; }
+    if (c.hp < c.maxHp * cfg.retreatHp && dist(c, f) > 900) { c._order = { type: 'move', x: f.x, y: f.y }; c.targetId = ''; return; }
     if (c.hp < c.maxHp * 0.95 && dist(c, f) < R.FOUNTAIN_RADIUS * 0.6) return; // heal up
-    if (this._botSpells(c)) return;
+    if (cfg.spellUse && this._botSpells(c)) return;
     if (this._botGlobal(c)) return;
-    const foe = this._nearestEnemy(c, c.range + 380, true);
+    let foe = this._nearestEnemy(c, c.range + 380, true);
+    const inGrace = cfg.graceMs > 0 && (this.t - (this.state.startedAt || this.t)) < cfg.graceMs;
+    if (inGrace && (this.botLevel === 'beginner' || this.botLevel === 'basic') && foe?.champ && !foe.isBot && c.hp < c.maxHp * cfg.fightMinHp) {
+      const alt = this._nearestEnemy(c, c.range + 380, false);
+      const pastWave = (alt && alt !== foe && dist(c, alt) < dist(c, foe)) || dist(c, foe) > c.range + this._radius(foe);
+      if (pastWave) foe = (alt && alt !== foe) ? alt : null;
+    }
     if (foe && foe.kind !== 'core' && !(foe.kind === 'tower' && foe.invulnerable)) {
       c._order = { type: 'attack', id: foe.id }; c.targetId = foe.id;
       this._botStance(c, foe);
       this._botMaintain(c, foe);
-      if (Math.random() < 0.25) this._botCast(c, foe);
+      if (Math.random() < cfg.offlineCastProb) this._botCast(c, foe);
       return;
     }
     this._botMaintain(c, null);
     // Join a teammate's fight (an ally trading with an enemy champion nearby) unless we'd be badly outnumbered.
-    if (c.hp > c.maxHp * 0.55) {
+    if (c.hp > c.maxHp * cfg.offlineJoinHp) {
       const reach = c._role === 'jungle' || c._role === 'support' ? 2600 : 1700;
       let go = null, gd = Infinity;
       for (const a of this.state.champions.values()) {
@@ -1057,6 +1069,7 @@ export class OfflineSim {
     if (this.godMode && target.id === this.localId) return 0;
     if (target.champ && (target._stasisUntil || 0) > this.t) return 0;
     if (target.champ && (target._untargetUntil || 0) > this.t) return 0; // v6.1: untargetable windows take no damage
+    if (src?.isBot && target?.champ && !target?.isBot && this._botCfg.botDmgMul < 1) raw *= this._botCfg.botDmgMul;
     if (src?.champ && target.champ && !byPet) src._lastChampHit = { id: target.id, t: this.t };
     const isMagic = dmgType === 'magic';
     let resist = isMagic
@@ -2785,7 +2798,11 @@ export class OfflineSim {
     if (def.id === 'model' && slot === 'r' && Math.floor(c._res.orbs ?? 0) < (def.kit.res.max)) return; // Model prefers a full magazine of orbs for R
     if (def.kit?.mix) { if (slot === 'r') { if (c._mix.length < 2 || !champFoe) return; } }
     if ((sk.bot === 'opener' || sk.type === 'place') && dist(c, foe) > (sk.range || 600)) return;
-    this._cast(c, { slot, x: foe.x, y: foe.y, id: foe.id }); // hold: tap = quick-cast; drag: no x2,y2
+    const targeted = sk.type === 'target' || sk.type === 'swap' || sk.type === 'attach' || (sk.type === 'dash' && !!sk.toTarget);
+    const jitter = !targeted ? (this._botCfg.offlineAimJitter || 0) : 0;
+    const x = jitter > 0 ? foe.x + (Math.random() - 0.5) * 2 * jitter : foe.x;
+    const y = jitter > 0 ? foe.y + (Math.random() - 0.5) * 2 * jitter : foe.y;
+    this._cast(c, { slot, x, y, id: foe.id }); // hold: tap = quick-cast; drag: no x2,y2
   }
 
   /** Generic skill engine for the skill types (mirrors the contract's fx). */

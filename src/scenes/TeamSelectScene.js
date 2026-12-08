@@ -22,6 +22,7 @@ import { SPELLS, SPELL_IDS, DEFAULT_SPELLS, ROLE_SPELLS, isSpellId, validSpellPa
 import {
   TEAM_INFO, TEAM_SIZE, SELECT_MS, SELECT_BOT_PICK_MS, SELECT_ALL_LOCKED_MS, LOADING_MS, PICK_RATE_MS,
 } from '../../shared/moba/rules.js';
+import { BOT_LEVEL_ORDER, DEFAULT_BOT_LEVEL, normalizeBotLevel, nextBotLevel, getBotLevelMeta } from '../../shared/moba/botLevels.js';
 import { ensureMobaLooks, drawChampionPortrait } from '../entities/moba/looks.js';
 import { LocalDraft, OFFLINE_SELECT_MS } from '../entities/moba/LocalDraft.js';
 import { showSkillTipPanel } from '../entities/moba/MobaHud.js';
@@ -44,6 +45,7 @@ const ORDER = [...CHAMPION_IDS].sort((a, b) => {
 const FILTERS = ['all', ...ROLE_ORDER];
 const SEND_GAP_MS = PICK_RATE_MS + 30;     // stay above the server's rate limit
 const OPTIMISTIC_MS = 900;                 // show our own hover before the server echoes it
+const BOT_LEVEL_KEY = 'bs.botLevel';
 
 // ── Layout (1280×720) ──
 const SLOT = { w: 244, h: 88, step: 95, y: 84, lx: 14, rx: 1280 - 14 - 244 };
@@ -95,6 +97,10 @@ export default class TeamSelectScene extends Phaser.Scene {
     this._unsub = [];
     this._room = d.room || null;
     this._offline = !this._room;
+    let savedBotLevel = DEFAULT_BOT_LEVEL;
+    try { savedBotLevel = normalizeBotLevel(d.botLevel || localStorage.getItem(BOT_LEVEL_KEY), DEFAULT_BOT_LEVEL); } catch (_) { /* default */ }
+    this._botLevel = savedBotLevel;
+    this._botBtn = null;
     this._name = String(d.name || SaveManager.getPlayerName?.() || 'Player').slice(0, 16);
     this._fav = isChampionId(d.champ) ? d.champ : (isChampionId(SaveManager.getTeamChamp()) ? SaveManager.getTeamChamp() : '');
     this._spells = loadSpellPrefs(validSpellPair, DEFAULT_SPELLS);
@@ -339,11 +345,36 @@ export default class TeamSelectScene extends Phaser.Scene {
     }).setOrigin(1, 0.5);
     root.add([this._leftHdr, this._rightHdr]);
     if (this._offline) {
-      root.add(makePill(this, 14, 22, '🤖 OFFLINE PRACTICE', { color: NEON.orange, fontSize: 10 }));
+      root.add(makePill(this, 14, 22, 'OFFLINE PRACTICE', { color: NEON.orange, fontSize: 10 }));
+      this._botBtn = makeButton(this, {
+        x: SLOT.rx + SLOT.w / 2, y: 26, w: SLOT.w, h: 42,
+        label: 'BOT: BEGINNER', sub: 'click · B', color: NEON.teal, fontSize: 13, radius: 10,
+        onClick: () => this._cycleBotLevel(),
+      });
+      root.add(this._botBtn.root);
+      this._paintBotLevel();
     }
     else if (this._data?.custom) {
       root.add(makePill(this, 14, 22, `🏠 ${clipName(this._data.roomName || 'CUSTOM ROOM', 24)}`, { color: NEON.cyan, fontSize: 10 }));
     }
+  }
+
+  _paintBotLevel() {
+    if (!this._botBtn) return;
+    const meta = getBotLevelMeta(this._botLevel);
+    const label = String(tText(`bot.${meta.id}`, meta.shortLabel || meta.name || meta.id)).toUpperCase();
+    const idx = BOT_LEVEL_ORDER.indexOf(meta.id) + 1;
+    this._botBtn.setLabel(`BOT: ${label}`)
+      .setSub(`tier ${idx}/${BOT_LEVEL_ORDER.length} · click / B`);
+    this._botBtn.label.setColor(meta.css);
+    glow(this._botBtn.label, meta.color, 7);
+  }
+
+  _cycleBotLevel() {
+    if (!this._offline) return;
+    this._botLevel = nextBotLevel(this._botLevel);
+    try { localStorage.setItem(BOT_LEVEL_KEY, this._botLevel); } catch (_) { /* ignore */ }
+    this._paintBotLevel();
   }
 
   // ───────────────────────── lane chips + champion grid ─────────────────────────
@@ -846,6 +877,7 @@ export default class TeamSelectScene extends Phaser.Scene {
       }
       if (k === 'd' || k === 'D') { this._togglePicker('d'); return; }
       if (k === 'f' || k === 'F') { this._togglePicker('f'); return; }
+      if (this._offline && (k === 'b' || k === 'B')) { AudioManager.uiClick(); this._cycleBotLevel(); return; }
       if (k === 'Enter') { this._lockIn(); return; }
       const vis = this._visibleOrder();
       const dir = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -COLS, ArrowDown: COLS }[k];
@@ -1241,7 +1273,7 @@ export default class TeamSelectScene extends Phaser.Scene {
       const enemies = this._sim.champs.filter((c) => c.team === 'red')
         .map((c) => ({ champ: c.champ, name: c.name, spells: [c.spellD, c.spellF], role: c.role }));
       this._handedOff = true;
-      this.scene.start('TeamModeScene', { offline: true, champ, spells, name: this._name, allies, enemies });
+      this.scene.start('TeamModeScene', { offline: true, champ, spells, name: this._name, allies, enemies, botLevel: this._botLevel });
       return;
     }
     const room = this._room;

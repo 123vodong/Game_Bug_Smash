@@ -11,7 +11,9 @@
 
 import { CHAMPIONS, CHAMPION_IDS, ROLE_ORDER, isChampionId } from '../../../shared/moba/champions.js';
 import { SPELLS, SPELL_IDS, DEFAULT_SPELLS, ROLE_SPELLS, validSpellPair } from '../../../shared/moba/spells.js';
+import { BOT_LEVEL_ORDER, DEFAULT_BOT_LEVEL, normalizeBotLevel, nextBotLevel, getBotLevelMeta } from '../../../shared/moba/botLevels.js';
 import { SaveManager } from '../../core/SaveManager.js';
+import { AudioManager } from '../../core/AudioManager.js';
 import { t, tText } from '../../core/I18n.js';
 import { HATS, isHatUnlocked } from '../../data/cosmetics.js';
 import { getPid } from '../../core/Identity.js';
@@ -22,6 +24,7 @@ import { UI_ICONS, champCrestSvg, spellIconHtml, laneIconHtml } from '../hud/sel
 import { WORLD_5V5 } from '../../entities/moba/world.js'; // online matches always play on the Open Office: the 3D renderer builds walls/bushes/nav from source.world
 
 const SPELL_KEY = 'bugsmash.team.spells';
+const BOT_LEVEL_KEY = 'bs.botLevel';
 const ROOM_TYPE = 'team_custom';
 const ROOM_MAX_HUMANS = 10;
 const PER_SIDE = 5;
@@ -63,6 +66,14 @@ function parseSpells(params) {
   const q = (params.get('spells') || '').split(',');
   return validSpellPair(q[0], q[1]) ? q.slice(0, 2) : loadSpells();
 }
+function loadBotLevel() {
+  try { return normalizeBotLevel(localStorage.getItem(BOT_LEVEL_KEY), DEFAULT_BOT_LEVEL); } catch (_) { return DEFAULT_BOT_LEVEL; }
+}
+function saveBotLevel(level) {
+  try { localStorage.setItem(BOT_LEVEL_KEY, normalizeBotLevel(level, DEFAULT_BOT_LEVEL)); } catch (_) { /* ignore */ }
+}
+const botTierLabel = (meta) => String(tText(`bot.${meta.id}`, meta.shortLabel || meta.name || meta.id)).toUpperCase();
+const botTierDesc = (meta) => String(tText(`bot.${meta.id}Desc`, meta.desc || ''));
 
 function showToast(msg) {
   const el = document.createElement('div');
@@ -168,9 +179,10 @@ function runOfflineDraft({ champ, name, spells, hat }) {
   });
 }
 
-export async function launchOffline({ champ, name, spells, hat, sandbox = false, lobbyMs = 0, world, practiceGround = false, draft = !sandbox && !practiceGround } = {}, deps, onStop, matchOpts = {}) {
+export async function launchOffline({ champ, name, spells, hat, botLevel, sandbox = false, lobbyMs = 0, world, practiceGround = false, draft = !sandbox && !practiceGround } = {}, deps, onStop, matchOpts = {}) {
   const { createSimSource } = await import('../core/SimSource.js');
   const useHat = hat !== undefined ? hat : getHat();
+  const useBotLevel = normalizeBotLevel(botLevel !== undefined ? botLevel : loadBotLevel(), DEFAULT_BOT_LEVEL);
   let allies, enemies;
   if (draft) {
     const r = await runOfflineDraft({ champ, name, spells, hat: useHat });
@@ -178,7 +190,7 @@ export async function launchOffline({ champ, name, spells, hat, sandbox = false,
     ({ champ, spells, allies, enemies } = r);
   }
   const source = await createSimSource({
-    offline: { champ, name: name || 'Intern', spells, hat: useHat, sandbox, lobbyMs, world, practiceGround, allies, enemies }
+    offline: { champ, name: name || 'Intern', spells, hat: useHat, botLevel: useBotLevel, sandbox, lobbyMs, world, practiceGround, allies, enemies }
   });
   return runMatch(source, deps, onStop, matchOpts);
 }
@@ -369,6 +381,10 @@ const SELECT_CSS = `
 #bs3d-select .btn-cyan:hover{filter:brightness(1.16);border-color:#5ef2e6}
 #bs3d-select .btn-violet{border:1px solid #9c6fd1;background:linear-gradient(155deg,#352148,#130d1c);color:#f2e5ff}
 #bs3d-select .btn-violet:hover{filter:brightness(1.16);border-color:#c6a4f2}
+#bs3d-select .btn-bot{border:1px solid rgba(124,158,178,.42);border-color:color-mix(in srgb,var(--bot-c,#6ee7b7) 55%,rgba(124,158,178,.32));background:linear-gradient(155deg,#101d2a,#081018);color:#d7e5f0;padding:0 12px;gap:6px}
+#bs3d-select .btn-bot:hover{filter:brightness(1.16);border-color:var(--bot-c,#6ee7b7)}
+#bs3d-select .bot-dot{width:8px;height:8px;border-radius:50%;background:var(--bot-c,#6ee7b7);box-shadow:0 0 8px var(--bot-c,#6ee7b7);flex-shrink:0}
+#bs3d-select .bot-lvl-name{color:var(--bot-c,#6ee7b7);font-weight:850}
 #bs3d-select .btn-ghost{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 11px;border:1px solid rgba(200,155,60,.48);border-radius:3px;background:#09131d;color:#d8c488;font:750 12px "Segoe UI",system-ui,sans-serif;letter-spacing:.06em;cursor:pointer;transition:border-color .14s,color .14s}
 #bs3d-select .btn-ghost:hover{border-color:#f0d58a;color:#fff}
 
@@ -441,6 +457,12 @@ const CUSTOM_CSS = `
 #bs3d-custom .seat.me .seat-tag{color:#f0d58a}
 #bs3d-custom .room-foot{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-top:14px;padding-top:12px;border-top:1px solid rgba(114,158,182,.16)}
 #bs3d-custom .wait-note{display:inline-flex;align-items:center;gap:7px;color:#f0d58a;font-weight:700;font-size:13px}
+#bs3d-custom .bot-seg{display:inline-flex;align-items:center;gap:3px;padding:3px;border-radius:3px;background:#070f18;border:1px solid rgba(114,158,182,.26);flex-wrap:wrap}
+#bs3d-custom .bot-seg-ic{display:inline-flex;align-items:center;padding:0 6px;color:#8ea6ba}
+#bs3d-custom .bot-pill{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 9px;border-radius:2px;border:1px solid transparent;background:transparent;color:#8ea6ba;font:750 11px "Segoe UI",system-ui,sans-serif;letter-spacing:.05em;text-transform:uppercase;cursor:pointer;transition:border-color .14s,color .14s,background .14s}
+#bs3d-custom .bot-pill:hover{color:#eef4f8;background:rgba(114,158,182,.12)}
+#bs3d-custom .bot-pill.on{border-color:var(--bot-c,#6ee7b7);background:linear-gradient(160deg,rgba(18,34,48,.96),rgba(9,16,25,.98));color:#ffffff;box-shadow:inset 0 0 10px rgba(255,255,255,.06)}
+#bs3d-custom .bot-dot{width:7px;height:7px;border-radius:50%;background:var(--bot-c,#6ee7b7);box-shadow:0 0 7px var(--bot-c,#6ee7b7);flex-shrink:0}
 @media(max-width:720px){
   #bs3d-custom .cols{grid-template-columns:1fr}
   #bs3d-custom .rrow{grid-template-columns:1fr auto}
@@ -462,6 +484,7 @@ function showSelect(deps, preset = {}) {
   let activeSkill = 'q';
   let openSpellSlot = -1;
   let lastHoverPoseMs = 0;
+  let botLevel = preset.botLevel !== undefined ? normalizeBotLevel(preset.botLevel, DEFAULT_BOT_LEVEL) : loadBotLevel();
 
   const career = getCareer();
   const unlockedHats = HATS.filter((x) => isHatUnlocked(x, career));
@@ -559,6 +582,11 @@ function showSelect(deps, preset = {}) {
                 <button type="button" id="off" class="btn btn-primary">
                   <span class="ic">${UI_ICONS.play}</span>
                   <span>PLAY VS BOTS</span>
+                </button>
+                <button type="button" id="bot-lvl-off" class="btn btn-bot" title="Cycle offline bot difficulty">
+                  <span class="ic">${UI_ICONS.bot}</span>
+                  <span class="bot-dot"></span>
+                  <span>BOT: <span class="bot-lvl-name"></span></span>
                 </button>
                 <button type="button" id="sbx" class="btn btn-amber">
                   <span class="ic">${UI_ICONS.sandbox}</span>
@@ -961,10 +989,22 @@ function showSelect(deps, preset = {}) {
     window.removeEventListener('keydown', onKey);
   };
 
+  const botLvlBtn = $('#bot-lvl-off');
+  const botLvlNameEl = botLvlBtn.querySelector('.bot-lvl-name');
+  const renderBotLevel = () => {
+    const meta = getBotLevelMeta(botLevel);
+    const label = botTierLabel(meta);
+    const desc = botTierDesc(meta);
+    botLvlBtn.style.setProperty('--bot-c', meta.css);
+    botLvlBtn.title = `${meta.name}: ${desc} (Click to cycle bot difficulty)`;
+    botLvlNameEl.textContent = label;
+  };
+
   renderGrid();
   renderHeroHeader();
   renderSkills();
   renderSpells();
+  renderBotLevel();
 
   const go = async (kind) => {
     if (!validSpellPair(spells[0], spells[1])) {
@@ -973,15 +1013,16 @@ function showSelect(deps, preset = {}) {
     }
     setError('');
     saveSpells(spells);
+    saveBotLevel(botLevel);
     const sp = spells.slice(0, 2);
     const name = nameEl.value.trim() || 'Intern';
     try { SaveManager.setPlayerName?.(name); SaveManager.setHat?.(hat); SaveManager.setTeamChamp?.(champ); } catch (_) { /* ignore */ }
     stage.triggerLock();
-    const back = () => showSelect(deps, { champ, name, spells: sp, hat });
+    const back = () => showSelect(deps, { champ, name, spells: sp, hat, botLevel });
     const matchOpts = { onPlayAgain: back };
     try {
-      if (kind === 'online') await launchOnline({ champ, name, spells: sp, hat }, deps, back, () => launchOffline({ champ, name, spells: sp, hat }, deps, back, matchOpts), matchOpts);
-      else await launchOffline({ champ, name, spells: sp, hat, sandbox: kind === 'sandbox' }, deps, back, matchOpts);
+      if (kind === 'online') await launchOnline({ champ, name, spells: sp, hat }, deps, back, () => launchOffline({ champ, name, spells: sp, hat, botLevel }, deps, back, matchOpts), matchOpts);
+      else await launchOffline({ champ, name, spells: sp, hat, botLevel, sandbox: kind === 'sandbox' }, deps, back, matchOpts);
     } catch (e) {
       console.warn('[three] launch failed', e);
       if (kind === 'online') { setError("Can't reach the server: " + String(e && e.message || e).slice(0, 80)); }
@@ -991,6 +1032,12 @@ function showSelect(deps, preset = {}) {
 
   $('#back-menu').onclick = () => goMenu(deps);
   $('#off').onclick = () => go('offline');
+  botLvlBtn.onclick = () => {
+    botLevel = nextBotLevel(botLevel);
+    saveBotLevel(botLevel);
+    AudioManager.uiClick?.();
+    renderBotLevel();
+  };
   $('#sbx').onclick = () => go('sandbox');
   $('#on').onclick = () => go('online');
   $('#cust').onclick = () => showCustom(deps, { champ, name: nameEl.value.trim() || getName() || 'Intern', hat });
@@ -1202,7 +1249,10 @@ function showCustom(deps, preset = {}) {
         sides[team].push({ id: key, name: String(ch.name || 'Player'), host: key === hostId, me: key === me });
         if (key === me) myTeam = team;
       });
-      const botLevel = (st.botLevel === 'normal' || st.botLevel === 'hard') ? st.botLevel : 'easy';
+      const botLevel = normalizeBotLevel(st.botLevel, DEFAULT_BOT_LEVEL);
+      const botMeta = getBotLevelMeta(botLevel);
+      const botName = botTierLabel(botMeta);
+      const botDesc = botTierDesc(botMeta);
       const inviteUrl = `${location.origin}${location.pathname}?room=${encodeURIComponent(room.roomId)}&renderer=3d`;
 
       const renderSeats = (list) => {
@@ -1222,6 +1272,12 @@ function showCustom(deps, preset = {}) {
       const sideBtnLabel = (isMine, sideName) => (isMine
         ? `<span class="ic">${UI_ICONS.check}</span><span>YOUR SIDE</span>`
         : `<span>JOIN ${sideName}</span>`);
+
+      const botPillsHtml = BOT_LEVEL_ORDER.map((id) => {
+        const m = getBotLevelMeta(id);
+        const on = id === botLevel;
+        return `<button type="button" class="bot-pill${on ? ' on' : ''}" data-bot-lvl="${esc(id)}" style="--bot-c:${esc(m.css)}" title="${esc(m.name)}: ${esc(botTierDesc(m))}"><span class="bot-dot"></span><span>${esc(botTierLabel(m))}</span></button>`;
+      }).join('');
 
       roomView.innerHTML = `
         <div class="panel">
@@ -1256,10 +1312,13 @@ function showCustom(deps, preset = {}) {
           </div>
 
           <div class="room-foot">
-            <div style="color:#8ea6ba;font-size:13px">Bots fill empty seats &middot; Bot level: <b style="color:#f0d58a">${esc(botLevel.toUpperCase())}</b></div>
+            <div>
+              <div style="color:#8ea6ba;font-size:13px">Bots fill empty seats &middot; Bot level: <b style="color:${esc(botMeta.css)}">${esc(botName)}</b></div>
+              ${botDesc ? `<div style="color:#7892a8;font-size:12px;margin-top:3px">${esc(botDesc)}</div>` : ''}
+            </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
               ${isHost
-                ? `<button type="button" id="bot-lvl" class="b-ghost"><span class="ic">${UI_ICONS.bot}</span><span>BOT: ${esc(botLevel.toUpperCase())}</span></button><button type="button" id="start-now" class="b"><span class="ic">${UI_ICONS.play}</span><span>${esc(cleanLabel(t('ui.startNow')) || 'START NOW')}</span></button>`
+                ? `<div id="bot-lvl" class="bot-seg" role="group" aria-label="Bot difficulty"><span class="bot-seg-ic" title="Bot difficulty">${UI_ICONS.bot}</span>${botPillsHtml}</div><button type="button" id="start-now" class="b"><span class="ic">${UI_ICONS.play}</span><span>${esc(cleanLabel(t('ui.startNow')) || 'START NOW')}</span></button>`
                 : `<span class="wait-note"><span class="ic">${UI_ICONS.rotate}</span><span>Waiting for host to start...</span></span>`}
             </div>
           </div>
@@ -1278,12 +1337,14 @@ function showCustom(deps, preset = {}) {
       if (jb && !jb.disabled) jb.onclick = () => { try { room.send('side', { team: 'blue' }); } catch (_) { /* ignore */ } };
       const jr = roomView.querySelector('#join-red');
       if (jr && !jr.disabled) jr.onclick = () => { try { room.send('side', { team: 'red' }); } catch (_) { /* ignore */ } };
-      const bl = roomView.querySelector('#bot-lvl');
-      if (bl) bl.onclick = () => {
-        const order = ['easy', 'normal', 'hard'];
-        const next = order[(order.indexOf(botLevel) + 1) % order.length];
-        try { room.send('botLevel', { level: next }); } catch (_) { /* ignore */ }
-      };
+      roomView.querySelectorAll('#bot-lvl .bot-pill').forEach((btn) => {
+        btn.onclick = () => {
+          const next = normalizeBotLevel(btn.dataset.botLvl, DEFAULT_BOT_LEVEL);
+          if (next === botLevel) return;
+          AudioManager.uiClick?.();
+          try { room.send('botLevel', { level: next }); } catch (_) { /* ignore */ }
+        };
+      });
       const sn = roomView.querySelector('#start-now');
       if (sn) sn.onclick = () => { try { room.send('startNow'); } catch (_) { /* ignore */ } };
     };
@@ -1340,7 +1401,8 @@ export async function start({ scene, params, Renderer, Room } = {}) {
     return null;
   }
   if (scene === 'lobby' || scene === 'select') {
-    showSelect(deps, { champ, name });
+    const blParam = p.get('botLevel');
+    showSelect(deps, { champ, name, botLevel: blParam ? normalizeBotLevel(blParam, DEFAULT_BOT_LEVEL) : undefined });
     return null;
   }
   if (!scene || scene === 'menu') { // 3D main menu (src/three/menu/menu.js)
@@ -1379,15 +1441,17 @@ export async function start({ scene, params, Renderer, Room } = {}) {
   }
   if (scene === 'team' && isChampionId(champ)) {
     const spells = parseSpells(p);
-    const back = () => showSelect(deps, { champ, name, spells });
+    const blParam = p.get('botLevel');
+    const botLevel = blParam ? normalizeBotLevel(blParam, DEFAULT_BOT_LEVEL) : loadBotLevel();
+    const back = () => showSelect(deps, { champ, name, spells, botLevel });
     const matchOpts = { onPlayAgain: back };
     const lq = p.get('lobby');
     if (p.get('offline') === '1') {
-      return launchOffline({ champ, name, spells, draft: false, sandbox: p.get('sandbox') === '1', lobbyMs: lq != null && Number.isFinite(Number(lq)) ? Number(lq) : 0 }, deps, back, matchOpts);
+      return launchOffline({ champ, name, spells, botLevel, draft: false, sandbox: p.get('sandbox') === '1', lobbyMs: lq != null && Number.isFinite(Number(lq)) ? Number(lq) : 0 }, deps, back, matchOpts);
     }
     try { return await launchOnline({ champ, name, spells }, deps, back, null, matchOpts); } catch (e) {
       console.warn('[three] online join failed, offline fallback', e);
-      return launchOffline({ champ, name, spells, draft: false }, deps, back, matchOpts);
+      return launchOffline({ champ, name, spells, botLevel, draft: false }, deps, back, matchOpts);
     }
   }
   showSelect(deps, { champ, name });

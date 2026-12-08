@@ -7,8 +7,9 @@
 //   --human=lane  EP-05 newcomer check: one PASSIVE human stands in front of its mid outer tower (idle →
 //                 only auto-attacks what walks into range, never chases) — deaths in the first 5:00 reported
 //   --feed        print every feed/announce line
-//   --botskill=L  force the bot skill level: easy | normal | hard (default: the room's pick — normal
-//                 for bots-only, the humans' average MMR otherwise; the harness human is new → easy)
+//   --botskill=L  force the bot skill level: beginner | basic | standard | advanced | expert
+//                 (legacy aliases easy | normal | hard also work; default: the room's pick — advanced
+//                 for bots-only, the humans' average MMR otherwise)
 //   --champ=ID    champion for the harness human (with --human)
 //   --feature=A,B balance read: bots draft each listed champion (in its lane) on exactly one team,
 //                 blue in even matches and red in odd ones (the other team never gets it)
@@ -39,7 +40,7 @@ const MAX_MIN = Number(positional[1] || 45);
 const QUIET = !!flag('quiet', false);
 const FEED = !!flag('feed', false);
 const HUMAN = flag('human', '');
-const BOTSKILL = flag('botskill', '');   // easy | normal | hard (default: the room's own pick)
+const BOTSKILL = flag('botskill', '');   // beginner | basic | standard | advanced | expert (legacy aliases supported)
 const FEATURE = String(flag('feature', '') || '').split(',').filter(Boolean);   // champion ids, see --feature
 const JITTER = Number(flag('jitter', 0)) || 0;
 let seed = Number(flag('seed', Date.now() % 100000));

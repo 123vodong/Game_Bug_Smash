@@ -140,8 +140,30 @@ export function createKit(b) {
     }
   };
 
-  /** Registers a scrubbable 5-beat parametric AAA effect on the shared VfxPool. */
-  k.spawnEffect = (spec) => (b.vfxPool ? b.vfxPool.spawnEffect(spec) : null);
+  /** Registers a scrubbable 5-beat parametric AAA effect on the shared VfxPool.
+   * Captures the active dispatch scope (local/ult/origin) so delayed Beat-3 climax calls to
+   * k.shake / k.impactPost / k.bloomPulse obey the same locality and ult-only screen-FX rules. */
+  k.spawnEffect = (spec) => {
+    if (!b.vfxPool || !spec) return null;
+    if (typeof b.getFxScope === 'function' && typeof b.withFxScope === 'function' && typeof spec.onUpdate === 'function') {
+      const sc = b.getFxScope();
+      const capLocal = !!sc.local;
+      const capUlt = !!sc.ult;
+      const capX = sc.x;
+      const capY = sc.y;
+      const origUpdate = spec.onUpdate;
+      const origInit = spec.onInit;
+      const wrapped = {
+        ...spec,
+        onInit: typeof origInit === 'function'
+          ? (ctx) => b.withFxScope(capLocal, capUlt, capX, capY, () => origInit(ctx))
+          : origInit,
+        onUpdate: (t, dt, beats, ctx) => b.withFxScope(capLocal, capUlt, capX, capY, () => origUpdate(t, dt, beats, ctx)),
+      };
+      return b.vfxPool.spawnEffect(wrapped);
+    }
+    return b.vfxPool.spawnEffect(spec);
+  };
 
   /** Direct reference to the shared VfxPool registry (borrowMesh, borrowLightning, borrowTrail, geoLib, stats). */
   k.vfxPool = b.vfxPool || null;

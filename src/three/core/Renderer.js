@@ -28,12 +28,19 @@ import { FOUNTAIN_RADIUS as FOUNTAIN_R } from '../../../shared/moba/rules.js'; /
 import { AudioManager } from '../../core/AudioManager.js';
 
 const S = 0.01; // sim px -> world units (same scale as the spike: world y maps to scene z)
+const AUDIO_CULL_DIST = 1850; // sim px (~18.5 world units; keeps off-screen lane fights silent)
 const BLOOM_BASE_STRENGTH = 0.32;
 const BLOOM_RADIUS = 0.28;
 const BLOOM_THRESHOLD = 1.06;
 const noop = () => {};
 const CAST_FX = new Set(['proj', 'circle', 'dash', 'blink', 'zone', 'cone', 'line', 'arc', 'tgt', 'buff', 'heal', 'obj', 'serve', 'deliver', 'rewind']);
 const OFFENSIVE_FX = new Set(['proj', 'circle', 'dash', 'zone', 'cone', 'line', 'arc', 'tgt', 'obj', 'serve', 'deliver']);
+const SKILL_FX = new Set([
+  'proj', 'circle', 'area', 'dash', 'blink', 'zone', 'cone', 'line', 'arc', 'tgt', 'zap',
+  'buff', 'heal', 'obj', 'serve', 'deliver', 'rewind', 'spell', 'stance', 'cc', 'pinBoom',
+  'suppress', 'echoFire', 'timeboxEnd', 'revive', 'untarget', 'gping', 'tether', 'link',
+  'shadow', 'arena', 'attach', 'reloadEnd',
+]);
 
 async function opt(path, names) {
   try {
@@ -495,6 +502,88 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
   // Glue between modules (kept here so the modules stay independent of each other).
   const offs = [];
   let endSfxPlayed = false, lastAtkAt = 0, deadFilter = false;
+  let camCx = 0, camCy = 0, camHalfW = 800, camViewReady = false;
+  const prevDead = new Map();
+  const prevAlive = new Map();
+  let prevLevel = 0, prevRecalling = false;
+  function updateCamAudioView() {
+    cameraView();
+    camCx = view.x + view.width * 0.5;
+    camCy = view.y + view.height * 0.5;
+    camHalfW = Math.max(400, view.width * 0.5);
+    camViewReady = true;
+    return view;
+  }
+  function spatialAt(x, y, isLocal) {
+    if (isLocal) return { gain: 1, pan: 0 };
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    if (!camViewReady) updateCamAudioView();
+    const d = Math.hypot(x - camCx, y - camCy);
+    if (d > AUDIO_CULL_DIST) return null;
+    const t = 1 - d / AUDIO_CULL_DIST;
+    const gain = 0.14 + 0.56 * t * t;
+    const pan = Math.max(-0.8, Math.min(0.8, (x - camCx) / (camHalfW * 1.15)));
+    return { gain, pan };
+  }
+  function syncStateAudio(st, srvNow) {
+    if (!st) return;
+    if (st.phase === 'lobby' || st.phase === 'select' || st.phase === 'loading') {
+      if (prevDead.size) prevDead.clear();
+      if (prevAlive.size) prevAlive.clear();
+      prevLevel = 0;
+      prevRecalling = false;
+      return;
+    }
+    const me = st.champions && st.champions.get ? st.champions.get(source.localId) : null;
+    if (st.champions && st.champions.forEach) {
+      st.champions.forEach((c, key) => {
+        if (!c) return;
+        const id = c.id || key;
+        const dead = !!c.dead;
+        const wasDead = prevDead.get(id);
+        prevDead.set(id, dead);
+        if (wasDead === false && dead) {
+          if (id === source.localId) {
+            try { AudioManager.teamDeath?.(true); } catch (_) { /* ignore */ }
+          } else if (spatialAt(c.x, c.y, false)) {
+            try { AudioManager.teamDeath?.(false); } catch (_) { /* ignore */ }
+          }
+        }
+      });
+    }
+    if (st.structures && st.structures.forEach) {
+      st.structures.forEach((s, key) => {
+        if (!s) return;
+        const id = s.id || key;
+        const alive = s.alive !== false && (s.hp == null || s.hp > 0);
+        const wasAlive = prevAlive.get(id);
+        prevAlive.set(id, alive);
+        if (wasAlive === true && !alive) {
+          try { AudioManager.towerDown?.(!!(me && s.team === me.team)); } catch (_) { /* ignore */ }
+        }
+      });
+    }
+    if (me) {
+      const lv = me.level || 1;
+      if (prevLevel > 0 && lv > prevLevel) {
+        try { AudioManager.levelUp?.(); } catch (_) { /* ignore */ }
+      }
+      prevLevel = lv;
+      const recalling = !me.dead && (!!me.recalling || (me.recallUntil || 0) > srvNow);
+      if (!prevRecalling && recalling) {
+        try { AudioManager.recallStart?.(); } catch (_) { /* ignore */ }
+      } else if (prevRecalling && !recalling && !me.dead) {
+        const f = source.world && source.world.fountain && source.world.fountain[me.team];
+        if (f && Math.hypot(me.x - f.x, me.y - f.y) < 420) {
+          try { AudioManager.recallDone?.(); } catch (_) { /* ignore */ }
+        }
+      }
+      prevRecalling = recalling;
+    } else {
+      prevLevel = 0;
+      prevRecalling = false;
+    }
+  }
   function checkPhaseEndSfx(st) {
     if (endSfxPlayed || !st) return;
     if (st.phase !== 'ended' && !st.winner) return;
@@ -532,7 +621,10 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       input.hooks.clickMark = (x, y, attack) => mods.fx?.clickMark?.(x, y, attack);
       input.hooks.ping = (p) => {
         mods.fx?.pingWorld?.(p.x, p.y, p.enemy);
-        try { AudioManager.uiClick?.(); } catch (_) { /* ignore */ }
+        try {
+          if (AudioManager.ping) AudioManager.ping(!!p.enemy);
+          else AudioManager.uiClick?.();
+        } catch (_) { /* ignore */ }
         if (hud && hud.toast) hud.toast(p.enemy ? 'Danger here! (bug spotted)' : 'On my way!', p.enemy ? '#ff8a8a' : '#9fdcff', 1100);
       };
     }
@@ -551,13 +643,20 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       const sub = (t, fn) => { const o = source.on(t, (m) => { if (!disposed) { try { fn(m); } catch (e) { console.error('[Renderer] glue', t, e); } } }); if (typeof o === 'function') offs.push(o); };
       sub('atk', (arr) => {
         if (!Array.isArray(arr)) return;
+        const st = source.state && source.state();
         for (const a of arr) {
           if (!a) continue;
           if (units) { units.attack(a.f, a.t); units.flash(a.t); }
-          if (a.f === source.localId) {
-            lastAtkAt = Date.now();
-            sfx('atk', 120, () => AudioManager.smashHit?.());
-          }
+          const isLocal = a.f === source.localId;
+          if (isLocal) lastAtkAt = Date.now();
+          const attacker = st?.champions?.get?.(a.f) || null;
+          if (!isLocal && !attacker) continue; // ignore noisy minion-on-minion spam
+          const sp = spatialAt(attacker ? attacker.x : 0, attacker ? attacker.y : 0, isLocal);
+          if (!sp) continue;
+          sfx(isLocal ? 'atk_me' : 'atk_near', isLocal ? 90 : 140, () => {
+            if (AudioManager.champAttack) AudioManager.champAttack(attacker?.champ || '', !!a.r, sp);
+            else if (isLocal) AudioManager.smashHit?.();
+          });
         }
       });
       sub('fx', (m) => {
@@ -567,15 +666,62 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
           else if (m.k === 'dash' && m.sid != null) units.lunge(m.sid);
         }
         if (m.sid === source.localId && OFFENSIVE_FX.has(m.k)) lastAtkAt = Date.now();
-        if (m.sid === source.localId && CAST_FX.has(m.k)) {
-          sfx('cast', 120, () => {
+        const st = source.state && source.state();
+        const ch = m.sid != null ? st?.champions?.get?.(m.sid) : null;
+        const tgt = (!ch && m.id != null) ? (st?.champions?.get?.(m.id) || st?.units?.get?.(m.id) || null) : null;
+        const fxX = Number.isFinite(m.x) ? m.x : (Number.isFinite(m.x1) ? m.x1 : (Number.isFinite(m.x0) ? m.x0 : (ch ? ch.x : tgt?.x)));
+        const fxY = Number.isFinite(m.y) ? m.y : (Number.isFinite(m.y1) ? m.y1 : (Number.isFinite(m.y0) ? m.y0 : (ch ? ch.y : tgt?.y)));
+        const isLocal = m.sid === source.localId || m.id === source.localId;
+        const sp = spatialAt(fxX, fxY, isLocal);
+        if (!sp) return;
+
+        if (m.k === 'hit') {
+          if (m.id === source.localId) {
+            sfx('hit', 180, () => (AudioManager.hit ? AudioManager.hit() : AudioManager.smashHit?.()));
+          }
+          return;
+        }
+        if (m.k === 'trapTrigger' || ((m.k === 'trapEnd' || m.k === 'objEnd') && (m.boom || m.trigger))) {
+          sfx('trap', 110, () => AudioManager.trapTrigger?.(sp));
+          return;
+        }
+        if (m.k === 'tp') {
+          sfx('portal', 140, () => {
+            if (AudioManager.portalWarp) AudioManager.portalWarp(sp);
+            else AudioManager.champSkill?.({ champId: ch?.champ || '', slot: m.slot || '', kind: 'blink', color: m.color, spatial: sp });
+          });
+          return;
+        }
+        if (m.k === 'knock') {
+          if (m.wall) {
+            sfx('cc', 150, () => AudioManager.champSkill?.({ champId: ch?.champ || '', kind: 'knock', wall: true, color: m.color, spatial: sp }));
+          }
+          return;
+        }
+        if (!SKILL_FX.has(m.k)) return;
+
+        let key = isLocal ? 'cast_me' : 'cast_near';
+        let minMs = isLocal ? 85 : 160;
+        if (m.slot === 'r') { key = 'ult'; minMs = 200; }
+        else if (m.k === 'cc') { key = 'cc'; minMs = 150; }
+        else if (m.k === 'pinBoom') { key = 'pin'; minMs = 70; }
+        sfx(key, minMs, () => {
+          if (AudioManager.champSkill) {
+            AudioManager.champSkill({
+              champId: ch?.champ || '',
+              slot: m.slot || '',
+              kind: m.k,
+              spell: m.spell || '',
+              ccType: m.type || '',
+              wall: !!m.wall,
+              color: m.color,
+              spatial: sp,
+            });
+          } else if (isLocal && CAST_FX.has(m.k)) {
             if (m.k === 'buff' || m.k === 'heal') AudioManager.skillPickup?.('buff');
             else AudioManager.uiClick?.();
-          });
-        }
-        if (m.k === 'hit' && m.id === source.localId) {
-          sfx('hit', 180, () => (AudioManager.hit ? AudioManager.hit() : AudioManager.smashHit?.()));
-        }
+          }
+        });
       });
       sub('gold', (m) => {
         if (m && m.n > 0) sfx('gold', 250, () => AudioManager.reward?.());
@@ -677,7 +823,9 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       checkPhaseEndSfx(state);
       call(mods.input, 'update', dtS);
       camBox.update(dtS, reducedMotion ? 0 : ((mods.fx && mods.fx.shakeAmt) || 0));
+      updateCamAudioView();
       ctx.state = state; ctx.srvNow = source.srvNow(); ctx.dtSec = effectiveDtS; ctx.t = clock.t / 1000; ctx.camera = camBox.camera;
+      syncStateAudio(state, ctx.srvNow);
       call(mods.world, 'update', ctx);
       const pred = source.kind === 'online' && mods.input ? mods.input.pred : null; // local champion drawn at the predicted position online
       call(mods.units, 'sync', state, effectiveDtS, ctx.t, pred, ctx);
@@ -703,7 +851,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
           canvas.style.filter = wantGray ? 'grayscale(0.85) brightness(0.84)' : '';
         }
         if (mods.hud) {
-          call(mods.hud, 'update', { st: state, me, mePos: (mods.input && mods.input.pred) || null, view: cameraView(), selectedId: mods.input ? mods.input.selectedId : null,
+          call(mods.hud, 'update', { st: state, me, mePos: (mods.input && mods.input.pred) || null, view, selectedId: mods.input ? mods.input.selectedId : null,
             canShop: canShop(me), phase: state && state.phase, hidden: bushHidden(state, me), held: mods.input && mods.input.heldInfo ? mods.input.heldInfo() : null, srvNow: ctx.srvNow, now: Date.now(), myId: source.localId, mode });
         }
       }
@@ -753,6 +901,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     setDoor(id, state) { call(mods.world, 'setDoor', id, state); },
     dispose() {
       if (disposed) return; disposed = true;
+      prevDead.clear(); prevAlive.clear();
       canvas.style.filter = ''; deadFilter = false;
       if (typeof document !== 'undefined' && document.body) {
         document.body.classList.remove('bs-low-fx');
