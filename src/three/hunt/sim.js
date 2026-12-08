@@ -27,6 +27,7 @@ const ENDLESS_START_MS = 45000, ENDLESS_CAP_MS = 65000, ENDLESS_WAVE_ADD_MS = 22
 const DASH_DUR_MS = 260, DASH_CD_MS = 2200, DASH_SPEED_MUL = 1.6;
 const DUCK_SHIELD_MS = 3000, DUCK_SHIELD_SPEED = 1.15;
 const MAGNET_PULL_SPEED = 420;
+const EXTRA_BUG_TYPES = ['bug-null', 'bug-ladybug', 'bug-beetle', 'bug-race'];
 
 export const HUNT_PERKS = {
   overclock_swing: {
@@ -121,6 +122,8 @@ export class HuntSim extends Emitter {
     this.hold = false; this._pressAt = 0;
     this.bugs = []; this.totalSpawned = 0; this.totalKilled = 0; this.totalBugs = 0;
     this.pickups = []; this.effects = {}; this._extraBugOnHit = 0; this._nid = 1;
+    this._smashRes = { hit: false, killed: false };
+    this._hasLastPos = false; this._lx = 0; this._ly = 0;
     this.result = null; this.failMessage = null; this.talk = null;
     this.deadlineProgress = 0;
 
@@ -169,7 +172,7 @@ export class HuntSim extends Emitter {
   }
   _recalcSpeedMul() {
     let mul = 1 + 0.22 * this.perkStacks('caffeine_dash');
-    for (const id of Object.keys(this.effects)) {
+    for (const id in this.effects) {
       const m = this.effects[id].modifiers;
       if (m.speedBoost) mul *= m.speedBoost;
       if (m.slowPlayer) mul *= m.slowPlayer;
@@ -339,11 +342,16 @@ export class HuntSim extends Emitter {
     this.emit('bugRespawn', { bug: b });
   }
   _trySmash(b, dmg) {
-    if (!b.alive || !b.visible) return { hit: false, killed: false };
-    if (this.now - b.lastSmashAt < SMASH_COOLDOWN_MS) return { hit: false, killed: false };
+    const res = this._smashRes;
+    if (!b.alive || !b.visible || this.now - b.lastSmashAt < SMASH_COOLDOWN_MS) {
+      res.hit = false; res.killed = false;
+      return res;
+    }
     b.lastSmashAt = this.now; b.hp -= dmg; b.flashUntil = this.now + 60;
-    if (b.hp <= 0) { b.alive = false; b.visible = false; this.totalKilled++; return { hit: true, killed: true }; }
-    return { hit: true, killed: false };
+    res.hit = true;
+    if (b.hp <= 0) { b.alive = false; b.visible = false; this.totalKilled++; res.killed = true; }
+    else res.killed = false;
+    return res;
   }
   _handleBugKill(b, { fromNova = false } = {}) {
     this._releaseClock();
@@ -371,7 +379,9 @@ export class HuntSim extends Emitter {
     const r = 160 + 35 * (stacks - 1);
     const dmg = stacks >= 3 ? 2 : 1;
     let hits = 0;
-    for (const nb of this.bugs.slice()) {
+    const bugCount = this.bugs.length;
+    for (let i = 0; i < bugCount; i++) {
+      const nb = this.bugs[i];
       if (!nb.alive || !nb.visible) continue;
       if (Math.hypot(nb.x - x, nb.y - y) > r) continue;
       nb.hp -= dmg;
@@ -517,9 +527,9 @@ export class HuntSim extends Emitter {
     const now = this.now, h = this.hunter;
 
     if (this.coach) {
-      const co = this.coach, k = `${h.x},${h.y}`;
-      if (this._lastKey) co.moved += Math.hypot(h.x - this._lx, h.y - this._ly);
-      this._lastKey = k; this._lx = h.x; this._ly = h.y;
+      const co = this.coach;
+      if (this._hasLastPos) co.moved += Math.hypot(h.x - this._lx, h.y - this._ly);
+      this._hasLastPos = true; this._lx = h.x; this._ly = h.y;
       co.t += dtMs;
       if (co.step === 0) { if (co.moved > 160 || co.t > 4000) this._coachStep(1); }
       else if (co.step === 2 && co.t > 5000) this._coachStep(3);
@@ -550,8 +560,14 @@ export class HuntSim extends Emitter {
       }
       if (Math.hypot(p.x - h.x, p.y - h.y) < p.radius + PLAYER_RADIUS) this._collect(p);
     }
-    if (this.pickups.length > 24) this.pickups = this.pickups.filter((p) => p.alive);
-    for (const id of Object.keys(this.effects)) if (now > this.effects[id].endsAt) this._deactivate(id);
+    if (this.pickups.length > 24) {
+      let w = 0;
+      for (let i = 0; i < this.pickups.length; i++) {
+        if (this.pickups[i].alive) this.pickups[w++] = this.pickups[i];
+      }
+      this.pickups.length = w;
+    }
+    for (const id in this.effects) if (now > this.effects[id].endsAt) this._deactivate(id);
 
     // combo timeout
     if (this.combo > 0) { this.comboTimeoutMs -= dtMs; if (this.comboTimeoutMs <= 0) { this.combo = 0; this.comboTimeoutMs = 0; this.emit('comboEnd', {}); } }
@@ -561,7 +577,9 @@ export class HuntSim extends Emitter {
       const ocStacks = this.perkStacks('overclock_swing');
       const dmg = this.isActive('opus') ? 999 : (1 + ocStacks);
       const reach = this.smashReach;
-      for (const b of this.bugs.slice()) {
+      const bugCount = this.bugs.length;
+      for (let bi = 0; bi < bugCount; bi++) {
+        const b = this.bugs[bi];
         if (!b.alive || !b.visible) continue;
         if (Math.hypot(b.x - h.x, b.y - h.y) >= reach + b.radius) continue;
         const res = this._trySmash(b, dmg);
@@ -571,9 +589,8 @@ export class HuntSim extends Emitter {
         if (res.killed) this._handleBugKill(b, { fromNova: false });
         const extra = this._extraBugOnHit;
         if (extra > 0) {
-          const types = ['bug-null', 'bug-ladybug', 'bug-beetle', 'bug-race'];
           for (let i = 0; i < extra; i++) {
-            const nb = this.spawnBug(types[Math.floor(this.rng() * types.length)], b.x + (this.rng() - 0.5) * 60, b.y + (this.rng() - 0.5) * 60);
+            const nb = this.spawnBug(EXTRA_BUG_TYPES[Math.floor(this.rng() * EXTRA_BUG_TYPES.length)], b.x + (this.rng() - 0.5) * 60, b.y + (this.rng() - 0.5) * 60);
             this.totalBugs++;
             if (this.endless) this.waveBugs++;
             this.emit('extraBug', { bug: nb });
@@ -587,7 +604,7 @@ export class HuntSim extends Emitter {
     this.deadlineProgress = 1 - Math.max(0, this.timeLeftMs / this.level.timeLimitMs);
     const sec = Math.ceil(this.timeLeftMs / 1000);
     if (sec !== this._lastSecond) {
-      if ([15, 10, 5].includes(sec) && !this._warned.has(sec)) { this._warned.add(sec); this.emit('warn', { sec }); }
+      if ((sec === 15 || sec === 10 || sec === 5) && !this._warned.has(sec)) { this._warned.add(sec); this.emit('warn', { sec }); }
       else if (sec > 0 && sec <= 10) this.emit('tick', { sec });
       this._lastSecond = sec;
     }

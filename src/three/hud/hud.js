@@ -179,9 +179,12 @@ export function createHud({ source, project, mode, opts = {} }) {
   }, { passive: false });
   document.body.appendChild(root);
   let disposed = false;
+  const isStory = mode === 'story';
+  if (isStory) root.classList.add('bsh-mode-story');
 
   // ---- top bar ----
   const top = el(root, 'div', 'bsh-top bsh-stroke');
+  if (isStory) top.hidden = true;
   const topRow = el(top, 'div', 'bsh-top-row');
   const sprintBlueEl = el(topRow, 'div', 'tb-sprints tb-sprints-b');
   const kb = el(topRow, 'span', 'bsh-kb'), clockEl = el(topRow, 'span', 'bsh-clock'), kr = el(topRow, 'span', 'bsh-kr');
@@ -615,8 +618,8 @@ export function createHud({ source, project, mode, opts = {} }) {
     if ((me.level || 1) >= ULT_UNLOCK_LEVEL) { if (say('ult', '[TIP] Level 6 reached. Your Ultimate (R) is now unlocked.')) return; }
     if (canShop && (me.gold | 0) >= 350) { if (say('fountain_gold', '[TIP] You have gold in the break room - press P to open the Office Supply Store.')) return; }
     const epSoon = (at) => at > srvNow && at - srvNow <= 30000;
-    const objCoach = st ? getObjectives(st) : null;
-    if (st && (epSoon(st.epicGoldenAt || 0) || epSoon(st.epicDeadlineAt || 0) || (objCoach && !objCoach.heraldDone && epSoon(objCoach.heraldAt || 0)))) {
+    const objCoach = !isStory && st ? getObjectives(st) : null;
+    if (!isStory && st && (epSoon(st.epicGoldenAt || 0) || epSoon(st.epicDeadlineAt || 0) || (objCoach && !objCoach.heraldDone && epSoon(objCoach.heraldAt || 0)))) {
       if (say('epic_soon', '[TIP] An Epic objective spawns in the river in <30s. Group with your team.')) return;
     }
     if (st && st.startedAt && srvNow - st.startedAt > 18000) { say('space_atk', '[TIP] Hold SPACE to attack the nearest enemy or tower, TAB for Standup Board.'); }
@@ -1125,72 +1128,74 @@ export function createHud({ source, project, mode, opts = {} }) {
     const myTeam = me && me.team;
     meRef = me;
 
-    const bKills = st.blueKills | 0, rKills = st.redKills | 0;
-    if (prevBlueKills !== bKills) {
-      prevBlueKills = bKills;
-      setHtml(kb, `${teamIconHtml('blue', 16)}<span class="bsh-mono">${bKills}</span>`);
-    }
-    if (prevRedKills !== rKills) {
-      prevRedKills = rKills;
-      setHtml(kr, `<span class="bsh-mono">${rKills}</span>${teamIconHtml('red', 16)}`);
-    }
-    const tMs = phase === 'playing' && st.startedAt ? srvNow - st.startedAt : (phase === 'ended' && st.startedAt ? (endClock == null ? (endClock = srvNow - st.startedAt) : endClock) : 0);
-    setText(clockEl, fmtTime(tMs));
+    if (!isStory) {
+      const bKills = st.blueKills | 0, rKills = st.redKills | 0;
+      if (prevBlueKills !== bKills) {
+        prevBlueKills = bKills;
+        setHtml(kb, `${teamIconHtml('blue', 16)}<span class="bsh-mono">${bKills}</span>`);
+      }
+      if (prevRedKills !== rKills) {
+        prevRedKills = rKills;
+        setHtml(kr, `<span class="bsh-mono">${rKills}</span>${teamIconHtml('red', 16)}`);
+      }
+      const tMs = phase === 'playing' && st.startedAt ? srvNow - st.startedAt : (phase === 'ended' && st.startedAt ? (endClock == null ? (endClock = srvNow - st.startedAt) : endClock) : 0);
+      setText(clockEl, fmtTime(tMs));
 
-    if (now >= slowAt) {
-      slowAt = now + 250;
-      const obj = getObjectives(st);
-      if (prevBlueSprints !== obj.b) {
-        prevBlueSprints = obj.b;
-        setHtml(sprintBlueEl, sprintPipsHtml('blue', obj.b));
-        sprintBlueEl.title = `Blue Sprint Stacks (${obj.b}/${SPRINT_MAX_STACKS}): ${sprintSummaryTip(obj.b)}`;
-      }
-      if (prevRedSprints !== obj.r) {
-        prevRedSprints = obj.r;
-        setHtml(sprintRedEl, sprintPipsHtml('red', obj.r));
-        sprintRedEl.title = `Red Sprint Stacks (${obj.r}/${SPRINT_MAX_STACKS}): ${sprintSummaryTip(obj.r)}`;
-      }
-
-      const ep = (at, icon, tip) => `<span class="ep-seg" title="${esc(tip)}">${icon}<span>${at > srvNow ? fmtTime(at - srvNow) : (phase === 'playing' ? 'UP' : '-')}</span></span>`;
-      let ciHtml = '';
-      if (phase === 'playing' && !obj.heraldDone && (obj.heraldUp || obj.heraldAt > 0)) {
-        const ciLive = obj.heraldUp || obj.heraldAt <= srvNow;
-        ciHtml = ciLive
-          ? `<span class="ep-seg ci-up" title="CI Runner live in upper river pit - deploys Siege Bot">${hudIconHtml('bot', 13, '#ff9800')}<span>CI UP</span></span>`
-          : `<span class="ep-seg ci-soon" title="CI Runner spawns in upper river pit (6:00-13:00)">${hudIconHtml('bot', 13, '#ff9800')}<span>${fmtTime(obj.heraldAt - srvNow)}</span></span>`;
-      }
-      let tb = 0, tr = 0;
-      if (st.structures && st.structures.forEach) {
-        st.structures.forEach((s) => { if (s.kind === 'tower' && s.alive !== false) { if (s.team === 'blue') tb++; else tr++; } });
-      }
-      setHtml(
-        epicEl,
-        `${ep(st.epicGoldenAt || 0, hudIconHtml('goldenBug', 13, '#f0d58a'), "The CEO's Golden Bug (Lower Pit) - Sprint Stacks")}`
-        + ciHtml
-        + `${ep(st.epicDeadlineAt || 0, hudIconHtml('deadlineClock', 13, '#ff5e5e'), 'THE DEADLINE (Upper Pit)')}`
-        + `<span class="ep-seg" title="Standing Towers (Blue : Red)">${statIconHtml('tower', 13, '#8ea3b0')}<span>${tb}:${tr}</span></span>`,
-      );
-
-      const buffs = [];
-      for (const team of ['blue', 'red']) {
-        const id = team === 'blue' ? st.buffBlue : st.buffRed;
-        const until = team === 'blue' ? st.buffBlueUntil : st.buffRedUntil;
-        if (id && until > srvNow) {
-          const label = id === 'deadline' ? 'THE DEADLINE buff' : id;
-          const col = TEAM_INFO[team] ? TEAM_INFO[team].css : (team === 'red' ? '#ff5e5e' : '#39c2ff');
-          buffs.push(`<span class="bf-seg" style="color:${col}">${teamIconHtml(team, 13)}<span>${esc(label)} ${fmtTime(until - srvNow)}</span></span>`);
+      if (now >= slowAt) {
+        slowAt = now + 250;
+        const obj = getObjectives(st);
+        if (prevBlueSprints !== obj.b) {
+          prevBlueSprints = obj.b;
+          setHtml(sprintBlueEl, sprintPipsHtml('blue', obj.b));
+          sprintBlueEl.title = `Blue Sprint Stacks (${obj.b}/${SPRINT_MAX_STACKS}): ${sprintSummaryTip(obj.b)}`;
         }
-      }
-      const myStacks = myTeam === 'blue' ? obj.b : (myTeam === 'red' ? obj.r : 0);
-      if (myStacks > 0 && phase === 'playing') {
-        const hasSoul = myStacks >= RELEASE_SOUL.stacksRequired;
-        buffs.push(
-          `<span class="bf-seg sprint-seg${hasSoul ? ' soul' : ''}" title="${esc(sprintSummaryTip(myStacks))}">`
-          + `${hudIconHtml('goldenBug', 12, '#ffd700')}<span>${hasSoul ? 'RELEASE SOUL' : `SPRINT x${myStacks}`}</span>`
-          + `</span>`,
+        if (prevRedSprints !== obj.r) {
+          prevRedSprints = obj.r;
+          setHtml(sprintRedEl, sprintPipsHtml('red', obj.r));
+          sprintRedEl.title = `Red Sprint Stacks (${obj.r}/${SPRINT_MAX_STACKS}): ${sprintSummaryTip(obj.r)}`;
+        }
+
+        const ep = (at, icon, tip) => `<span class="ep-seg" title="${esc(tip)}">${icon}<span>${at > srvNow ? fmtTime(at - srvNow) : (phase === 'playing' ? 'UP' : '-')}</span></span>`;
+        let ciHtml = '';
+        if (phase === 'playing' && !obj.heraldDone && (obj.heraldUp || obj.heraldAt > 0)) {
+          const ciLive = obj.heraldUp || obj.heraldAt <= srvNow;
+          ciHtml = ciLive
+            ? `<span class="ep-seg ci-up" title="CI Runner live in upper river pit - deploys Siege Bot">${hudIconHtml('bot', 13, '#ff9800')}<span>CI UP</span></span>`
+            : `<span class="ep-seg ci-soon" title="CI Runner spawns in upper river pit (6:00-13:00)">${hudIconHtml('bot', 13, '#ff9800')}<span>${fmtTime(obj.heraldAt - srvNow)}</span></span>`;
+        }
+        let tb = 0, tr = 0;
+        if (st.structures && st.structures.forEach) {
+          st.structures.forEach((s) => { if (s.kind === 'tower' && s.alive !== false) { if (s.team === 'blue') tb++; else tr++; } });
+        }
+        setHtml(
+          epicEl,
+          `${ep(st.epicGoldenAt || 0, hudIconHtml('goldenBug', 13, '#f0d58a'), "The CEO's Golden Bug (Lower Pit) - Sprint Stacks")}`
+          + ciHtml
+          + `${ep(st.epicDeadlineAt || 0, hudIconHtml('deadlineClock', 13, '#ff5e5e'), 'THE DEADLINE (Upper Pit)')}`
+          + `<span class="ep-seg" title="Standing Towers (Blue : Red)">${statIconHtml('tower', 13, '#8ea3b0')}<span>${tb}:${tr}</span></span>`,
         );
+
+        const buffs = [];
+        for (const team of ['blue', 'red']) {
+          const id = team === 'blue' ? st.buffBlue : st.buffRed;
+          const until = team === 'blue' ? st.buffBlueUntil : st.buffRedUntil;
+          if (id && until > srvNow) {
+            const label = id === 'deadline' ? 'THE DEADLINE buff' : id;
+            const col = TEAM_INFO[team] ? TEAM_INFO[team].css : (team === 'red' ? '#ff5e5e' : '#39c2ff');
+            buffs.push(`<span class="bf-seg" style="color:${col}">${teamIconHtml(team, 13)}<span>${esc(label)} ${fmtTime(until - srvNow)}</span></span>`);
+          }
+        }
+        const myStacks = myTeam === 'blue' ? obj.b : (myTeam === 'red' ? obj.r : 0);
+        if (myStacks > 0 && phase === 'playing') {
+          const hasSoul = myStacks >= RELEASE_SOUL.stacksRequired;
+          buffs.push(
+            `<span class="bf-seg sprint-seg${hasSoul ? ' soul' : ''}" title="${esc(sprintSummaryTip(myStacks))}">`
+            + `${hudIconHtml('goldenBug', 12, '#ffd700')}<span>${hasSoul ? 'RELEASE SOUL' : `SPRINT x${myStacks}`}</span>`
+            + `</span>`,
+          );
+        }
+        setHtml(buffEl, buffs.join(''));
       }
-      setHtml(buffEl, buffs.join(''));
     }
 
     const isSpec = !!(source && source.isSpectator);
@@ -1205,7 +1210,7 @@ export function createHud({ source, project, mode, opts = {} }) {
     const selId = ctx.selectedId || (me && me.targetId) || null;
     target.update(st, selId, myTeam);
     if (isSpec) {
-      setHidden(top, phase === 'playing' || phase === 'ended');
+      setHidden(top, isStory || phase === 'playing' || phase === 'ended');
       setHidden(panel, true);
       setHidden(recallBox, true);
       setHidden(death, true);
@@ -1216,7 +1221,7 @@ export function createHud({ source, project, mode, opts = {} }) {
       if (targetChampsOnly && extras && typeof extras.setTargetChampsOnly === 'function') extras.setTargetChampsOnly(false);
       tooltip.hide();
     } else {
-      setHidden(top, false);
+      setHidden(top, isStory);
       setHidden(kit, false);
       setHidden(ccRow, false);
       if (me) updatePanel(me, srvNow, c2);

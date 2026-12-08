@@ -1,7 +1,7 @@
 // TeamRoom — Team Mode "Office Siege": a server-authoritative 5v5 office MOBA.
 // Rules and message contracts: docs/01_GAME_RULES_AND_MECHANICS.md and docs/05_MAP_VISION_SPELLS_AND_NETWORK.md.
 //
-// 🚀 Startup (blue, bottom-left) vs 🏢 MegaCorp (red, top-right). Bots fill
+// Startup (blue, bottom-left) vs MegaCorp (red, top-right). Bots fill
 // every empty slot. Phases: lobby (30–45 s, or everyone READY) → select → loading →
 // playing → ended (winner shown END_LINGER_MS, then everyone is disconnected).
 //
@@ -132,7 +132,7 @@ const GRID_COLS = 16;      // ⌈6000 / 400⌉ + 1
 const fill = (s, vars) => s.replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? ''));
 const clamp16 = (v) => Math.max(0, Math.min(65535, v));
 const fmtTime = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
-const teamLabel = (t) => `${TEAM_INFO[t].emoji} ${TEAM_INFO[t].name}`;
+const teamLabel = (t) => TEAM_INFO[t].name;
 
 /** Player-supplied name → printable, ≤ NAME_MAX chars. */
 function sanitizeName(raw) {
@@ -311,6 +311,9 @@ export class TeamRoom extends Room {
     // v4 optimisation: reusable per-tick buffers + unit buckets.
     this._champArr = []; this._unitArr = []; this._dueBuf = []; this._nearBuf = [];
     this._grid = Array.from({ length: GRID_COLS * GRID_COLS }, () => []); // cell -> alive unit records, rebuilt once per tick
+    this._gridBuilt = false;
+    this._visionUnits = []; // wards, scout drones, and siege bots checked by canSee() / trap sight
+    this._visionStructs = []; // towers, inhibitors, and cores with cached sight radius
 
     this.slots = new Map();    // v3: sid -> draft entry (lobby / select / loading) — see _newSlot
     this.champs = new Map();   // sid -> champion record (created when the match starts playing)
@@ -562,7 +565,7 @@ export class TeamRoom extends Room {
       this._syncObjectives();
     }
     this._syncDraftJson();
-    this._feed({ text: `☕ ${sl.name} joined ${teamLabel(team)}`, color: TEAM_INFO[team].css, a: sid });
+    this._feed({ text: `${sl.name} joined ${teamLabel(team)}`, color: TEAM_INFO[team].css, a: sid });
     this._updateMetadata();
     console.log(`[TeamRoom] +join ${sid} "${sl.name}" ${team}/${champ || '-'}${sl.s.locked ? ' (locked)' : ''} (humans ${this.humanCount()})`);
   }
@@ -660,7 +663,7 @@ export class TeamRoom extends Room {
   _leaveFeed(name, sid, hold) {
     return hold
       ? { text: fill(DISCONNECT_LINE, { a: name }), color: '#8890a0', a: sid }
-      : { text: `🤖 ${name} disconnected — a bot took over their laptop`, color: '#8890a0', a: sid };
+      : { text: `${name} disconnected - a bot took over their laptop`, color: '#8890a0', a: sid };
   }
 
   /**
@@ -907,7 +910,7 @@ export class TeamRoom extends Room {
     this._bindClient(client, team); // every view holds every seat outside 'playing' → swapping views is lossless
     this._syncDraftJson();
     this._sendWelcome(client);
-    this._feed({ text: `🔁 ${sl.name} switched to ${teamLabel(team)}`, color: TEAM_INFO[team].css, a: sid });
+    this._feed({ text: `${sl.name} switched to ${teamLabel(team)}`, color: TEAM_INFO[team].css, a: sid });
     this._updateMetadata();
     return true;
   }
@@ -1070,7 +1073,7 @@ export class TeamRoom extends Room {
     }
     st.hostId = next;
     const m = next ? (this._member(next) || this._spectators.get(next)) : null;
-    if (m) this._feed({ text: `👑 ${m.name} is now the room host`, color: '#ffd23f', a: next });
+    if (m) this._feed({ text: `${m.name} is now the room host`, color: '#ffd23f', a: next });
   }
 
   /** Champion `champ` is a real id and no OTHER teammate has it hovered or locked. */
@@ -1172,7 +1175,7 @@ export class TeamRoom extends Room {
       recallUntil: 0, order: null, attackMove: null, atkTarget: '', atkReadyAt: 0,
       lastDamagedAt: 0, damagers: new Map(), aggroAt: 0, aggroVictim: '',
       _dmgLedger: [], _stats: this._emptyStats(), _multiCount: 0, _multiUntil: 0,
-      lastOrderAt: 0, lastCastAt: 0, lastBuyAt: 0, lastRecallAt: 0, fountainFxAt: 0,
+      lastOrderAt: 0, lastCastAt: 0, _lastQAt: 0, lastBuyAt: 0, lastRecallAt: 0, fountainFxAt: 0,
       action: 'idle', actionSeq: 0,
       // v2
       nav: null, knock: null, petId: '', petPct: 0, lastChampHitId: '', lastChampHitAt: 0,
@@ -1320,7 +1323,7 @@ export class TeamRoom extends Room {
     ch.dead = false; ch.respawnAt = 0;
     ch.stunnedUntil = 0; ch.rootedUntil = 0; ch.slowUntil = 0; ch.slowPct = 0; ch.silencedUntil = 0; ch._recast = {}; ch._marks = {};
     ch._ccChainCount = 0; ch._ccChainUntil = 0; ch._ccImmuneUntil = 0;
-    ch._atkCount = 0; ch._lastTargetId = ''; ch._cacheStacks = 0; ch._swipeReady = false; ch._lastCombatAt = 0;
+    ch._atkCount = 0; ch._lastTargetId = ''; ch._cacheStacks = 0; ch._swipeReady = false; ch._lastCombatAt = 0; ch._lastQAt = 0;
     ch._grievousUntil = 0; ch._auditUntil = 0; ch._tankStacks = 0; ch._tankUntil = 0; ch._lifelineCd = 0;
     ch.augments = []; ch.augmentOffer = null; ch._augNextIdx = 0; ch._augVer = (ch._augVer || 0) + 1;
     ch.skillPoints = 0; ch.ranks = { q: 1, w: 1, e: 1, r: 0 };
@@ -1668,11 +1671,11 @@ export class TeamRoom extends Room {
     this._campsAt = now + CAMP_SPAWN_MS;
     st.epicGoldenAt = now + EPICS.golden.firstSpawnMs;
     st.epicDeadlineAt = now + EPICS.deadline.firstSpawnMs;
-    this._announce({ title: '🏁 SPRINT STARTED', sub: 'Push the bug waves · destroy the enemy Production Server', color: '#ffd23f', big: true });
+    this._announce({ title: 'SPRINT STARTED', sub: 'Push the bug waves - destroy the enemy Production Server', color: '#ffd23f', big: true });
     let humans = 0;
     for (const sl of this.slots.values()) if (!sl.isBot) humans++;
-    if (humans && this.bots.count) this._feed({ text: `🤖 AI coworkers: ${BOT_SKILL[this.bots.skillLevel].name} (${st.custom ? 'custom room setting' : 'they adapt to how well you play'})`, color: '#9fd0ff' });
-    this._feed({ text: `⚔️ ${teamLabel('blue')} vs ${teamLabel('red')} — first bug waves ship at ${fmtTime(WAVE_FIRST_MS)}`, color: '#ffd23f' });
+    if (humans && this.bots.count) this._feed({ text: `AI coworkers: ${BOT_SKILL[this.bots.skillLevel].name} (${st.custom ? 'custom room setting' : 'they adapt to how well you play'})`, color: '#9fd0ff' });
+    this._feed({ text: `${teamLabel('blue')} vs ${teamLabel('red')} - first bug waves ship at ${fmtTime(WAVE_FIRST_MS)}`, color: '#ffd23f' });
     this.bots.onMatchStart();
     this._updateMetadata();
     this._sync(now);
@@ -1707,7 +1710,7 @@ export class TeamRoom extends Room {
     this.rewind.clear();
     this._shots.length = 0;
     if (st.winReason === 'abandon') {
-      this._announce({ cue: 'match_end', team: winner, title: '🏳 MATCH ABANDONED', sub: `Nobody came back to the office — ${teamLabel(winner)} takes it`, color: w.css, big: true });
+      this._announce({ cue: 'match_end', team: winner, title: 'MATCH ABANDONED', sub: `Nobody came back to the office - ${teamLabel(winner)} takes it`, color: w.css, big: true });
     } else if (st.winReason === 'rollback') {
       this._announce({
         cue: 'match_end', team: winner,
@@ -1716,9 +1719,9 @@ export class TeamRoom extends Room {
         color: w.css, big: true,
       });
     } else {
-      this._announce({ cue: 'match_end', team: winner, title: `💀 PRODUCTION IS DOWN — ${w.emoji} ${w.name} ships it!`, sub: `${teamLabel(loser)}'s ${CORE_NAME} crashed after ${took}`, color: w.css, big: true });
+      this._announce({ cue: 'match_end', team: winner, title: `PRODUCTION IS DOWN - ${w.name} ships it!`, sub: `${teamLabel(loser)}'s ${CORE_NAME} crashed after ${took}`, color: w.css, big: true });
     }
-    this._feed({ text: `🏆 ${teamLabel(winner)} wins in ${took}${st.winReason === 'rollback' ? ' (rollback)' : ''} · kills ${st.blueKills}–${st.redKills}`, color: w.css });
+    this._feed({ text: `${teamLabel(winner)} wins in ${took}${st.winReason === 'rollback' ? ' (rollback)' : ''} | kills ${st.blueKills}-${st.redKills}`, color: w.css });
     this.bots.onMatchEnd(winner);
     // v4: full reveal for the end screen — every champion / unit back in every view.
     for (const c of this.champs.values()) { c.bush = ''; this._showInAllViews(c.s); }
@@ -1753,7 +1756,7 @@ export class TeamRoom extends Room {
     }
     if (!players.length) return;
     // Performance bonus: the best performer of each team (bots included — a human has to out-play
-    // them): winning team → 'mvp' (+1 ★), losing team → 'svp' (half the loss).
+    // them): winning team -> 'mvp' (+1 star), losing team -> 'svp' (half the loss).
     const best = { blue: null, red: null };
     for (const ch of this.champs.values()) {
       const sc = perfScore(ch);
@@ -2033,6 +2036,7 @@ export class TeamRoom extends Room {
       ch._recast[slot] = null; // consumed first: a recast 'again' goes through cast(), which must not re-arm it
       if (!this.skills.recast(ch, slot, spec, { x: raim.x, y: raim.y, id: rid }, now, rc)) { ch._recast[slot] = rc; return false; }
       ch.lastCastAt = now;
+      if (slot === 'q') ch._lastQAt = now;
       ch.action = slot;
       ch.actionSeq++;
       this._clearUndo(ch);
@@ -2121,6 +2125,7 @@ export class TeamRoom extends Room {
       this._fx({ k: 'augProc', aug: 'overload', sid: ch.id, id: ch.id, x: Math.round(ch.x), y: Math.round(ch.y) });
     }
     ch.lastCastAt = now;
+    if (slot === 'q') ch._lastQAt = now;
     ch.mana = Math.max(0, ch.mana - spec.mana);
     ch.action = slot;
     ch.actionSeq++;
@@ -2609,7 +2614,7 @@ export class TeamRoom extends Room {
           if (contested) {
             this.spellStats.smiteSteals++;
             const def = EPICS[t.kind];
-            this._feed({ text: `💀 ${ch.name} kill -9'd ${def?.title || 'the epic'} right out from under ${teamLabel(otherTeam(ch.team))}!`, color: TEAM_INFO[ch.team].css, a: ch.id });
+            this._feed({ text: `${ch.name} kill -9'd ${def?.title || 'the epic'} right out from under ${teamLabel(otherTeam(ch.team))}!`, color: TEAM_INFO[ch.team].css, a: ch.id });
           }
         }
         break;
@@ -2840,7 +2845,7 @@ export class TeamRoom extends Room {
     }
     if (!this._crunch && st.startedAt && now - st.startedAt >= CRUNCH_MS) {
       this._crunch = true;
-      this._announce({ cue: 'crunch', title: '⏰ CRUNCH TIME', sub: 'Everyone ships at 2× — structures take double damage, no backdoor guard', color: '#ff5e5e', big: true });
+      this._announce({ cue: 'crunch', title: 'CRUNCH TIME', sub: 'Everyone ships at 2x - structures take double damage, no backdoor guard', color: '#ff5e5e', big: true });
     }
     // Alternate processing order every tick. Blue is always inserted first
     // (bots, champions, wave minions), so a fixed order let red react to blue's
@@ -3470,7 +3475,7 @@ export class TeamRoom extends Room {
     if (this._campsAt && now >= this._campsAt) {
       this._campsAt = 0;
       for (const spot of CAMP_SPOTS) this._spawnCamp(spot, now);
-      this._feed({ text: '🌲 Legacy code is stirring in the jungle — camps are up', color: '#7ed957' });
+      this._feed({ text: 'Legacy code is stirring in the jungle - camps are up', color: '#7ed957' });
     }
     for (const camp of this.camps.values()) {
       if (camp.respawnAt && now >= camp.respawnAt) {
@@ -3667,6 +3672,7 @@ export class TeamRoom extends Room {
     };
     s.team = team; s.kind = 'siege_bot'; s.campId = ''; s.owner = killer?.id || '';
     this.units.set(id, u);
+    this._visionUnits.push(u);
     this._syncUnit(u);
     this.state.units.set(id, s);
 
@@ -3903,6 +3909,7 @@ export class TeamRoom extends Room {
 
   // ───────────────────────── structures ─────────────────────────
   _buildStructures() {
+    this._visionStructs.length = 0;
     for (const def of STRUCTURES) {
       const s = new TeamStructure();
       const maxHp = def.kind === 'core' ? CORE.hp : def.kind === 'inhibitor' ? INHIBITOR.hp : TOWER.hp[def.tier];
@@ -3920,6 +3927,10 @@ export class TeamRoom extends Room {
       s.x = def.x; s.y = def.y; s.team = def.team; s.kind = def.kind; s.lane = def.lane; s.tier = def.tier;
       this.structs.set(def.id, rec);
       this.state.structures.set(def.id, s);
+      if (def.kind === 'tower' || def.kind === 'core' || def.kind === 'inhibitor') {
+        const sr = def.kind === 'core' ? (CORE.range || TOWER.range) : def.kind === 'inhibitor' ? INHIBITOR.sightRadius : TOWER.range;
+        this._visionStructs.push({ s: rec, sr, trapSr: def.kind === 'inhibitor' ? INHIBITOR.sightRadius : 1050 });
+      }
     }
     this._refreshInvulnerability();
     for (const rec of this.structs.values()) this._syncStruct(rec);
@@ -4853,7 +4864,7 @@ export class TeamRoom extends Room {
       return;
     }
     ch.augmentOffer = { level: nextLv, choices, slotRerolls: choices.map(() => 1) };
-    this._sendTo(ch.id, 'announce', { title: `⚡ CODE AUGMENT (Lv ${nextLv})`, sub: 'Ready — opens on your next death', color: '#ffd23f' });
+    this._sendTo(ch.id, 'announce', { title: `CODE AUGMENT (Lv ${nextLv})`, sub: 'Ready - opens on your next death', color: '#ffd23f' });
   }
 
   _doAugmentPick(sid, msg) {
@@ -4962,11 +4973,13 @@ export class TeamRoom extends Room {
     const rec = {
       id, etype: 'unit', utype: 'ward', team: ch.team, kind: 'ward', owner: ch.id, s,
       x: pos.x, y: pos.y, radius: 14, hp: 3, maxHp: 3, armor: 0, alive: true,
+      bush: bushAtFast(pos.x, pos.y),
       expiresAt: now + WARD.durationMs, sightRadius: WARD.sightRadius,
       stunnedUntil: 0, rootedUntil: 0, slowUntil: 0, slowPct: 0, hitSeq: 0, removeAt: 0,
     };
     s.team = ch.team; s.kind = 'ward'; s.campId = ''; s.owner = ch.id;
     this.units.set(id, rec);
+    this._visionUnits.push(rec);
     this._syncUnit(rec);
     this.state.units.set(id, s);
     // Sweeper pulse on [4] Ward: reveal stealthed champions and armed enemy traps within sightRadius
@@ -5056,7 +5069,7 @@ export class TeamRoom extends Room {
       if (!this._firstBlood) {
         this._firstBlood = true;
         gold += FIRST_BLOOD_BONUS;
-        this._announce({ cue: 'first_blood', team: killer.team, title: '🩸 FIRST BLOOD', sub: `${killer.name} found the first bug in ${v.name}`, color, big: true });
+        this._announce({ cue: 'first_blood', team: killer.team, title: 'FIRST BLOOD', sub: `${killer.name} found the first bug in ${v.name}`, color, big: true });
       }
       this._giveGold(killer, gold, v.x, v.y, 'champ');
       const killLine = fill(pick(KILL_LINES), { a: killer.name, b: v.name });
@@ -5085,7 +5098,7 @@ export class TeamRoom extends Room {
         this._announce({ cue: 'penta', title: 'PENTA KILL', sub: `${killer.name} — FULL REPO WIPE`, color, team: killer.team, big: true });
       }
       const tier = STREAKS[killer.streak];
-      if (tier) this._announce({ cue: 'streak', team: killer.team, title: `${tier.icon} ${killer.name} ${tier.label}`, sub: `${killer.streak} kills without dying`, color });
+      if (tier) this._announce({ cue: 'streak', team: killer.team, title: tier.icon ? `${tier.icon} ${killer.name} ${tier.label}` : `${killer.name} ${tier.label}`, sub: `${killer.streak} kills without dying`, color });
       if (bounty > 0) {
         this._announce({
           cue: 'shutdown',
@@ -5109,19 +5122,18 @@ export class TeamRoom extends Room {
           const syn = augs.includes('last_stand') && c.hp / Math.max(1, c.maxHp) < 0.35;
           this._heal(c, Math.max(0, c.maxHp - c.hp) * (syn ? 0.27 : 0.18));
         }
-        if (augs.includes('bug_bounty')) this._giveGold(c, c === killer ? 60 : 30, v.x, v.y, 'champ');
+        if (c === killer && augs.includes('bug_bounty')) this._giveGold(c, 45, v.x, v.y, 'champ');
+        if (augs.includes('evo_zero_reset') && (now - (c._lastQAt || 0) <= 3000) && (c.cd.q || 0) > now) {
+          c.cd.q = now + Math.round((c.cd.q - now) * 0.5);
+        }
         if (championPassive(c.def)?.id === 'velocity_rush' && !c.dead) {
           this._heal(c, 45);
           this._addBuff(c, 'velocity_ms', { msPct: 0.25 }, now + 2500, true);
         }
       }
-      if ((killer.augments || []).includes('evo_zero_reset')) {
-        killer.cd.q = 0; killer.cd.e = 0;
-        killer.mana = Math.min(killer.maxMana, killer.mana + killer.maxMana * 0.3);
-      }
     } else {
       const key = v.lastHitKind && EXECUTE_LINES[v.lastHitKind] ? v.lastHitKind : 'other';
-      this._feed({ text: `☠️ ${fill(pick(EXECUTE_LINES[key]), { b: v.name })}`, color: '#8890a0', b: v.id });
+      this._feed({ text: `${fill(pick(EXECUTE_LINES[key]), { b: v.name })}`, color: '#8890a0', b: v.id });
     }
     // Ace check: every champion on victim's team (team size >= 2) is currently dead.
     let teamSize = 0, teamDead = 0;
@@ -5346,7 +5358,7 @@ export class TeamRoom extends Room {
       color: TEAM_INFO[winner].css,
     });
     const byChamp = src && src.etype === 'champ';
-    const feed = { text: `🔥 ${teamLabel(winner)} took down ${owner.name}'s ${where}${byChamp ? ` (last hit: ${src.name})` : ''}`, color: TEAM_INFO[winner].css };
+    const feed = { text: `${teamLabel(winner)} took down ${owner.name}'s ${where}${byChamp ? ` (last hit: ${src.name})` : ''}`, color: TEAM_INFO[winner].css };
     if (byChamp) feed.a = src.id;
     this._feed(feed);
     this._refreshInvulnerability();
@@ -5373,11 +5385,11 @@ export class TeamRoom extends Room {
     this._announce({
       cue: 'tower_respawn',
       team: s.team,
-      title: `🛡️ ${owner.name}'s ${where} has respawned!`,
+      title: `${owner.name}'s ${where} has respawned!`,
       sub: `Super minions halted in ${s.lane} lane`,
       color: owner.css,
     });
-    this._feed({ text: `🛡️ ${owner.name}'s ${where} has respawned`, color: owner.css });
+    this._feed({ text: `${owner.name}'s ${where} has respawned`, color: owner.css });
   }
 
   // ───────────────────────── state sync ─────────────────────────
@@ -5585,13 +5597,17 @@ export class TeamRoom extends Room {
   /** Bucket every alive unit by GRID_CELL (once per tick; ≤ 1 tick stale → queries pad their radius). */
   _rebuildGrid() {
     const g = this._grid;
+    const vis = this._visionUnits;
     for (let i = 0; i < g.length; i++) if (g[i].length) g[i].length = 0;
+    vis.length = 0;
     for (const u of this.units.values()) {
       if (!u.alive) continue;
+      if (u.utype === 'ward' || u.drone || u.kind === 'siege_bot') vis.push(u);
       const cy = Math.min(GRID_COLS - 1, Math.max(0, Math.floor(u.y / GRID_CELL)));
       const cx = Math.min(GRID_COLS - 1, Math.max(0, Math.floor(u.x / GRID_CELL)));
       g[cy * GRID_COLS + cx].push(u);
     }
+    this._gridBuilt = true;
   }
 
   /** Alive units in the cells overlapping the circle (x, y, r) — a reused array (iterate it right away). */
@@ -5720,14 +5736,21 @@ export class TeamRoom extends Room {
     for (const ch of this.champs.values()) {
       if (ch.team === team && !ch.dead && Math.hypot(ch.x - x, ch.y - y) <= 1050) return true;
     }
-    for (const s of this.structs.values()) {
-      if (s.alive && s.team === team && (s.kind === 'tower' || s.kind === 'core' || s.kind === 'inhibitor')) {
-        const sr = s.kind === 'inhibitor' ? INHIBITOR.sightRadius : 1050;
-        if (Math.hypot(s.x - x, s.y - y) <= sr) return true;
+    for (let i = 0; i < this._visionStructs.length; i++) {
+      const vs = this._visionStructs[i];
+      const s = vs.s;
+      if (s.alive && s.team === team) {
+        const dx = s.x - x, dy = s.y - y;
+        if (dx * dx + dy * dy <= vs.trapSr * vs.trapSr) return true;
       }
     }
-    for (const u of this.units.values()) {
-      if (u.alive && u.utype === 'ward' && u.team === team && Math.hypot(u.x - x, u.y - y) <= WARD.sightRadius) return true;
+    const wardR2 = WARD.sightRadius * WARD.sightRadius;
+    for (let i = 0; i < this._visionUnits.length; i++) {
+      const u = this._visionUnits[i];
+      if (u.alive && u.utype === 'ward' && u.team === team) {
+        const dx = u.x - x, dy = u.y - y;
+        if (dx * dx + dy * dy <= wardR2) return true;
+      }
     }
     return false;
   }
@@ -5793,23 +5816,52 @@ export class TeamRoom extends Room {
     if (!b || now < (e.revealUntil || 0)) return true;
     const occ = this._bushOcc[team];
     if (!occ || occ.has(b)) return true;
-    // Wards reveal enemies inside the same bush within WARD.sightRadius (750 px).
-    for (const u of this.units.values()) {
-      if (u.alive && u.utype === 'ward' && u.team === team && u.bush === b && dist(u, e) <= WARD.sightRadius) return true;
-      if (u.alive && u.drone && u.team === team && dist(u, e) <= u.sightRadius) return true; // v6 scout drone: flies over bushes
-      if (u.alive && u.kind === 'siege_bot' && u.team === team && dist(u, e) <= (u.sightRadius || 650)) return true;
+    // Wards, scout drones, and siege bots reveal enemies inside bushes (O(|visionUnits|), not O(|allUnits|)).
+    const ex = e.x, ey = e.y, er = e.radius || 0;
+    const wardR2 = WARD.sightRadius * WARD.sightRadius;
+    const vis = this._visionUnits;
+    for (let i = 0; i < vis.length; i++) {
+      const u = vis[i];
+      if (!u.alive || u.team !== team) continue;
+      if (u.utype === 'ward') {
+        if (u.bush === b) {
+          const dx = u.x - ex, dy = u.y - ey;
+          if (dx * dx + dy * dy <= wardR2) return true;
+        }
+      } else if (u.drone) {
+        const sr = u.sightRadius || 0;
+        const dx = u.x - ex, dy = u.y - ey;
+        if (dx * dx + dy * dy <= sr * sr) return true;
+      } else if (u.kind === 'siege_bot') {
+        const sr = u.sightRadius || 650;
+        const dx = u.x - ex, dy = u.y - ey;
+        if (dx * dx + dy * dy <= sr * sr) return true;
+      }
+    }
+    // Check newly spawned mid-tick scout drones not yet collected by _rebuildGrid/_updateBushes.
+    for (const c of this.champs.values()) {
+      if (c.team !== team || !c._drone) continue;
+      const d = this.units.get(c._drone);
+      if (d && d.alive && d.drone) {
+        const sr = d.sightRadius || 0;
+        const dx = d.x - ex, dy = d.y - ey;
+        if (dx * dx + dy * dy <= sr * sr) return true;
+      }
     }
     // Towers, Deploy Gate Inhibitors, and Production Server see into bushes within their sight/attack range.
-    for (const s of this.structs.values()) {
-      if (s.alive && s.team === team && (s.kind === 'tower' || s.kind === 'core' || s.kind === 'inhibitor')) {
-        const sr = s.kind === 'core' ? (CORE.range || TOWER.range) : s.kind === 'inhibitor' ? INHIBITOR.sightRadius : TOWER.range;
-        if (Math.hypot(s.x - e.x, s.y - e.y) <= sr + (e.radius || 0)) return true;
-      }
+    const vStructs = this._visionStructs;
+    for (let i = 0; i < vStructs.length; i++) {
+      const vs = vStructs[i];
+      const s = vs.s;
+      if (!s.alive || s.team !== team) continue;
+      const lim = vs.sr + er;
+      const dx = s.x - ex, dy = s.y - ey;
+      if (dx * dx + dy * dy <= lim * lim) return true;
     }
     return false;
   }
 
-  /** Recompute bush ids + per-team bush occupancy (every tick — targeting / bots use them). */
+  /** Recompute bush ids + per-team bush occupancy (every tick - targeting / bots use them). */
   _updateBushes() {
     const occ = this._bushOcc;
     occ.blue.clear(); occ.red.clear();
@@ -5817,7 +5869,16 @@ export class TeamRoom extends Room {
       ch.bush = ch.dead ? '' : bushAtFast(ch.x, ch.y);
       if (ch.bush) occ[ch.team]?.add(ch.bush);
     }
-    for (const u of this.units.values()) u.bush = u.alive ? bushAtFast(u.x, u.y) : '';
+    const vis = this._visionUnits;
+    vis.length = 0;
+    for (const u of this.units.values()) {
+      if (u.alive) {
+        u.bush = bushAtFast(u.x, u.y);
+        if (u.utype === 'ward' || u.drone || u.kind === 'siege_bot') vis.push(u);
+      } else {
+        u.bush = '';
+      }
+    }
   }
 
   /**

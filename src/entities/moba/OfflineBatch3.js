@@ -317,7 +317,12 @@ export class B3Sim {
   }
   _slave(c, host) {
     const A = c._attach, d = Math.hypot(host._mvx || 0, host._mvy || 0) || 1, off = A.ab.offset;
-    c.x = host.x - ((host._mvx || (host.team === 'blue' ? 1 : -1)) / d) * off * 0.2; c.y = host.y - ((host._mvy || 0) / d) * off * 0.2; // no push, no collision
+    const nav = this.sim.nav;
+    const tx = host.x - ((host._mvx || (host.team === 'blue' ? 1 : -1)) / d) * off * 0.2;
+    const ty = host.y - ((host._mvy || 0) / d) * off * 0.2;
+    let p = nav.isBlocked(tx, ty, CHAMP_RADIUS) ? nav.clipMove(host.x, host.y, tx, ty, CHAMP_RADIUS) : { x: tx, y: ty };
+    if (nav.isBlocked(p.x, p.y, CHAMP_RADIUS)) p = nav.nearestFree(p.x, p.y, CHAMP_RADIUS);
+    c.x = p.x; c.y = p.y;
   }
   detach(c, why) {
     const A = c._attach, sim = this.sim, t = sim.t;

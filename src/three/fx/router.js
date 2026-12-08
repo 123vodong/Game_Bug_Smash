@@ -637,38 +637,59 @@ export function createFx({
     }
   }
 
-  // floating numbers & world labels (sprite pool, cached text textures)
+  // floating numbers & world labels (sprite pool, active-safe LRU cached text textures)
+  const MAX_NUM_TEX = 120;
+  const _activeNumTex = new Set();
+  function evictOldNumTex() {
+    if (numTex.size < MAX_NUM_TEX) return;
+    _activeNumTex.clear();
+    for (let i = 0; i < nums.length; i++) {
+      const m = nums[i].sp.material.map;
+      if (m) _activeNumTex.add(m);
+    }
+    for (const [k, tex] of numTex) {
+      if (numTex.size < MAX_NUM_TEX) break;
+      if (_activeNumTex.has(tex)) continue;
+      numTex.delete(k);
+      tex.dispose();
+    }
+    _activeNumTex.clear();
+  }
   function numberTex(txt, color, style = null) {
     const isCrit = style === 'crit';
     const key = isCrit ? ('crit:' + txt) : (txt + color);
     let t = numTex.get(key);
-    if (!t) {
-      if (isCrit) {
-        const w = 192, h = 84;
-        const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const g = cv.getContext('2d');
-        g.font = '900 54px "Segoe UI", Arial, sans-serif';
-        g.textAlign = 'center'; g.textBaseline = 'middle';
-        g.lineWidth = 9; g.lineJoin = 'round'; g.strokeStyle = '#1a0400';
-        g.strokeText(txt, w / 2, h / 2 + 2);
-        const grad = g.createLinearGradient(0, 12, 0, h - 10);
-        grad.addColorStop(0.0, '#fff8cc');
-        grad.addColorStop(0.45, '#ff9800');
-        grad.addColorStop(1.0, '#ff2e1a');
-        g.fillStyle = grad;
-        g.fillText(txt, w / 2, h / 2 + 2);
-        t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
-      } else {
-        const wide = txt.length > 5;
-        const w = wide ? 256 : 128, h = 64;
-        const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const g = cv.getContext('2d');
-        g.font = (wide ? 'bold 30px ' : 'bold 44px ') + '"Segoe UI", Arial, sans-serif';
-        g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = wide ? 6 : 7; g.strokeStyle = '#000';
-        g.strokeText(txt, w / 2, 34); g.fillStyle = color; g.fillText(txt, w / 2, 34);
-        t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
-      }
-      if (numTex.size > 120) { for (const o of numTex.values()) o.dispose(); numTex.clear(); for (const n of nums) n.sp.material.map = null; }
+    if (t) {
+      // Refresh LRU recency in Map iteration order
+      numTex.delete(key);
       numTex.set(key, t);
+      return t;
     }
+    if (isCrit) {
+      const w = 192, h = 84;
+      const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const g = cv.getContext('2d');
+      g.font = '900 54px "Segoe UI", Arial, sans-serif';
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.lineWidth = 9; g.lineJoin = 'round'; g.strokeStyle = '#1a0400';
+      g.strokeText(txt, w / 2, h / 2 + 2);
+      const grad = g.createLinearGradient(0, 12, 0, h - 10);
+      grad.addColorStop(0.0, '#fff8cc');
+      grad.addColorStop(0.45, '#ff9800');
+      grad.addColorStop(1.0, '#ff2e1a');
+      g.fillStyle = grad;
+      g.fillText(txt, w / 2, h / 2 + 2);
+      t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
+    } else {
+      const wide = txt.length > 5;
+      const w = wide ? 256 : 128, h = 64;
+      const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const g = cv.getContext('2d');
+      g.font = (wide ? 'bold 30px ' : 'bold 44px ') + '"Segoe UI", Arial, sans-serif';
+      g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = wide ? 6 : 7; g.strokeStyle = '#000';
+      g.strokeText(txt, w / 2, 34); g.fillStyle = color; g.fillText(txt, w / 2, 34);
+      t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
+    }
+    evictOldNumTex();
+    numTex.set(key, t);
     return t;
   }
   function floatNumber(x, y, z, txt, color, opts = null) {

@@ -12,6 +12,8 @@
 // Teams: the party is 'blue' (you + allies + not-yet-met NPCs, which are invulnerable and idle);
 // bugs, nests, and bosses are 'red' units with `_story` set. No waves, towers, camps or epics.
 import { OfflineSim } from '../entities/moba/OfflineSim.js';
+import * as B1 from '../entities/moba/OfflineBatch1.js';
+import * as B2 from '../entities/moba/OfflineBatch2.js';
 import * as R from '../../shared/moba/rules.js';
 import { CHAMPIONS, CHAMPION_IDS } from '../../shared/moba/champions.js';
 import { CHAMP_RADIUS, distToSeg } from '../../shared/moba/map.js';
@@ -172,10 +174,25 @@ export class StorySim extends OfflineSim {
     this.t = now;
     const st = this.state;
     if (st.phase === 'lobby') { if (now >= st.lobbyEndsAt) this._start(); return; }
-    if (st.phase !== 'playing') return;
+    if (st.phase !== 'playing') { if (this._objs.length) this._objClearAll(); return; }
     for (let i = this._timers.length - 1; i >= 0; i--) {
       if (this._timers[i][0] <= now) { const fn = this._timers[i][1]; this._timers.splice(i, 1); fn(); }
     }
+    if (this._activeProjs.length) {
+      let w = 0;
+      for (let i = 0; i < this._activeProjs.length; i++) {
+        const p = this._activeProjs[i];
+        p.x += p.dx * p.speed * dt;
+        p.y += p.dy * p.speed * dt;
+        p.left -= p.speed * dt;
+        if (p.left > 0 && (!p.endAt || now < p.endAt)) this._activeProjs[w++] = p;
+      }
+      this._activeProjs.length = w;
+    }
+    this._tickTraps(now);
+    this._tickObjs(now);
+    B1.bleedTick(this, now);
+    B2.b2World(this, now);
     st.units.forEach((u) => this._unitTick(u, dt));
     st.champions.forEach((c) => this._champTick(c, dt));
     this._updateBushes();
@@ -795,6 +812,7 @@ export class StorySim extends OfflineSim {
   _clearFloor() {
     const st = this.state, s = this.story;
     s.cleared = true;
+    if (this._objs.length) this._objClearAll();
     this._say(this.floor.script?.cleared);
     this.emit('story', { k: 'cleared', smashed: s.smashed, ms: this.t - s.startedAt, allies: s.allies.length });
     st.phase = 'ended'; st.winner = 'blue';

@@ -128,9 +128,10 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
   scene.add(vfxRootGroup);
 
   const mods = { world: null, units: null, fx: null, hud: null, input: null, cam: null };
-  let disposed = false, hudAcc = 0, camBox = null, quality = null;
+  let disposed = false, contextLost = false, hudAcc = 0, camBox = null, quality = null;
   let modulesReady = false, lastWarmupKey = '', warmupInFlight = false, pendingWarmupSettings = null;
   const preloadedMatchChamps = new Set();
+  let lastPreloadPhase = '', lastPreloadChampCount = -1, lastPreloadScoreCount = -1, lastPreloadLocalChamp = '', lastPreloadCheckMs = -1e9;
   let prevSavedSettings = SaveManager.getSettings();
   let bloomUserEnabled = true;
   let bloomPulseExtra = 0;
@@ -142,8 +143,53 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
   const pipeline = { depthEnabled: false, useComposer: false, iblEnabled: false };
   const ndc = new THREE.Vector2(), ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hit = new THREE.Vector3(), v3 = new THREE.Vector3();
   const drawBuf = new THREE.Vector2(1, 1);
-  const clock = new FrameClock({ fixedDtMs: opts.fixedDt ? 100 : 0 });
+  const clock = new FrameClock({ fixedDtMs: opts.fixedDt ? 100 : 0, reducedMotion });
   const toast = (m) => { try { opts.onToast && opts.onToast(m); } catch (_) { /* ignore */ } };
+
+  // Depth-only pre-pass layer and material (skips PBR/IBL/shadow/vision fragment cost and color writes).
+  const DEPTH_LAYER = 1;
+  const depthPrepassMat = new THREE.MeshBasicMaterial({
+    colorWrite: false,
+    depthWrite: true,
+    depthTest: true,
+    fog: false,
+  });
+  const isDepthOpaqueMesh = (o) => {
+    if (!o || !o.isMesh || o.isSprite || o.isPoints) return false;
+    const m = o.material;
+    if (!m) return false;
+    if (Array.isArray(m)) {
+      if (!m.length) return false;
+      for (let i = 0; i < m.length; i++) {
+        const mi = m[i];
+        if (!mi || mi.visible === false || mi.transparent || mi.depthWrite === false) return false;
+      }
+      return true;
+    }
+    return m.visible !== false && !m.transparent && m.depthWrite !== false;
+  };
+  const syncDepthLayers = (node) => {
+    if (!node || !node.visible || node === vfxRootGroup) return;
+    if (isDepthOpaqueMesh(node)) node.layers.enable(DEPTH_LAYER);
+    else node.layers.disable(DEPTH_LAYER);
+    const ch = node.children;
+    for (let i = 0; i < ch.length; i++) syncDepthLayers(ch[i]);
+  };
+
+  const onContextLost = (e) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    contextLost = true;
+  };
+  const onContextRestored = () => {
+    if (disposed) return;
+    contextLost = false;
+    try {
+      if (typeof gl.resetState === 'function') gl.resetState();
+      resize();
+    } catch (_) { /* ignore */ }
+  };
+  canvas.addEventListener('webglcontextlost', onContextLost, false);
+  canvas.addEventListener('webglcontextrestored', onContextRestored, false);
 
   const sz = { w: 1, h: 1 }; // cached CSS size (updated in resize only: getBoundingClientRect forces layout)
   const size = () => sz;
@@ -317,6 +363,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     inSetReducedMotion = true;
     try {
       reducedMotion = next;
+      clock.setReducedMotion(reducedMotion);
       if (impactController) impactController.setReducedMotion(reducedMotion);
       if (camBox && typeof camBox.setReducedMotion === 'function') camBox.setReducedMotion(reducedMotion);
       if (mods.world && typeof mods.world.setReducedMotion === 'function') mods.world.setReducedMotion(reducedMotion);
@@ -430,8 +477,28 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     }
   };
 
-  function syncMatchPreloads(st) {
+  function syncMatchPreloads(st, nowMs = 0) {
     if (disposed || !modulesReady || !st) return null;
+    const phase = st.phase || '';
+    const cCount = st.champions && typeof st.champions.size === 'number' ? st.champions.size : 0;
+    const sCount = st.scores && typeof st.scores.size === 'number' ? st.scores.size : 0;
+    const me = st.champions && st.champions.get ? st.champions.get(source.localId) : null;
+    const localChamp = (me && me.champ) || '';
+    if (
+      phase === lastPreloadPhase &&
+      cCount === lastPreloadChampCount &&
+      sCount === lastPreloadScoreCount &&
+      localChamp === lastPreloadLocalChamp &&
+      (phase === 'playing' || (nowMs > 0 && (nowMs - lastPreloadCheckMs) < 500))
+    ) {
+      return null;
+    }
+    lastPreloadPhase = phase;
+    lastPreloadChampCount = cCount;
+    lastPreloadScoreCount = sCount;
+    lastPreloadLocalChamp = localChamp;
+    lastPreloadCheckMs = nowMs || performance.now();
+
     let missing = null;
     const collect = (c) => {
       if (!c || !c.champ || preloadedMatchChamps.has(c.champ)) return;
@@ -577,7 +644,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     // World mounts on root scene so makeLights() sets scene.fog & scene lights; its meshes sit outside vfxRootGroup.
     if (cW) mods.world = guard(() => cW({ ...base, scene, opaqueGroup, renderer: gl }));
     // Units mount opaque bodies on opaqueGroup and world-space overlays (HpBars, ChampIcons, hoverRing) on vfxRootGroup.
-    if (cU) mods.units = guard(() => cU({ ...base, scene: opaqueGroup, rootScene: scene, opaqueGroup, vfxRootGroup }));
+    if (cU) mods.units = guard(() => cU({ ...base, scene: opaqueGroup, rootScene: scene, opaqueGroup, vfxRootGroup, camera: camBox.camera, clock }));
     if (cF) {
       mods.fx = guard(() => cF({
         ...base,
@@ -649,8 +716,31 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
   let lastTowerDownAnnAt = -1e9;
   let bgmAcc = 0, lastBgmState = '';
   const BGM_EVAL_MS = 500; // 2 Hz adaptive BGM state evaluation
+  const AUDIO_SCAN_MS = 100; // 10 Hz world death/structure audio scan
+  let audioScanAcc = AUDIO_SCAN_MS;
+  const _spatialOut = { gain: 1, pan: 0 };
+  let _camPx = NaN, _camPy = NaN, _camPz = NaN;
+  let _camQx = NaN, _camQy = NaN, _camQz = NaN, _camQw = NaN;
+  let _camFov = NaN, _camAsp = NaN;
 
-  function updateCamAudioView() {
+  function updateCamAudioView(force = false) {
+    const cam = camBox && camBox.camera;
+    if (!force && camViewReady && cam) {
+      const p = cam.position, q = cam.quaternion;
+      if (
+        p.x === _camPx && p.y === _camPy && p.z === _camPz &&
+        q.x === _camQx && q.y === _camQy && q.z === _camQz && q.w === _camQw &&
+        cam.fov === _camFov && cam.aspect === _camAsp
+      ) {
+        return view;
+      }
+    }
+    if (cam) {
+      const p = cam.position, q = cam.quaternion;
+      _camPx = p.x; _camPy = p.y; _camPz = p.z;
+      _camQx = q.x; _camQy = q.y; _camQz = q.z; _camQw = q.w;
+      _camFov = cam.fov; _camAsp = cam.aspect;
+    }
     cameraView();
     camCx = view.x + view.width * 0.5;
     camCy = view.y + view.height * 0.5;
@@ -661,21 +751,26 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
 
   function spatialAt(x, y, isLocal) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
-      return isLocal ? { gain: 1, pan: 0 } : null;
+      if (!isLocal) return null;
+      _spatialOut.gain = 1;
+      _spatialOut.pan = 0;
+      return _spatialOut;
     }
-    if (!camViewReady) updateCamAudioView();
+    if (!camViewReady) updateCamAudioView(true);
     const p = project(x, y, 0, _audProj);
     const w = Math.max(1, sz.w);
     const rawPan = Math.max(-0.82, Math.min(0.82, ((p.x / w) * 2 - 1) * 0.82));
     if (isLocal) {
-      const pan = Math.abs(rawPan) < 0.12 ? 0 : rawPan * 0.5;
-      return { gain: 1, pan };
+      _spatialOut.gain = 1;
+      _spatialOut.pan = Math.abs(rawPan) < 0.12 ? 0 : rawPan * 0.5;
+      return _spatialOut;
     }
     const d = Math.hypot(x - camCx, y - camCy);
     if (d > AUDIO_CULL_DIST) return null;
     const t = 1 - d / AUDIO_CULL_DIST;
-    const gain = 0.14 + 0.62 * t * t;
-    return { gain, pan: rawPan };
+    _spatialOut.gain = 0.14 + 0.62 * t * t;
+    _spatialOut.pan = rawPan;
+    return _spatialOut;
   }
 
   function triggerCoreEvent(st, coreStruct) {
@@ -794,7 +889,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     }
   }
 
-  function syncStateAudio(st, srvNow) {
+  function syncStateAudio(st, srvNow, scanWorld = true) {
     if (!st) return;
     if (st.phase === 'lobby' || st.phase === 'select' || st.phase === 'loading') {
       if (prevDead.size) prevDead.clear();
@@ -813,7 +908,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       return;
     }
     const me = st.champions && st.champions.get ? st.champions.get(source.localId) : null;
-    if (st.champions && st.champions.forEach) {
+    if (scanWorld && st.champions && st.champions.forEach) {
       st.champions.forEach((c, key) => {
         if (!c) return;
         const id = c.id || key;
@@ -833,7 +928,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
         }
       });
     }
-    if (st.structures && st.structures.forEach) {
+    if (scanWorld && st.structures && st.structures.forEach) {
       st.structures.forEach((s, key) => {
         if (!s) return;
         const id = s.id || key;
@@ -1150,7 +1245,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
   function guard(fn) { try { return fn(); } catch (e) { console.warn('[Renderer] module init failed', e); return null; } }
 
   const call = (m, fn, a, b, c, d, e) => { if (m && typeof m[fn] === 'function') { try { m[fn](a, b, c, d, e); } catch (err) { console.error('[Renderer]', fn, err); } } };
-  const ctx = { state: null, srvNow: 0, dtSec: 0, t: 0, camera: null }; // reused every frame (no per-frame allocation)
+  const ctx = { state: null, srvNow: 0, dtSec: 0, t: 0, camera: null, clock }; // reused every frame (no per-frame allocation)
   const HUD_MS = 100; // HUD DOM updates at <= 10 Hz
 
   const fxDebug = {
@@ -1186,11 +1281,11 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
   };
 
   if (typeof window !== 'undefined') {
-    window.__three = { ...(window.__three || {}), fxDebug };
+    window.__three = { ...(window.__three || {}), fxDebug, clock };
   }
 
   const rendererApi = {
-    ready, scene, opaqueGroup, vfxRootGroup, depthShared, fxDebug, modules: mods,
+    ready, scene, opaqueGroup, vfxRootGroup, depthShared, fxDebug, clock, modules: mods,
     get camera() { return camBox.camera; },
     get info() { return gl.info; },
     get gl() { return gl; },
@@ -1200,15 +1295,21 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       const t0 = performance.now();
       const dt = Math.min(opts.fixedDt ? 100 : 50, Math.max(0, dtMs || 0)), dtS = dt / 1000;
       const effectiveDtS = pausedForScreenshot ? 0 : dtS;
-      if (!pausedForScreenshot) clock.t += dt;
+      if (!pausedForScreenshot) {
+        clock.t += dt;
+        clock.consumeVfxDt(dt);
+      }
       const state = source.state();
-      syncMatchPreloads(state);
+      syncMatchPreloads(state, t0);
       checkPhaseEndSfx(state);
       call(mods.input, 'update', dtS);
       camBox.update(dtS, reducedMotion ? 0 : ((mods.fx && mods.fx.shakeAmt) || 0));
       updateCamAudioView();
-      ctx.state = state; ctx.srvNow = source.srvNow(); ctx.dtSec = effectiveDtS; ctx.t = clock.t / 1000; ctx.camera = camBox.camera;
-      syncStateAudio(state, ctx.srvNow);
+      ctx.state = state; ctx.srvNow = source.srvNow(); ctx.dtSec = effectiveDtS; ctx.t = clock.t / 1000; ctx.camera = camBox.camera; ctx.clock = clock;
+      audioScanAcc += dt;
+      const scanWorld = audioScanAcc >= AUDIO_SCAN_MS;
+      if (scanWorld) audioScanAcc = 0;
+      syncStateAudio(state, ctx.srvNow, scanWorld);
       bgmAcc += dt;
       if (bgmAcc >= BGM_EVAL_MS) {
         bgmAcc = 0;
@@ -1250,19 +1351,36 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
         depthShared.uCameraFar.value = camBox.camera.far;
       }
 
-      // 2-pass WebGL2 opaque DepthTexture pre-pass (vfxRootGroup hidden to guarantee zero feedback loops)
+      const rawGl = gl.getContext && gl.getContext();
+      if (contextLost || (rawGl && typeof rawGl.isContextLost === 'function' && rawGl.isContextLost())) {
+        return;
+      }
+
+      // 2-pass WebGL2 opaque DepthTexture pre-pass (depth-only override + colorMask(false), zero feedback loops)
       if (pipeline.depthEnabled && depthTarget && depthShared.uHasDepth.value > 0.5) {
         const prevShadowAuto = gl.shadowMap.autoUpdate;
         const prevShadowNeeds = gl.shadowMap.needsUpdate;
+        const prevAutoClear = gl.autoClear;
+        const prevOverride = scene.overrideMaterial;
+        const prevCamMask = camBox.camera.layers.mask;
+        syncDepthLayers(scene);
         vfxRootGroup.visible = false;
         gl.shadowMap.autoUpdate = false;
         gl.shadowMap.needsUpdate = false;
+        gl.autoClear = false;
+        scene.overrideMaterial = depthPrepassMat;
+        camBox.camera.layers.set(DEPTH_LAYER);
         try {
           gl.setRenderTarget(depthTarget);
+          gl.state.buffers.color.setMask(false);
           gl.clear(false, true, false);
           gl.render(scene, camBox.camera);
         } finally {
+          gl.state.buffers.color.setMask(true);
+          scene.overrideMaterial = prevOverride;
+          camBox.camera.layers.mask = prevCamMask;
           gl.setRenderTarget(null);
+          gl.autoClear = prevAutoClear;
           gl.shadowMap.autoUpdate = prevShadowAuto;
           gl.shadowMap.needsUpdate = prevShadowNeeds;
           vfxRootGroup.visible = true;
@@ -1299,20 +1417,29 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
         document.body.classList.remove('bs-low-fx');
       }
       removeEventListener('resize', onResize);
+      canvas.removeEventListener('webglcontextlost', onContextLost, false);
+      canvas.removeEventListener('webglcontextrestored', onContextRestored, false);
       offs.forEach((o) => { try { o(); } catch (_) { /* ignore */ } });
       for (const k of ['input', 'hud', 'fx', 'units', 'world']) call(mods[k], 'dispose');
       if (camBox) camBox.dispose();
       disposeComposer();
       disposeDepthTarget();
+      depthPrepassMat.dispose();
       dummyDepthTex.dispose();
       scene.environment = null;
       if (envRT) { envRT.dispose(); envRT = null; }
       if (pmremGenerator) { pmremGenerator.dispose(); pmremGenerator = null; }
-      if (typeof window !== 'undefined' && window.__three && window.__three.fxDebug === fxDebug) {
-        delete window.__three.fxDebug;
+      if (typeof window !== 'undefined' && window.__three) {
+        if (window.__three.fxDebug === fxDebug) delete window.__three.fxDebug;
+        if (window.__three.clock === clock) delete window.__three.clock;
       }
       scene.traverse((o) => { if (o.geometry) o.geometry.dispose(); const m = o.material; if (m) (Array.isArray(m) ? m : [m]).forEach((x) => x.dispose()); });
       gl.dispose();
+      try {
+        if (!contextLost && opts.sharedCanvas !== true && opts.releaseContext !== false && typeof gl.forceContextLoss === 'function') {
+          gl.forceContextLoss();
+        }
+      } catch (_) { /* ignore */ }
     },
   };
 

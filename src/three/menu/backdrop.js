@@ -150,14 +150,24 @@ export function createBackdrop(host, { quality = 'low' } = {}) {
   // bugs
   const bugTex = ['lady', 'null', 'race', 'leak', 'legacy'].map((k) => own(bugTexture(k)));
   const bugs = [];
+  const bugMats = [];
   const gl = []; // glyph sprites
   const glyphMats = GLYPHS.map((t, i) => own(new THREE.SpriteMaterial({ map: own(glyphTexture(t, GCOL[i % GCOL.length])), transparent: true, depthWrite: false, fog: false })));
 
+  function disposeBugMats() {
+    for (let i = 0; i < bugMats.length; i++) {
+      try { bugMats[i].dispose(); } catch (_) { /* ignore */ }
+    }
+    bugMats.length = 0;
+  }
+
   function build() {
     for (const b of bugs) { scene.remove(b.s); } bugs.length = 0;
+    disposeBugMats();
     for (const s of gl) scene.remove(s); gl.length = 0;
     for (let i = 0; i < P().bugs; i++) {
-      const m = own(new THREE.SpriteMaterial({ map: bugTex[i % bugTex.length], transparent: true, depthWrite: false }));
+      const m = new THREE.SpriteMaterial({ map: bugTex[i % bugTex.length], transparent: true, depthWrite: false });
+      bugMats.push(m);
       const s = new THREE.Sprite(m); const sz = rnd(0.7, 1.2); s.scale.set(sz, sz, 1);
       s.position.set(rnd(-8, 8), 0.4, rnd(-1.5, 3.6)); scene.add(s);
       bugs.push({ s, sz, vx: (Math.random() < 0.5 ? -1 : 1) * rnd(0.5, 1.4), ph: Math.random() * 6, pause: 0 });
@@ -182,10 +192,27 @@ export function createBackdrop(host, { quality = 'low' } = {}) {
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
   ro?.observe(host);
 
-  let raf = 0, last = performance.now(), t = 0, dead = false;
+  let raf = 0, last = performance.now(), t = 0, dead = false, contextLost = false;
+  const onContextLost = (e) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    contextLost = true;
+  };
+  const onContextRestored = () => {
+    if (dead) return;
+    contextLost = false;
+    try {
+      renderer.resetState?.();
+      for (const d of disposables) if (d && d.isTexture) d.needsUpdate = true;
+      resize();
+    } catch (_) { /* ignore */ }
+  };
+  canvasEl.addEventListener('webglcontextlost', onContextLost, false);
+  canvasEl.addEventListener('webglcontextrestored', onContextRestored, false);
+
   function frame(now) {
     if (dead) return;
     raf = requestAnimationFrame(frame);
+    if (contextLost) return;
     const gap = 1000 / P().fps;
     if (now - last < gap - 2) return;
     const dt = Math.min(0.1, (now - last) / 1000); last = now; t += dt;
@@ -226,8 +253,16 @@ export function createBackdrop(host, { quality = 'low' } = {}) {
     stop() {
       if (dead) return; dead = true; cancelAnimationFrame(raf);
       document.removeEventListener('visibilitychange', onVis); ro?.disconnect();
+      canvasEl.removeEventListener('webglcontextlost', onContextLost, false);
+      canvasEl.removeEventListener('webglcontextrestored', onContextRestored, false);
+      for (const b of bugs) scene.remove(b.s); bugs.length = 0;
+      for (const s of gl) scene.remove(s); gl.length = 0;
+      disposeBugMats();
       for (const d of disposables) { try { d.dispose(); } catch (_) { /* ignore */ } }
-      renderer.dispose(); renderer.forceContextLoss?.(); canvasEl.remove();
+      disposables.length = 0;
+      renderer.dispose();
+      try { if (!contextLost && typeof renderer.forceContextLoss === 'function') renderer.forceContextLoss(); } catch (_) { /* ignore */ }
+      canvasEl.remove();
     },
   };
 }

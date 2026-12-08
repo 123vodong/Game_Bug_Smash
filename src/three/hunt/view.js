@@ -109,9 +109,51 @@ export async function createHuntView({ canvas, sim, hooks = {}, quality }) {
   function dropPick(uid) { const v = pickViews.get(uid); if (!v) return; scene.remove(v.s, v.glow); v.s.material.dispose(); v.glow.material.dispose(); pickViews.delete(uid); }
 
   // ---------- state ----------
-  let raf = 0, last = 0, tMs = 0, paused = false, guidePaused = false, ended = false, stopped = false, hover = null, endTimer = 0, hoverOn = false, sq = 0;
+  let raf = 0, last = 0, tMs = 0, paused = false, guidePaused = false, ended = false, stopped = false, contextLost = false, hover = null, endTimer = 0, hoverOn = false, sq = 0;
   let infoReady = false, winHasNext = false, slowMo = null, auraSurge = 0;
   let perkOpen = false, perkChoices = null, perkPickCb = null;
+
+  const markSceneForRestore = () => {
+    for (const t of Object.values(bugTex)) if (t) t.needsUpdate = true;
+    for (const t of Object.values(poseTex)) if (t) t.needsUpdate = true;
+    for (const t of Object.values(skillTex)) if (t) t.needsUpdate = true;
+    scene.traverse((obj) => {
+      if (obj.geometry) {
+        const attrs = obj.geometry.attributes;
+        if (attrs) {
+          for (const k of Object.keys(attrs)) {
+            if (attrs[k]) attrs[k].needsUpdate = true;
+          }
+        }
+        if (obj.geometry.index) obj.geometry.index.needsUpdate = true;
+      }
+      const mats = obj.material ? (Array.isArray(obj.material) ? obj.material : [obj.material]) : [];
+      for (let i = 0; i < mats.length; i++) {
+        const m = mats[i];
+        if (!m) continue;
+        if (m.map) m.map.needsUpdate = true;
+        m.needsUpdate = true;
+      }
+    });
+  };
+  const onContextLost = (e) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    contextLost = true;
+  };
+  const onContextRestored = () => {
+    if (stopped) return;
+    contextLost = false;
+    try {
+      if (typeof gl.resetState === 'function') gl.resetState();
+      markSceneForRestore();
+      resize();
+      gl.render(scene, camera);
+    } catch (err) {
+      console.warn('[hunt/view] context restore failed', err);
+    }
+  };
+  canvas.addEventListener('webglcontextlost', onContextLost, false);
+  canvas.addEventListener('webglcontextrestored', onContextRestored, false);
   const ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hit = new THREE.Vector3(), ndc = new THREE.Vector2();
   const toSim = (e) => {
     const r = canvas.getBoundingClientRect(); ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
@@ -397,22 +439,34 @@ export async function createHuntView({ canvas, sim, hooks = {}, quality }) {
     } else {
       camera.position.copy(camBase).add(fx.shakeOff); camera.lookAt(camTarget);
     }
-    gl.render(scene, camera);
+    const rawGl = gl.getContext && gl.getContext();
+    const glLost = contextLost || !!(rawGl && typeof rawGl.isContextLost === 'function' && rawGl.isContextLost());
+    if (!glLost) {
+      gl.render(scene, camera);
+    }
     q.update(dt / 1000, dt);
-    window.__hunt = { fps: 1000 / Math.max(1, dt), calls: gl.info.render.calls };
+    window.__hunt = { fps: 1000 / Math.max(1, dt), calls: glLost ? 0 : gl.info.render.calls, contextLost: glLost };
   }
   function start() { last = performance.now(); raf = requestAnimationFrame(frame); tryA(() => { AudioManager.setMuted(SaveManager.isMuted()); }); return api; }
   function stop() {
     if (stopped) return; stopped = true; cancelAnimationFrame(raf); clearTimeout(endTimer); off.forEach((f) => f());
     removeEventListener('keydown', key); removeEventListener('resize', onResize);
     canvas.removeEventListener('pointerdown', down); canvas.removeEventListener('pointermove', move); canvas.removeEventListener('pointerup', up); canvas.removeEventListener('pointercancel', up); canvas.removeEventListener('lostpointercapture', up);
+    canvas.removeEventListener('webglcontextlost', onContextLost, false);
+    canvas.removeEventListener('webglcontextrestored', onContextRestored, false);
     canvas.style.cursor = '';
     for (const v of bugViews.values()) { scene.remove(v.s, v.sh); v.s.material.dispose(); }
+    bugViews.clear();
     for (const v of pickViews.values()) { scene.remove(v.s, v.glow); v.s.material.dispose(); v.glow.material.dispose(); }
+    pickViews.clear();
     scene.remove(hunter, hShadow, aura, xh);
     hunterMat.dispose(); shGeo.dispose(); shMat.dispose(); auraGeo.dispose(); auraMat.dispose(); xhGeo.dispose(); xh.material.dispose();
     for (const t of [...Object.values(bugTex), ...Object.values(poseTex), ...Object.values(skillTex)]) t.dispose();
-    fx.dispose(); backdrop.dispose(); hud.dispose(); gl.dispose();
+    fx.dispose(); backdrop.dispose(); hud.dispose();
+    gl.dispose();
+    try {
+      if (!contextLost && typeof gl.forceContextLoss === 'function') gl.forceContextLoss();
+    } catch (_) { /* ignore */ }
   }
   const api = { start, stop, togglePause, openPerkPicker, sim, hud, renderer: gl, camera };
   return api;

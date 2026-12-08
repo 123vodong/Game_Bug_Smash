@@ -314,7 +314,8 @@ export class MobaBots {
     if (!plan.defend) {
       const ownCore = room.structs.get(`${team}_core`);
       if (ownCore && ownCore.alive) {
-        for (const u of room.units.values()) {
+        const nearCore = room._gridBuilt ? room._unitsNear(ownCore.x, ownCore.y, 1660) : room.units.values();
+        for (const u of nearCore) {
           if (u.alive && u.team !== team && u.kind === 'super' && dist(u, ownCore) <= 1600) {
             plan.defend = ownCore.id;
             break;
@@ -503,11 +504,12 @@ export class MobaBots {
       if (o.team === ch.team) { if (d < 1500) ctx.allyChamps.push({ e: o, d }); }
       else if (d < 1800 && room.canSee(ch.team, o, now)) ctx.enemyChamps.push({ e: o, d });
     }
-    for (const u of room.units.values()) {
+    const nearUnits = room._gridBuilt ? room._unitsNear(ch.x, ch.y, 1360) : room.units.values();
+    for (const u of nearUnits) {
       if (!u.alive || u.utype === 'pet' || u.utype === 'obj') continue; // pets and placed objects are scenery for decisions
-      if (u.team !== ch.team && !room.canSee(ch.team, u, now)) continue; // v4: hidden in a bush
       const d = dist(ch, u);
       if (d > 1300) continue;
+      if (u.team !== ch.team && !room.canSee(ch.team, u, now)) continue; // v4: hidden in a bush
       if (u.team === 'neutral') ctx.monsters.push({ e: u, d });
       else if (u.team === ch.team) ctx.allyMinions.push({ e: u, d });
       else ctx.enemyMinions.push({ e: u, d });
@@ -633,12 +635,16 @@ export class MobaBots {
   _lineBlocked(ch, t, half) {
     const dx = t.x - ch.x, dy = t.y - ch.y;
     const len = Math.hypot(dx, dy) || 1;
-    for (const u of this.room.units.values()) {
-      if (!u.alive || u.team === ch.team || u.utype === 'pet' || !this.room.canSee(ch.team, u)) continue;
+    const mx = (ch.x + t.x) * 0.5, my = (ch.y + t.y) * 0.5;
+    const nearLine = this.room._gridBuilt ? this.room._unitsNear(mx, my, len * 0.5 + half + 90) : this.room.units.values();
+    for (const u of nearLine) {
+      if (!u.alive || u.team === ch.team || u.utype === 'pet') continue;
       const k = ((u.x - ch.x) * dx + (u.y - ch.y) * dy) / len;
       if (k <= 0 || k >= len - 10) continue;
       const px = ch.x + dx / len * k, py = ch.y + dy / len * k;
-      if (Math.hypot(u.x - px, u.y - py) <= half + u.radius) return true;
+      if (Math.hypot(u.x - px, u.y - py) > half + u.radius) continue;
+      if (!this.room.canSee(ch.team, u)) continue;
+      return true;
     }
     return false;
   }
@@ -1654,7 +1660,8 @@ export class MobaBots {
       const d = Math.hypot(spot.x - ch.x, spot.y - ch.y);
       if (d > WARD.castRange) continue;
       let covered = false;
-      for (const u of room.units.values()) {
+      const wardSrc = room._visionUnits || room.units.values();
+      for (const u of wardSrc) {
         if (u.alive && u.utype === 'ward' && u.team === ch.team && Math.hypot(u.x - spot.x, u.y - spot.y) <= 650) {
           covered = true;
           break;
@@ -1967,7 +1974,8 @@ export class MobaBots {
 
   _minionsNear(team, at, r) {
     let n = 0;
-    for (const u of this.room.units.values()) if (u.alive && u.utype === 'minion' && u.team === team && dist(u, at) <= r) n++;
+    const src = this.room._gridBuilt ? this.room._unitsNear(at.x, at.y, r + 60) : this.room.units.values();
+    for (const u of src) if (u.alive && u.utype === 'minion' && u.team === team && dist(u, at) <= r) n++;
     return n;
   }
 
@@ -1981,7 +1989,8 @@ export class MobaBots {
       return lp.ally > lp.enemy * 1.3;
     }
     let n = 0;
-    for (const u of this.room.units.values()) {
+    const src = this.room._gridBuilt ? this.room._unitsNear(tower.x, tower.y, TOWER.range + 90) : this.room.units.values();
+    for (const u of src) {
       if (!u.alive || u.utype !== 'minion' || u.team !== team) continue;
       if (dist(u, tower) <= TOWER.range + u.radius) {
         n++;
