@@ -12,8 +12,8 @@
 // Cost: no A* per entity per tick. A* runs only when the straight line is
 // blocked; units (not champions) share a per-tick path budget and a per-unit
 // cooldown, falling back to step + pushOut (slide) meanwhile.
-import { isBlocked, pushOut, segmentClear, moveSlide, findPath, nearestFree, wallDist, NAV_CELL } from '../../../shared/moba/nav.js';
-import { MAP_W, MAP_H, WALLS, CHAMP_RADIUS, clampToMap } from '../../../shared/moba/map.js';
+import { isBlocked, pushOut, segmentClear, moveSlide, findPath, nearestFree, NAV_CELL } from '../../../shared/moba/nav.js';
+import { MAP_W, MAP_H, CHAMP_RADIUS, clampToMap } from '../../../shared/moba/map.js';
 
 export const REPATH_DIST = 150;   // goal moved this far → new route
 const STALL_MS = 600;             // no STALL_PX progress for this long → re-route
@@ -31,7 +31,7 @@ const NEAR = new Uint8Array(GW * GH);
 for (let cy = 0; cy < GH; cy++) {
   for (let cx = 0; cx < GW; cx++) {
     const x = (cx + 0.5) * NAV_CELL, y = (cy + 0.5) * NAV_CELL;
-    for (const w of WALLS) if (wallDist(x, y, w) < NEAR_MARGIN) { NEAR[cy * GW + cx] = 1; break; }
+    if (isBlocked(x, y, NEAR_MARGIN)) NEAR[cy * GW + cx] = 1;
   }
 }
 /** Is (x, y) within ~260 px of any wall? (O(1) lookup) */
@@ -95,7 +95,7 @@ export class Mover {
    */
   move(e, gx, gy, speed, dt, now) {
     let nav = e.nav;
-    if (!nav || Math.hypot(nav.gx - gx, nav.gy - gy) > REPATH_DIST
+    if (!nav || ((nav.gx - gx) * (nav.gx - gx) + (nav.gy - gy) * (nav.gy - gy) > REPATH_DIST * REPATH_DIST)
       || (nav.retry && now >= (e.navPathAt || 0))) nav = this._plan(e, gx, gy, now, false);
 
     // Stall detection: no progress for a while → force a fresh grid route;
@@ -103,7 +103,7 @@ export class Mover {
     // NOT moving (attacking, stunned, …) doesn't count as a stall.
     if (now - (nav.movedAt || now) > 200) { nav.px = e.x; nav.py = e.y; nav.pAt = now; }
     nav.movedAt = now;
-    if (Math.hypot(e.x - nav.px, e.y - nav.py) > STALL_PX) { nav.px = e.x; nav.py = e.y; nav.pAt = now; }
+    if ((e.x - nav.px) * (e.x - nav.px) + (e.y - nav.py) * (e.y - nav.py) > STALL_PX * STALL_PX) { nav.px = e.x; nav.py = e.y; nav.pAt = now; }
     else if (now - nav.pAt > STALL_MS && !nearWall(e.x, e.y)) {
       nav.pAt = now; // crowded in open floor (separation) — walls aren't the problem
     } else if (now - nav.pAt > STALL_MS) {
@@ -122,18 +122,19 @@ export class Mover {
     for (let guard = 0; guard < 8 && step > 0; guard++) {
       const pts = nav.pts;
       const last = !pts || nav.i >= pts.length - 1;
-      const goalFree = last && isBlocked(gx, gy, r)
+      const goalBlocked = last && nearWall(gx, gy) && isBlocked(gx, gy, r);
+      const goalFree = goalBlocked
         ? (pts && pts.length ? pts[pts.length - 1] : nearestFree(gx, gy, r))
-        : { x: gx, y: gy };
+        : null;
       // Intermediate waypoints are clear by construction; the last leg heads for
       // the CURRENT goal (or nearestFree/path end if the clicked point sits inside a wall).
-      const tx = last ? goalFree.x : pts[nav.i].x;
-      const ty = last ? goalFree.y : pts[nav.i].y;
+      const tx = last ? (goalFree ? goalFree.x : gx) : pts[nav.i].x;
+      const ty = last ? (goalFree ? goalFree.y : gy) : pts[nav.i].y;
       const dx = tx - e.x, dy = ty - e.y;
-      const d = Math.hypot(dx, dy);
+      const d = Math.sqrt(dx * dx + dy * dy);
       if (d < 0.5) {
         if (last) {
-          if (!isBlocked(tx, ty, r)) { e.x = tx; e.y = ty; }
+          if (!(nearWall(tx, ty) && isBlocked(tx, ty, r))) { e.x = tx; e.y = ty; }
           return true;
         }
         nav.i++;
@@ -150,26 +151,43 @@ export class Mover {
         }
       }
       if (step >= d) {
-        const m = r > 0 ? moveSlide(e.x, e.y, tx, ty, r) : { x: tx, y: ty, hit: false };
-        e.x = m.x; e.y = m.y;
+        let hit = false;
+        if (r <= 0 || (r <= 120 && d < 120 && !nearWall(e.x, e.y) && !nearWall(tx, ty))) {
+          e.x = tx; e.y = ty;
+        } else {
+          const m = moveSlide(e.x, e.y, tx, ty, r);
+          e.x = m.x; e.y = m.y; hit = m.hit;
+        }
         step -= d;
         if (last) {
           resolveWalls(e);
-          if (m.hit && isBlocked(gx, gy, r) && Math.hypot(e.x - tx, e.y - ty) < 4) return true;
-          return Math.hypot(e.x - tx, e.y - ty) < 1;
+          const rx = e.x - tx, ry = e.y - ty;
+          const rem2 = rx * rx + ry * ry;
+          if (hit && goalBlocked && rem2 < 16) return true;
+          return rem2 < 1;
         }
         nav.i++;
         // Shortcut: the goal is in plain sight now → drop the rest of the route.
-        if (nav.i < pts.length - 1 && segmentClear(e.x, e.y, goalFree.x, goalFree.y, r)) { nav.pts = null; nav.i = 0; }
+        const gsx = goalFree ? goalFree.x : gx;
+        const gsy = goalFree ? goalFree.y : gy;
+        if (nav.i < pts.length - 1 && segmentClear(e.x, e.y, gsx, gsy, r)) { nav.pts = null; nav.i = 0; }
         continue;
       }
       const nx = e.x + ux * step, ny = e.y + uy * step;
-      const m = r > 0 ? moveSlide(e.x, e.y, nx, ny, r) : { x: nx, y: ny, hit: false };
-      e.x = m.x; e.y = m.y;
+      let hit = false;
+      if (r <= 0 || (r <= 120 && step < 120 && !nearWall(e.x, e.y) && !nearWall(nx, ny))) {
+        e.x = nx; e.y = ny;
+      } else {
+        const m = moveSlide(e.x, e.y, nx, ny, r);
+        e.x = m.x; e.y = m.y; hit = m.hit;
+      }
       step = 0;
-      if (m.hit && last && isBlocked(gx, gy, r) && Math.hypot(e.x - tx, e.y - ty) < 4) {
-        resolveWalls(e);
-        return true;
+      if (hit && last && goalBlocked) {
+        const rx = e.x - tx, ry = e.y - ty;
+        if (rx * rx + ry * ry < 16) {
+          resolveWalls(e);
+          return true;
+        }
       }
     }
     resolveWalls(e);
