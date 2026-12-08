@@ -19,8 +19,8 @@ Open http://localhost:2567 — main menu → **PLAY** (SP campaign), **MULTIPLAY
 (arena with AI coworkers, world events, the Deadline boss) or **TEAM 5v5** ("Office Siege" MOBA).
 
 Deep links: `?scene=lobby` (Team Mode champion select) · `?scene=team&champ=tester` (straight into a
-match; the Team Mode roster has 18 champions) · add `&offline=1` for the no-server mock. Append
-`&renderer=3d` to opt into the unapproved Three.js renderer; Phaser 2D remains the default.
+match; the Team Mode roster has 36 champions) · add `&offline=1` for the no-server mock. Append
+`&renderer=3d` to opt into the Three.js 3D renderer; Phaser 2D remains the default.
 Team Mode playtests: `node tools/playtest/team_sim.mjs` (headless human) ·
 `node tools/playtest/team_sim.mjs --exploits` (current exploit checks) · in-process fast-forward:
 `node tools/playtest/team_ff.mjs 10 45 --seed=1 --quiet` (whole bots-only matches in seconds — use it
@@ -38,7 +38,7 @@ node exploits.mjs                                  # malicious-message regressio
 node shot.mjs out/arena 6000 "play:15000" "shot:b" # real browser screenshots + console errors
 ```
 Never set `BUG_SMASH_DEBUG` on a public or LAN-shared server — it lets any client force events.
-See [AGENT_TEAM.md](./AGENT_TEAM.md) for how the agent team uses it.
+See [AGENTS.md](../../../AGENTS.md) for repository workflow and verification rules.
 
 ### Stopping background processes
 
