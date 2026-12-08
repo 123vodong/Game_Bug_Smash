@@ -182,6 +182,12 @@ export function createHud({ source, project, mode, opts = {} }) {
   const isStory = mode === 'story';
   if (isStory) root.classList.add('bsh-mode-story');
 
+  // ---- low-HP (<25%) combat edge vignette ----
+  const lowHpVig = el(root, 'div', 'bsh-lowhp');
+  lowHpVig.setAttribute('aria-hidden', 'true');
+  let lowHpOn = false, lowHpCrit = false, lowHpPulseAt = 0;
+  const prefersReducedMotion = () => !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+
   // ---- top bar ----
   const top = el(root, 'div', 'bsh-top bsh-stroke');
   if (isStory) top.hidden = true;
@@ -395,7 +401,15 @@ export function createHud({ source, project, mode, opts = {} }) {
 
   const nameplates = createNameplates({ source, project, root });
   const rootEl = root;
-  let lowFx = false, hpBarW = 0;
+  let lowFx = false, hpBarW = 0, lastShopOpen = false;
+  let hpBarObs = null;
+  if (typeof ResizeObserver === 'function') {
+    hpBarObs = new ResizeObserver(() => {
+      const cw = hpBar.clientWidth;
+      if (cw > 0) hpBarW = cw;
+    });
+    hpBarObs.observe(hpBar);
+  }
   function setQuality(settings) {
     lowFx = resolveLowFx(settings);
     root.classList.toggle('bsh-low-fx', lowFx);
@@ -610,7 +624,7 @@ export function createHud({ source, project, mode, opts = {} }) {
   const coachSeen = new Set();
   let coachAt = 0;
   function tickCoach(me, st, srvNow, now, canShop, phase) {
-    if (!me || phase !== 'playing' || now < coachAt) return;
+    if (!me || phase !== 'playing' || now < coachAt || opts.sandbox || root.classList.contains('bsx-sandbox')) return;
     coachAt = now + 1500;
     const say = (id, msg, ms = 5500) => { if (coachSeen.has(id)) return false; coachSeen.add(id); feeds.tip(msg, ms); return true; };
     if (me.dead) { say('dead_shop', '[TIP] Shop (P) is open while dead - spend your gold before respawning.'); return; }
@@ -999,7 +1013,9 @@ export function createHud({ source, project, mode, opts = {} }) {
     }
     setText(hpTxt, `${Math.round(hp)} / ${Math.round(maxHp)}${sh > 0 ? ` (+${Math.round(sh)})` : ''}`);
 
-    const bw = hpBarW || (hpBarW = hpBar.clientWidth) || 420;
+    const liveW = hpBar.clientWidth;
+    if (liveW > 0) hpBarW = liveW;
+    const bw = hpBarW || 420;
     if (hpTicks._tw !== bw || hpTicks._tm !== maxHp) {
       hpTicks._tw = bw;
       hpTicks._tm = maxHp;
@@ -1218,28 +1234,48 @@ export function createHud({ source, project, mode, opts = {} }) {
       setHidden(kit, true);
       setHidden(ccRow, true);
       setHidden(champOnlyPill, true);
+      if (lowHpOn) { lowHpOn = false; lowHpCrit = false; lowHpVig.classList.remove('on', 'crit'); }
       if (targetChampsOnly && extras && typeof extras.setTargetChampsOnly === 'function') extras.setTargetChampsOnly(false);
       tooltip.hide();
     } else {
       setHidden(top, isStory);
       setHidden(kit, false);
       setHidden(ccRow, false);
-      if (me) updatePanel(me, srvNow, c2);
-      else {
+      const wasVisible = !panel.hidden;
+      panel.hidden = !me;
+      if (me) {
+        updatePanel(me, srvNow, c2);
+        const maxHp = Math.max(1, me.maxHp || 1);
+        const hpFrac = Math.max(0, me.hp || 0) / maxHp;
+        const isLow = phase === 'playing' && !me.dead && hpFrac < 0.25;
+        const isCrit = isLow && hpFrac < 0.14;
+        if (isLow !== lowHpOn) { lowHpOn = isLow; lowHpVig.classList.toggle('on', isLow); }
+        if (isCrit !== lowHpCrit) { lowHpCrit = isCrit; lowHpVig.classList.toggle('crit', isCrit); }
+        if (isLow && now >= lowHpPulseAt && !prefersReducedMotion()) {
+          lowHpPulseAt = now + (isCrit ? 1150 : 1650);
+          AudioManager.lowHpPulse?.();
+        }
+      } else {
         setHidden(recallBox, true);
         setHidden(death, true);
         setHidden(hidePill, true);
+        if (wasVisible) tooltip.hide();
+        if (lowHpOn) { lowHpOn = false; lowHpCrit = false; lowHpVig.classList.remove('on', 'crit'); }
       }
-      if (!me && !panel.hidden) tooltip.hide();
-      panel.hidden = !me;
       setHidden(champOnlyPill, !(targetChampsOnly && me && phase === 'playing'));
     }
     extras.update(me, c2);
     shop.update(me, c2);
+    const shopOpen = shop.isOpen();
+    if (shopOpen !== lastShopOpen) {
+      lastShopOpen = shopOpen;
+      root.classList.toggle('bsx-shop-open', shopOpen);
+      document.body.classList.toggle('bsx-shop-open', shopOpen);
+    }
     augs.update(me, c2);
     sbd.update(now);
     endScr.update(st, phase, srvNow);
-    nameplates.setHidden(modalOpen() || extras.panelOpen() || shop.isOpen() || sbd.isOpen());
+    nameplates.setHidden(modalOpen() || extras.panelOpen() || shopOpen || sbd.isOpen());
     updateLobby(st, phase, srvNow);
     tickCoach(me, st, srvNow, now, !!ctx.canShop, phase);
   }
@@ -1275,6 +1311,8 @@ export function createHud({ source, project, mode, opts = {} }) {
     dispose() {
       if (disposed) return;
       disposed = true;
+      if (hpBarObs) { try { hpBarObs.disconnect(); } catch (_) { /* ignore */ } hpBarObs = null; }
+      document.body.classList.remove('bsx-shop-open');
       offs.forEach((o) => { try { o(); } catch (_) { /* ignore */ } });
       tooltip.hide();
       lobbyEl.remove();

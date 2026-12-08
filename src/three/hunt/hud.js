@@ -14,8 +14,8 @@ const CSS = `
 .hx-time{font-size:24px;color:#ffd23f;line-height:1.1}
 .hx-bar{height:6px;margin-top:4px;background:rgba(0,0,0,.7);border:1px solid #555a6a;border-radius:3px;overflow:hidden}
 .hx-bar>i{display:block;height:100%;width:100%;background:#7ed957;transform-origin:left}
-.hx-left{position:absolute;top:24px;left:16px;display:flex;flex-direction:column;align-items:flex-start;gap:4px}
-.hx-right{position:absolute;top:24px;right:16px;text-align:right}
+.hx-left{position:absolute;top:34px;left:16px;display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+.hx-right{position:absolute;top:34px;right:16px;text-align:right}
 .hx-big{font-size:20px}.hx-sm{font-size:11px;color:#9aa3b2}
 .hx-wave-pill{display:inline-block;padding:2px 8px;border:1px solid rgba(34,211,238,.65);background:rgba(8,15,25,.85);color:#22d3ee;font-size:11px;letter-spacing:1px;border-radius:3px}
 .hx-perks{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;max-width:min(320px,44vw)}

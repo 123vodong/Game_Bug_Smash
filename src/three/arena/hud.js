@@ -7,6 +7,11 @@ import { skillCost } from './input.js';
 
 const LEVEL_XP = [0, 60, 600, 1800, 4500, 10000]; // mirrors server XP curve
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const ARENA_ICONS = {
+  menu: '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true"><path d="M3.5 5.5H16.5M3.5 10H16.5M3.5 14.5H16.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  clock: '<svg viewBox="0 0 18 18" width="14" height="14" fill="none" aria-hidden="true"><circle cx="9" cy="9.5" r="6" stroke="#ff5a4a" stroke-width="1.8"/><path d="M9 6.2V9.5L11.4 11" stroke="#ffd23f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.2 3.2L2.4 5M13.8 3.2L15.6 5" stroke="#ff5a4a" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  crown: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M2 12L3.2 5L6.2 7.8L8 3.6L9.8 7.8L12.8 5L14 12H2Z" fill="#ffd700" stroke="#7a4d04" stroke-width="1" stroke-linejoin="round"/></svg>',
+};
 const CSS = `
 .bsa{position:fixed;inset:0;pointer-events:none;z-index:6;font:13px "Segoe UI",system-ui,sans-serif;color:#e8eefc;user-select:none;-webkit-user-select:none}
 .bsa *{box-sizing:border-box}.bsa .pe{pointer-events:auto}
@@ -19,7 +24,8 @@ const CSS = `
 .bsa-lb{position:absolute;right:10px;top:178px;min-width:170px;background:rgba(10,14,24,.68);border:1px solid #2b3347;border-radius:10px;padding:6px 9px;font:12px monospace}
 .bsa-lb div{display:flex;justify-content:space-between;gap:10px;white-space:nowrap}.bsa-lb .me{color:#ffd23f}.bsa-lb h4{margin:0 0 3px;font:700 11px monospace;color:#7ed957;letter-spacing:1px}
 .bsa-mm{position:absolute;right:10px;top:10px;border:1px solid #2b3347;border-radius:8px;background:rgba(10,14,24,.7);overflow:hidden}
-.bsa-menu{position:absolute;right:182px;top:10px;width:36px;height:36px;border-radius:9px;border:1px solid #2b3347;background:rgba(10,14,24,.72);color:#e8eefc;font-size:18px;cursor:pointer}
+.bsa-menu{position:absolute;right:182px;top:10px;width:36px;height:36px;border-radius:9px;border:1px solid #2b3347;background:rgba(10,14,24,.72);color:#e8eefc;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.bsa-boss-hd,.bsa-lb-row{display:inline-flex;align-items:center;gap:5px}
 .bsa-feed{position:absolute;left:10px;top:132px;display:flex;flex-direction:column;gap:2px;font:12px monospace;text-shadow:0 1px 2px #000;max-width:46vw}
 .bsa-feed div{background:rgba(10,14,24,.5);padding:1px 6px;border-radius:4px;transition:opacity .6s}.bsa-feed .mine{outline:1px solid #ffd23f}
 .bsa-chat{position:absolute;left:10px;bottom:10px;width:min(360px,60vw);display:flex;flex-direction:column;gap:3px;font:12px monospace}
@@ -66,7 +72,7 @@ export function createArenaHud({ source, view, input, root: parent = document.bo
   const lb = el('div', 'bsa-lb'); root.appendChild(lb);
   const mmCv = el('canvas'); const mm = el('div', 'bsa-mm'); const MW = 160, MH = Math.round(MW * WORLD_H / WORLD_W); mmCv.width = MW; mmCv.height = MH; mm.appendChild(mmCv); root.appendChild(mm);
   const mmg = mmCv.getContext('2d');
-  const menuBtn = el('button', 'bsa-menu pe', '☰'); menuBtn.title = 'Break room (leave)'; menuBtn.onclick = () => showExitConfirm(); root.appendChild(menuBtn);
+  const menuBtn = el('button', 'bsa-menu pe'); menuBtn.innerHTML = ARENA_ICONS.menu; menuBtn.title = 'Break room (leave)'; menuBtn.setAttribute('aria-label', 'Break room menu'); menuBtn.onclick = () => showExitConfirm(); root.appendChild(menuBtn);
 
   // ---- feed / banner / toast / tips / event / boss ----
   const feedEl = el('div', 'bsa-feed'); root.appendChild(feedEl);
@@ -74,7 +80,7 @@ export function createArenaHud({ source, view, input, root: parent = document.bo
   const toastEl = el('div', 'bsa-toast'); root.appendChild(toastEl);
   const tipEl = el('div', 'bsa-tip'); root.appendChild(tipEl);
   const ev = el('div', 'bsa-ev'), evT = el('span'), evB = el('b'); ev.append(evT, evB); root.appendChild(ev);
-  const bossEl = el('div', 'bsa-boss'), bossName = el('span', '', '⏰ THE DEADLINE'), bossBar = el('div'), bossF = el('b'), bossTxt = el('span'); bossBar.appendChild(bossF); bossEl.append(bossName, bossBar, bossTxt); root.appendChild(bossEl);
+  const bossEl = el('div', 'bsa-boss'), bossName = el('span', 'bsa-boss-hd'), bossBar = el('div'), bossF = el('b'), bossTxt = el('span'); bossName.innerHTML = `${ARENA_ICONS.clock}<span>THE DEADLINE</span>`; bossBar.appendChild(bossF); bossEl.append(bossName, bossBar, bossTxt); root.appendChild(bossEl);
   const connEl = el('div', 'bsa-conn'); root.appendChild(connEl);
   const brokenEl = el('div', 'bsa-broken'), brokenH = el('h1'), brokenP = el('div'); brokenEl.append((() => { const d = el('div'); d.append(brokenH, brokenP); return d; })()); root.appendChild(brokenEl);
 
@@ -221,7 +227,21 @@ export function createArenaHud({ source, view, input, root: parent = document.bo
     let h = '', n = 0; const shown = rows.slice(0, 6);
     if (me && !shown.some((r) => r.sid === source.localId)) { const mine = rows.find((r) => r.sid === source.localId); if (mine) shown[5] = mine; }
     lb.textContent = ''; lb.appendChild(el('h4', '', 'LEADERBOARD'));
-    for (const r of shown) { if (!r) continue; n++; const d = el('div', r.sid === source.localId ? 'me' : ''); const crown = r.sid === st.crownSid; d.append(el('span', '', `${crown ? '\u{1F451} ' : ''}${r.p.isBot ? '[BOT] ' : ''}${(r.p.name || '?').slice(0, 11)}${crown && st.bounty ? ` (+${st.bounty} XP)` : ''}`), el('span', '', String(r.p.score | 0))); lb.appendChild(d); }
+    for (const r of shown) {
+      if (!r) continue;
+      n++;
+      const d = el('div', r.sid === source.localId ? 'me' : '');
+      const crown = r.sid === st.crownSid;
+      const whoSpan = el('span', 'bsa-lb-row');
+      if (crown) {
+        const ic = el('span');
+        ic.innerHTML = ARENA_ICONS.crown;
+        whoSpan.appendChild(ic);
+      }
+      whoSpan.appendChild(document.createTextNode(`${r.p.isBot ? '[BOT] ' : ''}${(r.p.name || '?').slice(0, 11)}${crown && st.bounty ? ` (+${st.bounty} XP)` : ''}`));
+      d.append(whoSpan, el('span', '', String(r.p.score | 0)));
+      lb.appendChild(d);
+    }
     // event bar
     if (st.event) {
       const def = defs()[st.event] || { title: st.event.replace(/_/g, ' ').toUpperCase(), color: '#ff9800' };

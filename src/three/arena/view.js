@@ -27,12 +27,69 @@ export function levelScale(lv, xp) {
 }
 export const levelTitle = (lv) => LEVEL_TITLES[Math.max(0, Math.min(5, (lv | 0) - 1))];
 
-const emojiCache = new Map();
-function emojiTex(ch) {
-  let t = emojiCache.get(ch); if (t) return t;
+const badgeCache = new Map();
+function badgeTex(kind) {
+  let t = badgeCache.get(kind); if (t) return t;
   const c = document.createElement('canvas'); c.width = c.height = 64;
-  const g = c.getContext('2d'); g.font = '48px "Segoe UI Emoji","Apple Color Emoji",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(ch, 32, 36);
-  t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; emojiCache.set(ch, t); return t;
+  const g = c.getContext('2d');
+  g.lineJoin = 'round'; g.lineCap = 'round';
+  if (kind === 'crown') {
+    g.fillStyle = 'rgba(10,16,28,0.72)';
+    g.beginPath(); g.arc(32, 32, 26, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#ffd23f'; g.strokeStyle = '#7a4d04'; g.lineWidth = 3;
+    g.beginPath();
+    g.moveTo(13, 44); g.lineTo(16, 20); g.lineTo(26, 31); g.lineTo(32, 16);
+    g.lineTo(38, 31); g.lineTo(48, 20); g.lineTo(51, 44); g.closePath();
+    g.fill(); g.stroke();
+    g.fillStyle = '#fff5b8'; g.fillRect(15, 45, 34, 5);
+  } else if (kind === 'stun') {
+    g.strokeStyle = 'rgba(255,210,63,0.75)'; g.lineWidth = 3;
+    g.beginPath(); g.arc(32, 32, 22, 0, Math.PI * 2); g.stroke();
+    g.fillStyle = '#ffd23f'; g.strokeStyle = '#3b2400'; g.lineWidth = 2.5;
+    g.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4, rad = i % 2 === 0 ? 19 : 7;
+      const x = 32 + Math.cos(a) * rad, y = 32 + Math.sin(a) * rad;
+      if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+    }
+    g.closePath(); g.fill(); g.stroke();
+  } else if (kind === 'broken') {
+    g.fillStyle = '#ff4d4f'; g.strokeStyle = '#ffd23f'; g.lineWidth = 3;
+    g.beginPath();
+    for (let i = 0; i < 12; i++) {
+      const a = (i * Math.PI) / 6, rad = i % 2 === 0 ? 27 : 14;
+      const x = 32 + Math.cos(a) * rad, y = 32 + Math.sin(a) * rad;
+      if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+    }
+    g.closePath(); g.fill(); g.stroke();
+    g.fillStyle = '#ffffff'; g.font = '900 22px Consolas,monospace'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('!', 32, 33);
+  } else if (kind === 'toxic') {
+    g.fillStyle = 'rgba(12,28,16,0.82)'; g.strokeStyle = '#7ed957'; g.lineWidth = 3;
+    g.beginPath(); g.arc(32, 32, 24, 0, Math.PI * 2); g.fill(); g.stroke();
+    g.fillStyle = '#7ed957';
+    for (let i = 0; i < 3; i++) {
+      const a = -Math.PI / 2 + (i * Math.PI * 2) / 3;
+      g.beginPath(); g.arc(32 + Math.cos(a) * 10, 32 + Math.sin(a) * 10, 7.5, 0, Math.PI * 2); g.fill();
+    }
+    g.fillStyle = '#0c1c10'; g.beginPath(); g.arc(32, 32, 5.5, 0, Math.PI * 2); g.fill();
+  } else {
+    // Cosmetic hat badge (hex dev crest with 2-letter hat monogram, zero raw emojis)
+    const h = hatById(kind.slice(4));
+    const col = (h && typeof h.color === 'string' && /^#/.test(h.color)) ? h.color : '#39c2ff';
+    const mono = String((h && h.name) || kind.slice(4) || 'HT').replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || 'HT';
+    g.fillStyle = '#0c1526'; g.strokeStyle = col; g.lineWidth = 4;
+    g.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = -Math.PI / 2 + (i * Math.PI) / 3;
+      const x = 32 + Math.cos(a) * 25, y = 32 + Math.sin(a) * 25;
+      if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+    }
+    g.closePath(); g.fill(); g.stroke();
+    g.fillStyle = '#eef4ff'; g.font = '800 22px Consolas,monospace'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(mono, 32, 33);
+  }
+  t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; badgeCache.set(kind, t); return t;
 }
 function mkSprite(tex, size, cx = 0.5, cy = 0.5) {
   const m = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
@@ -128,8 +185,8 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
     const ltex = new THREE.CanvasTexture(lcv); ltex.colorSpace = THREE.SRGBColorSpace; label.material.map = ltex; label.material.needsUpdate = true; label.material.depthTest = false;
     label.scale.set(1.6, 0.4, 1); label.renderOrder = 10; root.add(label);
     const hat = mkSprite(null, 0.34, 0.5, 0); hat.visible = false; root.add(hat);
-    const crown = mkSprite(emojiTex('👑'), 0.4, 0.5, 0); crown.visible = false; root.add(crown);
-    const status = mkSprite(emojiTex('💫'), 0.34, 0.5, 0); status.visible = false; root.add(status);
+    const crown = mkSprite(badgeTex('crown'), 0.4, 0.5, 0); crown.visible = false; root.add(crown);
+    const status = mkSprite(badgeTex('stun'), 0.34, 0.5, 0); status.visible = false; root.add(status);
     const hpB = new THREE.Sprite(hpBackMat), hpF = new THREE.Sprite(hpFillMat.clone()); hpB.center.set(0.5, 0.5); hpF.center.set(0, 0.5);
     hpB.renderOrder = 11; hpF.renderOrder = 12; root.add(hpB, hpF);
     const r = { sid, root, body, mat, torso, head, armL, armR, legL, legR, lap, lapScreen, shield, label, lcv, ltex, hat, hatId: '', crown, status, hpB, hpF, labelKey: '', seen: 0,
@@ -147,7 +204,7 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
     if (tag) { g.fillStyle = '#39c2ff'; g.beginPath(); g.roundRect(x0, 14, 48, 28, 6); g.fill(); g.fillStyle = '#06121f'; g.font = 'bold 20px monospace'; g.fillText(tag, x0 + 24, 29); }
     g.font = 'bold 28px "Segoe UI",system-ui,sans-serif'; g.fillStyle = isMe ? '#ffd23f' : p.broken ? '#ff8a8a' : '#ffffff'; g.fillText(nm, x0 + tw + w / 2, 29);
     g.font = '18px monospace'; g.fillStyle = away ? '#ff9800' : bounty ? '#ffd700' : '#9fb0d0';
-    g.fillText(away ? '📶 lagging…' : bounty ? `TECH LEAD  +${bounty} XP bounty` : `Lv${p.level | 0} ${levelTitle(p.level)}`, 160, 64);
+    g.fillText(away ? '[LAG] lagging...' : bounty ? `TECH LEAD  +${bounty} XP bounty` : `Lv${p.level | 0} ${levelTitle(p.level)}`, 160, 64);
     r.ltex.needsUpdate = true;
   }
   const stN = { now: 0 };
@@ -185,12 +242,12 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
     const top = 1.02 * s;
     r.label.position.y = top + 0.34; r.label.scale.set(1.6, 0.4, 1);
     const hatId = p.hat || '';
-    if (hatId !== r.hatId) { r.hatId = hatId; const em = hatId ? hatById(hatId).emoji : ''; if (em) { r.hat.material.map = emojiTex(em); r.hat.material.needsUpdate = true; r.hat.visible = true; } else r.hat.visible = false; }
+    if (hatId !== r.hatId) { r.hatId = hatId; const hDef = hatId ? hatById(hatId) : null; if (hDef && hDef.id && hDef.id !== 'none') { r.hat.material.map = badgeTex('hat:' + hatId); r.hat.material.needsUpdate = true; r.hat.visible = true; } else r.hat.visible = false; }
     r.hat.position.y = top - 0.04;
     const crowned = st.crownSid === r.sid && !!r.sid;
     r.crown.visible = crowned; r.crown.position.y = top + (r.hat.visible ? 0.3 : 0.05); r.crown.scale.set(0.5, 0.5, 1);
     const stunned = (p.stunnedUntil || 0) > source.srvNow();
-    r.status.visible = stunned || broken; if (r.status.visible) { r.status.material.map = emojiTex(broken ? '💥' : '💫'); r.status.position.y = top + 0.02; r.status.material.rotation = broken ? 0 : tNow * 3; }
+    r.status.visible = stunned || broken; if (r.status.visible) { r.status.material.map = badgeTex(broken ? 'broken' : 'stun'); r.status.position.y = top + 0.02; r.status.material.rotation = broken ? 0 : tNow * 3; }
     const bounty = crowned ? st.bounty : 0;
     const away = !isMe && !!p.away;
     const key = `${p.name}|${p.isBot ? 1 : 0}|${p.level}|${isMe ? 1 : 0}|${broken ? 1 : 0}|${bounty}|${away ? 1 : 0}`;
@@ -304,7 +361,7 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
     r.s.visible = !!p.alive; r.s.position.set(p.x * S, 0.12 + Math.sin(tNow * 3 + p.x) * 0.06, p.y * S);
   };
   const fCloud = (c, id) => {
-    let r = clouds.get(id); if (!r) { const m = new THREE.Mesh(discGeo, cloudMat), sk = mkSprite(emojiTex('☠️'), 0.5, 0.5, 0.1); scene.add(m, sk); r = { m, sk, seen: 0 }; clouds.set(id, r); } r.seen = frame;
+    let r = clouds.get(id); if (!r) { const m = new THREE.Mesh(discGeo, cloudMat), sk = mkSprite(badgeTex('toxic'), 0.5, 0.5, 0.1); scene.add(m, sk); r = { m, sk, seen: 0 }; clouds.set(id, r); } r.seen = frame;
     const left = (c.expiresAt - source.srvNow()) / 1800, sc = 0.7 * (0.9 + 0.1 * Math.sin(tNow * 8)) * Math.min(1, Math.max(0.2, left + 0.4));
     r.m.scale.setScalar(sc); r.m.position.set(c.x * S, 0.04, c.y * S); r.sk.position.set(c.x * S, 0.15, c.y * S);
   };
@@ -441,7 +498,7 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
       sfxOffs.forEach((f) => { try { f(); } catch (_) { /* ignore */ } });
       for (const r of players.values()) { try { r.hpF.material.dispose(); } catch (_) { /* ignore */ } }
       for (const t of Object.values(bugTex)) t.dispose();
-      bossTex.dispose(); tileTex.dispose(); gl.dispose(); emojiCache.forEach((t) => t.dispose()); emojiCache.clear();
+      bossTex.dispose(); tileTex.dispose(); gl.dispose(); badgeCache.forEach((t) => t.dispose()); badgeCache.clear();
     },
   };
   resize();

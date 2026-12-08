@@ -166,6 +166,34 @@ const CSS = `
 #bs3d-story .btns{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:18px}
 #bs3d-story .btns button{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:11px 16px;min-width:146px;background:#0b1526;color:#ffffff;border:2px solid var(--c);clip-path:polygon(7px 0,100% 0,100% calc(100% - 7px),calc(100% - 7px) 100%,0 100%,0 7px);font:800 13px "Segoe UI",Arial,sans-serif;letter-spacing:.06em;cursor:pointer}
 #bs3d-story .btns button:hover{background:#152540}
+@media (max-width:900px),(max-height:460px){
+  #bs3d-story .top{top:28px;gap:3px;max-width:min(88vw,520px)}
+  #bs3d-story .chips{gap:4px}
+  #bs3d-story .chip{padding:2px 7px;font-size:11px;gap:4px}
+  #bs3d-story .obj{padding:3px 10px;font-size:11px;gap:5px}
+  #bs3d-story .opt{font-size:10px;padding:1px 7px}
+  #bs3d-story .sty-boss{width:min(360px,84vw);padding:5px 9px 6px;margin-top:2px}
+  #bs3d-story .sty-boss-hd{margin-bottom:3px}
+  #bs3d-story .sty-boss-nm{font-size:11px}
+  #bs3d-story .sty-boss-tt{display:none}
+  #bs3d-story .sty-boss-ph{padding:1px 5px;font-size:9px}
+  #bs3d-story .sty-boss-track{height:13px}
+  #bs3d-story .sty-boss-hp{font-size:10px}
+  #bs3d-story .sty-boss-tele{margin-top:4px;padding:2px 6px;font-size:10px}
+  #bs3d-story .dlg{bottom:98px;width:min(560px,92vw);gap:10px;padding:8px 12px;min-height:68px}
+  #bs3d-story .por{flex:0 0 48px;height:48px}
+  #bs3d-story .por svg{width:40px;height:40px}
+  #bs3d-story .nm{font-size:11px;margin-bottom:2px}
+  #bs3d-story .tx{font-size:12.5px;line-height:1.3;min-height:2.6em}
+  #bs3d-story .hint{font-size:10px;right:8px;bottom:4px}
+  #bs3d-story .talk{bottom:176px;padding:6px 14px;font-size:12px;gap:6px}
+  #bs3d-story .box{padding:16px 14px}
+  #bs3d-story .box h2{font-size:21px}
+  #bs3d-story .box .sub{font-size:11px;margin-bottom:10px}
+  #bs3d-story .box .stat-row{font-size:13px}
+  #bs3d-story .btns{gap:7px;margin-top:12px}
+  #bs3d-story .btns button{padding:8px 12px;min-width:116px;font-size:11.5px}
+}
 `;
 
 export function createStoryUi({ source, floor, project, onAgain, onChampion, onMenu } = {}) {
@@ -229,7 +257,14 @@ export function createStoryUi({ source, floor, project, onAgain, onChampion, onM
   const last = {};
   const setText = (k, v) => { if (last[k] !== v) { last[k] = v; el[k].textContent = v; } };
   const setHtml = (k, v) => { if (last[k] !== v) { last[k] = v; el[k].innerHTML = v; } };
-  const show = (k, on) => { if (el[k].hidden === on) el[k].hidden = !on; };
+  const show = (k, on) => {
+    if (el[k].hidden === on) {
+      el[k].hidden = !on;
+      if (k === 'dlg' && typeof document !== 'undefined' && document.body) {
+        document.body.classList.toggle('bs-story-dlg-open', !!on);
+      }
+    }
+  };
 
   let q = [], cur = null;
   let objective = { text: '', optional: '' };
@@ -641,6 +676,9 @@ export function createStoryUi({ source, floor, project, onAgain, onChampion, onM
       clearTimeout(panelTimer);
       window.removeEventListener('keydown', onKey);
       try { offStory && offStory(); } catch (_) { /* ignore */ }
+      if (typeof document !== 'undefined' && document.body) {
+        document.body.classList.remove('bs-story-dlg-open');
+      }
       bossMeta.clear();
       root.remove();
       styleEl.remove();

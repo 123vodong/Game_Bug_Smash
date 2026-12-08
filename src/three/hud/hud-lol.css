@@ -486,8 +486,8 @@
   --tk: 20px;
   --tk-maj: 100px;
   background:
-    repeating-linear-gradient(90deg, transparent 0, transparent calc(var(--tk-maj) - 2px), rgba(0, 0, 0, 0.92) calc(var(--tk-maj) - 2px), rgba(0, 0, 0, 0.92) var(--tk-maj)),
-    repeating-linear-gradient(90deg, transparent 0, transparent calc(var(--tk) - 1px), rgba(0, 0, 0, 0.62) calc(var(--tk) - 1px), rgba(0, 0, 0, 0.62) var(--tk));
+    repeating-linear-gradient(90deg, transparent 0, transparent calc(var(--tk-maj) - 2.5px), rgba(0, 0, 0, 0.92) calc(var(--tk-maj) - 2.5px), rgba(0, 0, 0, 0.92) var(--tk-maj)),
+    repeating-linear-gradient(90deg, transparent 0, transparent calc(var(--tk) - 1.5px), rgba(0, 0, 0, 0.65) calc(var(--tk) - 1.5px), rgba(0, 0, 0, 0.65) var(--tk));
 }
 #bsh-root .bsh-bar > b { font-size: 13px; line-height: 20px; }
 #bsh-root .bsh-bar.mp { height: 16px; box-shadow: 0 0 0 1px var(--steel-line); }
@@ -668,17 +668,26 @@
 #bsh-root .bsh-feed > div.mine { background: rgba(42, 34, 14, 0.92); border-color: var(--gold); }
 #bsh-root .bsh-banner { top: 15%; z-index: 58; }
 
-/* Practice Mode Toolbar: strictly below #bs-perf-hud (36px), shifts target & left down */
+/* Practice Mode Toolbar: strictly below #bs-perf-hud (36px), clears center Augment pill */
 #bsh-root .bsx-sbx {
   top: calc(36px + var(--sa-t));
   left: calc(8px + var(--sa-l));
   right: auto;
+  max-width: min(370px, 33vw);
+  padding: 4px 6px;
   background: var(--panel-bg);
   border: 1px solid var(--gold);
   border-radius: 4px;
   box-shadow: var(--frame-shadow);
   z-index: 60;
 }
+#bsh-root.bsx-shop-open .bsx-sbx,
+#bsh-root.bsx-shop-open #bs-dps-meter,
+body.bsx-shop-open #bs-dps-meter,
+#bsh-root.bsx-shop-open .bsh-status { display: none !important; }
+body.bs-story-dlg-open #bsh-root .bsh-kit,
+body.bs-story-dlg-open #bsh-root .bsh-ccrow { display: none !important; }
+#bsh-root.bsx-sandbox .bsh-tip { display: none !important; }
 #bsh-root.bsx-sandbox .bsh-target { top: calc(112px + var(--sa-t)); }
 #bsh-root.bsx-sandbox .bsh-left { top: calc(232px + var(--sa-t)); }
 
@@ -700,22 +709,42 @@
 #bsh-root .bsh-death .dh { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--gold-hi); }
 
 /* ======================= Compact (Mobile Touch / Narrow Viewport) ======================= */
-#bsh-root.bsh-compact .bsh-panel { width: 470px; height: 104px; grid-template-columns: 86px 1fr 120px; gap: 8px; padding: 6px 8px; }
+#bsh-root.bsh-compact .bsh-panel { width: 590px; height: 122px; grid-template-columns: 76px 1fr 118px; gap: 8px; padding: 6px 8px; }
+#bsh-root.bsh-compact.bsx-touch .bsh-panel { width: 470px; height: 104px; grid-template-columns: 86px 1fr 120px; }
 #bsh-root.bsh-compact .bsh-stats,
-#bsh-root.bsh-compact .bsh-slots,
 #bsh-root.bsh-compact .bsh-items { display: none; }
+#bsh-root.bsh-compact.bsx-touch .bsh-slots { display: none; }
+#bsh-root.bsh-compact:not(.bsx-touch) .bsh-who { flex-basis: 68px; width: 68px; height: 68px; }
+#bsh-root.bsh-compact:not(.bsx-touch) .bsh-slots { gap: 5px; justify-content: center; }
+#bsh-root.bsh-compact:not(.bsx-touch) .bsh-slot { width: 44px; }
+#bsh-root.bsh-compact:not(.bsx-touch) .bsh-slot .bsh-sbox { width: 44px; height: 44px; }
+#bsh-root.bsh-compact:not(.bsx-touch) .bsh-slot.sp { width: 34px; }
+#bsh-root.bsh-compact:not(.bsx-touch) .bsh-slot.sp .bsh-sbox { width: 34px; height: 34px; }
+#bsh-root.bsh-compact:not(.bsx-touch) .bsh-sbox .ic svg { width: 30px; height: 30px; }
+#bsh-root.bsh-compact:not(.bsx-touch) .bsh-slot.sp .bsh-sbox .ic svg { width: 24px; height: 24px; }
+#bsh-root.bsh-compact:not(.bsx-touch) .bsh-sbox .cd { font-size: 16px; }
+#bsh-root.bsh-compact:not(.bsx-touch) .bsh-pips { height: 6px; margin-top: 2px; gap: 2px; }
+#bsh-root.bsh-compact:not(.bsx-touch) .bsh-pips .pip { width: 6px; height: 3px; }
+#bsh-root.bsh-compact:not(.bsx-touch) .bsh-bar { height: 18px; }
+#bsh-root.bsh-compact:not(.bsx-touch) .bsh-bar > b { font-size: 11px; line-height: 16px; }
+#bsh-root.bsh-compact:not(.bsx-touch) .bsh-bar.mp { height: 13px; }
+#bsh-root.bsh-compact:not(.bsx-touch) .bsh-bar.mp > b { font-size: 10px; line-height: 11px; }
 #bsh-root.bsh-compact .bsh-mid,
 #bsh-root.bsh-compact .bsh-right { justify-content: center; }
-#bsh-root.bsh-compact .bsh-who { flex-basis: 76px; width: 76px; height: 76px; }
+#bsh-root.bsh-compact.bsx-touch .bsh-who { flex-basis: 76px; width: 76px; height: 76px; }
 #bsh-root.bsh-compact .bsh-mmbox { right: auto; bottom: auto; left: calc(8px + var(--sa-l)); top: calc(36px + var(--sa-t)); width: 120px; height: 120px; }
 #bsh-root.bsh-compact .bsh-left { left: calc(8px + var(--sa-l)); top: calc(164px + var(--sa-t)); width: calc(150px * var(--hs)); }
 #bsh-root.bsh-compact .bsh-target { left: calc(136px + var(--sa-l)); top: calc(36px + var(--sa-t)); width: calc(200px * var(--hs)); }
 #bsh-root.bsh-compact.bsx-sandbox .bsh-target { left: calc(136px + var(--sa-l)); top: calc(108px + var(--sa-t)); }
 #bsh-root.bsh-compact .bsh-chat { bottom: calc(180px + var(--sa-b)); width: 30vw; }
-#bsh-root.bsh-compact .bsh-ccrow { bottom: calc(112px * var(--hs) + var(--sa-b)); }
-#bsh-root.bsh-compact .bsh-kit { bottom: calc(150px * var(--hs) + var(--sa-b)); }
-#bsh-root.bsh-compact .bsh-toasts { bottom: calc(140px * var(--hs) + var(--sa-b)); }
-#bsh-root.bsh-compact .bsh-recall { bottom: calc(130px * var(--hs) + var(--sa-b)); }
+#bsh-root.bsh-compact .bsh-ccrow { bottom: calc(130px * var(--hs) + var(--sa-b)); }
+#bsh-root.bsh-compact .bsh-kit { bottom: calc(166px * var(--hs) + var(--sa-b)); }
+#bsh-root.bsh-compact .bsh-toasts { bottom: calc(156px * var(--hs) + var(--sa-b)); }
+#bsh-root.bsh-compact .bsh-recall { bottom: calc(146px * var(--hs) + var(--sa-b)); }
+#bsh-root.bsh-compact.bsx-touch .bsh-ccrow { bottom: calc(112px * var(--hs) + var(--sa-b)); }
+#bsh-root.bsh-compact.bsx-touch .bsh-kit { bottom: calc(150px * var(--hs) + var(--sa-b)); }
+#bsh-root.bsh-compact.bsx-touch .bsh-toasts { bottom: calc(140px * var(--hs) + var(--sa-b)); }
+#bsh-root.bsh-compact.bsx-touch .bsh-recall { bottom: calc(130px * var(--hs) + var(--sa-b)); }
 #bsh-root.bsh-compact .bsh-top { min-width: 0; padding: 3px 10px; }
 #bsh-root.bsh-compact .bsx-sbx { left: calc(136px + var(--sa-l)); top: calc(36px + var(--sa-t)); max-width: calc(100vw - 200px); }
 #bsh-root.bsh-compact .bsh-np.champ { font-size: 11px; }
@@ -3350,4 +3379,44 @@ body.bs-low-fx #bsh-root #bs-dps-meter,
 #bsh-root.bsh-low-fx #bs-dps-meter {
   transition: none !important;
   box-shadow: none !important;
+}
+
+/* ======================= Low-HP (<25%) Combat Vignette ======================= */
+#bsh-root .bsh-lowhp {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 48;
+  opacity: 0;
+  transition: opacity 0.28s ease;
+  background: radial-gradient(
+    ellipse at 50% 50%,
+    transparent 56%,
+    rgba(190, 22, 34, 0.24) 84%,
+    rgba(155, 10, 22, 0.56) 100%
+  );
+  box-shadow: inset 0 0 64px rgba(220, 38, 38, 0.42);
+}
+#bsh-root .bsh-lowhp.on {
+  opacity: 1;
+  animation: bsh-lowhp-beat 1.6s ease-in-out infinite;
+}
+#bsh-root .bsh-lowhp.on.crit {
+  animation-duration: 1.05s;
+}
+@keyframes bsh-lowhp-beat {
+  0%, 100% { opacity: 0.65; }
+  45% { opacity: 1; }
+}
+body.bs-low-fx #bsh-root .bsh-lowhp.on,
+#bsh-root.bsh-low-fx .bsh-lowhp.on {
+  animation: none !important;
+  box-shadow: none;
+  opacity: 0.82;
+}
+@media (prefers-reduced-motion: reduce) {
+  #bsh-root .bsh-lowhp.on {
+    animation: none !important;
+    opacity: 0.8;
+  }
 }

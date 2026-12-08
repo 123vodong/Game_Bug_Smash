@@ -21,6 +21,7 @@ import {
 import { Progress } from '../../core/Progress.js';
 import { SaveManager } from '../../core/SaveManager.js';
 import { AudioManager } from '../../core/AudioManager.js';
+import { t, onLangChange } from '../../core/I18n.js';
 import { HATS, hatProgress, isHatUnlocked } from '../../data/cosmetics.js';
 import { esc } from './tooltip.js';
 import { hudIconHtml, statIconHtml, itemIconHtml, teamIconHtml } from './shop.js';
@@ -135,12 +136,12 @@ function renderStarText(raw) {
 }
 
 const TELEMETRY_METRICS = [
-  { id: 'dmgChamps', label: 'Damage to Champions', fmt: (v) => Math.round(v).toLocaleString('en-US') },
-  { id: 'dmgStructs', label: 'Damage to Structures', fmt: (v) => Math.round(v).toLocaleString('en-US') },
-  { id: 'dmgTaken', label: 'Damage Taken', fmt: (v) => Math.round(v).toLocaleString('en-US') },
-  { id: 'healShield', label: 'Healing & Shielding', fmt: (v) => Math.round(v).toLocaleString('en-US') },
-  { id: 'ccMs', label: 'CC Applied (s)', fmt: (v) => `${(v / 1000).toFixed(1)}s` },
-  { id: 'wardsPlaced', label: 'CCTV Wards', fmt: (v) => Math.round(v).toLocaleString('en-US') },
+  { id: 'dmgChamps', labelKey: 'end.metric.dmgChamps', fmt: (v) => Math.round(v).toLocaleString('en-US') },
+  { id: 'dmgStructs', labelKey: 'end.metric.dmgStructs', fmt: (v) => Math.round(v).toLocaleString('en-US') },
+  { id: 'dmgTaken', labelKey: 'end.metric.dmgTaken', fmt: (v) => Math.round(v).toLocaleString('en-US') },
+  { id: 'healShield', labelKey: 'end.metric.healShield', fmt: (v) => Math.round(v).toLocaleString('en-US') },
+  { id: 'ccMs', labelKey: 'end.metric.ccMs', fmt: (v) => `${(v / 1000).toFixed(1)}s` },
+  { id: 'wardsPlaced', labelKey: 'end.metric.wardsPlaced', fmt: (v) => Math.round(v).toLocaleString('en-US') },
 ];
 
 const END_CSS_ID = 'bsx-end-v2-css';
@@ -523,6 +524,10 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
     return res;
   }
 
+  const offLang = onLangChange(() => {
+    if (!disposed && open && cached) paint();
+  });
+
   const offRank = source.on ? source.on('rank', (m) => {
     if (disposed) return;
     rank = m && typeof m === 'object' ? m : null;
@@ -598,14 +603,14 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
       } catch (_) { ok = false; }
     }
     AudioManager.uiClick?.();
-    toast(ok ? 'Match result copied to clipboard!' : 'Could not copy result', ok ? '#7ed957' : '#ff8a8a', 2000);
+    toast(ok ? t('end.copyToastOk') : t('end.copyToastFail'), ok ? '#7ed957' : '#ff8a8a', 2000);
     if (btn) {
       btn.innerHTML = ok
-        ? `${hudIconHtml('check', 14, '#7ed957')}<span>COPIED</span>`
-        : `${hudIconHtml('close', 14, '#ff8a8a')}<span>COPY FAILED</span>`;
+        ? `${hudIconHtml('check', 14, '#7ed957')}<span>${esc(t('end.copied'))}</span>`
+        : `${hudIconHtml('close', 14, '#ff8a8a')}<span>${esc(t('end.copyFailed'))}</span>`;
       setTimeout(() => {
         if (!disposed && btn.isConnected) {
-          btn.innerHTML = `${hudIconHtml('clipboard', 14)}<span>COPY RESULT</span>`;
+          btn.innerHTML = `${hudIconHtml('clipboard', 14)}<span>${esc(t('end.copyResult'))}</span>`;
         }
       }, 1800);
     }
@@ -719,17 +724,17 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
     const pct = Math.round(Math.max(0, Math.min(1, Number(masteryObj.progress) || 0)) * 100);
     const ptsText = masteryObj.next != null
       ? `${(masteryObj.current || 0).toLocaleString('en-US')} / ${masteryObj.next.toLocaleString('en-US')} PTS`
-      : `${(masteryObj.current || 0).toLocaleString('en-US')} PTS · MAX TIER`;
+      : `${(masteryObj.current || 0).toLocaleString('en-US')} PTS · ${t('end.maxTier')}`;
     const promoHtml = masteryObj.leveledUp
-      ? `<span class="ep-promo">${hudIconHtml('rankUp', 13, '#52e07a')}<span>PROMOTED TO ${esc(String(masteryObj.title || '').toUpperCase())}</span></span>`
+      ? `<span class="ep-promo">${hudIconHtml('rankUp', 13, '#52e07a')}<span>${esc(t('end.promotedTo', { tier: String(masteryObj.title || '').toUpperCase() }))}</span></span>`
       : '';
 
     return `<div class="end-prog">`
       + `<div class="ep-grade-wrap">`
       + `<div class="ep-grade" style="--gc:${gs.css};--gbg:${gs.bg};--gb:${gs.border}">${esc(gKey)}</div>`
       + `<div class="ep-gmeta">`
-      + `<div class="ep-glabel"><span>PERFORMANCE</span>${roleTagBadgeHtml(roleTag, 11)}</div>`
-      + `<div class="ep-score">SCORE ${gradeObj.score | 0}/100</div>`
+      + `<div class="ep-glabel"><span>${esc(t('end.performance'))}</span>${roleTagBadgeHtml(roleTag, 11)}</div>`
+      + `<div class="ep-score">${esc(t('end.score', { score: gradeObj.score | 0 }))}</div>`
       + `</div></div>`
       + `<div class="ep-mast-wrap">`
       + `${masteryCrestHtml(masteryObj.level, 34)}`
@@ -750,27 +755,27 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
     if (me) {
       const team = p.rows.filter((r) => r.team === me.team);
       const td = (r) => (r.kills | 0) + (r.assists | 0);
-      if (me.id === p.mvp) hl.push([hudIconHtml('star', 13, '#f0d58a'), 'MATCH MVP', 'the whole floor saw it']);
+      if (me.id === p.mvp) hl.push([hudIconHtml('star', 13, '#f0d58a'), t('end.matchMvp'), 'the whole floor saw it']);
       if (td(me) > 0) {
-        if (td(me) >= Math.max(...p.rows.map(td))) hl.push([statIconHtml('ad', 13, '#f0d58a'), 'MOST TAKEDOWNS', `${td(me)} in match`]);
-        else if (td(me) >= Math.max(...team.map(td))) hl.push([statIconHtml('ad', 13, '#f0d58a'), 'TOP TEAM TAKEDOWNS', `${td(me)} K+A`]);
+        if (td(me) >= Math.max(...p.rows.map(td))) hl.push([statIconHtml('ad', 13, '#f0d58a'), t('end.mostTakedowns'), `${td(me)} in match`]);
+        else if (td(me) >= Math.max(...team.map(td))) hl.push([statIconHtml('ad', 13, '#f0d58a'), t('end.topTeamTakedowns'), `${td(me)} K+A`]);
       }
-      if ((me.cs | 0) > 0 && (me.cs | 0) >= Math.max(...team.map((r) => r.cs | 0))) hl.push([hudIconHtml('bug', 13, '#52e07a'), 'MOST CS ON TEAM', `${me.cs} bugs`]);
-      if ((me.deaths | 0) === 0) hl.push([hudIconHtml('shield', 13, '#38bdf8'), 'DEATHLESS', 'zero incidents filed']);
+      if ((me.cs | 0) > 0 && (me.cs | 0) >= Math.max(...team.map((r) => r.cs | 0))) hl.push([hudIconHtml('bug', 13, '#52e07a'), t('end.mostCs'), `${me.cs} bugs`]);
+      if ((me.deaths | 0) === 0) hl.push([hudIconHtml('shield', 13, '#38bdf8'), t('end.deathless'), 'zero incidents filed']);
       const kr = kda(me);
       if (kr >= 3) hl.push([hudIconHtml('target', 13, '#0ac8b9'), `KDA ${kdaStr(me)}`, 'clean commits only']);
-      if (!hl.length) hl.push([hudIconHtml('chair', 13, '#8ea3b0'), 'SHOWED UP', "that's half the job"]);
+      if (!hl.length) hl.push([hudIconHtml('chair', 13, '#8ea3b0'), t('end.showedUp'), "that's half the job"]);
     }
     const c = SaveManager.getCareer() || {};
     const rightLines = [];
     if (p.practice) {
-      rightLines.push(`<div class="es-line dim">${hudIconHtml('bot', 13, '#8ea3b0')}<span>Practice · unranked (${c.teamPractice | 0} played)</span></div>`);
+      rightLines.push(`<div class="es-line dim">${hudIconHtml('bot', 13, '#8ea3b0')}<span>${esc(t('end.practiceUnranked', { n: c.teamPractice | 0 }))}</span></div>`);
     } else {
       const w = c.teamWins | 0, g = c.teamGames | 0;
-      rightLines.push(`<div class="es-line">${hudIconHtml('chart', 13, '#0ac8b9')}<span>Siege record: <b>${w}W - ${Math.max(0, g - w)}L</b></span></div>`);
+      rightLines.push(`<div class="es-line">${hudIconHtml('chart', 13, '#0ac8b9')}<span>${esc(t('end.siegeRecord', { w, l: Math.max(0, g - w) }))}</span></div>`);
     }
-    for (const m of gains.missions || []) rightLines.push(`<div class="es-line ok">${hudIconHtml('check', 13, '#52e07a')}<span>Mission done: ${esc(m.text)}</span></div>`);
-    for (const h of gains.hats || []) rightLines.push(`<div class="es-line gold">${hudIconHtml('sparkle', 13, '#f0d58a')}<span>New hat: ${esc(h.name)}</span></div>`);
+    for (const m of gains.missions || []) rightLines.push(`<div class="es-line ok">${hudIconHtml('check', 13, '#52e07a')}<span>${esc(t('end.missionDone', { text: m.text }))}</span></div>`);
+    for (const h of gains.hats || []) rightLines.push(`<div class="es-line gold">${hudIconHtml('sparkle', 13, '#f0d58a')}<span>${esc(t('end.newHat', { name: h.name }))}</span></div>`);
     if (!(gains.hats && gains.hats.length)) {
       let best = null;
       for (const h of HATS) {
@@ -778,9 +783,9 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
         const pr = hatProgress(h, c);
         if (!best || pr.frac > best.frac) best = { h, ...pr };
       }
-      if (best) rightLines.push(`<div class="es-line dim">${hudIconHtml('trophy', 13, '#8ea3b0')}<span>Next hat: ${esc(best.h.name)} (${best.cur}/${best.at}) · ${esc(best.h.unlock.label)}</span></div>`);
+      if (best) rightLines.push(`<div class="es-line dim">${hudIconHtml('trophy', 13, '#8ea3b0')}<span>${esc(t('end.nextHat', { name: best.h.name, cur: best.cur, at: best.at }))} · ${esc(best.h.unlock.label)}</span></div>`);
     }
-    return `<div class="end-shift"><div class="es-l"><div class="es-lab">YOUR SHIFT</div><div class="es-badges">${hl.slice(0, 3).map(([ic, title, desc]) => `<span class="es-b"><b>${ic}<span>${esc(title)}</span></b><small>${esc(desc)}</small></span>`).join('')}</div></div><div class="es-r">${rightLines.slice(0, 4).join('')}</div></div>`;
+    return `<div class="end-shift"><div class="es-l"><div class="es-lab">${esc(t('end.yourShift'))}</div><div class="es-badges">${hl.slice(0, 3).map(([ic, title, desc]) => `<span class="es-b"><b>${ic}<span>${esc(title)}</span></b><small>${esc(desc)}</small></span>`).join('')}</div></div><div class="es-r">${rightLines.slice(0, 4).join('')}</div></div>`;
   }
 
   function buildRankHtml(p) {
@@ -826,8 +831,9 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
     const redPct = 100 - bluePct;
     const reducedMotion = !!SaveManager.getSettings?.().reducedMotion;
 
+    const metLabel = t(met.labelKey);
     const pillsHtml = TELEMETRY_METRICS.map((m) => (
-      `<button type="button" class="ec-pill${m.id === met.id ? ' on' : ''}" data-metric="${m.id}">${esc(m.label)}</button>`
+      `<button type="button" class="ec-pill${m.id === met.id ? ' on' : ''}" data-metric="${m.id}">${esc(t(m.labelKey))}</button>`
     )).join('');
 
     const renderCol = (team, label, colHex, list, total) => {
@@ -837,7 +843,7 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
         return `<div class="ec-row${r.isMe ? ' me' : ''}">`
           + `${d ? champCrestSvg(r.champ, 24) : hudIconHtml('bug', 20, '#8ea3b0')}`
           + `<div class="ec-mid">`
-          + `<div class="ec-nm"><b>${esc(r.name)}</b>${r.isMe ? '<span class="ec-you">YOU</span>' : ''}<small>${d ? esc(d.name) : ''}</small></div>`
+          + `<div class="ec-nm"><b>${esc(r.name)}</b>${r.isMe ? `<span class="ec-you">${esc(t('end.you'))}</span>` : ''}<small>${d ? esc(d.name) : ''}</small></div>`
           + `<div class="ec-track"><div class="ec-fill" style="width:${pct.toFixed(1)}%"></div></div>`
           + `</div>`
           + `<div class="ec-val">${esc(met.fmt(r.val))}</div>`
@@ -849,9 +855,9 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
         + `</div>`;
     };
 
-    const waitHtml = statsPayload ? '' : '<span class="ec-wait">Awaiting telemetry snapshot...</span>';
+    const waitHtml = statsPayload ? '' : `<span class="ec-wait">${esc(t('end.awaitingTelemetry'))}</span>`;
     return `<div class="end-charts${reducedMotion ? ' no-anim' : ''}">`
-      + `<div class="ec-head"><div class="ec-title">${hudIconHtml('chart', 15, '#0ac8b9')}<span>SPRINT TELEMETRY // DAMAGE &amp; UTILITY</span></div>${waitHtml}</div>`
+      + `<div class="ec-head"><div class="ec-title">${hudIconHtml('chart', 15, '#0ac8b9')}<span>${esc(t('end.telemetryTitle'))}</span></div>${waitHtml}</div>`
       + `<div class="ec-pills">${pillsHtml}</div>`
       + `<div class="ec-cols">`
       + renderCol('blue', 'Startup', '#38bdf8', blueRows, blueTot)
@@ -860,7 +866,7 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
       + `<div class="ec-foot">`
       + `<div class="ec-flabels">`
       + `<span style="color:#38bdf8">Startup: ${esc(met.fmt(blueTot))} (${bluePct}%)</span>`
-      + `<span style="color:#8ea3b0">${esc(met.label.toUpperCase())}</span>`
+      + `<span style="color:#8ea3b0">${esc(metLabel.toUpperCase())}</span>`
       + `<span style="color:#f87171">(${redPct}%) ${esc(met.fmt(redTot))} :Enterprise</span>`
       + `</div>`
       + `<div class="ec-fbar"><div class="ec-fb" style="width:${bluePct}%"></div><div class="ec-fr" style="width:${redPct}%"></div></div>`
@@ -877,22 +883,22 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
       ? (p.winner === 'red' ? 'spec-red' : 'spec-blue')
       : (won ? 'win' : 'lose');
     const titleHtml = p.spectator
-      ? `${teamIconHtml(p.winner, 28)}<span>${esc(winLabel)} DEPLOYED TO PRODUCTION</span>`
+      ? `${teamIconHtml(p.winner, 28)}<span>${esc(t('end.specTitle', { team: winLabel }))}</span>`
       : (won
-        ? `${hudIconHtml('trophy', 28, '#7ed957')}<span>DEPLOYED TO PROD</span>`
-        : `${hudIconHtml('retreat', 28, '#ff5e5e')}<span>ROLLED BACK</span>`);
+        ? `${hudIconHtml('trophy', 28, '#7ed957')}<span>${esc(t('end.winTitle'))}</span>`
+        : `${hudIconHtml('retreat', 28, '#ff5e5e')}<span>${esc(t('end.loseTitle'))}</span>`);
 
     if (!subLine) {
-      if (p.reason === 'abandon') subLine = `Abandoned -- nobody came back. ${info.name || p.winner} takes it.`;
-      else if (p.reason === 'rollback') subLine = p.spectator ? 'Match concluded by team rollback vote.' : (won ? "They asked for last Friday's build. Granted." : 'Rollback approved. See you at the retro.');
-      else if (p.spectator) subLine = SPEC_SUB;
+      if (p.reason === 'abandon') subLine = t('end.abandonSub', { team: info.name || p.winner });
+      else if (p.reason === 'rollback') subLine = p.spectator ? t('end.rollbackSpec') : (won ? t('end.rollbackWin') : t('end.rollbackLose'));
+      else if (p.spectator) subLine = t('end.specSub');
       else subLine = won ? pick(WIN) : pick(LOSE);
     }
 
     const mk = (team) => {
       const ti = TEAM_INFO[team] || { name: team, css: '#fff' };
       const list = p.rows.filter((r) => r.team === team).sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
-      return `<div class="et" style="--tc:${ti.css || '#fff'}"><b>${teamIconHtml(team, 14)}<span>${esc(ti.name || team)}${team === p.winner ? ' · SHIPPED' : ' · CRASHED'}</span></b></div>`
+      return `<div class="et" style="--tc:${ti.css || '#fff'}"><b>${teamIconHtml(team, 14)}<span>${esc(ti.name || team)}${team === p.winner ? ` · ${esc(t('end.shipped'))}` : ` · ${esc(t('end.crashed'))}`}</span></b></div>`
         + list.map((r) => {
           const d = CHAMPIONS[r.champ];
           const mvpStar = r.id === p.mvp ? hudIconHtml('star', 13, '#f0d58a') : '';
@@ -923,19 +929,19 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
 
     box.innerHTML = `<div class="end-box ${boxCls}">`
       + `<div class="end-t">${titleHtml}</div>`
-      + `<div class="end-s">${teamIconHtml(p.winner, 15)}<span>${esc(info.name || '')} pushed to production · ${fmt(p.dur)} · ${esc(subLine)}</span></div>`
+      + `<div class="end-s">${teamIconHtml(p.winner, 15)}<span>${esc(t('end.pushedToProd', { team: info.name || '' }))} · ${fmt(p.dur)} · ${esc(subLine)}</span></div>`
       + (mvp ? `<div class="end-mvp">${hudIconHtml('star', 14, '#f0d58a')}<span>MVP:</span> ${champCrestSvg(mvp.champ, 22)} <b>${esc(mvp.name)}</b> <span>${mvp.kills}/${mvp.deaths}/${mvp.assists} (${kdaStr(mvp)} KDA)</span> · ${hudIconHtml('bug', 13, '#f0d58a')}<span>${mvp.cs}</span></div>` : '')
       + buildProgressionHeaderHtml(p)
       + `<div class="end-tabs" role="tablist">`
-      + `<button type="button" class="end-tab${activeTab === 'summary' ? ' on' : ''}" data-tab="summary">${hudIconHtml('trophy', 13)}<span>SUMMARY</span></button>`
-      + `<button type="button" class="end-tab${activeTab === 'charts' ? ' on' : ''}" data-tab="charts">${hudIconHtml('chart', 13)}<span>TELEMETRY CHARTS</span></button>`
+      + `<button type="button" class="end-tab${activeTab === 'summary' ? ' on' : ''}" data-tab="summary">${hudIconHtml('trophy', 13)}<span>${esc(t('end.tabSummary'))}</span></button>`
+      + `<button type="button" class="end-tab${activeTab === 'charts' ? ' on' : ''}" data-tab="charts">${hudIconHtml('chart', 13)}<span>${esc(t('end.tabTelemetry'))}</span></button>`
       + `</div>`
       + `<div class="end-scroll bsx-pb">${bodyHtml}</div>`
       + `<div class="end-b">`
-      + `<button type="button" class="bsh-btn yes" data-a="again">${hudIconHtml('play', 14)}<span>PLAY AGAIN</span></button>`
-      + `<button type="button" class="bsh-btn" data-a="copy">${hudIconHtml('clipboard', 14)}<span>COPY RESULT</span></button>`
-      + `<button type="button" class="bsh-btn" data-a="exit">${hudIconHtml('door', 14)}<span>BACK TO MENU</span></button>`
-      + `<button type="button" class="bsh-btn" data-a="hide">${hudIconHtml('spectate', 14)}<span>VIEW MAP</span></button>`
+      + `<button type="button" class="bsh-btn yes" data-a="again">${hudIconHtml('play', 14)}<span>${esc(t('end.playAgain'))}</span></button>`
+      + `<button type="button" class="bsh-btn" data-a="copy">${hudIconHtml('clipboard', 14)}<span>${esc(t('end.copyResult'))}</span></button>`
+      + `<button type="button" class="bsh-btn" data-a="exit">${hudIconHtml('door', 14)}<span>${esc(t('end.backToMenu'))}</span></button>`
+      + `<button type="button" class="bsh-btn" data-a="hide">${hudIconHtml('spectate', 14)}<span>${esc(t('end.viewMap'))}</span></button>`
       + `</div></div>`;
   }
 
@@ -995,6 +1001,7 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
     dispose() {
       disposed = true;
       clearFallbackTimer();
+      try { offLang && offLang(); } catch (_) { /* ignore */ }
       try { offRank && offRank(); } catch (_) { /* ignore */ }
       try { offStats && offStats(); } catch (_) { /* ignore */ }
       box.remove();

@@ -9,6 +9,7 @@
 //   South:  NEED COFFEE ('coffee',  #f59e0b amber steaming mug)
 //   West:   HOTFIX      ('hotfix',  #ff4757 crimson fire-wrench)
 import { masteryCrestSvg } from './select-icons.js';
+import { t, onLangChange } from '../../core/I18n.js';
 
 export const EMOTE_WHEEL_SIZE = 204;
 export const EMOTE_WHEEL_DEADZONE_PX = 28;
@@ -49,10 +50,10 @@ const EMOTE_SVG = {
 };
 
 const SECTORS = [
-  { kind: 'lgtm',   pos: 'n', label: 'LGTM',        color: '#4ade80', deg0: -135, deg1: -45 },
-  { kind: 'shipit', pos: 'e', label: 'SHIP IT',     color: '#22d3ee', deg0: -45,  deg1: 45 },
-  { kind: 'coffee', pos: 's', label: 'NEED COFFEE', color: '#f59e0b', deg0: 45,   deg1: 135 },
-  { kind: 'hotfix', pos: 'w', label: 'HOTFIX',      color: '#ff4757', deg0: 135,  deg1: 225 },
+  { kind: 'lgtm',   pos: 'n', labelKey: 'emote.lgtm',   color: '#4ade80', deg0: -135, deg1: -45 },
+  { kind: 'shipit', pos: 'e', labelKey: 'emote.shipit', color: '#22d3ee', deg0: -45,  deg1: 45 },
+  { kind: 'coffee', pos: 's', labelKey: 'emote.coffee', color: '#f59e0b', deg0: 45,   deg1: 135 },
+  { kind: 'hotfix', pos: 'w', labelKey: 'emote.hotfix', color: '#ff4757', deg0: 135,  deg1: 225 },
 ];
 
 const COLOR_BY_KIND = {
@@ -242,7 +243,7 @@ export function createEmoteWheel({ root } = {}) {
   const nodesHtml = SECTORS.map((s) => (
     `<div class="bsh-ew-node bsh-ew-${s.pos}" data-kind="${s.kind}" style="--ew-col:${s.color}">`
     + `<span class="bsh-ew-ico">${EMOTE_SVG[s.kind]}</span>`
-    + `<span class="bsh-ew-lbl">${s.label}</span>`
+    + `<span class="bsh-ew-lbl">${t(s.labelKey)}</span>`
     + `</div>`
   )).join('');
 
@@ -260,19 +261,33 @@ export function createEmoteWheel({ root } = {}) {
     + nodesHtml
     + `<div class="bsh-ew-center active" data-kind="mastery">`
     + `<span class="bsh-ew-ico bsh-ew-mcrest">${masteryCrestSvg(masteryLevel, 24)}</span>`
-    + `<span class="bsh-ew-clbl">MASTERY</span>`
+    + `<span class="bsh-ew-clbl">${t('emote.mastery')}</span>`
     + `</div>`;
 
   if (host) host.appendChild(el);
 
   const wedgeEls = {};
   const nodeEls = {};
+  const lblEls = {};
   el.querySelectorAll('.bsh-ew-wedge').forEach((n) => { wedgeEls[n.dataset.kind] = n; });
-  el.querySelectorAll('.bsh-ew-node').forEach((n) => { nodeEls[n.dataset.kind] = n; });
+  el.querySelectorAll('.bsh-ew-node').forEach((n) => {
+    nodeEls[n.dataset.kind] = n;
+    lblEls[n.dataset.kind] = n.querySelector('.bsh-ew-lbl');
+  });
   const centerEl = el.querySelector('.bsh-ew-center');
+  const centerLblEl = el.querySelector('.bsh-ew-clbl');
   const crestEl = el.querySelector('.bsh-ew-mcrest');
   const rayEl = el.querySelector('.bsh-ew-ray');
   const tipEl = el.querySelector('.bsh-ew-tip');
+
+  function refreshLabels() {
+    for (let i = 0; i < SECTORS.length; i++) {
+      const s = SECTORS[i];
+      if (lblEls[s.kind]) lblEls[s.kind].textContent = t(s.labelKey);
+    }
+    if (centerLblEl) centerLblEl.textContent = t('emote.mastery');
+  }
+  const offLang = onLangChange(refreshLabels);
 
   let openState = false;
   let disposed = false;
@@ -383,6 +398,7 @@ export function createEmoteWheel({ root } = {}) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    try { offLang && offLang(); } catch (_) { /* ignore */ }
     close();
     el.remove();
   }

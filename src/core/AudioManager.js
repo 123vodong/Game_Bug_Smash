@@ -1394,4 +1394,13 @@ export const AudioManager = {
     S.tone(1318.5, 45, 'sine', 0.068, 2, spatial, 0, B);
     S.tone(1760.0, 95, 'triangle', 0.074, 2, spatial, 38, B);
   },
+  /** Throttled, non-fatiguing low-HP (<25%) soft double-pulse heartbeat cue for the HUD warning vignette. */
+  lowHpPulse(intensity = 0.6) {
+    if (throttled('lowHpPulse', 1150)) return;
+    const lvl = Number.isFinite(intensity) ? Math.max(0.25, Math.min(1, intensity)) : 0.6;
+    const g1 = 0.044 * lvl;
+    const g2 = 0.032 * lvl;
+    filteredTone({ freq: 66, freqEnd: 46, durMs: 130, type: 'triangle', gain: g1, cutoff: 230, cutoffEnd: 130, q: 1.0, attackMs: 14, delayMs: 0, bus: 'sfx' });
+    filteredTone({ freq: 56, freqEnd: 40, durMs: 145, type: 'sine', gain: g2, cutoff: 190, cutoffEnd: 110, q: 0.9, attackMs: 16, delayMs: 175, bus: 'sfx' });
+  },
 };

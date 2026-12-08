@@ -8,6 +8,7 @@
 //   East:  DEPLOYING   ('omw', #22d3ee)
 //   South: CODE REVIEW ('assist', #4ade80)
 import { hudIconHtml } from './shop.js';
+import { t, onLangChange } from '../../core/I18n.js';
 
 export const PING_WHEEL_SIZE = 192;
 export const PING_WHEEL_DEADZONE_PX = 26;
@@ -15,10 +16,10 @@ const VIEWPORT_MARGIN = 104;
 const STYLE_ID = 'bsh-pingwheel-css';
 
 const QUADRANTS = [
-  { kind: 'danger',  pos: 'n', label: 'PROD OUTAGE', icon: 'pingDanger',  color: '#ff5e5e', deg0: -135, deg1: -45 },
-  { kind: 'omw',     pos: 'e', label: 'DEPLOYING',   icon: 'pingOmw',     color: '#22d3ee', deg0: -45,  deg1: 45 },
-  { kind: 'assist',  pos: 's', label: 'CODE REVIEW', icon: 'pingAssist',  color: '#4ade80', deg0: 45,   deg1: 135 },
-  { kind: 'missing', pos: 'w', label: '404 MISSING', icon: 'pingMissing', color: '#f5b841', deg0: 135,  deg1: 225 },
+  { kind: 'danger',  pos: 'n', labelKey: 'ping.danger',    icon: 'pingDanger',  color: '#ff5e5e', deg0: -135, deg1: -45 },
+  { kind: 'omw',     pos: 'e', labelKey: 'ping.deploying', icon: 'pingOmw',     color: '#22d3ee', deg0: -45,  deg1: 45 },
+  { kind: 'assist',  pos: 's', labelKey: 'ping.assist',    icon: 'pingAssist',  color: '#4ade80', deg0: 45,   deg1: 135 },
+  { kind: 'missing', pos: 'w', labelKey: 'ping.missing',   icon: 'pingMissing', color: '#f5b841', deg0: 135,  deg1: 225 },
 ];
 
 const COLOR_BY_KIND = {
@@ -195,7 +196,7 @@ export function createPingWheel({ root } = {}) {
   const nodesHtml = QUADRANTS.map((q) => (
     `<div class="bsh-pw-node bsh-pw-${q.pos}" data-kind="${q.kind}" style="--pw-col:${q.color}">`
     + `${hudIconHtml(q.icon, 18, q.color)}`
-    + `<span class="bsh-pw-lbl">${q.label}</span>`
+    + `<span class="bsh-pw-lbl">${t(q.labelKey)}</span>`
     + `</div>`
   )).join('');
 
@@ -211,18 +212,32 @@ export function createPingWheel({ root } = {}) {
     + nodesHtml
     + `<div class="bsh-pw-center active" data-kind="default">`
     + `${hudIconHtml('pingDefault', 18, '#38bdf8')}`
-    + `<span class="bsh-pw-clbl">PING</span>`
+    + `<span class="bsh-pw-clbl">${t('touch.ping')}</span>`
     + `</div>`;
 
   if (host) host.appendChild(el);
 
   const wedgeEls = {};
   const nodeEls = {};
+  const lblEls = {};
   el.querySelectorAll('.bsh-pw-wedge').forEach((n) => { wedgeEls[n.dataset.kind] = n; });
-  el.querySelectorAll('.bsh-pw-node').forEach((n) => { nodeEls[n.dataset.kind] = n; });
+  el.querySelectorAll('.bsh-pw-node').forEach((n) => {
+    nodeEls[n.dataset.kind] = n;
+    lblEls[n.dataset.kind] = n.querySelector('.bsh-pw-lbl');
+  });
   const centerEl = el.querySelector('.bsh-pw-center');
+  const centerLblEl = el.querySelector('.bsh-pw-clbl');
   const rayEl = el.querySelector('.bsh-pw-ray');
   const tipEl = el.querySelector('.bsh-pw-tip');
+
+  function refreshLabels() {
+    for (let i = 0; i < QUADRANTS.length; i++) {
+      const q = QUADRANTS[i];
+      if (lblEls[q.kind]) lblEls[q.kind].textContent = t(q.labelKey);
+    }
+    if (centerLblEl) centerLblEl.textContent = t('touch.ping');
+  }
+  const offLang = onLangChange(refreshLabels);
 
   let openState = false;
   let disposed = false;
@@ -320,6 +335,7 @@ export function createPingWheel({ root } = {}) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    try { offLang && offLang(); } catch (_) { /* ignore */ }
     close();
     el.remove();
   }

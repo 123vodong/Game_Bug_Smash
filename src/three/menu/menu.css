@@ -1508,3 +1508,143 @@ button.bsm-card:focus-visible {
   box-shadow: 0 12px 34px #000b;
   animation: none
 }
+
+/* Vector SVG icon layout & desktop 1280x720 footer clearance */
+.bsm-svg,
+.bsm-btn .ic,
+.bsm-m .ck,
+.bsm-m-ic,
+.bsm-tip-ic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+  flex-shrink: 0;
+}
+
+.bsm-logo-ic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: -0.06em;
+  margin-right: 10px;
+}
+
+.bsm-logo-ic svg {
+  width: 0.72em;
+  height: 0.72em;
+  filter: drop-shadow(0 0 10px rgba(57, 255, 20, 0.35));
+}
+
+.bsm-title .a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bsm-online {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+
+.bsm-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 8px currentColor;
+  flex-shrink: 0;
+}
+
+.bsm-story-card .go,
+.bsm-streak,
+.bsm-star-ct,
+.bsm-rejoin {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.bsm-star-ct {
+  color: var(--ui-gold-hi);
+  vertical-align: baseline;
+}
+
+.bsm-tip-ic {
+  color: var(--ui-gold-hi);
+  vertical-align: -2px;
+}
+
+.bsm-m-ic {
+  color: var(--ui-teal);
+}
+
+.bsm-story-card .face {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+}
+
+@media (min-width: 901px) {
+  .bsm-foot {
+    padding-left: 72px;
+  }
+}
+
+@media (max-height: 780px) and (min-width: 901px) {
+  .bsm-scroll {
+    padding: 14px 18px 12px;
+  }
+
+  .bsm-wrap {
+    gap: 8px 16px;
+  }
+
+  .bsm-main {
+    gap: 10px;
+  }
+
+  .bsm-title .a {
+    font-size: clamp(38px, 6.2vw, 68px);
+  }
+
+  .bsm-title .b {
+    font-size: clamp(18px, 2.5vw, 28px);
+    margin-top: 4px;
+  }
+
+  .bsm-play {
+    min-height: 60px;
+    padding: 0 42px;
+    font-size: 24px;
+  }
+
+  .bsm-play .ic {
+    width: 34px;
+    height: 34px;
+  }
+
+  .bsm-frame {
+    margin-top: 8px;
+    padding: 14px 12px 10px;
+  }
+
+  .bsm-btn {
+    min-height: 40px;
+  }
+
+  .bsm-side {
+    gap: 10px;
+  }
+
+  .bsm-card {
+    padding: 11px 13px;
+  }
+
+  .bsm-story-card {
+    gap: 7px;
+  }
+}

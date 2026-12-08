@@ -16,7 +16,45 @@ import { loadMatch, clearMatch, fetchMe, apiUrl } from '../../core/Identity.js';
 import { CHAMPIONS, isChampionId } from '../../../shared/moba/champions.js';
 import { STORY_FLOORS, STORY_DEFAULT_CHAMP, nextStoryFloor, fmtRunTime } from '../../story2/catalog.js';
 import { t, onLangChange } from '../../core/I18n.js';
+import { champCrestSvg } from '../hud/select-icons.js';
 import { h, openLevels, openSettings, openCareer, openLeaderboard, openWelcome, modalOpen, toast, getMenu3d, switchRenderer } from './panels.js';
+
+// Crisp inline programmer-office vector icons (zero raw Unicode emojis).
+const MENU_ICONS = {
+  bug: '<svg viewBox="0 0 24 24" width="38" height="38" fill="none" aria-hidden="true"><circle cx="12" cy="13.5" r="6.8" fill="#182a20" stroke="#39ff14" stroke-width="1.8"/><path d="M12 6.8V20.2" stroke="#39ff14" stroke-width="1.6"/><circle cx="12" cy="5.6" r="2.6" fill="#0d1b14" stroke="#39ff14" stroke-width="1.6"/><path d="M9.8 3.6L7.4 1.8M14.2 3.6L16.6 1.8M5.2 10.6L2.4 9.4M5 14L2.2 14.4M5.6 17.2L3.2 19.2M18.8 10.6L21.6 9.4M19 14L21.8 14.4M18.4 17.2L20.8 19.2" stroke="#39ff14" stroke-width="1.6" stroke-linecap="round"/><circle cx="9.2" cy="11.6" r="1.2" fill="#ff5e5e"/><circle cx="14.8" cy="11.6" r="1.2" fill="#ff5e5e"/><circle cx="9.4" cy="15.8" r="1.1" fill="#ffd23f"/><circle cx="14.6" cy="15.8" r="1.1" fill="#ffd23f"/></svg>',
+  play: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M5.5 3.6L16.4 10L5.5 16.4V3.6Z" fill="currentColor" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>',
+  arena: '<svg viewBox="0 0 20 20" width="17" height="17" fill="none" aria-hidden="true"><path d="M6.4 6.6C4.4 6.6 3 8.1 3 10C3 11.9 4.4 13.4 6.4 13.4C8.4 13.4 9.3 11.6 10 10C10.7 8.4 11.6 6.6 13.6 6.6C15.6 6.6 17 8.1 17 10C17 11.9 15.6 13.4 13.6 13.4C11.6 13.4 10.7 11.6 10 10C9.3 8.4 8.4 6.6 6.4 6.6Z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  team: '<svg viewBox="0 0 20 20" width="17" height="17" fill="none" aria-hidden="true"><path d="M4 16L15.4 4.6M12.2 3.8H16.2V7.8M5.2 12.2L7.8 14.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 16L4.6 4.6M7.8 3.8H3.8V7.8M14.8 12.2L12.2 14.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  practice: '<svg viewBox="0 0 20 20" width="17" height="17" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="6.4" stroke="currentColor" stroke-width="1.7"/><circle cx="10" cy="10" r="2.6" stroke="currentColor" stroke-width="1.6"/><path d="M10 1.8V4.2M10 15.8V18.2M1.8 10H4.2M15.8 10H18.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  settings: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="3.1" stroke="currentColor" stroke-width="1.7"/><path d="M10 2.4V4.5M10 15.5V17.6M2.4 10H4.5M15.5 10H17.6M4.6 4.6L6.1 6.1M13.9 13.9L15.4 15.4M15.4 4.6L13.9 6.1M6.1 13.9L4.6 15.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  career: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><circle cx="10" cy="6.6" r="3.2" stroke="currentColor" stroke-width="1.7"/><path d="M4.2 16.6C4.9 13.5 7.1 12 10 12C12.9 12 15.1 13.5 15.8 16.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+  levels: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><rect x="3" y="3" width="5.6" height="5.6" rx="1" stroke="currentColor" stroke-width="1.6"/><rect x="11.4" y="3" width="5.6" height="5.6" rx="1" stroke="currentColor" stroke-width="1.6"/><rect x="3" y="11.4" width="5.6" height="5.6" rx="1" stroke="currentColor" stroke-width="1.6"/><rect x="11.4" y="11.4" width="5.6" height="5.6" rx="1" stroke="currentColor" stroke-width="1.6"/></svg>',
+  ranks: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M6 3.5H14V8.5C14 10.9 12.2 12.6 10 12.6C7.8 12.6 6 10.9 6 8.5V3.5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M6 5.2H3.6V7.6C3.6 9 4.6 9.8 6 9.8M14 5.2H16.4V7.6C16.4 9 15.4 9.8 14 9.8M10 12.6V16.2M6.8 16.5H13.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  cube3d: '<svg viewBox="0 0 20 20" width="15" height="15" fill="none" aria-hidden="true"><path d="M10 2.5L16.6 6.2V13.8L10 17.5L3.4 13.8V6.2L10 2.5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M3.4 6.2L10 10L16.6 6.2M10 10V17.5" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>',
+  soundOn: '<svg viewBox="0 0 20 20" width="17" height="17" fill="none" aria-hidden="true"><path d="M3.5 7.6H6.8L11 4.2V15.8L6.8 12.4H3.5V7.6Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M13.8 7.2C14.8 8 15.4 9 15.4 10C15.4 11 14.8 12 13.8 12.8M15.8 5.2C17.2 6.5 18 8.1 18 10C18 11.9 17.2 13.5 15.8 14.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  soundOff: '<svg viewBox="0 0 20 20" width="17" height="17" fill="none" aria-hidden="true"><path d="M3.5 7.6H6.8L11 4.2V15.8L6.8 12.4H3.5V7.6Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M13.6 7.4L17.4 12.6M17.4 7.4L13.6 12.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  check: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true"><path d="M3 8.4L6.4 11.8L13.2 4.6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  circle: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5" stroke="currentColor" stroke-width="1.6"/></svg>',
+  flame: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true"><path d="M8.5 1.8C10.5 4.2 13 6.2 13 9.7C13 12.4 10.9 14.4 8 14.4C5.1 14.4 3.2 12.4 3.2 9.7C3.2 7.8 4.2 6.2 5.4 5C5.4 6.4 6 7.2 6.9 7.6C6.7 5.4 7.4 3.4 8.5 1.8Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>',
+  star: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><polygon points="8,1.8 9.9,5.8 14.2,6.4 11.1,9.4 11.8,13.8 8,11.7 4.2,13.8 4.9,9.4 1.8,6.4 6.1,5.8" fill="currentColor"/></svg>',
+  bulb: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true"><path d="M5.6 10.6C4.5 9.7 3.8 8.3 3.8 6.8C3.8 4.4 5.7 2.5 8 2.5C10.3 2.5 12.2 4.4 12.2 6.8C12.2 8.3 11.5 9.7 10.4 10.6L10 12.2H6L5.6 10.6Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M6.4 14H9.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+  modeCampaign: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true"><rect x="2.2" y="3" width="11.6" height="8" rx="1.3" stroke="currentColor" stroke-width="1.4"/><path d="M5.2 13.2H10.8M8 11V13.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
+};
+
+function svgSpan(markup, cls = 'bsm-svg') {
+  const s = document.createElement('span');
+  s.className = cls;
+  s.setAttribute('aria-hidden', 'true');
+  s.innerHTML = markup;
+  return s;
+}
+
+function missionModeIcon(mode) {
+  const key = MISSION_MODES[mode]?.iconKey || mode;
+  if (key === 'team' || key === 'siege') return svgSpan(MENU_ICONS.team, 'bsm-m-ic');
+  if (key === 'campaign' || key === 'hunt') return svgSpan(MENU_ICONS.modeCampaign, 'bsm-m-ic');
+  return svgSpan(MENU_ICONS.arena, 'bsm-m-ic');
+}
 
 let cssLoaded = false;
 function loadCss() {
@@ -36,9 +74,9 @@ export async function startMenu({ params = new URLSearchParams(location.search),
   // ---------------------------------------------------------------- DOM
   const i18n = []; // [el, key] pairs refreshed on language change
   const L = (el, key) => { el.textContent = t(key); i18n.push([el, key]); return el; };
-  const btn = (cls, color, ic, key, fn, extra) => {
+  const btn = (cls, color, icMarkup, key, fn, extra) => {
     const label = h('span', null);
-    const b = h('button', { class: `bsm-btn ${cls}`, style: `--c:${color}`, onclick: () => { AudioManager.uiClick?.(); fn(); } }, ic ? h('span', { class: 'ic' }, ic) : null, L(label, key), extra);
+    const b = h('button', { class: `bsm-btn ${cls}`, style: `--c:${color}`, onclick: () => { AudioManager.uiClick?.(); fn(); } }, icMarkup ? svgSpan(icMarkup, 'ic') : null, L(label, key), extra);
     b.addEventListener('pointerenter', () => AudioManager.uiHover?.());
     return b;
   };
@@ -51,20 +89,22 @@ export async function startMenu({ params = new URLSearchParams(location.search),
   // title block
   const term = h('div', { class: 'bsm-term' }, '$ ', h('b', null, 'git blame'), ' deadline ', h('span', { class: 'bsm-cur' }));
   const title = h('h1', { class: 'bsm-title', 'aria-label': 'BUG SMASH: Deadline Hunter' },
-    h('span', { class: 'a' }, '🐞 BUG SMASH'), h('span', { class: 'b' }, h('i', null, ':'), ' Deadline Hunter'));
+    h('span', { class: 'a' }, svgSpan(MENU_ICONS.bug, 'bsm-logo-ic'), h('span', null, 'BUG SMASH')), h('span', { class: 'b' }, h('i', null, ':'), ' Deadline Hunter'));
   const tagline = h('div', { class: 'bsm-tag' }, '// the bugs ate the sprint. you have a laptop.');
 
-  const playBtn = btn('bsm-play', '#39ff14', '▶', 'main.play', () => playGame());
-  const onlineEl = h('div', { class: 'bsm-online' }, "● checking who's online…");
-  const personal = btn('', '#39ff14', '∞', 'main.personal', () => go('personal'));
-  const team = btn('', '#c44dff', '⚔', 'main.team', () => go('team'), newTag());
-  const practice = btn('', '#ffb347', '⚔', 'main.practice', () => practiceGo());
+  const playBtn = btn('bsm-play', '#39ff14', MENU_ICONS.play, 'main.play', () => playGame());
+  const onlineDot = h('span', { class: 'bsm-dot', 'aria-hidden': 'true' });
+  const onlineTxt = h('span', null, "checking who's online...");
+  const onlineEl = h('div', { class: 'bsm-online' }, onlineDot, onlineTxt);
+  const personal = btn('', '#39ff14', MENU_ICONS.arena, 'main.personal', () => go('personal'));
+  const team = btn('', '#c44dff', MENU_ICONS.team, 'main.team', () => go('team'), newTag());
+  const practice = btn('', '#ffb347', MENU_ICONS.practice, 'main.practice', () => practiceGo());
   const mpCap = L(h('span', { class: 'cap' }), 'main.multiplayer');
   const frame = h('div', { class: 'bsm-frame' }, mpCap, personal, team, practice);
-  const settings = btn('', '#00d9c2', '⚙', 'main.settings', () => panel(() => openSettings({ onClose: after, onBackdrop: setBackdrop })));
-  const career = btn('', '#ffd23f', '👤', 'main.career', () => panel(() => openCareer({ onClose: after })));
-  const levels = btn('', '#00d9c2', '▦', 'main.levels', () => panel(() => openLevels({ onClose: after, onPlay: (i) => go('campaign', { levelIndex: i }) })));
-  const ranks = h('button', { class: 'bsm-btn', style: '--c:#ffd23f', onclick: () => { AudioManager.uiClick?.(); panel(() => openLeaderboard({ onClose: after })); } }, h('span', { class: 'ic' }, '🏆'), h('span', null, 'RANKS'));
+  const settings = btn('', '#00d9c2', MENU_ICONS.settings, 'main.settings', () => panel(() => openSettings({ onClose: after, onBackdrop: setBackdrop })));
+  const career = btn('', '#ffd23f', MENU_ICONS.career, 'main.career', () => panel(() => openCareer({ onClose: after })));
+  const levels = btn('', '#00d9c2', MENU_ICONS.levels, 'main.levels', () => panel(() => openLevels({ onClose: after, onPlay: (i) => go('campaign', { levelIndex: i }) })));
+  const ranks = h('button', { class: 'bsm-btn', style: '--c:#ffd23f', onclick: () => { AudioManager.uiClick?.(); panel(() => openLeaderboard({ onClose: after })); } }, svgSpan(MENU_ICONS.ranks, 'ic'), h('span', null, 'RANKS'));
   const subRow = h('div', { class: 'bsm-row' }, settings, career, levels, ranks);
   const main = h('div', { class: 'bsm-main' }, term, title, tagline, playBtn, frame, onlineEl, subRow);
 
@@ -80,12 +120,13 @@ export async function startMenu({ params = new URLSearchParams(location.search),
   const rendBtn = h('button', {
     class: 'bsm-icobtn',
     id: 'bsm-renderer',
-    title: '3D (beta): now your bugs cast shadows.',
+    title: '3D renderer active. Click to switch to classic 2D.',
     'aria-label': 'Switch to classic 2D renderer',
     style: 'padding:0 12px;font:900 12px "Arial Black",sans-serif;border-color:#00d9ff88;color:#7ec8ff;display:inline-flex;align-items:center;gap:6px',
     onclick: () => { AudioManager.uiClick?.(); switchRenderer('2d'); },
-  }, '🧊 3D (beta)');
-  const top = h('div', { class: 'bsm-top' }, rendBtn, h('button', { class: 'bsm-icobtn', 'aria-label': 'Mute', id: 'bsm-mute', onclick: () => toggleMute() }, AudioManager.isMuted?.() ? '🔇' : '🔊'));
+  }, svgSpan(MENU_ICONS.cube3d, 'bsm-svg'), h('span', null, '3D'));
+  const muteBtn = h('button', { class: 'bsm-icobtn', 'aria-label': 'Mute', id: 'bsm-mute', onclick: () => toggleMute() }, svgSpan(AudioManager.isMuted?.() ? MENU_ICONS.soundOff : MENU_ICONS.soundOn, 'bsm-svg'));
+  const top = h('div', { class: 'bsm-top' }, rendBtn, muteBtn);
   const careerLine = h('button', { class: 'bsm-link bsm-career', onclick: () => panel(() => openCareer({ onClose: after })) });
   const nameBtn = h('button', { class: 'bsm-link', style: 'color:#aab0c0', onclick: () => rename() });
   const about = L(h('button', { class: 'bsm-link', onclick: () => panel(() => openSettings({ tab: 'about', onClose: after, onBackdrop: setBackdrop })) }), 'main.about');
@@ -100,31 +141,39 @@ export async function startMenu({ params = new URLSearchParams(location.search),
   // ---------------------------------------------------------------- data views
   function buildStory() {
     const save = SaveManager.getStory2(), floor = nextStoryFloor(save.floors), tc = SaveManager.getTeamChamp();
-    const champ = isChampionId(save.champ) ? save.champ : (isChampionId(tc) ? tc : STORY_DEFAULT_CHAMP), def = CHAMPIONS[champ];
+    const champ = isChampionId(save.champ) ? save.champ : (isChampionId(tc) ? tc : STORY_DEFAULT_CHAMP);
     const cleared = STORY_FLOORS.filter((f) => save.floors[f.id]?.clears > 0).length, rec = save.floors[floor.id];
     const ttl = L(h('h3', null), 'main.story');
+    const face = h('div', { class: 'face' });
+    face.innerHTML = champCrestSvg(champ, 44);
     return h('button', { class: 'bsm-card bsm-story-card', onclick: () => { AudioManager.uiClick?.(); go('story'); } }, newTag(), ttl,
-      h('div', { class: 'who' }, h('div', { class: 'face' }, def?.emoji || '🧑‍💻'),
+      h('div', { class: 'who' }, face,
         h('div', null, h('div', { class: 'fl' }, `FLOOR ${floor.n}`), h('div', { class: 'fs' }, `${floor.name} · ${floor.clock}`), h('div', null, floor.sub))),
       h('div', { class: 'pips' }, STORY_FLOORS.map((f) => h('i', { class: save.floors[f.id]?.clears > 0 ? 'd' : f.id === floor.id ? 'n' : '' })), h('span', { style: 'color:#ffcf8a;font-size:11px;margin-left:4px' }, `${cleared}/${STORY_FLOORS.length} floors`)),
       h('div', { style: 'color:#e6dccb' }, rec?.clears > 0 ? `Best ${fmtRunTime(rec.bestMs)} on this floor. Floors 2-5 are on the way.` : 'Climb the office tower by midnight. Smash bug nests, recruit coworkers.'),
-      h('span', { class: 'go' }, '▶  PLAY STORY'));
+      h('span', { class: 'go' }, svgSpan(MENU_ICONS.play, 'bsm-svg'), h('span', null, 'PLAY STORY')));
   }
 
   function renderDaily() {
     const day = dayKey(), ms = Progress.today(), doneN = ms.filter((m) => m.done).length, streak = SaveManager.getLiveStreak(day);
     dailyCard.replaceChildren(dailyTitle,
-      ...ms.map((m) => h('div', { class: 'bsm-m' + (m.done ? ' done' : '') }, h('span', { class: 'ck' }, m.done ? '✓' : '○'), h('span', null, (MISSION_MODES[m.mode] || MISSION_MODES.arena).icon),
+      ...ms.map((m) => h('div', { class: 'bsm-m' + (m.done ? ' done' : '') },
+        svgSpan(m.done ? MENU_ICONS.check : MENU_ICONS.circle, 'ck'),
+        missionModeIcon(m.mode),
         h('span', null, m.text), h('span', { class: 'pr' }, m.done ? 'done' : `${m.progress}/${m.goal}`))),
       h('div', { class: 'bsm-bar' }, h('i', { style: `width:${ms.length ? (doneN / ms.length) * 100 : 0}%` })),
-      h('div', { class: 'bsm-cardfoot' }, h('span', { style: `color:${streak > 0 ? '#ffb347' : '#5a7a90'}` }, streak > 0 ? `🔥 ${streak}-day streak` : 'finish all 3 to start a streak'), h('span', { style: 'color:#00cfff' }, `${doneN}/${ms.length}`)));
+      h('div', { class: 'bsm-cardfoot' },
+        h('span', { class: 'bsm-streak', style: `color:${streak > 0 ? '#ffb347' : '#5a7a90'}` },
+          streak > 0 ? svgSpan(MENU_ICONS.flame, 'bsm-svg') : null,
+          h('span', null, streak > 0 ? `${streak}-day streak` : 'finish all 3 to start a streak')),
+        h('span', { style: 'color:#00cfff' }, `${doneN}/${ms.length}`)));
   }
 
   const nameText = () => { const n = SaveManager.getPlayerName(); return n ? `name: ${n} (edit)` : 'name: (click to set)'; };
   function careerText() {
     const c = SaveManager.getCareer(), hats = HATS.filter((x) => x.unlock && isHatUnlocked(x, c)).length, total = HATS.length - 1;
     const played = c.bugs > 0 || c.sessions > 0 || c.teamGames > 0 || c.teamPractice > 0 || c.campaignLevels > 0;
-    if (!played) return `career: ${total} hats to unlock across every mode 🎩`;
+    if (!played) return `career: ${total} hats to unlock across every mode`;
     const p = [];
     if (c.bugs || c.sessions) p.push(`${c.bugs} bugs`);
     if (c.teamGames) p.push(`siege ${c.teamWins}W/${c.teamGames}`);
@@ -134,7 +183,11 @@ export async function startMenu({ params = new URLSearchParams(location.search),
   function renderBits() {
     const c = SaveManager.getCareer();
     nameBtn.textContent = nameText(); careerLine.textContent = careerText();
-    keysEl.textContent = `levels ${Math.min(c.campaignLevels, TOTAL_LEVELS)}/${TOTAL_LEVELS} ★${c.campaignStars}   [S] story  [L] levels  [M] mute  [ENTER] play`;
+    keysEl.replaceChildren(
+      document.createTextNode(`levels ${Math.min(c.campaignLevels, TOTAL_LEVELS)}/${TOTAL_LEVELS} `),
+      h('span', { class: 'bsm-star-ct' }, svgSpan(MENU_ICONS.star, 'bsm-svg'), document.createTextNode(String(c.campaignStars))),
+      document.createTextNode('   [S] story  [L] levels  [M] mute  [ENTER] play'),
+    );
     renderDaily();
   }
   const after = () => { if (!dead) renderBits(); };
@@ -143,12 +196,17 @@ export async function startMenu({ params = new URLSearchParams(location.search),
   // dev tips: real tips and jokes alternate 1:1, each pool shuffled
   const pools = { real: shuffle(TIPS_REAL), joke: shuffle(TIPS_DEFAULT) }, idx = { real: 0, joke: 0 };
   let useReal = true;
-  const nextTip = () => { const k = useReal ? 'real' : 'joke'; useReal = !useReal; const p = pools[k], v = p[idx[k]++ % p.length]; return k === 'real' ? `💡 ${v}` : `"${v}"`; };
-  tipP.textContent = nextTip();
+  const renderTip = () => {
+    const k = useReal ? 'real' : 'joke'; useReal = !useReal;
+    const p = pools[k], v = p[idx[k]++ % p.length];
+    if (k === 'real') tipP.replaceChildren(svgSpan(MENU_ICONS.bulb, 'bsm-tip-ic'), document.createTextNode(` ${v}`));
+    else tipP.textContent = `"${v}"`;
+  };
+  renderTip();
   timers.push(setInterval(() => {
     if (document.hidden) return;
     tipP.style.opacity = '0';
-    setTimeout(() => { if (!dead) { tipP.textContent = nextTip(); tipP.style.opacity = '1'; } }, 300);
+    setTimeout(() => { if (!dead) { renderTip(); tipP.style.opacity = '1'; } }, 300);
   }, 6000));
 
   // online count (Presence = GET /api/stats), polled every 10 s, paused when hidden
@@ -160,10 +218,10 @@ export async function startMenu({ params = new URLSearchParams(location.search),
       clearTimeout(tm); const s = await res.json(); if (dead) return;
       const n = s.online | 0;
       onlineEl.className = 'bsm-online ' + (n > 0 ? 'ok' : '');
-      onlineEl.textContent = n > 0 ? `● ${n === 1 ? '1 dev' : `${n} devs`} online now · AI coworkers on duty` : '● arena is open · AI coworkers waiting for you';
+      onlineTxt.textContent = n > 0 ? `${n === 1 ? '1 dev' : `${n} devs`} online now · AI coworkers on duty` : 'arena is open · AI coworkers waiting for you';
     } catch (_) {
       if (dead) return;
-      onlineEl.className = 'bsm-online off'; onlineEl.textContent = '● multiplayer server offline (start: node server/index.js)';
+      onlineEl.className = 'bsm-online off'; onlineTxt.textContent = 'multiplayer server offline (start: node server/index.js)';
     }
   }
   refreshOnline(); timers.push(setInterval(refreshOnline, 10000));
@@ -175,7 +233,8 @@ export async function startMenu({ params = new URLSearchParams(location.search),
     const m = me?.match;
     if (!m || m.roomId !== saved.roomId) { if (me) clearMatch(); return; }
     const b = h('button', { class: 'bsm-rejoin', onclick: () => { AudioManager.uiClick?.(); go('team', { rejoin: true }); } },
-      m.connected ? '⚔️ Your Team match is open in another tab. Tap to play it here' : '⚔️ Your Team match is still running. Tap to REJOIN');
+      svgSpan(MENU_ICONS.team, 'bsm-svg'),
+      h('span', null, m.connected ? 'Your Team match is open in another tab. Tap to play it here' : 'Your Team match is still running. Tap to REJOIN'));
     root.append(b);
   })();
 
@@ -184,8 +243,8 @@ export async function startMenu({ params = new URLSearchParams(location.search),
 
   // ---------------------------------------------------------------- actions
   const panel = (make) => { if (modalOpen() || starting) return null; return make(); };
-  function setMute(m) { const e = document.getElementById('bsm-mute'); if (e) e.textContent = m ? '🔇' : '🔊'; }
-  function toggleMute() { const m = AudioManager.toggleMute(); SaveManager.setMuted(m); setMute(m); toast(m ? '🔇 muted' : '🔊 sound on'); }
+  function setMute(m) { const e = document.getElementById('bsm-mute'); if (e) e.replaceChildren(svgSpan(m ? MENU_ICONS.soundOff : MENU_ICONS.soundOn, 'bsm-svg')); }
+  function toggleMute() { const m = AudioManager.toggleMute(); SaveManager.setMuted(m); setMute(m); toast(m ? 'Audio muted' : 'Sound on'); }
   function go(target, opts = {}) {
     if (starting || dead) return;
     if (modalOpen() && target !== 'campaign') return;

@@ -2,11 +2,16 @@
 // (one repeating texture, offset animated = free), a keyboard, coffee mug, rubber duck, floating code glyphs,
 // bug billboards scuttling over the desk, and the stickman idling. ~25 draw calls, no shadows, no post.
 // createBackdrop(host, {quality}) -> { stop(), setQuality(q) }.  quality: 'low' (default) | 'med'.
-// Pauses itself while the tab is hidden; low = 30 fps cap and 0.7x pixel ratio.
+// Pauses itself while the tab is hidden; low = 30 fps cap at native 1.0x desktop pixel ratio (0.75x mobile).
 import * as THREE from 'three';
 
+const IS_COARSE_MOBILE = typeof window !== 'undefined'
+  && window.matchMedia
+  && window.matchMedia('(pointer: coarse)').matches
+  && window.innerWidth <= 900;
+
 const PRESET = {
-  low: { pr: 0.7, fps: 30, glyphs: 14, bugs: 5, aa: false },
+  low: { pr: IS_COARSE_MOBILE ? 0.75 : 1.0, fps: 30, glyphs: 14, bugs: 5, aa: false },
   med: { pr: 1.25, fps: 60, glyphs: 26, bugs: 9, aa: true },
 };
 const GLYPHS = ['{ }', '</>', 'NULL', '0xDEAD', '// TODO', 'git blame', '404', 'undefined', 'NaN', '==', 'try{}', '#FIXME', 'rm -rf', 'sudo', ';', '[]'];

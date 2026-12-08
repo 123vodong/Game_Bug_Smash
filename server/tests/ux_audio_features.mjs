@@ -8,10 +8,17 @@
 //   5. TeamRoom multi-kill (double..penta) & Ace announcer cue parity
 //   6. TeamRoom custom room spectator mode (side:'spectate', 4-cap, host launch 10 bots, chat isolation, no hold)
 //   7. OfflineSim headless parity (ping bucket, attackMove, deathRecap, _stats/matchStats, multi-kill/Ace cues)
+//   8. i18n EN/VI parity, pure-ASCII locales, zero raw Unicode emojis, MISSION_MODES iconKey, and AudioManager.lowHpPulse
 // Run: node server/tests/ux_audio_features.mjs
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { CHAMPIONS } from '../../shared/moba/champions.js';
+import { MISSION_MODES, MISSION_POOL } from '../../src/data/missions.js';
+import { AudioManager } from '../../src/core/AudioManager.js';
+import { t, setLang, registerLocale, onLangChange } from '../../src/core/I18n.js';
 import { BUSHES, FOUNTAIN, bushAt } from '../../shared/moba/map.js';
 import {
   PING_BUCKET_MAX,
@@ -906,7 +913,106 @@ try {
     assert.equal(offFinal[0].final, true, 'OfflineSim: debug end emits final matchStats');
   }
 
-  origLog('ux_audio_features: all 7 suites passed (recap, ping, attackMove, stats, multikill/ace, spectator, OfflineSim parity)');
+  // =========================================================================
+  // 8. i18n EN/VI parity, pure-ASCII locales, zero raw emojis & lowHpPulse
+  // =========================================================================
+  {
+    const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+    const i18nPath = path.join(rootDir, 'src/core/I18n.js');
+    const viPath = path.join(rootDir, 'assets/locales/vi.json');
+    const i18nSrc = fs.readFileSync(i18nPath, 'utf8');
+    const viRaw = fs.readFileSync(viPath, 'utf8');
+
+    assert.equal(/[^\x00-\x7f]/.test(i18nSrc), false, 'I18n.js must contain only pure ASCII bytes');
+    assert.equal(/[^\x00-\x7f]/.test(viRaw), false, 'assets/locales/vi.json must contain only pure ASCII bytes');
+
+    const vi = JSON.parse(viRaw);
+    const enStart = i18nSrc.indexOf('const EN = {');
+    const enEnd = i18nSrc.indexOf('\n};', enStart);
+    assert.ok(enStart >= 0 && enEnd > enStart, 'I18n.js must declare const EN = { ... };');
+    const enBlock = i18nSrc.slice(enStart + 'const EN = '.length, enEnd + 2);
+    const enDict = new Function(`return (${enBlock});`)();
+    const enKeys = Object.keys(enDict);
+    assert.ok(enKeys.length >= 480, `I18n.js EN dictionary expected >= 480 keys, got ${enKeys.length}`);
+
+    const missingVi = enKeys.filter((k) => !(k in vi));
+    assert.deepEqual(missingVi, [], `Every EN key must exist in vi.json; missing: ${missingVi.join(', ')}`);
+
+    const varRe = /\{([a-zA-Z0-9_]+)\}/g;
+    const varMismatches = [];
+    for (const k of enKeys) {
+      const enVars = [...String(enDict[k]).matchAll(varRe)].map((m) => m[1]).sort().join(',');
+      const viVars = [...String(vi[k]).matchAll(varRe)].map((m) => m[1]).sort().join(',');
+      if (enVars !== viVars) varMismatches.push(`${k}(en:${enVars} vs vi:${viVars})`);
+    }
+    assert.deepEqual(varMismatches, [], `i18n placeholder mismatch: ${varMismatches.join('; ')}`);
+
+    // Runtime live language switch & unsubscribe check
+    registerLocale('vi', vi);
+    let langCalls = 0;
+    const unsub = onLangChange(() => { langCalls++; });
+    setLang('vi');
+    assert.equal(langCalls, 1, 'onLangChange fires when switching to vi');
+    assert.notEqual(t('end.winTitle'), 'end.winTitle', 'end.winTitle resolves in vi');
+    assert.notEqual(t('end.winTitle'), enDict['end.winTitle'], 'end.winTitle is localized in vi');
+    assert.notEqual(t('prac.telemetry'), 'prac.telemetry', 'prac.telemetry resolves in vi');
+    assert.notEqual(t('mission.mode.arena'), 'mission.mode.arena', 'mission.mode.arena resolves in vi');
+    assert.ok(t('prac.hits', { n: 42 }).includes('42'), 't() interpolates vars in vi');
+    unsub();
+    setLang('en');
+    assert.equal(langCalls, 1, 'unsubscribed onLangChange listener no longer fires');
+    assert.equal(t('end.winTitle'), 'DEPLOYED TO PROD', 'end.winTitle restores to English');
+
+    // Every literal t('key') call in Round 3 i18n HUD files must exist in both EN and VI
+    const i18nHudFiles = [
+      'src/three/hud/endscreen.js',
+      'src/three/hud/emotewheel.js',
+      'src/three/hud/pingwheel.js',
+      'src/three/practice.js',
+    ];
+    const missingHudKeys = [];
+    for (const rel of i18nHudFiles) {
+      const src = fs.readFileSync(path.join(rootDir, rel), 'utf8');
+      for (const m of src.matchAll(/\bt\(\s*['"]([a-zA-Z0-9._-]+)['"]/g)) {
+        const key = m[1];
+        if (!(key in enDict) || !(key in vi)) missingHudKeys.push(`${rel}:${key}`);
+      }
+    }
+    assert.deepEqual(missingHudKeys, [], `All literal t() keys in HUD files must exist in EN & VI: ${missingHudKeys.join(', ')}`);
+
+    // MISSION_MODES iconKey + pure-ASCII icon fallback
+    for (const mode of ['arena', 'team', 'campaign']) {
+      const meta = MISSION_MODES[mode];
+      assert.ok(meta, `MISSION_MODES.${mode} exists`);
+      assert.equal(meta.iconKey, mode, `MISSION_MODES.${mode}.iconKey matches mode`);
+      assert.equal(/[^\x00-\x7f]/.test(String(meta.icon || '')), false, `MISSION_MODES.${mode}.icon is pure ASCII`);
+    }
+    assert.ok(MISSION_POOL.length >= 10, 'MISSION_POOL catalog remains populated');
+
+    // Zero raw Unicode emojis across audited HUD/menu/missions files
+    const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+    const emojiFiles = [
+      'src/data/missions.js',
+      'src/three/menu/menu.js',
+      'src/three/arena/view.js',
+      'src/three/arena/hud.js',
+      'src/three/hud/endscreen.js',
+      'src/three/hud/emotewheel.js',
+      'src/three/hud/pingwheel.js',
+      'src/three/practice.js',
+    ];
+    for (const rel of emojiFiles) {
+      const src = fs.readFileSync(path.join(rootDir, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, `${rel} must contain zero raw Unicode emojis`);
+    }
+
+    // AudioManager.lowHpPulse headless safety
+    assert.equal(typeof AudioManager.lowHpPulse, 'function', 'AudioManager.lowHpPulse exported');
+    assert.doesNotThrow(() => AudioManager.lowHpPulse(0.75), 'lowHpPulse runs safely headless');
+    assert.doesNotThrow(() => AudioManager.lowHpPulse(0.4), 'lowHpPulse throttle call runs safely headless');
+  }
+
+  origLog('ux_audio_features: all 8 suites passed (recap, ping, attackMove, stats, multikill/ace, spectator, OfflineSim parity, i18n/emoji/lowHpPulse)');
 } finally {
   Date.now = REAL_DATE_NOW;
   console.log = origLog;
