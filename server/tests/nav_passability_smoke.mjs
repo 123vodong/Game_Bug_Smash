@@ -19,6 +19,7 @@ import { OfflineSim } from '../../src/entities/moba/OfflineSim.js';
 import { StorySim } from '../../src/story2/StorySim.js';
 import f1 from '../../src/story2/floors/f1.js';
 import f2 from '../../src/story2/floors/f2.js';
+import f3 from '../../src/story2/floors/f3.js';
 
 function ptSegDist2(px, py, x1, y1, x2, y2) {
   const vx = x2 - x1, vy = y2 - y1, l2 = vx * vx + vy * vy;
@@ -477,4 +478,50 @@ for (const cid of corridorWalks) {
   assert.ok(Math.hypot(warOpen[warOpen.length - 1].x - f2.exit.x, warOpen[warOpen.length - 1].y - f2.exit.y) < 5, 'Unlocked d_warroom must restore route to Floor 2 exit');
 }
 
-console.log(`nav_passability_smoke: OK (minGap=${minGap.toFixed(1)}px, 50/50 gaps, ${aroundCornerChecks} around-corner checks, concaveSnags=${concaveSnags}/${concaveTotal}, Mover+OfflineSim+Attach+Barrier+Story2(F1+F2) verified)`);
+// ── Test 11: Story Mode 2.0 f3.js (2F Meeting Room Maze / CI-CD Pipeline Deck) reachability & doors ──
+{
+  assert.equal(f3.id, 'f3', 'f3.id must be f3');
+  assert.equal(f3.rooms.length, 7, 'f3 must declare 7 rooms');
+  assert.equal(f3.exit?.guardRoom, 'pipeline', 'f3.exit.guardRoom must be pipeline');
+  for (const rm of f3.rooms) {
+    assert.ok(Array.isArray(rm.sign) && rm.sign.length === 3, `f3 room ${rm.id} must define sign:[l1,l2,col]`);
+  }
+  const f3Nav = createNav({ walls: f3.walls, w: f3.w, h: f3.h });
+  const centers = f3.rooms.map((rm) => ({ id: rm.id, x: rm.rect[0] + rm.rect[2] * 0.5, y: rm.rect[1] + rm.rect[3] * 0.5 }));
+  const corridor = centers.find((c) => c.id === 'cicorridor');
+  const staging = centers.find((c) => c.id === 'staging');
+  const pipeline = centers.find((c) => c.id === 'pipeline');
+  assert.ok(corridor && staging && pipeline, 'f3 must have cicorridor, staging, and pipeline');
+
+  assert.equal(f3Nav.isBlocked(f3.spawn.x, f3.spawn.y, CHAMP_RADIUS), false, 'f3 spawn must be walkable');
+  assert.equal(f3Nav.isBlocked(f3.breakRoom.x, f3.breakRoom.y, CHAMP_RADIUS), false, 'f3 breakRoom must be walkable');
+  assert.equal(f3Nav.isBlocked(f3.exit.x, f3.exit.y, CHAMP_RADIUS), false, 'f3 exit must be walkable');
+
+  for (const rm of centers) {
+    const p = f3Nav.findPath(corridor.x, corridor.y, rm.x, rm.y, CHAMP_RADIUS);
+    const end = p[p.length - 1];
+    assert.ok(Math.hypot(end.x - rm.x, end.y - rm.y) < 5, `f3 room ${rm.id} unreachable from cicorridor`);
+  }
+  const pExit = f3Nav.findPath(f3.spawn.x, f3.spawn.y, f3.exit.x, f3.exit.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(pExit[pExit.length - 1].x - f3.exit.x, pExit[pExit.length - 1].y - f3.exit.y) < 5, 'f3 exit must be reachable from spawn when doors open');
+
+  const dStg = f3.doors.find((d) => d.id === 'd_staging' && d.kind === 'lockin');
+  const dPipe = f3.doors.find((d) => d.id === 'd_pipeline' && d.kind === 'keycard' && d.key === 'gold');
+  assert.ok(dStg && dPipe, 'f3 must define lockin d_staging and gold keycard d_pipeline');
+
+  f3Nav.setDynamic(dStg.id, { kind: 'seg', x1: dStg.x1, y1: dStg.y1, x2: dStg.x2, y2: dStg.y2, w: 60 });
+  const stgClosed = f3Nav.findPath(corridor.x, corridor.y, staging.x, staging.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(stgClosed[stgClosed.length - 1].x - staging.x, stgClosed[stgClosed.length - 1].y - staging.y) > 200, 'Closed d_staging must block route into Staging Sandbox');
+  f3Nav.setDynamic(dStg.id, null);
+  const stgOpen = f3Nav.findPath(corridor.x, corridor.y, staging.x, staging.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(stgOpen[stgOpen.length - 1].x - staging.x, stgOpen[stgOpen.length - 1].y - staging.y) < 5, 'Reopened d_staging must restore route into Staging Sandbox');
+
+  f3Nav.setDynamic(dPipe.id, { kind: 'seg', x1: dPipe.x1, y1: dPipe.y1, x2: dPipe.x2, y2: dPipe.y2, w: 60 });
+  const pipeClosed = f3Nav.findPath(corridor.x, corridor.y, pipeline.x, pipeline.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(pipeClosed[pipeClosed.length - 1].x - pipeline.x, pipeClosed[pipeClosed.length - 1].y - pipeline.y) > 200, 'Locked d_pipeline must block route into Production Pipeline Deck');
+  f3Nav.setDynamic(dPipe.id, null);
+  const pipeOpen = f3Nav.findPath(corridor.x, corridor.y, f3.exit.x, f3.exit.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(pipeOpen[pipeOpen.length - 1].x - f3.exit.x, pipeOpen[pipeOpen.length - 1].y - f3.exit.y) < 5, 'Unlocked d_pipeline must restore route to Floor 3 exit');
+}
+
+console.log(`nav_passability_smoke: OK (minGap=${minGap.toFixed(1)}px, 50/50 gaps, ${aroundCornerChecks} around-corner checks, concaveSnags=${concaveSnags}/${concaveTotal}, Mover+OfflineSim+Attach+Barrier+Story2(F1+F2+F3) verified)`);

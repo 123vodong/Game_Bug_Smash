@@ -40,6 +40,12 @@ export const STORY_BUGS = {
     gold: 380, xp: 620, size: 96, boss: true, phase2Pct: 0.5,
     phase2Label: 'DISTRIBUTED OVERDRIVE', phase2Color: 0x39e8ff, color: 0x39c2ff, external: true,
   },
+  boss_ci: {
+    sprite: 'story-boss-ci', name: 'THE BROKEN PIPELINE', title: 'CI/CD Overload',
+    hp: 3800, dmg: 52, atkMs: 1150, range: 280, speed: 192, aggro: 720, leash: 1400,
+    gold: 460, xp: 740, size: 98, boss: true, phase2Pct: 0.5,
+    phase2Label: 'DEPLOY ROLLBACK', phase2Color: 0xffd23f, color: 0xff5252, external: true,
+  },
 };
 
 registerUnitKinds(STORY_BUGS);
@@ -272,5 +278,43 @@ export function ensureStoryTextures(scene) {
       ctx.strokeStyle = '#39e8ff'; ctx.lineWidth = 2; ctx.strokeRect(nx - 7, ny - 7, 14, 14);
       ctx.fillStyle = '#ffd23f'; ctx.fillRect(nx - 2, ny - 2, 4, 4);
     }
+  });
+
+  // THE BROKEN PIPELINE: industrial CI gantry chassis with crimson-gold turbine core & 3 build-stage nodes.
+  makeCanvas(scene, 'story-boss-ci', 96, 128, (ctx, W, H) => {
+    const cx = W / 2, base = H - 12;
+    ctx.fillStyle = 'rgba(255,82,82,0.28)';
+    ctx.beginPath(); ctx.ellipse(cx, base - 4, 42, 12, 0, 0, Math.PI * 2); ctx.fill();
+    // Industrial CI gantry pillars
+    ctx.fillStyle = '#1c2434';
+    ctx.fillRect(14, 18, 12, base - 26);
+    ctx.fillRect(W - 26, 18, 12, base - 26);
+    ctx.fillRect(12, 14, W - 24, 14);
+    ctx.strokeStyle = '#ff5252'; ctx.lineWidth = 2.4;
+    ctx.strokeRect(12, 14, W - 24, 14);
+    // 3 build-stage LED nodes across top gantry (BUILD / TEST / DEPLOY)
+    const stageCols = ['#ff5252', '#ff9800', '#ffd23f'];
+    for (let i = 0; i < 3; i++) {
+      const nx = 28 + i * 20;
+      ctx.fillStyle = stageCols[i];
+      ctx.beginPath(); ctx.arc(nx, 21, 4.5, 0, Math.PI * 2); ctx.fill();
+    }
+    // Central turbine housing
+    const grd = ctx.createRadialGradient(cx, 66, 6, cx, 66, 26);
+    grd.addColorStop(0, '#ffd23f'); grd.addColorStop(0.55, '#b81d24'); grd.addColorStop(1, '#1b0910');
+    ctx.fillStyle = grd;
+    ctx.beginPath(); ctx.arc(cx, 66, 25, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 2.8; ctx.stroke();
+    // Turbine blades
+    ctx.strokeStyle = '#fff0b3'; ctx.lineWidth = 2.2;
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      ctx.beginPath(); ctx.moveTo(cx, 66); ctx.lineTo(cx + Math.cos(a) * 18, 66 + Math.sin(a) * 18); ctx.stroke();
+    }
+    // Base warning bar
+    ctx.fillStyle = '#ff5252';
+    ctx.fillRect(26, base - 24, W - 52, 8);
+    ctx.fillStyle = '#090d16'; ctx.font = 'bold 8px Consolas, monospace'; ctx.textAlign = 'center';
+    ctx.fillText('CI FAIL', cx, base - 17);
   });
 }

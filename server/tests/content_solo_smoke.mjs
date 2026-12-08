@@ -54,6 +54,7 @@ import { STORY_FLOORS, nextStoryFloor, nextStoryFloorAfter } from '../../src/sto
 import { StorySim } from '../../src/story2/StorySim.js';
 import F1 from '../../src/story2/floors/f1.js';
 import F2 from '../../src/story2/floors/f2.js';
+import F3 from '../../src/story2/floors/f3.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
@@ -438,8 +439,8 @@ try {
   // 4. 3D Story Mode 2.0 Multi-Phase Bosses & Zero-Emoji Hygiene
   // =========================================================================
   {
-    // Verify 4 boss definitions + Floor 2 bestiary in STORY_BUGS
-    for (const kind of ['boss_pm', 'boss_legacy', 'boss_deadline', 'boss_architect']) {
+    // Verify 5 boss definitions + Floor 2/3 bestiary in STORY_BUGS
+    for (const kind of ['boss_pm', 'boss_legacy', 'boss_deadline', 'boss_architect', 'boss_ci']) {
       const def = STORY_BUGS[kind];
       assert.ok(def && def.boss === true, `STORY_BUGS.${kind} has boss: true`);
       assert.equal(def.phase2Pct, 0.5, `STORY_BUGS.${kind}.phase2Pct === 0.5`);
@@ -447,9 +448,12 @@ try {
     }
     assert.ok(STORY_BUGS.bug_memory && STORY_BUGS.bug_heisen, 'STORY_BUGS defines bug_memory and bug_heisen');
     assert.equal(STORY_FLOORS.find((f) => f.id === 'f2')?.ready, true, 'catalog marks f2 as ready');
+    assert.equal(STORY_FLOORS.find((f) => f.id === 'f3')?.ready, true, 'catalog marks f3 as ready');
     assert.equal(nextStoryFloorAfter('f1'), 'f2', 'nextStoryFloorAfter(f1) === f2');
-    assert.equal(nextStoryFloorAfter('f2'), null, 'nextStoryFloorAfter(f2) === null');
+    assert.equal(nextStoryFloorAfter('f2'), 'f3', 'nextStoryFloorAfter(f2) === f3');
+    assert.equal(nextStoryFloorAfter('f3'), null, 'nextStoryFloorAfter(f3) === null');
     assert.equal(nextStoryFloor({ f1: { clears: 1 } }).id, 'f2', 'nextStoryFloor advances to f2 after clearing f1');
+    assert.equal(nextStoryFloor({ f1: { clears: 1 }, f2: { clears: 1 } }).id, 'f3', 'nextStoryFloor advances to f3 after clearing f2');
     assert.equal(F1.nests?.[0]?.spawnsBoss?.kind, 'boss_legacy', 'F1 server nest spawns boss_legacy');
     assert.equal(F1.nests?.[0]?.spawnsBoss?.drops?.key, 'blue', 'F1 boss_legacy drops blue keycard');
     assert.ok(F1.bosses?.some((b) => b.kind === 'boss_pm' && b.room === 'office'), 'F1 defines boss_pm in office');
@@ -609,9 +613,98 @@ try {
     const f2Cleared = f2Events.find((e) => e.type === 'story' && e.m?.k === 'cleared');
     assert.ok(f2Cleared && f2Cleared.m.floorId === 'f2' && f2Cleared.m.carryOver?.level === 6, 'F2 cleared event emits floorId and carryOver');
 
-    // Zero raw Unicode emojis across all Spec D + Story Floor 2 files
+    // Floor 3 (f3): f2 -> f3 carryOver, Staging Sandbox Gold Keycard drop, Pipeline Deck guardRoom, boss_ci P1/P2 & cleared floorId
+    const f3Events = [];
+    const f3World = makeWorld({
+      id: F3.id, w: F3.w, h: F3.h, bushes: F3.bushes, doors: F3.doors || [],
+      fountain: { blue: F3.breakRoom },
+      walls: F3.walls.map((w, i) => ({ ...w, id: w.id || `${F3.id}_w${i}` })),
+    });
+    const f3Sim = new StorySim({
+      floor: F3,
+      world: f3World,
+      champ: 'dev',
+      name: 'Intern',
+      carryOver: { level: 8, gold: 2400, items: ['rgb_keyboard', 'standing_desk'] },
+      emit: (type, m) => f3Events.push({ type, m }),
+    });
+    f3Sim.receive('hello');
+    f3Sim.update(50);
+
+    const me3 = f3Sim.state.champions.get(f3Sim.localId);
+    assert.equal(me3.level, 8, 'F3 StorySim honors carryOver level above startLevel');
+    assert.equal(me3.gold, 2400, 'F3 StorySim honors carryOver gold above startGold');
+    assert.equal(me3.items[0], 'rgb_keyboard', 'F3 StorySim carries first core item');
+    assert.equal(me3.items[1], 'standing_desk', 'F3 StorySim carries second core item');
+
+    // Staging Sandbox nest -> drops gold keycard -> unlocks d_pipeline with gold announce banner
+    const stgNest = [...f3Sim.state.units.values()].find((u) => u.alive && u.kind === 'nest' && u._room === 'staging');
+    assert.ok(stgNest, 'F3 Staging Sandbox nest exists');
+    f3Sim._kill(stgNest, me3);
+    const goldKey = f3Sim.story.pickups.find((p) => !p.taken && p.kind === 'keycard' && p.key === 'gold');
+    assert.ok(goldKey, 'Destroying Staging Sandbox nest drops gold keycard');
+    me3.x = goldKey.x; me3.y = goldKey.y;
+    advance(50); f3Sim.update(50);
+    assert.equal(f3Sim.story.keys.has('gold'), true, 'Player picks up gold keycard');
+    assert.ok(
+      f3Events.some((e) => e.type === 'announce' && e.m?.title === 'GOLD KEYCARD' && e.m?.color === '#ffd23f'),
+      'Gold keycard pickup emits golden announce banner',
+    );
+    const pipeDoor = f3Sim.story.doors.find((d) => d.id === 'd_pipeline');
+    assert.equal(pipeDoor.state, 'locked', 'd_pipeline starts locked');
+    me3.x = (pipeDoor.x1 + pipeDoor.x2) / 2; me3.y = pipeDoor.y1 + 120;
+    advance(50); f3Sim.update(50);
+    assert.equal(pipeDoor.state, 'open', 'Gold keycard opens d_pipeline');
+
+    // Exit guarded by boss_ci in pipeline
+    const ciBoss = [...f3Sim.state.units.values()].find((u) => u.alive && u.kind === 'boss_ci' && u._room === 'pipeline');
+    assert.ok(ciBoss, 'F3 spawns boss_ci in pipeline');
+    me3.x = F3.exit.x; me3.y = F3.exit.y;
+    advance(50); f3Sim.update(50);
+    assert.equal(f3Sim.story.cleared, false, 'Exit stays guarded while boss_ci lives in pipeline');
+
+    // Engage boss_ci -> P1 BUILD FAILURE -> P2 DEPLOY ROLLBACK + bug_race / bug_memory adds
+    me3.x = ciBoss.x; me3.y = ciBoss.y + 190;
+    me3.hp = 9999; me3.maxHp = 9999;
+    let sawCiBuild = false, sawCiSlam = false;
+    for (let i = 0; i < 140; i++) {
+      advance(50);
+      f3Sim.update(50);
+      if (f3Events.some((e) => e.type === 'story' && e.m?.k === 'bossTelegraph' && e.m?.kind === 'boss_ci' && e.m?.ability === 'BUILD FAILURE')) sawCiBuild = true;
+      if (f3Events.some((e) => e.type === 'story' && e.m?.k === 'bossSlam' && e.m?.kind === 'boss_ci')) { sawCiSlam = true; break; }
+    }
+    assert.equal(sawCiBuild, true, 'boss_ci casts BUILD FAILURE beam telegraph');
+    assert.equal(sawCiSlam, true, 'boss_ci detonates BUILD FAILURE bossSlam');
+
+    ciBoss.hp = Math.floor(ciBoss.maxHp * 0.4);
+    let sawCiP2 = false, sawCiRollback = false;
+    for (let i = 0; i < 200; i++) {
+      advance(50);
+      f3Sim.update(50);
+      if (f3Events.some((e) => e.type === 'story' && e.m?.k === 'bossPhase' && e.m?.kind === 'boss_ci' && e.m?.phase === 2 && e.m?.label === 'DEPLOY ROLLBACK')) sawCiP2 = true;
+      if (f3Events.some((e) => e.type === 'story' && e.m?.k === 'bossTelegraph' && e.m?.kind === 'boss_ci' && e.m?.ability === 'DEPLOY ROLLBACK')) sawCiRollback = true;
+      if (sawCiP2 && sawCiRollback) break;
+    }
+    assert.equal(sawCiP2, true, 'boss_ci transitions to Phase 2 DEPLOY ROLLBACK below 50% HP');
+    assert.equal(sawCiRollback, true, 'boss_ci casts DEPLOY ROLLBACK radial burst');
+    assert.ok(
+      [...f3Sim.state.units.values()].some((u) => u.alive && (u.kind === 'bug_race' || u.kind === 'bug_memory') && u._from === ciBoss.id),
+      'boss_ci DEPLOY ROLLBACK spawns bug_race/bug_memory adds',
+    );
+
+    // Kill boss_ci -> clear Floor 3 -> assert cleared event includes floorId: 'f3' & carryOver
+    f3Sim._kill(ciBoss, me3);
+    assert.ok(f3Events.some((e) => e.type === 'story' && e.m?.k === 'bossDown' && e.m?.kind === 'boss_ci'), 'killing boss_ci emits bossDown');
+    me3.x = F3.exit.x; me3.y = F3.exit.y;
+    advance(50); f3Sim.update(50);
+    assert.equal(f3Sim.story.cleared, true, 'F3 clears once boss_ci is defeated and player reaches exit');
+    const f3Cleared = f3Events.find((e) => e.type === 'story' && e.m?.k === 'cleared');
+    assert.ok(f3Cleared && f3Cleared.m.floorId === 'f3' && f3Cleared.m.carryOver?.level === 8, 'F3 cleared event emits floorId and carryOver');
+
+    // Zero raw Unicode emojis across all Spec D + Story Floor 2/3 files
     const cleanFiles = [
       'src/story2/floors/f2.js',
+      'src/story2/floors/f3.js',
       'src/story2/catalog.js',
       'src/story2/bugs.js',
       'src/story2/StorySim.js',

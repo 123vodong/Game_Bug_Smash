@@ -1,4 +1,4 @@
-// story/launch.js - Story Mode 2.0 3D launcher (Floor 1 & Floor 2, replaces story2/launch.js under ?renderer=3d).
+// story/launch.js - Story Mode 2.0 3D launcher (Floors 1-3, replaces story2/launch.js under ?renderer=3d).
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 //
 //   launchStory({ champ, name, floor, spells, carryOver }, { Renderer }, onStop?, ctl?) -> { renderer, source, canvas, stop() }
@@ -16,12 +16,13 @@ import { hudIconHtml } from '../hud/shop.js';
 import { champCrestSvg } from '../hud/select-icons.js';
 import F1 from '../../story2/floors/f1.js';
 import F2 from '../../story2/floors/f2.js';
+import F3 from '../../story2/floors/f3.js';
 import { createFloor } from './floor.js';
 import { createBugs, createStoryVfx } from './bugs.js';
 import { createPickups } from './pickups.js';
 import { createStoryUi } from './ui.js';
 
-export const FLOORS = { f1: F1, f2: F2 }; // mirrors StoryWorldScene.FLOORS
+export const FLOORS = { f1: F1, f2: F2, f3: F3 }; // mirrors StoryWorldScene.FLOORS
 const getHat = () => { try { return SaveManager.getHat?.() || ''; } catch (_) { return ''; } };
 
 function resolveFloorId(reqFloor) {

@@ -27,6 +27,13 @@ const SIGN = {
   cubicles: ['cubicle_maze/', '(infested)', '#ffb08a'],
   qalab: ['qa_lab/', '[ NEST DETECTED ]', '#d9a8ff'],
   warroom: ['war_room/', 'needs: red keycard', '#ff8fa3'],
+  buildqueue: ['build_queue/', '2F · 10:00 PM', '#9fb4d8'],
+  standup: ['standup_pit/', 'heal + shop (P)', '#a8f08a'],
+  codereview: ['code_review_bay/', 'LGTM? (0/2)', '#5ef2e6'],
+  cicorridor: ['ci_runner_hall', '--jobs=failed', '#9fb4d8'],
+  meetings: ['meeting_maze/', '(infested)', '#ffb08a'],
+  staging: ['staging_sandbox/', '[ LOCK-IN NEST ]', '#d9a8ff'],
+  pipeline: ['prod_pipeline/', 'needs: gold keycard', '#ffd23f'],
 };
 
 function textTex(l1, l2, color, w = 512, h = 128) {
@@ -113,15 +120,22 @@ export function createFloor({ scene, floor } = {}) {
     const tMesh = new THREE.Mesh(tg, tm); tMesh.renderOrder = 2; tMesh.frustumCulled = false; root.add(tMesh);
   }
 
-  // ---- Server-room telemetry rack LED strips (1 InstancedMesh draw call) ----
+  // ---- Server-room / CI-CD Pipeline telemetry rack LED strips (1 InstancedMesh draw call) ----
   const rackLedMeta = [];
   const LED_PALETTE = [0x39e8ff, 0x5fe36a, 0xffb347, 0xff4d5e];
+  const CI_LED_PALETTE = [0xff5252, 0xffd23f, 0x39e8ff, 0x5fe36a];
+  const isPipelineFloor = floor.id === 'f3';
   for (const r of (floor.rooms || [])) {
-    if (r.id !== 'server' && r.id !== 'records' && r.id !== 'office' && r.id !== 'warroom' && r.id !== 'qalab' && r.kind !== 'nest' && r.kind !== 'keycard') continue;
-    const [rx, ry, rw, rh] = r.rect;
+    if (
+      r.id !== 'server' && r.id !== 'records' && r.id !== 'office' && r.id !== 'warroom' && r.id !== 'qalab'
+      && r.id !== 'pipeline' && r.id !== 'staging' && r.id !== 'codereview' && r.id !== 'meetings'
+      && r.kind !== 'nest' && r.kind !== 'keycard'
+    ) continue;
+    const [rx, ry, rw] = r.rect;
     const x0 = rx * S + 0.55, x1 = (rx + rw) * S - 0.55;
     const z0 = ry * S + 0.36;
     const cols = Math.max(2, Math.min(8, Math.floor((x1 - x0) / 1.55)));
+    const pal = (isPipelineFloor || r.id === 'pipeline' || r.id === 'staging') ? CI_LED_PALETTE : LED_PALETTE;
     for (let i = 0; i < cols; i++) {
       const lx = x0 + ((i + 0.5) / cols) * (x1 - x0);
       for (let row = 0; row < 2; row++) {
@@ -129,9 +143,9 @@ export function createFloor({ scene, floor } = {}) {
           x: lx,
           y: 0.92 + row * 0.28,
           z: z0,
-          col: LED_PALETTE[(i + row + (r.id === 'server' ? 0 : 1)) % LED_PALETTE.length],
+          col: pal[(i + row + (r.id === 'server' || r.id === 'pipeline' ? 0 : 1)) % pal.length],
           ph: i * 1.37 + row * 2.41,
-          rate: r.kind === 'nest' ? 5.2 : 2.6,
+          rate: r.kind === 'nest' || r.id === 'pipeline' ? 5.2 : 2.6,
         });
       }
     }
@@ -303,13 +317,17 @@ export function createFloor({ scene, floor } = {}) {
           g.add(sill);
         }
       } else {
-        // Keycard reader on the left post (blue/red/gold tinted); pulses while locked, turns green once open
-        e.keypad = new THREE.Mesh(keep(new THREE.BoxGeometry(0.2, 0.3, 0.12)), keep(new THREE.MeshBasicMaterial({ color: keyColor, toneMapped: false })));
+        // Keycard reader + glowing top header strip (blue/red/gold tinted); pulses while locked, turns green once open
+        const kpMat = keep(new THREE.MeshBasicMaterial({ color: keyColor, toneMapped: false }));
+        e.keypad = new THREE.Mesh(keep(new THREE.BoxGeometry(0.22, 0.34, 0.14)), kpMat);
         e.keypad.position.set(-(len / 2 + 0.05), 1.35, 0.26);
         g.add(e.keypad);
-        e.glow = keep(new THREE.MeshBasicMaterial({ color: keyColor, transparent: true, opacity: 0.3, depthWrite: false, toneMapped: false }));
+        const headerBar = new THREE.Mesh(keep(new THREE.BoxGeometry(len * 0.86, 0.08, 0.14)), kpMat);
+        headerBar.position.set(0, 1.82, 0.18);
+        g.add(headerBar);
+        e.glow = keep(new THREE.MeshBasicMaterial({ color: keyColor, transparent: true, opacity: d.key === 'gold' ? 0.38 : 0.3, depthWrite: false, toneMapped: false }));
         e.padMesh = new THREE.Mesh(pad, e.glow);
-        e.padMesh.scale.set(1.3, 1, 1.3);
+        e.padMesh.scale.set(d.key === 'gold' ? 1.5 : 1.3, 1, d.key === 'gold' ? 1.5 : 1.3);
         e.padMesh.position.set(0, 0.04, 1.4);
         g.add(e.padMesh);
       }

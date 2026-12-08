@@ -22,8 +22,9 @@ import { StorySim } from './StorySim.js';
 import { ensureStoryTextures } from './bugs.js';
 import F1 from './floors/f1.js';
 import F2 from './floors/f2.js';
+import F3 from './floors/f3.js';
 
-export const FLOORS = { f1: F1, f2: F2 };
+export const FLOORS = { f1: F1, f2: F2, f3: F3 };
 const UI_DEPTH = 57;
 const TYPE_MS = 22, HOLD_MS = 2300;
 const PICKUP_TAG = { coffee: 'CAF', gold: '+G', keycard: 'KEY', note: 'DOC' };
@@ -292,7 +293,7 @@ export default class StoryWorldScene extends TeamModeScene {
     const best = !rec ? '' : (rec.best ? (rec.clears > 1 ? '  [NEW BEST]' : '') : `  (best ${fmtRunTime(rec.bestMs)})`);
     const nextLine = nextMeta
       ? `Next: Floor ${nextMeta.n} \u00b7 ${nextMeta.name} (${nextMeta.sub})`
-      : 'Next: 2F \u00b7 Meeting Room Maze (coming soon)';
+      : 'Next: 3F \u00b7 QA Lab (coming soon)';
     const lines = [
       `Bugs smashed: ${st.smashed ?? s.smashed ?? 0}`,
       `Time: ${fmtRunTime(st.ms)}${best}`,

@@ -93,10 +93,28 @@ const BARISTA_SVG = `<svg viewBox="0 0 36 36" width="52" height="52" fill="none"
   <path d="M13 12.2C13 10.4 14.6 10 14.6 8.2M17 12.2C17 10.4 18.6 10 18.6 8.2M21 12.2C21 10.4 22.6 10 22.6 8.2" stroke="#ffd27a" stroke-width="1.5" stroke-linecap="round"/>
 </svg>`;
 
+const TESTER_SVG = `<svg viewBox="0 0 36 36" width="52" height="52" fill="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="bsst-tst-bg" x1="3" y1="3" x2="33" y2="33" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0d2534"/><stop offset="100%" stop-color="#07111a"/>
+    </linearGradient>
+    <linearGradient id="bsst-tst-lens" x1="10" y1="9" x2="22" y2="21" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a5f3fc" stop-opacity="0.35"/><stop offset="100%" stop-color="#0ac8b9" stop-opacity="0.12"/>
+    </linearGradient>
+  </defs>
+  <polygon points="18,2 32,9.5 32,26.5 18,34 4,26.5 4,9.5" fill="url(#bsst-tst-bg)" stroke="#5ef2e6" stroke-width="1.6"/>
+  <circle cx="16.2" cy="15.2" r="7.2" fill="url(#bsst-tst-lens)" stroke="#5ef2e6" stroke-width="1.8"/>
+  <line x1="21.5" y1="20.6" x2="27.4" y2="26.5" stroke="#ffd23f" stroke-width="2.6" stroke-linecap="round"/>
+  <ellipse cx="16.2" cy="15.4" rx="2.6" ry="3.2" fill="#ff5e5e" stroke="#180a0c" stroke-width="0.9"/>
+  <path d="M12.6 13.6L14 14.4M12.4 16.4L13.8 16M19.8 13.6L18.4 14.4M20 16.4L18.6 16" stroke="#ffd23f" stroke-width="1.2" stroke-linecap="round"/>
+  <path d="M8.5 26.8L10.6 28.8L14.5 24.8" stroke="#52e07a" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`;
+
 const SPEAKER = {
   duck: { svg: RUBBER_DUCK_SVG, name: 'RUBBER DUCK', border: '#ffd23f' },
   note: { svg: STICKY_NOTE_SVG, name: 'STICKY NOTE', border: '#ffe759' },
   barista: { svg: BARISTA_SVG, name: 'BARISTA', border: '#ffb347' },
+  tester: { svg: TESTER_SVG, name: 'QA TESTER', border: '#5ef2e6' },
 };
 
 const BOSS_META = {
@@ -127,6 +145,13 @@ const BOSS_META = {
     color: '#00d9ff',
     phase2Label: 'CIRCULAR IMPORT',
     phase2Color: '#22e8ff',
+  },
+  boss_ci: {
+    name: 'THE BROKEN PIPELINE',
+    title: 'CI/CD Overload',
+    color: '#ff5252',
+    phase2Label: 'DEPLOY ROLLBACK',
+    phase2Color: '#ffd23f',
   },
 };
 
@@ -373,6 +398,10 @@ export function createStoryUi({ source, floor, project, nextFloor = null, onNext
       el.por.innerHTML = BARISTA_SVG;
       el.por.style.borderColor = '#ffb347';
       setText('nm', d ? `${d.name.toUpperCase()} - ${d.title || 'Caffeine Ops'}` : 'BARISTA');
+    } else if (n.who === 'tester') {
+      el.por.innerHTML = TESTER_SVG;
+      el.por.style.borderColor = '#5ef2e6';
+      setText('nm', d ? `${d.name.toUpperCase()} - ${d.title || 'QA Lead'}` : 'QA TESTER');
     } else if (d) {
       el.por.innerHTML = champCrestSvg(n.who, 56);
       el.por.style.borderColor = d.color ? '#' + Number(d.color).toString(16).padStart(6, '0') : '#39c2ff';
@@ -663,12 +692,16 @@ export function createStoryUi({ source, floor, project, nextFloor = null, onNext
     if (s.keys && s.keys.size) {
       const keyList = [...s.keys];
       const keyNames = keyList.map((k) => String(k).toUpperCase()).join(', ');
-      const kCol = keyList.includes('red') ? '#ff4d6d' : (keyList.includes('gold') ? '#ffd23f' : '#39c2ff');
+      const isGold = keyList.includes('gold');
+      const isRed = keyList.includes('red');
+      const kCol = isGold ? '#ffd23f' : (isRed ? '#ff4d6d' : '#39c2ff');
       setHtml('keys', `${hudIconHtml('unlock', 14, kCol)}<span style="color:${kCol}">${esc(keyNames)} KEY</span>`);
       el.keys.style.borderColor = kCol;
+      el.keys.style.boxShadow = isGold ? '0 0 14px rgba(255,210,63,0.42)' : (isRed ? '0 0 12px rgba(255,77,109,0.35)' : '');
     } else {
       setHtml('keys', `${hudIconHtml('lock', 14, '#7f8db0')}<span>NO KEY</span>`);
       el.keys.style.borderColor = '';
+      el.keys.style.boxShadow = '';
     }
 
     show('obj', !!objective.text);

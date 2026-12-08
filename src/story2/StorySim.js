@@ -293,7 +293,7 @@ export class StorySim extends OfflineSim {
     const sp = u._spec;
     if (u._phase === 1 && u.hp <= u.maxHp * (sp.phase2Pct || 0.5)) {
       u._phase = 2;
-      const mul = u.kind === 'boss_deadline' ? 1.25 : (u.kind === 'boss_architect' ? 1.22 : 1.18);
+      const mul = u.kind === 'boss_deadline' ? 1.25 : (u.kind === 'boss_ci' ? 1.24 : (u.kind === 'boss_architect' ? 1.22 : 1.18));
       sp.speed = Math.round((sp.speed || 170) * mul);
       u.slowUntil = 0;
       u.slowPct = 0;
@@ -555,6 +555,93 @@ export class StorySim extends OfflineSim {
         this.emit('fx', { k: 'circle', x: Math.round(q.x), y: Math.round(q.y), r: 65, delay: 0, color: col });
       }
       u._castAt = this.t + (p2 ? 4300 : 5100);
+      return;
+    }
+
+    if (u.kind === 'boss_ci') {
+      const col = p2 ? 0xffd23f : 0xff5252;
+      if (idx === 0) {
+        // BUILD FAILURE: sweeping CI laser beams (2 beams P1, 3-beam staggered sweep P2)
+        const baseAng = Math.atan2(target.y - u.y, target.x - u.x);
+        const offsets = p2 ? [0, -0.55, 0.55] : [-0.28, 0.28];
+        offsets.forEach((off, k) => {
+          const ang = baseAng + off;
+          const len = p2 ? 700 : 660;
+          const fire = () => {
+            if (!u.alive) return;
+            this._queueBossTelegraph(u, {
+              ability: 'BUILD FAILURE',
+              shape: 'line',
+              x: u.x,
+              y: u.y,
+              tx: u.x + Math.cos(ang) * len,
+              ty: u.y + Math.sin(ang) * len,
+              len,
+              w: p2 ? 110 : 105,
+              delayMs: p2 ? 800 : (860 + k * 90),
+              dmg: p2 ? 135 : 120,
+              slowPct: 0.4,
+              slowMs: 1300,
+              stunMs: p2 ? 450 : 0,
+              color: col,
+            });
+          };
+          if (p2 && k > 0) this._timers.push([this.t + 160, fire]);
+          else fire();
+        });
+        u._castAt = this.t + (p2 ? 3800 : 4700);
+        return;
+      }
+      // DEPLOY ROLLBACK: radial burst (+ P2 outer cascade donut) + bug_race / bug_memory adds
+      const close = dist(u, target) <= 250;
+      const cx = close ? u.x : target.x, cy = close ? u.y : target.y;
+      this._queueBossTelegraph(u, {
+        ability: 'DEPLOY ROLLBACK',
+        shape: 'circle',
+        x: cx,
+        y: cy,
+        tx: cx,
+        ty: cy,
+        r: 220,
+        delayMs: 880,
+        dmg: p2 ? 135 : 125,
+        slowPct: 0.45,
+        slowMs: 1400,
+        color: col,
+      });
+      if (p2) {
+        this._timers.push([this.t + 360, () => {
+          if (!u.alive) return;
+          this._queueBossTelegraph(u, {
+            ability: 'ROLLBACK CASCADE',
+            shape: 'donut',
+            x: cx,
+            y: cy,
+            tx: cx,
+            ty: cy,
+            rInner: 200,
+            r: 360,
+            delayMs: 820,
+            dmg: 135,
+            stunMs: 500,
+            color: 0xffd23f,
+          });
+        }]);
+      }
+      let aliveAdds = 0;
+      this.state.units.forEach((o) => { if (o.alive && o._from === u.id) aliveAdds++; });
+      const wantAdds = p2 ? 2 : 1;
+      const spawnN = Math.min(wantAdds, BOSS_ADD_CAP - aliveAdds);
+      const addKinds = ['bug_race', 'bug_memory'];
+      for (let i = 0; i < spawnN; i++) {
+        const a = (Math.PI * 0.4) + i * Math.PI + (Math.random() - 0.5) * 0.5;
+        const q = this.nav.nearestFree(u.x + Math.cos(a) * 150, u.y + Math.sin(a) * 150, 22);
+        const id = this._addStoryUnit(addKinds[i % addKinds.length], q.x, q.y, u._room, null);
+        const add = this.state.units.get(id);
+        add._from = u.id; add._aggro = target.id;
+        this.emit('fx', { k: 'circle', x: Math.round(q.x), y: Math.round(q.y), r: 65, delay: 0, color: col });
+      }
+      u._castAt = this.t + (p2 ? 4200 : 5000);
       return;
     }
 

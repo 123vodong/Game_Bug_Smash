@@ -20,18 +20,20 @@ const STEEL = 0x8b98ae;
 const COPPER = 0xb87344;
 const TINT = 0xdddddd;
 
-const BOSS_LOOKS = new Set(['boss_pm', 'boss_legacy', 'boss_deadline', 'boss_architect']);
+const BOSS_LOOKS = new Set(['boss_pm', 'boss_legacy', 'boss_deadline', 'boss_architect', 'boss_ci']);
 const BOSS_ACCENT = {
   boss_pm: 0xb084ff,
   boss_legacy: 0xff9800,
   boss_deadline: 0xff3b3b,
   boss_architect: 0x00d9ff,
+  boss_ci: 0xff5252,
 };
 const BOSS_P2_TINT = {
   boss_pm: 0xe6d4ff,
   boss_legacy: 0xffe0b2,
   boss_deadline: 0xffc6c6,
   boss_architect: 0xaef6ff,
+  boss_ci: 0xffe69c,
 };
 const PICKUP_COLOR = {
   coffee: 0xe6a45c,
@@ -389,6 +391,73 @@ function geos() {
     ...p2Nodes,
   ]);
 
+  // ---------------------------------------------------------------------------
+  // Boss 5: boss_ci — THE BROKEN PIPELINE (CI/CD Overload, Floor 3)
+  // Heavy industrial CI gantry chassis, spinning build turbine ring, crimson
+  // EXIT 1 visor, and 3 upper build-stage nodes (BUILD / TEST / DEPLOY).
+  // ---------------------------------------------------------------------------
+  const turbineBlades = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const tx = Math.cos(a) * 0.58;
+    const tz = Math.sin(a) * 0.58;
+    turbineBlades.push(
+      paint(
+        new THREE.BoxGeometry(0.22, 0.07, 0.08).rotateY(-a + 0.35).translate(tx, 0.68, tz),
+        i % 2 === 0 ? 0xff5252 : 0xd97706,
+        0,
+        1.45,
+        -2.6,
+      ),
+    );
+  }
+  const stageNodes = [-0.36, 0, 0.36].map((nx, idx) => merge([
+    chamferBox(0.20, 0.22, 0.20, nx, 1.48, 0, 0x222938, 0.03),
+    bx(0.14, 0.10, 0.22, nx, 1.48, 0, 0x101522),
+    oct(0.068, 1.0, 1.25, 1.0, nx, 1.72, 0, 0xff3b3b, 0, -1.75, -1.8, idx * 1.9),
+    bx(0.12, 0.03, 0.23, nx, 1.48, 0, 0xff5252, 0, -1.6, 0, idx * 1.5),
+  ]));
+  const boss_ci = bakeAO(merge([
+    // Industrial gantry base skids + yellow-black safety bumpers
+    chamferBox(0.98, 0.16, 0.56, 0, 0.08, 0, 0x1c212c, 0.04),
+    bx(0.94, 0.05, 0.58, 0, 0.14, 0, 0xf59e0b),
+    bx(0.86, 0.052, 0.59, 0, 0.14, 0, 0x141720),
+    // Twin vertical industrial gantry pillars + cross manifold
+    chamferBox(0.22, 1.12, 0.34, -0.34, 0.72, 0, 0x2a3140, 0.04),
+    chamferBox(0.22, 1.12, 0.34, 0.34, 0.72, 0, 0x2a3140, 0.04),
+    chamferBox(0.96, 0.22, 0.42, 0, 1.28, 0, 0x333c4e, 0.04),
+    // Central boiler core + vertical crimson exhaust pipes
+    cyl(0.24, 0.26, 0.84, 0, 0.68, 0, 0x181e2a, 12),
+    cyl(0.065, 0.065, 0.96, -0.48, 0.70, -0.10, 0x991b1b, 8),
+    cyl(0.065, 0.065, 0.96, 0.48, 0.70, -0.10, 0x991b1b, 8),
+    // Glowing crimson EXIT 1 visor across upper gantry front
+    bx(0.56, 0.14, 0.06, 0, 1.28, 0.21, 0x0c0e14),
+    bx(0.46, 0.06, 0.05, 0, 1.28, 0.23, 0xff3b3b, 0, 1.75),
+    // Spinning CI Build Turbine Ring + 6 radial blades
+    torus(0.56, 0.045, 0, 0.68, 0, 0x475569, 8, 22, Math.PI / 2, 0, 0, 0, 0.2, -2.6),
+    torus(0.62, 0.022, 0, 0.68, 0, 0xff5252, 6, 22, Math.PI / 2, 0, 0, 0, 1.5, -2.6),
+    ...turbineBlades,
+    // 3 Build-Stage Status Nodes (BUILD / TEST / DEPLOY) along gantry crown
+    ...stageNodes,
+  ]), 0, 1.84, 0.54);
+
+  // Dedicated Phase 2 Overdrive ring for boss_ci (flips crimson -> blazing electric gold DEPLOY ROLLBACK)
+  const ciP2Nodes = [];
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2;
+    const cx = Math.cos(a) * 0.88;
+    const cz = Math.sin(a) * 0.88;
+    ciP2Nodes.push(
+      chamferBox(0.18, 0.18, 0.18, cx, 1.52, cz, 0xffd23f, 0.03, 0, 1.95),
+      oct(0.11, 1.0, 1.5, 1.0, cx, 1.74, cz, 0xfff5b8, 0, 2.0),
+    );
+  }
+  const ci_p2 = merge([
+    torus(0.88, 0.028, 0, 0.72, 0, 0xffd23f, 6, 28, Math.PI / 2, 0.12, 0, 0, 1.85),
+    torus(0.88, 0.022, 0, 1.52, 0, 0xffe885, 6, 26, Math.PI / 2, -0.10, 0, 0, 1.8),
+    ...ciP2Nodes,
+  ]);
+
   // Squash splat left behind: flat green goo + black X (cleaned up after ~1.4 s)
   const splat = merge([
     ell(0.3, 1, 0.1, 1, 0, 0.02, 0, 0x3b8f2b), ell(0.14, 1, 0.1, 1, 0.26, 0.02, 0.1, 0x3b8f2b), ell(0.1, 1, 0.1, 1, -0.24, 0.02, -0.14, 0x3b8f2b),
@@ -397,7 +466,7 @@ function geos() {
 
   return {
     nul, lady, beetle, legacy, race, leak, memory, heis, nest, splat,
-    boss_pm, boss_legacy, boss_deadline, boss_architect, architect_p2,
+    boss_pm, boss_legacy, boss_deadline, boss_architect, architect_p2, boss_ci, ci_p2,
   };
 }
 
@@ -408,6 +477,7 @@ function lookOf(kind) {
   if (k === 'boss_legacy') return 'boss_legacy';
   if (k === 'boss_deadline') return 'boss_deadline';
   if (k === 'boss_architect') return 'boss_architect';
+  if (k === 'boss_ci') return 'boss_ci';
   if (k === 'nest') return 'nest';
   if (/lady/.test(k)) return 'lady';
   if (/legacy/.test(k)) return 'legacy';
@@ -421,7 +491,7 @@ function lookOf(kind) {
 
 const SCALE = {
   nul: 1.25, lady: 1.2, beetle: 1.55, legacy: 1.8, race: 1.3, leak: 1.25, memory: 1.38, heis: 1.3, nest: 1.25,
-  boss_pm: 1.75, boss_legacy: 1.95, boss_deadline: 1.85, boss_architect: 1.92,
+  boss_pm: 1.75, boss_legacy: 1.95, boss_deadline: 1.85, boss_architect: 1.92, boss_ci: 1.92,
 };
 
 // =============================================================================
@@ -870,8 +940,8 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
   function syncBossPhase2(bossId, look, wx, wz, active) {
     if (disposed) return;
     if (!active) { clearBossAura(bossId); return; }
-    const col = BOSS_ACCENT[look] || 0xff9800;
-    const rad = look === 'boss_legacy' || look === 'boss_architect' ? 1.85 : (look === 'boss_deadline' ? 1.75 : 1.55);
+    const col = look === 'boss_ci' ? 0xffd23f : (BOSS_ACCENT[look] || 0xff9800);
+    const rad = look === 'boss_legacy' || look === 'boss_architect' || look === 'boss_ci' ? 1.85 : (look === 'boss_deadline' ? 1.75 : 1.55);
     const a = acquireBossAura(bossId, col, rad);
     if (a) {
       a.group.position.set(wx, 0, wz);
@@ -1484,6 +1554,8 @@ export function createBugs({ scene, source, vfx = null } = {}) {
     boss_deadline: new Batch(scene, g.boss_deadline, std({ roughness: 0.36, metalness: 0.46, emissive: 0x26060a }), 4),
     boss_architect: new Batch(scene, g.boss_architect, std({ roughness: 0.34, metalness: 0.52, emissive: 0x062030 }), 4),
     architect_p2: new Batch(scene, g.architect_p2, std({ roughness: 0.22, metalness: 0.55, emissive: 0x0088b8 }), 4, { shadow: false }),
+    boss_ci: new Batch(scene, g.boss_ci, std({ roughness: 0.42, metalness: 0.48, emissive: 0x240a0a }), 4),
+    ci_p2: new Batch(scene, g.ci_p2, std({ roughness: 0.22, metalness: 0.55, emissive: 0xb8860b }), 4, { shadow: false }),
     splat: new Batch(scene, g.splat, std(), 32, { shadow: false }),
     ghost: new Batch(scene, g.race, ghostMat, 80, { shadow: false }),
     ghostH: new Batch(scene, g.heis, ghostMat, 40, { shadow: false }),
@@ -1601,6 +1673,9 @@ export function createBugs({ scene, source, vfx = null } = {}) {
         } else if (look === 'boss_architect') {
           py = 0.08 + Math.sin(t * (isPhase2 ? 4.4 : 2.6) + e.ph) * 0.065; // levitating server-core obelisk
           top = 1.66 * sc + 0.34;
+        } else if (look === 'boss_ci') {
+          py = 0.04 + Math.sin(t * (isPhase2 ? 5.2 : 2.8) + e.ph) * 0.045; // industrial gantry rumble
+          top = 1.64 * sc + 0.34;
         } else if (look === 'boss_pm') {
           py = moving ? Math.abs(Math.sin(e.ph * 0.85)) * 0.06 : Math.sin(t * 2.4 + e.ph) * 0.02;
           top = 1.50 * sc + 0.30;
@@ -1612,12 +1687,16 @@ export function createBugs({ scene, source, vfx = null } = {}) {
         if (look === 'boss_architect' && e.p2Mix > 0.05) {
           const p2Sc = sc * (0.94 + 0.14 * e.p2Mix);
           B.architect_p2.add(px, py, pz, e.yaw + t * 4.6, p2Sc, p2Sc, p2Sc, 0x9ef8ff, Math.min(1, fl + 0.35 * e.p2Mix));
+        } else if (look === 'boss_ci' && e.p2Mix > 0.05) {
+          const p2Sc = sc * (0.94 + 0.14 * e.p2Mix);
+          B.ci_p2.add(px, py, pz, e.yaw - t * 4.8, p2Sc, p2Sc, p2Sc, 0xffe89e, Math.min(1, fl + 0.38 * e.p2Mix));
         }
         if (vfxRef) vfxRef.syncBossPhase2(id, look, px, pz, isPhase2);
         if (!window.__three?.hud?.hideChampBars) {
           _hpOpts.maxHp = u.maxHp;
           _hpOpts.lag = u.maxHp > 0 ? e.lagHp / u.maxHp : 0;
-          hp.add(px, top, pz, 1.35, 0.12, u.maxHp > 0 ? u.hp / u.maxHp : 0, BOSS_ACCENT[look] || 0xff4f5f, _hpOpts);
+          const hpCol = look === 'boss_ci' && isPhase2 ? 0xffd23f : (BOSS_ACCENT[look] || 0xff4f5f);
+          hp.add(px, top, pz, 1.35, 0.12, u.maxHp > 0 ? u.hp / u.maxHp : 0, hpCol, _hpOpts);
         }
         return;
       }

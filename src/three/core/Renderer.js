@@ -520,7 +520,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
   }
 
   async function warmupShaders(s) {
-    if (disposed || !modulesReady || !camBox || !camBox.camera) return;
+    if (disposed || !gl || !modulesReady || !camBox || !camBox.camera) return;
     const cfg = s || (quality && quality.settings) || {};
     const isLight = !!(cfg.lite || cfg.lodMode === 'low' || IS_MOBILE);
     const key = `${isLight ? 'L' : 'H'}:${pipeline.iblEnabled ? 1 : 0}:${pipeline.depthEnabled ? 1 : 0}:${gl.shadowMap.enabled ? 1 : 0}`;
@@ -537,30 +537,21 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       if (!depthShared.tDepth.value) depthShared.tDepth.value = dummyDepthTex;
 
       // 1. Warm opaqueGroup materials (terrain, structures, champions) on med/high desktop.
-      if (!isLight) {
-        let p = null;
-        if (typeof gl.compileAsync === 'function') {
-          p = gl.compileAsync(opaqueGroup, camBox.camera, scene);
-        } else if (typeof gl.compile === 'function') {
-          gl.compile(opaqueGroup, camBox.camera, scene);
-        }
-        if (p && typeof p.then === 'function') {
-          let timer = null;
-          try {
-            await Promise.race([
-              p.catch(() => {}),
-              new Promise((resolve) => { timer = setTimeout(resolve, 900); }),
-            ]);
-          } finally {
-            if (timer !== null) clearTimeout(timer);
-          }
-        }
+      // Use synchronous gl.compile() instead of Three.js r160 gl.compileAsync(), whose internal
+      // 10ms checkMaterialsReady setTimeout cannot be cancelled on gl.dispose() during fast
+      // floor/mode transitions and throws TypeError on undefined currentProgram.
+      if (!isLight && !disposed && gl && typeof gl.compile === 'function') {
+        gl.compile(opaqueGroup, camBox.camera, scene);
       }
       if (disposed) return;
 
-      // 2. Warm pooled VFX shaders in vfxRootGroup (ultra-light subset on low/mobile).
-      if (mods.fx && typeof mods.fx.warmup === 'function') {
-        await mods.fx.warmup(gl, camBox.camera, {
+      // 2. Warm pooled VFX shaders in vfxRootGroup synchronously (compile-only adapter avoids
+      // VfxPool invoking Three.js r160 gl.compileAsync()'s uncancellable checkMaterialsReady timer).
+      if (mods.fx && typeof mods.fx.warmup === 'function' && typeof gl.compile === 'function') {
+        const syncGl = {
+          compile: (obj, cam, sc) => (!disposed && gl ? gl.compile(obj, cam, sc) : undefined),
+        };
+        await mods.fx.warmup(syncGl, camBox.camera, {
           scene,
           vfxRootGroup,
           light: isLight,
