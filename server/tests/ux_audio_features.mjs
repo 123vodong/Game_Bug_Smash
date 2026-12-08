@@ -1242,6 +1242,7 @@ try {
       "SaveManager.getSettings();",
       "SaveManager.setSettings({ colorblind: true });",
       "if (SaveManager.getSettings().colorblind !== true) process.exit(2);",
+      "if (SaveManager.getTrophies().total !== 8) process.exit(3);",
       "fxAllowed('shake');",
       "getRendererPref();",
       "resolveRendererMode({ probeFn: () => ({ supported: false, reason: 'no_webgl2' }) });",
@@ -1253,6 +1254,33 @@ try {
     });
     assert.equal(proc.status, 0, `headless storage probe exited cleanly (stderr=${proc.stderr})`);
     assert.equal(String(proc.stderr || '').includes('--localstorage-file'), false, `zero --localstorage-file stderr warnings (got: ${proc.stderr})`);
+
+    // 10g. Round 18 Trophy Wall EN/VI i18n (21 keys + {done}/{total} interpolation)
+    const trophyIds = [
+      'aurora_shipped', 'p0_hotfix_slayer', 'overdrive_legend', 'tenx_engineer',
+      'first_blood_hero', 'gate_breaker', 'champ_master', 'zero_downtime',
+    ];
+    const r18Keys = [
+      'trophy.tab', 'trophy.wall', 'trophy.progress', 'trophy.unlocked', 'trophy.locked',
+      ...trophyIds.flatMap((id) => [`trophy.${id}.title`, `trophy.${id}.desc`]),
+    ];
+    assert.equal(r18Keys.length, 21, 'Round 18 defines exactly 21 trophy.* i18n keys');
+    setLang('en');
+    const enR18 = {};
+    for (const k of r18Keys) {
+      const v = t(k);
+      assert.notEqual(v, k, `EN key ${k} resolves`);
+      enR18[k] = v;
+    }
+    assert.ok(t('trophy.progress', { done: 3, total: 8 }).includes('3/8'), 'EN trophy.progress interpolates {done}/{total}');
+    setLang('vi');
+    for (const k of r18Keys) {
+      const v = t(k);
+      assert.notEqual(v, k, `VI key ${k} resolves`);
+      assert.notEqual(v, enR18[k], `VI key ${k} is localized`);
+    }
+    assert.ok(t('trophy.progress', { done: 3, total: 8 }).includes('3/8'), 'VI trophy.progress interpolates {done}/{total}');
+    setLang('en');
   }
 
   origLog('ux_audio_features: all 10 suites passed (recap, ping, attackMove, stats, multikill/ace, spectator, OfflineSim parity, i18n/emoji/lowHpPulse, adaptiveAudio/colorblind/controlsI18n, zeroWarnStorage/recap2.0)');

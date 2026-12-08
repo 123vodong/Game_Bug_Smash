@@ -406,17 +406,19 @@ export function createHud({ source, project, mode, opts = {} }) {
   const lcol = el(panel, 'div', 'bsh-lcol');
   const who = el(lcol, 'div', 'bsh-who'), ring = el(who, 'div', 'bsh-ring'), face = el(who, 'div', 'bsh-face bsh-stroke'), lvEl = el(who, 'div', 'bsh-lv');
   const statsEl = el(lcol, 'div', 'bsh-stats'), statCells = {};
+  let rgStatEl = null;
   for (const [k, col, tt] of [
     ['ad', '#f0d58a', 'Attack Damage'],
     ['ap', '#a78bfa', 'Ability Power'],
     ['ar', '#fbbf24', 'Armor'],
     ['as', '#fde047', 'Attack Speed'],
-    ['rg', '#0ac8b9', 'Attack Range'],
+    ['rg', '#0ac8b9', 'Attack Range (Hover to preview)'],
     ['ms', '#50e88a', 'Move Speed'],
   ]) {
-    const c = el(statsEl, 'div', 'st', `<span class="i">${statIconHtml(k, 13, col)}</span><b class="bsh-mono">0</b>`);
+    const c = el(statsEl, 'div', k === 'rg' ? 'st bsh-st-rg' : 'st', `<span class="i">${statIconHtml(k, 13, col)}</span><b class="bsh-mono">0</b>`);
     c.title = tt;
     statCells[k] = c.lastChild;
+    if (k === 'rg') rgStatEl = c;
   }
 
   const mid = el(panel, 'div', 'bsh-mid');
@@ -655,11 +657,12 @@ export function createHud({ source, project, mode, opts = {} }) {
   };
   addEventListener('keydown', onHelpKey, true);
 
-  // Sync persisted colorblind body class on boot & live settings updates
+  // Sync persisted colorblind & reduced-motion body classes on boot & live settings updates
   const syncColorblind = (s) => {
     try {
-      const cb = s ? !!s.colorblind : !!SaveManager.getSettings().colorblind;
-      document.body.classList.toggle('bs-colorblind', cb);
+      const cfg = s || SaveManager.getSettings();
+      document.body.classList.toggle('bs-colorblind', !!(cfg && cfg.colorblind));
+      document.body.classList.toggle('bs-reduced-motion', !!(cfg && cfg.reducedMotion));
     } catch (_) { /* ignore */ }
   };
   syncColorblind(null);
@@ -870,6 +873,12 @@ export function createHud({ source, project, mode, opts = {} }) {
       setHoverSlot(k);
     });
     sl.box.addEventListener('pointerleave', () => { tooltip.hide(); setHoverSlot(null); });
+  }
+  if (rgStatEl) {
+    rgStatEl.style.pointerEvents = 'auto';
+    rgStatEl.style.cursor = 'crosshair';
+    rgStatEl.addEventListener('pointerenter', () => { setHoverSlot('aa'); });
+    rgStatEl.addEventListener('pointerleave', () => { setHoverSlot(null); });
   }
   who.style.pointerEvents = 'auto'; who.style.cursor = 'pointer';
   who.addEventListener('pointerenter', () => {
@@ -1132,6 +1141,10 @@ export function createHud({ source, project, mode, opts = {} }) {
 
       setHidden(sl.nm, !noMana);
       if (sl._oom !== noMana) { sl._oom = noMana; sl.box.classList.toggle('oom', noMana); }
+      if (slot === 'r') {
+        const ultReady = !locked && !unlearned && !me.dead && left <= 0;
+        if (sl._ultReady !== ultReady) { sl._ultReady = ultReady; sl.box.classList.toggle('bsh-ult-ready', ultReady); }
+      }
       setStyle(sl.ic, 'opacity', locked || unlearned ? '0.28' : '1');
       const dimSolid = locked || unlearned || !!me.dead;
       setHidden(sl.dim, !(dimSolid || left > 0));

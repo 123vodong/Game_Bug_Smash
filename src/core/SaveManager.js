@@ -25,6 +25,7 @@ import {
   masteryLevelForPoints,
   recordMatchResult,
   normalizeRoleTag,
+  evaluateTrophies,
 } from '../../shared/moba/progression.js';
 
 const KEY = 'bugSmashHunter.save.v1';
@@ -447,6 +448,15 @@ export const SaveManager = {
     }
     return careerOf(d);
   },
+  /** Evaluate cross-mode Office Trophy Wall milestones (8 trophies). */
+  getTrophies() {
+    return evaluateTrophies({
+      career: this.getCareer(),
+      matchHistory: this.getMatchHistory(),
+      champMastery: this.getAllChampMastery(),
+      story2: this.getStory2(),
+    });
+  },
 
   // -------- Hat (cosmetic id from src/data/cosmetics.js) — worn in Personal AND Team --------
   getHat() { return read().hat ?? ''; },
@@ -698,8 +708,11 @@ const CAREER_DEFAULTS = {
   // offline practice → teamPractice only.
   teamGames: 0, teamWins: 0, teamPractice: 0, teamTakedowns: 0,
   bestStreak: 0,                       // best daily-mission streak
+  huntBestWave: 0,                     // highest Bug Hunt Endless wave cleared
   campaignLevels: 0, campaignStars: 0, // derived from levelStars on read (writes are ignored)
 };
+
+export const getTrophies = () => SaveManager.getTrophies();
 
 export const getMatchHistory = () => SaveManager.getMatchHistory();
 export const getAllChampMastery = () => SaveManager.getAllChampMastery();

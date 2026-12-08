@@ -338,6 +338,8 @@
 }
 .bsh-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; font-size: 13px; flex: 1; min-width: 0; }
 .bsh-stats .st { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.bsh-stats .st.bsh-st-rg { border-radius: 3px; padding: 0 3px; margin: 0 -3px; transition: background-color 0.14s ease, box-shadow 0.14s ease; }
+.bsh-stats .st.bsh-st-rg:hover { background: rgba(10, 200, 185, 0.16); box-shadow: inset 0 0 0 1px rgba(10, 200, 185, 0.45); }
 .bsh-stats .i { display: inline-flex; }
 .bsh-stats b { font-size: 14px; color: var(--text-main); font-weight: 700; }
 
@@ -378,6 +380,39 @@
 @keyframes bsh-ready-burst {
   0% { border-color: #ffffff; box-shadow: inset 0 0 12px rgba(10, 200, 185, 0.8), 0 0 14px rgba(240, 213, 138, 0.9); }
   100% { border-color: var(--gold); }
+}
+
+/* Persistent golden Ultimate (R) Ready aura (reducedMotion-safe) */
+#bsh-root .bsh-sbox.bsh-ult-ready {
+  border-color: #ffe394;
+  box-shadow:
+    inset 0 0 0 1.5px rgba(255, 227, 148, 0.85),
+    inset 0 0 10px rgba(240, 213, 138, 0.28),
+    0 0 14px rgba(240, 213, 138, 0.52);
+  animation: bsh-ult-pulse 2.2s ease-in-out infinite;
+}
+#bsh-root .bsh-sbox.bsh-ult-ready .key {
+  color: #081018;
+  background: #ffe394;
+  border-color: #fff8db;
+}
+@keyframes bsh-ult-pulse {
+  0%, 100% {
+    box-shadow:
+      inset 0 0 0 1.5px rgba(255, 227, 148, 0.78),
+      inset 0 0 8px rgba(240, 213, 138, 0.22),
+      0 0 10px rgba(240, 213, 138, 0.42);
+  }
+  50% {
+    box-shadow:
+      inset 0 0 0 1.5px rgba(255, 240, 184, 0.98),
+      inset 0 0 13px rgba(240, 213, 138, 0.42),
+      0 0 18px rgba(240, 213, 138, 0.72);
+  }
+}
+body.bs-reduced-motion #bsh-root .bsh-sbox.bsh-ult-ready { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  #bsh-root .bsh-sbox.bsh-ult-ready { animation: none; }
 }
 
 /* Live OOM state */

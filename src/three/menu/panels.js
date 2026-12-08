@@ -203,6 +203,58 @@ function tierIconMarkup(tierId, col, size = 16) {
   return hudIconHtml('bug', size, col);
 }
 
+const TROPHY_FALLBACK_META = {
+  aurora_shipped:   { title: 'Shipped Aurora v1.0', desc: 'Clear all 5 floors of Story Mode 2.0.', target: 5, col: '#00f5d4', icon: 'rankUp' },
+  p0_hotfix_slayer: { title: 'P0 Hotfix Slayer',    desc: 'Reach Wave 5 in Bug Hunt Endless mode.', target: 5, col: '#ff5e5e', icon: 'bug' },
+  overdrive_legend: { title: 'x3 Overdrive Legend', desc: 'Hit a 10+ combo streak in Arena 2.0.', target: 10, col: '#0ac8b9', icon: 'sparkle' },
+  tenx_engineer:    { title: '10x Engineer',        desc: 'Earn an MVP or ACE award in 5v5 Office Siege.', target: 1, col: '#ffd23f', icon: 'crown' },
+  first_blood_hero: { title: 'First Blood',         desc: 'Score 10 takedowns in 5v5 Office Siege.', target: 10, col: '#fb923c', icon: 'ad' },
+  gate_breaker:     { title: 'Deploy Gate Breaker', desc: 'Earn Demolitionist or win 3 Team 5v5 matches.', target: 3, col: '#c084fc', icon: 'tower' },
+  champ_master:     { title: 'Champion Master',     desc: 'Reach Mastery Level 4+ on any champion.', target: 4, col: '#38bdf8', icon: 'medal' },
+  zero_downtime:    { title: 'Zero Downtime',       desc: 'Finish a 5v5 match with 0 deaths.', target: 1, col: '#52e07a', icon: 'shield' },
+};
+const TROPHY_IDS_FALLBACK = Object.keys(TROPHY_FALLBACK_META);
+
+function readTrophiesSnapshot() {
+  try {
+    if (typeof SaveManager.getTrophies === 'function') {
+      const res = SaveManager.getTrophies();
+      if (res && Array.isArray(res.items)) return res;
+    }
+  } catch (_) { /* fallback below */ }
+  const items = TROPHY_IDS_FALLBACK.map((id) => {
+    const meta = TROPHY_FALLBACK_META[id];
+    return {
+      id,
+      iconKey: meta.icon,
+      titleKey: `trophy.${id}.title`,
+      descKey: `trophy.${id}.desc`,
+      current: 0,
+      target: meta.target,
+      pct: 0,
+      done: false,
+    };
+  });
+  return { unlocked: 0, total: items.length, items };
+}
+
+function trophyIconMarkup(iconKey, id, done, size = 24) {
+  const fb = TROPHY_FALLBACK_META[id] || { col: '#ffd23f', icon: 'trophy' };
+  const col = done ? '#ffd23f' : fb.col;
+  const k = String(iconKey || fb.icon || 'trophy').toLowerCase();
+  if (k === 'ad' || k === 'sword' || k === 'combat' || k === 'first_blood') return statIconHtml('ad', size, col);
+  if (k === 'rocket' || k === 'ship' || k === 'rankup') return hudIconHtml('rankUp', size, col);
+  if (k === 'bug' || k === 'hotfix') return hudIconHtml('bug', size, col);
+  if (k === 'sparkle' || k === 'overdrive' || k === 'combo' || k === 'bolt') return hudIconHtml('sparkle', size, col);
+  if (k === 'crown' || k === 'mvp' || k === 'ace') return hudIconHtml('crown', size, col);
+  if (k === 'tower' || k === 'gate' || k === 'inhibitor') return hudIconHtml('tower', size, col);
+  if (k === 'medal' || k === 'mastery') return hudIconHtml('medal', size, col);
+  if (k === 'shield' || k === 'shieldlock' || k === 'uptime') return hudIconHtml('shield', size, col);
+  if (k === 'target') return hudIconHtml('target', size, col);
+  if (k === 'star' || k === 'starfilled') return hudIconHtml('starFilled', size, col);
+  return hudIconHtml('trophy', size, col);
+}
+
 const PANELS_CSS_ID = 'bsm-panels-v2-css';
 const PANELS_CSS = `
 .bsm-svg{display:inline-flex;align-items:center;justify-content:center;line-height:0;vertical-align:middle;flex-shrink:0}
@@ -913,6 +965,44 @@ function renderOverviewTab(m, body, career) {
     body.append(podium);
   }
 
+  // Career Office Trophy Wall Summary Block
+  const tro = readTrophiesSnapshot();
+  const troWallTitle = tr('trophy.wall', 'OFFICE TROPHY WALL');
+  const troProgTxt = tr('trophy.progress', '{done}/{total}', { done: tro.unlocked | 0, total: tro.total | 0 });
+  const troSec = h('div', { class: 'bsm-sec-h' });
+  const troViewBtn = h('button', {
+    type: 'button',
+    class: 'bsm-pill bsm-tr-allbtn',
+    onclick: () => { click(); m.setTab?.('trophies'); },
+  }, `${tr('trophy.tab', 'TROPHIES')} (${troProgTxt}) >`);
+  troSec.append(
+    htmlSpan(`${hudIconHtml('trophy', 15, '#ffd23f')} <span>${esc(troWallTitle)}</span>`),
+    troViewBtn,
+  );
+  body.append(troSec);
+
+  const troMiniGrid = h('div', { class: 'bsm-tr-mini' });
+  for (const item of tro.items) {
+    const fb = TROPHY_FALLBACK_META[item.id] || { title: item.id, desc: '', col: '#0ac8b9' };
+    const titleTxt = tr(item.titleKey || `trophy.${item.id}.title`, fb.title);
+    const pct = Math.max(0, Math.min(100, Math.round(Number(item.pct) || 0)));
+    const tile = h('button', {
+      type: 'button',
+      class: `bsm-tr-chip${item.done ? ' done' : ' lock'}`,
+      style: `--tc:${item.done ? '#ffd23f' : fb.col}`,
+      title: `${titleTxt} (${item.current | 0}/${item.target | 0})`,
+      onclick: () => { click(); m.setTab?.('trophies'); },
+    });
+    tile.innerHTML = `<div class="bsm-tr-chip-top">`
+      + `<span class="bsm-tr-badge sm">${trophyIconMarkup(item.iconKey, item.id, item.done, 18)}</span>`
+      + `<span class="bsm-tr-chip-nm">${esc(titleTxt)}</span>`
+      + `</div>`
+      + `<div class="bsm-pb"><i style="width:${pct}%;background:${item.done ? 'linear-gradient(90deg,#c89b3c,#ffe394)' : '#0ac8b9'}"></i></div>`
+      + `<div class="bsm-tr-chip-ft"><span>${item.done ? esc(tr('trophy.unlocked', 'UNLOCKED')) : `${item.current | 0}/${item.target | 0}`}</span><span>${pct}%</span></div>`;
+    troMiniGrid.append(tile);
+  }
+  body.append(troMiniGrid);
+
   // Lifetime Mode Summary Cards
   const modeCard = (iconHtml, title, col, rows) => h('div', { class: 'bsm-panel', style: `--pc:${col}` },
     h('h4', { style: 'display:flex;align-items:center;gap:6px' }, htmlSpan(iconHtml), title),
@@ -1221,6 +1311,56 @@ function renderMasteryTab(body) {
   drawGrid();
 }
 
+function renderTrophiesTab(body) {
+  const tro = readTrophiesSnapshot();
+  const wallTitle = tr('trophy.wall', 'OFFICE TROPHY WALL');
+  const progTxt = tr('trophy.progress', '{done}/{total}', { done: tro.unlocked | 0, total: tro.total | 0 });
+  const unlockedLbl = tr('trophy.unlocked', 'UNLOCKED');
+  const lockedLbl = tr('trophy.locked', 'LOCKED');
+  const masterPct = tro.total > 0 ? Math.round((tro.unlocked / tro.total) * 100) : 0;
+
+  body.append(careerHeader());
+
+  const ribbon = h('div', { class: 'bsm-tr-rib' });
+  ribbon.innerHTML = `<div class="bsm-tr-rib-l">`
+    + `<span class="bsm-tr-badge lg">${hudIconHtml('trophy', 26, '#ffd23f')}</span>`
+    + `<div><div class="bsm-tr-rib-t">${esc(wallTitle)}</div>`
+    + `<div class="bsm-tr-rib-sub">${esc(progTxt)} · ${masterPct}%</div></div>`
+    + `</div>`
+    + `<div class="bsm-tr-rib-bar"><div class="bsm-pb"><i style="width:${masterPct}%;background:linear-gradient(90deg,#0ac8b9,#ffd23f)"></i></div></div>`;
+  body.append(ribbon);
+
+  const grid = h('div', { class: 'bsm-tr-grid' });
+  for (const item of tro.items) {
+    const fb = TROPHY_FALLBACK_META[item.id] || { title: item.id, desc: '', col: '#0ac8b9' };
+    const titleTxt = tr(item.titleKey || `trophy.${item.id}.title`, fb.title);
+    const descTxt = tr(item.descKey || `trophy.${item.id}.desc`, fb.desc);
+    const pct = Math.max(0, Math.min(100, Math.round(Number(item.pct) || 0)));
+    const statusTxt = item.done ? unlockedLbl : lockedLbl;
+    const fill = item.done
+      ? 'linear-gradient(90deg,#c89b3c,#ffe394)'
+      : `linear-gradient(90deg,#0891b2,${fb.col})`;
+
+    const card = h('div', {
+      class: `bsm-tr-card${item.done ? ' done' : ' lock'}`,
+      style: `--tc:${item.done ? '#ffd23f' : fb.col}`,
+      'data-trophy': item.id,
+    });
+    card.innerHTML = `<div class="bsm-tr-head">`
+      + `<span class="bsm-tr-badge">${trophyIconMarkup(item.iconKey, item.id, item.done, 24)}</span>`
+      + `<div class="bsm-tr-meta">`
+      + `<div class="bsm-tr-title-row"><span class="bsm-tr-nm">${esc(titleTxt)}</span>`
+      + `<span class="bsm-tr-pill${item.done ? ' done' : ''}">${item.done ? hudIconHtml('check', 11, '#081018') : hudIconHtml('lock', 11, '#7f99ad')}<span>${esc(statusTxt)}</span></span>`
+      + `</div>`
+      + `<div class="bsm-tr-desc">${esc(descTxt)}</div>`
+      + `</div></div>`
+      + `<div class="bsm-pb"><i style="width:${pct}%;background:${fill}"></i></div>`
+      + `<div class="bsm-tr-foot"><span>${item.current | 0} / ${item.target | 0}</span><span>${pct}%</span></div>`;
+    grid.append(card);
+  }
+  body.append(grid);
+}
+
 export function openCareer({ tab = 'overview', onClose } = {}) {
   const initialTab = tab === 'stats' || !tab ? 'overview' : tab;
   const m = modal({
@@ -1232,6 +1372,7 @@ export function openCareer({ tab = 'overview', onClose } = {}) {
     startTab: initialTab,
     tabs: [
       ['overview', 'OVERVIEW'],
+      ['trophies', tr('trophy.tab', 'TROPHIES')],
       ['history', 'MATCH HISTORY'],
       ['mastery', 'MASTERY'],
       ['hats', 'HATS'],
@@ -1241,6 +1382,8 @@ export function openCareer({ tab = 'overview', onClose } = {}) {
       const k = SaveManager.getCareer();
       if (id === 'overview' || id === 'stats') {
         renderOverviewTab(modalApi, body, k);
+      } else if (id === 'trophies') {
+        renderTrophiesTab(body);
       } else if (id === 'history') {
         renderMatchHistoryTab(body);
       } else if (id === 'mastery') {

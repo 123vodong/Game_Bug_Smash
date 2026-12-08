@@ -45,7 +45,13 @@ export async function launchArena({ canvas = null, onExit = null, params = {} } 
   let hud = null, raf = 0, disposed = false, lastT = performance.now(), joined = false, recorded = false;
   const offs = [
     source.on('welcome', () => { joined = true; startArenaBgm(); }),
-    source.on('kill', () => { try { Progress.add('bugsSmashed', 1, { daily: 'bugsSmashed' }); } catch (_) { /* ignore */ } }),
+    source.on('kill', (m) => {
+      try { Progress.add('bugsSmashed', 1, { daily: 'bugsSmashed' }); } catch (_) { /* ignore */ }
+      const combo = Math.max(0, Math.floor(Number(m && m.combo) || 0));
+      if (combo > 0) {
+        try { SaveManager.maxCareer('bestCombo', combo); } catch (_) { /* ignore */ }
+      }
+    }),
   ];
   const offSettings = SaveManager.onSettingsChange?.((s) => applySettings(s));
   if (typeof offSettings === 'function') offs.push(offSettings);
