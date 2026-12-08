@@ -53,6 +53,21 @@ function makeDummyTex() {
   return t;
 }
 
+function makeWhiteVisionTex() {
+  const t = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+  t.minFilter = THREE.LinearFilter;
+  t.magFilter = THREE.LinearFilter;
+  t.wrapS = THREE.ClampToEdgeWrapping;
+  t.wrapT = THREE.ClampToEdgeWrapping;
+  t.generateMipmaps = false;
+  t.flipY = false;
+  t.colorSpace = THREE.NoColorSpace;
+  t.needsUpdate = true;
+  return t;
+}
+
+const NOOP_WATER_FX = Object.freeze({ update() {}, reset() {}, dispose() {} });
+
 export function tex(rel, srgb, aniso) {
   const t = loader.load(asset(rel));
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
@@ -532,6 +547,10 @@ function makeRiverWater(world, uniforms, tFlowNoise, lite) {
   geo.setIndex(idx);
   geo.computeVertexNormals();
 
+  const NR_WATER = 8;
+  const uR = Array.from({ length: NR_WATER }, () => new THREE.Vector4(0, 0, 0, 0));
+  const uRV = Array.from({ length: NR_WATER }, () => new THREE.Vector2(0, 0));
+
   const mat = new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
@@ -542,6 +561,12 @@ function makeRiverWater(world, uniforms, tFlowNoise, lite) {
       tFlowNoise: { value: tFlowNoise },
       uCenter: { value: new THREE.Vector2(W * 0.5, H * 0.5) },
       uSunDir: { value: new THREE.Vector3(-9, 17, 6).normalize() },
+      tVision: uniforms.tVision,
+      uVisionOn: uniforms.uVisionOn,
+      uVisionDark: uniforms.uVisionDark,
+      uWorld: uniforms.uWorld,
+      uR: { value: uR },
+      uRV: { value: uRV },
     },
     vertexShader: `
       attribute float aDepth;
@@ -565,6 +590,12 @@ function makeRiverWater(world, uniforms, tFlowNoise, lite) {
       uniform sampler2D tFlowNoise;
       uniform vec2 uCenter;
       uniform vec3 uSunDir;
+      uniform sampler2D tVision;
+      uniform float uVisionOn;
+      uniform float uVisionDark;
+      uniform vec2 uWorld;
+      uniform vec4 uR[8];
+      uniform vec2 uRV[8];
 
       void main() {
         float bankMask = smoothstep(0.0, 0.20, vUv.y) * (1.0 - smoothstep(0.80, 1.0, vUv.y));
@@ -577,6 +608,7 @@ function makeRiverWater(world, uniforms, tFlowNoise, lite) {
         float wave = 0.5;
         float ripple = 0.5;
         float spec = 0.0;
+        float wakeFoam = 0.0;
 
         if (uLow > 0.5) {
           vec4 fn = texture2D(tFlowNoise, rUv + vec2(-uTime * 0.14, 0.0));
@@ -600,14 +632,54 @@ function makeRiverWater(world, uniforms, tFlowNoise, lite) {
           vec4 r1 = texture2D(tFlowNoise, dirUv1 + flow * phase1 * 0.65 + vec2(0.23, 0.61));
           ripple = mix(r0.a, r1.a, blend);
 
-          // Procedural normal perturbation from dual-scrolling ripple gradients (NaN-safe)
+          // Pillar 2: Interactive concentric footstep ripples & Kelvin V-wake chevrons
+          vec2 wakeSlope = vec2(0.0);
+          for (int i = 0; i < 8; i++) {
+            vec4 rw = uR[i];
+            if (rw.z + rw.w < 0.01) continue;
+            vec2 dVec = vWPos.xz - rw.xy;
+            float d2 = dot(dVec, dVec);
+            if (d2 > 6.25) continue;
+            float d = sqrt(max(1e-5, d2));
+            vec2 radDir = dVec / d;
+
+            // 1. Concentric footstep & entry splash rings
+            float ringPhase = d * 13.5 - uTime * 7.2;
+            float ringEnv = exp(-d * 1.45) * smoothstep(0.08, 0.32, d);
+            float ringAmp = max(rw.z * 0.48, rw.w * 0.92);
+            float ringCrest = (0.5 + 0.5 * sin(ringPhase)) * ringEnv * ringAmp;
+            wakeSlope += radDir * (cos(ringPhase) * ringEnv * ringAmp * 0.95);
+            wakeFoam += ringCrest * 0.42;
+
+            // 2. Trailing Kelvin V-wake chevrons when moving
+            vec2 fwd = uRV[i];
+            float fwdLen = length(fwd);
+            if (rw.z > 0.18 && fwdLen > 0.5) {
+              vec2 dir = fwd / max(1e-5, fwdLen);
+              float back = dot(-dVec, dir);
+              if (back > 0.04 && back < 2.25) {
+                float lat = abs(dVec.x * (-dir.y) + dVec.y * dir.x);
+                float wakeEdge = 0.20 + back * 0.40;
+                float bandW = 0.13 + back * 0.08;
+                float diff = (lat - wakeEdge) / max(0.05, bandW);
+                float vArm = exp(-diff * diff);
+                float axialEnv = smoothstep(0.04, 0.30, back) * (1.0 - smoothstep(1.25, 2.25, back));
+                float vStrength = vArm * axialEnv * rw.z * (0.55 + 0.45 * ripple);
+                wakeFoam += vStrength * 0.85;
+                wakeSlope += radDir * (vStrength * 0.55);
+              }
+            }
+          }
+          wakeFoam = clamp(wakeFoam, 0.0, 1.0);
+
+          // Procedural normal perturbation from dual-scrolling ripple gradients + wakeSlope (NaN-safe)
           float hX = texture2D(tFlowNoise, dirUv0 + vec2(0.03, 0.0) - flow * phase0).r;
           float hZ = texture2D(tFlowNoise, dirUv0 + vec2(0.0, 0.03) - flow * phase0).r;
-          vec3 wNorm = normalize(vec3((wave - hX) * 1.45, 1.0, (wave - hZ) * 1.45) + vec3(1e-5));
+          vec3 wNorm = normalize(vec3((wave - hX) * 1.45 + wakeSlope.x, 1.0, (wave - hZ) * 1.45 + wakeSlope.y) + vec3(1e-5));
           vec3 viewDir = normalize(cameraPosition - vWPos + vec3(1e-5));
           vec3 halfDir = normalize(uSunDir + viewDir + vec3(1e-5));
           float specDot = max(0.0, dot(wNorm, halfDir));
-          spec = pow(max(0.0001, specDot), 28.0) * (0.28 + ripple * 0.24);
+          spec = pow(max(0.0001, specDot), 28.0) * (0.28 + ripple * 0.24 + wakeFoam * 0.22);
         }
 
         // Depth-tinted cooling-channel gradient: shallow cyan-teal banks -> deep coolant channel
@@ -622,29 +694,198 @@ function makeRiverWater(world, uniforms, tFlowNoise, lite) {
         float centerLane = 1.0 - smoothstep(0.20, 0.75, across);
         col += vec3(0.11, 0.46, 0.56) * (packet * 0.42 * centerLane + ripple * 0.08);
 
-        // Crisp animated shoreline foam hugging concrete banks & Mid bridge abutments
+        // Crisp animated shoreline foam hugging concrete banks & Mid bridge abutments + coolant wake foam
         float shoreZone = (1.0 - smoothstep(0.06, 0.36, depth)) * smoothstep(0.01, 0.07, depth);
         float bridgeShore = smoothstep(2.85, 1.55, distMid) * smoothstep(1.05, 1.65, distMid);
         float foamNoise = smoothstep(0.36, 0.68, wave * 0.65 + ripple * 0.35);
         float foam = clamp((shoreZone * 0.95 + bridgeShore * 0.65) * (0.45 + foamNoise * 0.75), 0.0, 1.0);
         col = mix(col, vec3(0.46, 0.74, 0.80), foam * 0.72);
+        col = mix(col, vec3(0.54, 0.84, 0.90), wakeFoam * 0.68);
 
         // Controlled specular glint + strict HDR ceiling (< 0.82 so bloom never washes river)
         col += vec3(0.42, 0.68, 0.76) * spec * (0.4 + 0.6 * depth);
         col = min(col, vec3(0.82));
 
+        // Pillar 1: Fog of War coherence across cooling-channel river
+        vec2 suv = clamp(vWPos.xz / max(uWorld, vec2(0.0001)), vec2(0.0), vec2(1.0));
+        float vRaw = mix(1.0, clamp(texture2D(tVision, suv).r, 0.0, 1.0), clamp(uVisionOn, 0.0, 1.0));
+        float fow = smoothstep(0.06, 0.92, vRaw);
+        col *= mix(min(0.42, uVisionDark), 1.0, fow);
+
         float baseAlpha = mix(0.48, 0.86, smoothstep(0.08, 0.85, depth));
-        float alpha = bankMask * endMask * bridgeMask * clamp(baseAlpha + foam * 0.22, 0.0, 0.92);
+        float alpha = bankMask * endMask * bridgeMask * clamp(baseAlpha + foam * 0.22 + wakeFoam * 0.14, 0.0, 0.92);
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(col, alpha);
       }`,
   });
+
+  // Zero-allocation river wake tracker (disabled cleanly on low/lite tier or non-5v5 worlds)
+  const track = new Map();
+  let activeSlots = 0;
+  let frameStamp = 0;
+  let curDt = 0;
+  let curLocalId = null;
+  let curPred = null;
+
+  const resetWaterFx = () => {
+    track.clear();
+    for (let i = 0; i < NR_WATER; i++) {
+      if (uR[i].x !== 0 || uR[i].y !== 0 || uR[i].z !== 0 || uR[i].w !== 0) uR[i].set(0, 0, 0, 0);
+      if (uRV[i].x !== 0 || uRV[i].y !== 0) uRV[i].set(0, 0);
+    }
+    activeSlots = 0;
+  };
+
+  const updateWaker = (cid, simX, simY, prio) => {
+    const inBand = Math.abs(simX - simY) <= 1250;
+    const wx = simX * S;
+    const wz = simY * S;
+    const nowInWater = inBand && terrainHeight(wx, wz, world) < -0.105;
+    let r = track.get(cid);
+    if (!r) {
+      if (!nowInWater) return;
+      track.set(cid, { x: wx, z: wz, dirX: 0, dirZ: 0, spd: 0, splash: 1.0, inWater: true, seen: frameStamp, prio });
+      return;
+    }
+    r.seen = frameStamp;
+    r.prio = prio;
+    if (curDt > 0) {
+      if (!r.inWater && nowInWater) {
+        r.splash = 1.0;
+        r.x = wx;
+        r.z = wz;
+        r.inWater = true;
+      } else if (nowInWater) {
+        const dx = wx - r.x;
+        const dz = wz - r.z;
+        const stepDist = Math.hypot(dx, dz);
+        if (stepDist > 1.15) r.splash = 1.0;
+        else r.splash = Math.max(0, r.splash - curDt * 1.65);
+
+        const rawSpd = clamp01((stepDist / curDt) / 4.2);
+        r.spd += (rawSpd - r.spd) * Math.min(1, curDt * 8.0);
+        if (stepDist > 0.008) {
+          const inv = 1 / stepDist;
+          const tx = dx * inv;
+          const tz = dz * inv;
+          if (r.dirX === 0 && r.dirZ === 0) {
+            r.dirX = tx;
+            r.dirZ = tz;
+          } else {
+            const hRate = Math.min(1, curDt * 10.0);
+            r.dirX += (tx - r.dirX) * hRate;
+            r.dirZ += (tz - r.dirZ) * hRate;
+            const hl = Math.hypot(r.dirX, r.dirZ);
+            if (hl > 1e-5) {
+              r.dirX /= hl;
+              r.dirZ /= hl;
+            }
+          }
+        }
+        r.x = wx;
+        r.z = wz;
+        r.inWater = true;
+      } else {
+        r.inWater = false;
+        r.splash = Math.max(0, r.splash - curDt * 1.65);
+        r.spd += (0 - r.spd) * Math.min(1, curDt * 8.0);
+      }
+    } else {
+      if (nowInWater) {
+        r.x = wx;
+        r.z = wz;
+      }
+      r.inWater = nowInWater;
+    }
+  };
+
+  const onChamp = (ch, key) => {
+    if (!ch || ch.dead) return;
+    const cid = ch.id || key;
+    const usePred = curLocalId && cid === curLocalId && curPred && Number.isFinite(curPred.x) && Number.isFinite(curPred.y);
+    const sx = usePred ? curPred.x : ch.x;
+    const sy = usePred ? curPred.y : ch.y;
+    if (Number.isFinite(sx) && Number.isFinite(sy)) updateWaker(cid, sx, sy, 1);
+  };
+
+  const onUnit = (u, key) => {
+    if (!u || u.alive === false || (u.hp != null && u.hp <= 0)) return;
+    const k = u.kind;
+    if (k !== 'deadline' && k !== 'golden' && k !== 'siege') return;
+    if (Number.isFinite(u.x) && Number.isFinite(u.y)) updateWaker(u.id || key, u.x, u.y, 2);
+  };
+
+  const waterFx = {
+    update(ctx, dt, localIdArg, predArg) {
+      if (uniforms.uLow.value > 0.5 || !is5v5(world)) {
+        if (activeSlots > 0 || track.size > 0) resetWaterFx();
+        return;
+      }
+      const st = ctx && ctx.state;
+      if (!st) return;
+      curDt = (dt > 0 && dt < 0.25) ? dt : (dt >= 0.25 ? 0.25 : 0);
+      curLocalId = localIdArg !== undefined
+        ? localIdArg
+        : ((ctx && ctx.localId) || (typeof window !== 'undefined' && window.__three && window.__three.source && window.__three.source.localId) || null);
+      curPred = predArg !== undefined
+        ? predArg
+        : ((ctx && (ctx.pred || (ctx.camera && ctx.camera.userData && ctx.camera.userData.pred))) || null);
+      frameStamp = (frameStamp + 1) | 0;
+
+      if (st.champions && st.champions.forEach) st.champions.forEach(onChamp);
+      if (st.units && st.units.forEach) st.units.forEach(onUnit);
+
+      const decayRate = curDt > 0 ? Math.min(1, curDt * 8.0) : 0;
+      for (const [id, r] of track) {
+        if (r.seen !== frameStamp) {
+          r.inWater = false;
+          if (curDt > 0) {
+            r.spd += (0 - r.spd) * decayRate;
+            r.splash = Math.max(0, r.splash - curDt * 1.65);
+          }
+        }
+        if (!r.inWater && r.spd < 0.015 && r.splash < 0.015) {
+          track.delete(id);
+        }
+      }
+
+      let n = 0;
+      for (const r of track.values()) {
+        if (r.prio !== 1) continue;
+        if (n >= NR_WATER) break;
+        const wSpeed = r.inWater ? Math.max(0.14, r.spd) : r.spd;
+        uR[n].set(r.x, r.z, wSpeed, r.splash);
+        uRV[n].set(r.dirX, r.dirZ);
+        n++;
+      }
+      if (n < NR_WATER) {
+        for (const r of track.values()) {
+          if (r.prio !== 2) continue;
+          if (n >= NR_WATER) break;
+          const wSpeed = r.inWater ? Math.max(0.14, r.spd) : r.spd;
+          uR[n].set(r.x, r.z, wSpeed, r.splash);
+          uRV[n].set(r.dirX, r.dirZ);
+          n++;
+        }
+      }
+      for (let i = n; i < NR_WATER; i++) {
+        if (uR[i].z !== 0 || uR[i].w !== 0) {
+          uR[i].set(0, 0, 0, 0);
+          uRV[i].set(0, 0);
+        }
+      }
+      activeSlots = n;
+    },
+    reset: resetWaterFx,
+    dispose: resetWaterFx,
+  };
 
   const water = new THREE.Mesh(geo, mat);
   water.name = 'river-water';
   water.renderOrder = 2;
   water.matrixAutoUpdate = false;
   water.updateMatrix();
+  water.userData.fx = waterFx;
   return water;
 }
 
@@ -732,22 +973,24 @@ function makeRiverArchitecture(world) {
 
 const GROUND_FRAG_HEAD = `
 varying vec3 vWPos;
-uniform sampler2D tSplat, tTile, tDeck, nTile, nDeck, tFlowNoise;
-uniform float uTime, uTeamSplit, uLow;
+uniform sampler2D tSplat, tTile, tDeck, nTile, nDeck, tFlowNoise, tVision;
+uniform float uTime, uTeamSplit, uLow, uVisionOn, uVisionDark;
 uniform vec2 uWorld;
-float gLane, gJ, gBase, gRiver, gLaneEdge, gConduit, gBaseSpoke, gWet, gRedSide, gEdgeBlend;
+uniform vec3 uVisionTint;
+float gLane, gJ, gBase, gRiver, gLaneEdge, gConduit, gBaseSpoke, gWet, gRedSide, gEdgeBlend, gFow;
 vec2 gUv;
 `;
 
 const GROUND_LITE_FRAG_HEAD = `
 varying vec3 vWPos;
-uniform sampler2D tSplat, tTile;
-uniform float uTeamSplit;
+uniform sampler2D tSplat, tTile, tVision;
+uniform float uTeamSplit, uVisionOn, uVisionDark;
 uniform vec2 uWorld;
+uniform vec3 uVisionTint;
 `;
 
 /** -> Mesh; mesh.userData.uniforms.uTime and .uLow are updated by world/index.js. */
-export function makeGround(world, aniso = 8, lite = false, highDetail = !lite && !IS_MOBILE) {
+export function makeGround(world, aniso = 8, lite = false, highDetail = !lite && !IS_MOBILE, visionUniforms = null) {
   const W = (world && world.w) || MAP_W;
   const H = (world && world.h) || MAP_W;
   const apron = is5v5(world) ? 48 : 24;
@@ -758,6 +1001,13 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
   const deckSet = bakeDeckTile(texSize, aniso, !lite);
   const flowNoise = bakeFlowNoise(lite ? 128 : 256);
 
+  const vUni = visionUniforms || {
+    tVision: { value: makeWhiteVisionTex() },
+    uVisionOn: { value: 0.0 },
+    uVisionDark: { value: 0.44 },
+    uVisionTint: { value: new THREE.Color(0x091622) },
+  };
+
   const uniforms = {
     tSplat: { value: makeSplat(world, W, H, lite) },
     tTile: { value: tileSet.diff },
@@ -765,6 +1015,10 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
     nTile: { value: tileSet.norm },
     nDeck: { value: deckSet.norm },
     tFlowNoise: { value: flowNoise },
+    tVision: vUni.tVision,
+    uVisionOn: vUni.uVisionOn,
+    uVisionDark: vUni.uVisionDark,
+    uVisionTint: vUni.uVisionTint,
     uLow: { value: lite ? 1 : 0 },
     uTime: { value: 0 },
     uWorld: { value: new THREE.Vector2(W * S, H * S) },
@@ -773,7 +1027,7 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
 
   const stdMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, metalness: 0.04 });
   stdMat.userData.uniforms = uniforms;
-  stdMat.customProgramCacheKey = () => 'ground-std-v1';
+  stdMat.customProgramCacheKey = () => 'ground-std-v2';
 
   stdMat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, uniforms);
@@ -855,6 +1109,16 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
         gRiver *= 1.0 - gEdgeBlend;
         gJ = mix(gJ, 1.0, gEdgeBlend);
         diffuseColor.rgb = albedo;
+
+        // Pillar 1: Fog of War shroud (NaN-safe, zero extra draw calls)
+        vec4 vSample = texture2D(tVision, suv);
+        float vRaw = mix(1.0, clamp(vSample.r, 0.0, 1.0), clamp(uVisionOn, 0.0, 1.0));
+        float vExplored = mix(1.0, clamp(vSample.g, 0.0, 1.0), clamp(uVisionOn, 0.0, 1.0));
+        gFow = mix(uVisionDark * mix(0.84, 1.0, vExplored), 1.0, smoothstep(0.06, 0.92, vRaw));
+        float vLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+        vec3 shrouded = mix(diffuseColor.rgb, uVisionTint + vec3(vLuma * 0.42), 0.36);
+        float outMask = mix(gFow, min(gFow, 0.72), gEdgeBlend * clamp(uVisionOn, 0.0, 1.0));
+        diffuseColor.rgb = mix(shrouded * outMask, diffuseColor.rgb, smoothstep(0.06, 0.92, vRaw));
       `)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
         if (uLow < 0.5) {
@@ -907,7 +1171,7 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
           vec3 riverBedGlow = vec3(0.06, 0.34, 0.48) * gRiver * (0.06 + rPulse * 0.16);
 
           vec3 floorEmit = min(conduitGlow + baseGrid + riverBedGlow, vec3(0.42));
-          totalEmissiveRadiance += floorEmit * (1.0 - gEdgeBlend);
+          totalEmissiveRadiance += floorEmit * (1.0 - gEdgeBlend) * mix(0.24, 1.0, gFow);
         }
       `);
   };
@@ -916,12 +1180,16 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
   const liteUniforms = {
     tSplat: uniforms.tSplat,
     tTile: uniforms.tTile,
+    tVision: uniforms.tVision,
+    uVisionOn: uniforms.uVisionOn,
+    uVisionDark: uniforms.uVisionDark,
+    uVisionTint: uniforms.uVisionTint,
     uWorld: uniforms.uWorld,
     uTeamSplit: uniforms.uTeamSplit,
   };
   const liteMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
   liteMat.userData.uniforms = liteUniforms;
-  liteMat.customProgramCacheKey = () => 'ground-lite-v1';
+  liteMat.customProgramCacheKey = () => 'ground-lite-v2';
 
   liteMat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, liteUniforms);
@@ -964,6 +1232,10 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
         vec3 outskirtsCol = (sTile * vec3(0.15, 0.19, 0.24) + vec3(0.015, 0.022, 0.030))
           * (1.0 - smoothstep(6.0, 42.0, outside) * 0.48);
         diffuseColor.rgb = mix(albedo, outskirtsCol, edgeBlend);
+
+        float vRaw = mix(1.0, clamp(texture2D(tVision, suv).r, 0.0, 1.0), clamp(uVisionOn, 0.0, 1.0));
+        float fow = mix(uVisionDark, 1.0, smoothstep(0.08, 0.90, vRaw));
+        diffuseColor.rgb = mix(uVisionTint * 0.65, diffuseColor.rgb, fow);
       `);
   };
 
@@ -987,21 +1259,25 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
   m.userData._altMaterials = [stdMat, liteMat];
 
   let arch = null;
+  let waterFx = NOOP_WATER_FX;
   if (is5v5(world)) {
     const water = makeRiverWater(world, uniforms, flowNoise, lite);
     m.add(water);
     m.userData.water = water;
+    waterFx = water.userData.fx || NOOP_WATER_FX;
     if (!lite) {
       arch = makeRiverArchitecture(world);
       if (arch) m.add(arch);
     }
   }
+  m.userData.waterFx = waterFx;
 
   m.userData.setLite = (isLite) => {
     const flag = !!isLite;
     m.material = flag ? liteMat : stdMat;
     uniforms.uLow.value = flag ? 1 : 0;
     m.receiveShadow = !flag;
+    if (flag && waterFx && waterFx.reset) waterFx.reset();
     if (is5v5(world)) {
       if (!flag && !arch) {
         arch = makeRiverArchitecture(world);

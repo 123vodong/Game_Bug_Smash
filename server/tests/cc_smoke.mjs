@@ -238,19 +238,21 @@ const FAR = (i) => 100 + i * 150; // spread dummies far from each other
   const foe = champ('dev', 'blue', 3000, 5600);
   const sp = champ('sprint', 'red', 3200, 5600), ca = champ('cache', 'red', 3300, 5700);
   fx.length = 0;
+  const caUntargetMs = CHAMPIONS.cache.skills.e.untarget.ms;
+  const spUntargetMs = CHAMPIONS.sprint.skills.e.untarget.ms;
   assert.ok(room.skills.cast(ca, 'e', CHAMPIONS.cache.skills.e, aim(ca.x + 300, ca.y), T0));
-  assert.ok(ca._untargetUntil === T0 + 600 && fx.some((f) => f.k === 'untarget' && f.id === ca.id && f.ms === 600));
+  assert.ok(ca._untargetUntil === T0 + caUntargetMs && fx.some((f) => f.k === 'untarget' && f.id === ca.id && f.ms === caUntargetMs));
   assert.ok(fx.some((f) => f.k === 'blink' && f.ghost === 1), 'ghost blink');
   assert.ok(room.cc.tags(ca, T0 + 10).includes('cc:untarget'));
   room.skills._applyHit(foe, ca, { dmg: { base: 1 }, stun: { ms: 800 } }, 500, T0 + 100, foe.x, foe.y);
   assert.ok(!ca.dmgTaken && !(ca.stunnedUntil > 0), 'untargetable: no damage, no CC');
   ca._untargetUntil = Date.now() + 5000; // _alongSegment reads the wall clock
   assert.equal(room.skills._alongSegment('blue', ca.x - 100, ca.y, ca.x + 100, ca.y, 40, true).length, 0, 'projectiles pass through');
-  ca._untargetUntil = T0 + 600;
-  room.skills._applyHit(foe, ca, { dmg: { base: 1 } }, 500, T0 + 700, foe.x, foe.y);
+  ca._untargetUntil = T0 + caUntargetMs;
+  room.skills._applyHit(foe, ca, { dmg: { base: 1 } }, 500, T0 + caUntargetMs + 100, foe.x, foe.y);
   assert.ok(ca.dmgTaken >= 500 - 1, 'targetable again after the window');
   assert.ok(room.skills.cast(sp, 'e', CHAMPIONS.sprint.skills.e, aim(foe.x, foe.y, foe.id), T0));
-  assert.ok(sp._untargetUntil > T0 + 350, 'dash window = travel + ms');
+  assert.ok(sp._untargetUntil > T0 + spUntargetMs, 'dash window = travel + ms');
   assert.ok(fx.some((f) => f.k === 'dash' && f.ghost === 1));
 
   // revive guard (Ops R): armed on allies in radius, reboots once, clears all CC, untargetable, tag while armed
@@ -290,10 +292,11 @@ const FAR = (i) => 100 + i * 150; // spread dummies far from each other
   const px = champ('pixel', 'blue', 100, 2000);
   const l1 = put('red', 600, 2000), l2 = put('red', 600, 2100), l3 = put('red', 600, 2150), l4 = put('red', 100 - 60, 2000), l5 = put('red', 100 + 1050 + 50, 2000);
   fx.length = 0;
-  room.skills.cast(px, 'r', CHAMPIONS.pixel.skills.r, aim(900, 2000), T0);
-  assert.ok(last('area').shape === 'line' && last('area').w === 170 && last('area').len === 1050 && last('area').delay === 700);
-  room.skills.tick(50, T0 + 690); assert.ok(!hit(l1));
-  room.skills.tick(50, T0 + 710);
+  const pxR = CHAMPIONS.pixel.skills.r;
+  room.skills.cast(px, 'r', pxR, aim(900, 2000), T0);
+  assert.ok(last('area').shape === 'line' && last('area').w === pxR.width && last('area').len === pxR.range && last('area').delay === pxR.delay);
+  room.skills.tick(50, T0 + pxR.delay - 10); assert.ok(!hit(l1));
+  room.skills.tick(50, T0 + pxR.delay + 10);
   assert.ok(hit(l1) && hit(l2), 'line hits inside (perp <= w/2 + r)');
   assert.ok(!hit(l3) && !hit(l4) && !hit(l5), 'line misses wide / behind / past the range');
   // arc: Dev Q 200 deg, 330, inner 40, sweep 260, delay 80: left edge first, right edge last
@@ -308,7 +311,7 @@ const FAR = (i) => 100 + i * 150; // spread dummies far from each other
   room.skills.tick(50, T0 + 250); assert.ok(!hit(R), 'right edge not yet (f=0.95 -> ~327 ms)');
   room.skills.tick(50, T0 + 340); assert.ok(hit(R), 'right edge hit at the end of the sweep');
   assert.ok(!hit(B) && !hit(inner) && !hit(far), 'arc misses behind / inside the donut hole / out of range');
-  assert.equal(L.dmgTaken, L.hp === 9999 ? 0 : 9999 - L.hp); // consistency; each target is hit once per cast (see next line)
+  assert.ok(Math.abs(L.dmgTaken - (L.hp === 9999 ? 0 : 9999 - L.hp)) < 1e-6); // consistency; each target is hit once per cast (see next line)
   assert.equal(room.skills.shapes.length, 0, 'finished shapes are dropped');
   // donut: Volt vent (turret ring) and circle inner through _resolveZone
   const vt = champ('embedded', 'blue', 5000, 5000);

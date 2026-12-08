@@ -1,16 +1,48 @@
-// Procedural WebAudio SFX manager for BUG SMASH: Deadline Hunter.
+// Procedural WebAudio SFX, adaptive BGM facade, and announcer cue manager for Bug Smash.
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 //
-// All sounds are generated procedurally via AudioSynth — no external audio assets.
-// Volume + mute come from SaveManager (settings.volume, muted) at load, so every scene
-// starts with the player's choice; SettingsPanel and the M key update them live.
+// All sounds are generated procedurally via AudioSynth and AudioMusic — no external audio assets.
+// Bus volumes + mute come from SaveManager (volume, sfxVolume, musicVolume, announcerVolume, muted)
+// at load and stay live-synced via SaveManager.onSettingsChange.
 
 import { SaveManager } from './SaveManager.js';
 import { AudioSynth as S } from './AudioSynth.js';
+import { AudioMusic } from './AudioMusic.js';
 
+const DEFAULT_BUS_VOLS = {
+  master: 0.8,
+  sfx: 1.0,
+  music: 0.55,
+  announcer: 0.9,
+};
+
+function readBusValue(val, fallback) {
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : fallback;
+}
+
+function applySettings(s) {
+  if (!s || typeof s !== 'object') return;
+  if ('volume' in s) S.setBusVolume('master', readBusValue(s.volume, DEFAULT_BUS_VOLS.master));
+  if ('sfxVolume' in s) S.setBusVolume('sfx', readBusValue(s.sfxVolume, DEFAULT_BUS_VOLS.sfx));
+  if ('musicVolume' in s) S.setBusVolume('music', readBusValue(s.musicVolume, DEFAULT_BUS_VOLS.music));
+  if ('announcerVolume' in s) S.setBusVolume('announcer', readBusValue(s.announcerVolume, DEFAULT_BUS_VOLS.announcer));
+}
+
+function syncFromSave() {
+  try {
+    S.setMuted(SaveManager.isMuted());
+    const s = SaveManager.getSettings() || {};
+    S.setBusVolume('master', readBusValue(s.volume, DEFAULT_BUS_VOLS.master));
+    S.setBusVolume('sfx', readBusValue(s.sfxVolume, DEFAULT_BUS_VOLS.sfx));
+    S.setBusVolume('music', readBusValue(s.musicVolume, DEFAULT_BUS_VOLS.music));
+    S.setBusVolume('announcer', readBusValue(s.announcerVolume, DEFAULT_BUS_VOLS.announcer));
+  } catch {}
+}
+
+syncFromSave();
 try {
-  S.setMuted(SaveManager.isMuted());
-  S.setVolume(SaveManager.getSettings().volume);
+  SaveManager.onSettingsChange?.((s) => applySettings(s));
 } catch {}
 
 // Per-sound cooldowns so 5v5 teamfights stay crisp and never turn into muddy noise.
@@ -29,6 +61,416 @@ function isAudible(spatial) {
 function jitter(spread = 0.08) {
   return 1 + (Math.random() * 2 - 1) * spread;
 }
+
+/**
+ * Lowpass-filtered tonal voice for rich synth-brass announcer stabs and filtered
+ * office pager pulses without raw sawtooth/square harshness.
+ */
+function filteredTone({
+  freq = 440,
+  freqEnd = null,
+  durMs = 160,
+  type = 'sawtooth',
+  gain = 0.06,
+  cutoff = 2000,
+  cutoffEnd = null,
+  q = 1.2,
+  attackMs = 6,
+  delayMs = 0,
+  spatial = null,
+  bus = 'announcer',
+} = {}) {
+  if (S.isMuted() || S.isHidden()) return;
+  if (S.getBusVolume('master') <= 0.0005 || S.getBusVolume(bus) <= 0.0005) return;
+  if (!isAudible(spatial)) return;
+
+  const c = S.getContext();
+  if (!c) return;
+  const t0 = c.currentTime + Math.max(0, (delayMs || 0) / 1000);
+  const dur = Math.max(0.015, (Number.isFinite(durMs) ? durMs : 160) / 1000);
+  const att = Math.min(dur * 0.5, Math.max(0.002, (attackMs || 6) / 1000));
+  const peak = Math.max(0.0005, Math.min(0.6, gain));
+
+  const osc = c.createOscillator();
+  const flt = c.createBiquadFilter();
+  const g = c.createGain();
+
+  osc.type = type;
+  const fStart = Math.max(30, Math.min(18000, freq));
+  osc.frequency.setValueAtTime(fStart, t0);
+  if (freqEnd != null && Number.isFinite(freqEnd) && Math.abs(freqEnd - fStart) > 0.5) {
+    osc.frequency.exponentialRampToValueAtTime(Math.max(30, Math.min(18000, freqEnd)), t0 + dur);
+  }
+
+  flt.type = 'lowpass';
+  const cStart = Math.max(80, Math.min(18000, cutoff));
+  flt.frequency.setValueAtTime(cStart, t0);
+  flt.Q.setValueAtTime(Math.max(0.4, Math.min(8, q)), t0);
+  if (cutoffEnd != null && Number.isFinite(cutoffEnd) && Math.abs(cutoffEnd - cStart) > 1) {
+    flt.frequency.exponentialRampToValueAtTime(Math.max(80, Math.min(18000, cutoffEnd)), t0 + dur);
+  }
+
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.linearRampToValueAtTime(peak, t0 + att);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+  osc.connect(flt);
+  flt.connect(g);
+  if (!S.connectOut(c, g, spatial, bus)) return;
+
+  osc.onended = () => {
+    try { osc.disconnect(); } catch {}
+    try { flt.disconnect(); } catch {}
+    try { g.disconnect(); } catch {}
+  };
+  osc.start(t0);
+  osc.stop(t0 + dur + 0.02);
+}
+
+// ----------------------------------------------------------------- recall channel voice
+
+let recallVoice = null;
+let recallWatchdog = null;
+
+function stopRecallChannel() {
+  if (recallWatchdog) {
+    clearTimeout(recallWatchdog);
+    recallWatchdog = null;
+  }
+  const v = recallVoice;
+  recallVoice = null;
+  if (!v) return;
+
+  const { ctx, osc1, osc2, filter, gain } = v;
+  try {
+    const now = ctx.currentTime;
+    const cur = Math.max(0.0001, Number.isFinite(gain.gain.value) ? gain.gain.value : 0.0001);
+    gain.gain.cancelScheduledValues(now);
+    gain.gain.setValueAtTime(cur, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
+    osc1.onended = () => {
+      try { osc1.disconnect(); } catch {}
+      try { osc2.disconnect(); } catch {}
+      try { filter.disconnect(); } catch {}
+      try { gain.disconnect(); } catch {}
+    };
+    osc1.stop(now + 0.07);
+    osc2.stop(now + 0.07);
+  } catch {
+    try { osc1.disconnect(); } catch {}
+    try { osc2.disconnect(); } catch {}
+    try { filter.disconnect(); } catch {}
+    try { gain.disconnect(); } catch {}
+  }
+}
+
+function updateRecallChannel(progress) {
+  if (S.isMuted() || S.isHidden() || S.getBusVolume('master') <= 0.005 || S.getBusVolume('sfx') <= 0.005) {
+    stopRecallChannel();
+    return;
+  }
+
+  const p = Math.max(0, Math.min(1, Number(progress) || 0));
+  const c = S.getContext();
+  const dest = S.getBus('sfx');
+  if (!c || !dest) return;
+
+  if (!recallVoice || recallVoice.ctx !== c) {
+    stopRecallChannel();
+    const now = c.currentTime;
+    const osc1 = c.createOscillator();
+    const osc2 = c.createOscillator();
+    const filter = c.createBiquadFilter();
+    const gain = c.createGain();
+
+    osc1.type = 'triangle';
+    osc2.type = 'sine';
+    osc1.frequency.setValueAtTime(220, now);
+    osc2.frequency.setValueAtTime(330, now);
+
+    filter.type = 'bandpass';
+    filter.Q.setValueAtTime(2.2, now);
+    filter.frequency.setValueAtTime(640, now);
+
+    gain.gain.setValueAtTime(0.0001, now);
+
+    osc1.connect(filter);
+    osc2.connect(filter);
+    filter.connect(gain);
+    gain.connect(dest);
+
+    osc1.start(now);
+    osc2.start(now);
+    recallVoice = { ctx: c, osc1, osc2, filter, gain };
+  }
+
+  const now = c.currentTime;
+  const baseHz = 220 * Math.pow(3.0, p); // smooth 220 Hz -> 660 Hz escalation
+  const fifthHz = baseHz * 1.5;          // cyber fifth harmonic 330 Hz -> 990 Hz
+  const cutHz = 640 + p * 2160;
+  const vol = 0.022 + p * 0.036;
+
+  try {
+    recallVoice.osc1.frequency.setTargetAtTime(baseHz, now, 0.055);
+    recallVoice.osc2.frequency.setTargetAtTime(fifthHz, now, 0.055);
+    recallVoice.filter.frequency.setTargetAtTime(cutHz, now, 0.06);
+    recallVoice.gain.gain.setTargetAtTime(vol, now, 0.045);
+  } catch {}
+
+  if (recallWatchdog) clearTimeout(recallWatchdog);
+  recallWatchdog = setTimeout(() => {
+    recallWatchdog = null;
+    stopRecallChannel();
+  }, 420);
+}
+
+// ----------------------------------------------------------------- announcer cue queue
+
+const ANN_MAX_LEN = 3;
+const ANN_MIN_GAP_MS = 650;
+const ANN_PRIORITY = {
+  penta: 11,
+  ace: 10,
+  quadra: 9,
+  triple: 8,
+  first_blood: 7,
+  deadline: 6,
+  crunch: 5,
+  shutdown: 4,
+  double: 3,
+  golden: 2,
+  tower_down: 1,
+};
+
+const annQueue = [];
+let annTimer = null;
+let lastAnnAt = -1e9;
+let annSeq = 0;
+
+function clearAnnouncerQueue() {
+  annQueue.length = 0;
+  if (annTimer) {
+    clearTimeout(annTimer);
+    annTimer = null;
+  }
+}
+
+function nowMs() {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
+
+function playAnnouncerCue(cue, opts = {}) {
+  const B = 'announcer';
+  switch (cue) {
+    case 'first_blood':
+      S.duckMusic(0.45, 900);
+      // Office PA chime lead-in -> minor-to-fifth brassy sawtooth stab + sub-drop
+      S.tone(784, 130, 'sine', 0.065, 4, null, 0, B);
+      S.tone(622.3, 120, 'sine', 0.055, 4, null, 95, B);
+      filteredTone({ freq: 293.7, durMs: 170, type: 'sawtooth', gain: 0.072, cutoff: 1850, cutoffEnd: 900, delayMs: 185, bus: B });
+      filteredTone({ freq: 440, durMs: 360, type: 'sawtooth', gain: 0.082, cutoff: 2600, cutoffEnd: 1100, delayMs: 300, bus: B });
+      S.sweep(130, 45, 340, 'sine', 0.09, null, 290, 5, B);
+      return true;
+
+    case 'double':
+      S.duckMusic(0.65, 550);
+      // Ascending bright 2-note triangle/sine fifth + tight air whoosh
+      S.whoosh({ f0: 620, f1: 2800, q: 2.8, durMs: 150, gain: 0.042, pink: true, bus: B });
+      S.tone(587.3, 150, 'triangle', 0.068, 3, null, 0, B);
+      S.tone(587.3, 130, 'sine', 0.04, 3, null, 0, B);
+      S.tone(880, 240, 'triangle', 0.076, 3, null, 110, B);
+      S.tone(880, 210, 'sine', 0.048, 3, null, 110, B);
+      return true;
+
+    case 'triple':
+      S.duckMusic(0.55, 750);
+      // 3-step heroic triad + shimmer harmonic overtone (1568 Hz)
+      S.digital({ notes: [523.3, 659.3, 784], stepMs: 85, durMs: 210, type: 'triangle', gain: 0.074, bus: B });
+      S.tone(1568, 340, 'sine', 0.052, 8, null, 185, B);
+      S.whoosh({ f0: 540, f1: 3100, q: 2.6, durMs: 210, gain: 0.044, pink: true, delayMs: 120, bus: B });
+      return true;
+
+    case 'quadra':
+      S.duckMusic(0.48, 950);
+      // 4-step escalating synth-brass fanfare + sub-swell (80 -> 130 Hz)
+      S.sweep(80, 130, 340, 'sine', 0.078, null, 0, 35, B);
+      filteredTone({ freq: 523.3, durMs: 135, type: 'sawtooth', gain: 0.064, cutoff: 2100, delayMs: 0, bus: B });
+      filteredTone({ freq: 659.3, durMs: 145, type: 'sawtooth', gain: 0.068, cutoff: 2300, delayMs: 85, bus: B });
+      filteredTone({ freq: 784.0, durMs: 165, type: 'sawtooth', gain: 0.074, cutoff: 2600, delayMs: 170, bus: B });
+      filteredTone({ freq: 1046.5, durMs: 420, type: 'sawtooth', gain: 0.084, cutoff: 3200, cutoffEnd: 1300, delayMs: 260, bus: B });
+      S.tone(1046.5, 390, 'triangle', 0.054, 6, null, 260, B);
+      return true;
+
+    case 'penta': {
+      S.duckMusic(0.38, 1400);
+      // 5-step triumphant power arpeggio + wide octave brass chord + 1.4s shimmer tail
+      S.digital({ notes: [523.3, 659.3, 784, 1046.5, 1568], stepMs: 68, durMs: 220, type: 'triangle', gain: 0.072, bus: B });
+      const chord = [261.6, 523.3, 784.0, 1046.5, 1568.0];
+      for (let i = 0; i < chord.length; i++) {
+        filteredTone({
+          freq: chord[i],
+          durMs: 820,
+          type: i < 3 ? 'sawtooth' : 'triangle',
+          gain: i === 0 ? 0.068 : 0.048,
+          cutoff: 3000,
+          cutoffEnd: 1100,
+          attackMs: 18,
+          delayMs: 320,
+          bus: B,
+        });
+      }
+      S.sweep(90, 44, 480, 'sine', 0.09, null, 310, 12, B);
+      S.noiseBurst({
+        durMs: 1400,
+        gain: 0.044,
+        filterType: 'bandpass',
+        f0: 3600,
+        f1: 1800,
+        q: 3.0,
+        pink: false,
+        attackMs: 45,
+        delayMs: 280,
+        bus: B,
+      });
+      return true;
+    }
+
+    case 'shutdown':
+      S.duckMusic(0.60, 650);
+      // Metallic power-down pitch drop (980 -> 210 Hz) + bright 2-note gold bounty chime
+      S.sweep(980, 210, 220, 'sawtooth', 0.056, null, 0, 4, B);
+      S.noiseBurst({ durMs: 95, gain: 0.04, filterType: 'bandpass', f0: 2600, f1: 760, q: 6.0, pink: false, attackMs: 2, bus: B });
+      S.tone(1318.5, 165, 'sine', 0.068, 3, null, 195, B);
+      S.tone(1760.0, 260, 'triangle', 0.072, 3, null, 285, B);
+      return true;
+
+    case 'ace': {
+      S.duckMusic(0.45, 1050);
+      // Dual-tone office PA resonance -> allied major victory chord OR enemy low warning horn
+      S.tone(784.0, 220, 'sine', 0.062, 5, null, 0, B);
+      S.tone(1174.7, 220, 'sine', 0.052, 5, null, 0, B);
+      const isEnemy = opts.enemy === true || opts.ours === false || opts.ally === false;
+      if (isEnemy) {
+        filteredTone({ freq: 164.8, freqEnd: 123.5, durMs: 620, type: 'sawtooth', gain: 0.082, cutoff: 1200, cutoffEnd: 520, attackMs: 16, delayMs: 200, bus: B });
+        S.sweep(123.5, 82.4, 520, 'triangle', 0.068, null, 260, 14, B);
+      } else {
+        const winChord = [523.3, 659.3, 784.0, 1046.5];
+        for (let i = 0; i < winChord.length; i++) {
+          filteredTone({ freq: winChord[i], durMs: 560, type: 'triangle', gain: 0.056, cutoff: 3200, attackMs: 12, delayMs: 195 + i * 24, bus: B });
+        }
+      }
+      return true;
+    }
+
+    case 'deadline':
+      S.duckMusic(0.45, 1050);
+      // Urgent office clock-tower double chime (659.3 -> 523.3 Hz) + deep deadline bass impact
+      S.tone(659.3, 290, 'sine', 0.072, 4, null, 0, B);
+      S.tone(1318.5, 180, 'triangle', 0.028, 4, null, 0, B);
+      S.tone(523.3, 380, 'sine', 0.075, 4, null, 220, B);
+      S.tone(1046.5, 220, 'triangle', 0.028, 4, null, 220, B);
+      S.heavySlam({ subF0: 120, subF1: 34, durMs: 420, gain: 0.105, delayMs: 240, bus: B });
+      return true;
+
+    case 'golden':
+      S.duckMusic(0.55, 800);
+      // Sparkling gilded 4-note arpeggio + crisp register ping
+      S.digital({ notes: [880, 1108.7, 1318.5, 1760], stepMs: 62, durMs: 210, type: 'sine', gain: 0.066, bus: B });
+      S.noiseBurst({ durMs: 26, gain: 0.036, filterType: 'bandpass', f0: 4400, q: 7.5, pink: false, attackMs: 1, delayMs: 250, bus: B });
+      S.tone(2637, 220, 'sine', 0.054, 2, null, 255, B);
+      return true;
+
+    case 'tower_down':
+      S.duckMusic(0.62, 700);
+      if (opts.ours === true) {
+        // Urgent two-tone server-down drop (330 -> 220 Hz)
+        S.tone(330, 210, 'triangle', 0.068, 4, null, 0, B);
+        filteredTone({ freq: 330, durMs: 190, type: 'sawtooth', gain: 0.038, cutoff: 1400, delayMs: 0, bus: B });
+        S.tone(220, 340, 'triangle', 0.072, 5, null, 180, B);
+        filteredTone({ freq: 220, durMs: 320, type: 'sawtooth', gain: 0.042, cutoff: 1100, delayMs: 180, bus: B });
+      } else {
+        // Triumphant 3-note triad (523.3 -> 659.3 -> 784 Hz)
+        S.digital({ notes: [523.3, 659.3, 784], stepMs: 80, durMs: 220, type: 'triangle', gain: 0.072, bus: B });
+        S.tone(1046.5, 240, 'sine', 0.044, 6, null, 220, B);
+      }
+      return true;
+
+    case 'crunch':
+      S.duckMusic(0.42, 1100);
+      // Prod-incident dual siren pulse (520 -> 920 Hz) locking into tense low octave drone hit
+      S.sweep(520, 920, 200, 'square', 0.042, null, 0, 4, B);
+      S.sweep(520, 920, 200, 'square', 0.045, null, 230, 4, B);
+      filteredTone({ freq: 110, durMs: 620, type: 'sawtooth', gain: 0.076, cutoff: 950, cutoffEnd: 460, attackMs: 12, delayMs: 440, bus: B });
+      filteredTone({ freq: 220, durMs: 620, type: 'sawtooth', gain: 0.058, cutoff: 1350, cutoffEnd: 620, attackMs: 12, delayMs: 440, bus: B });
+      S.heavySlam({ subF0: 110, subF1: 38, durMs: 320, gain: 0.09, delayMs: 440, bus: B });
+      return true;
+
+    default:
+      return false;
+  }
+}
+
+function flushAnnouncerQueue() {
+  annTimer = null;
+  if (annQueue.length === 0) return;
+  if (S.isMuted() || S.isHidden() || S.getBusVolume('master') <= 0.005 || S.getBusVolume('announcer') <= 0.005) {
+    annQueue.length = 0;
+    return;
+  }
+
+  const t = nowMs();
+  const wait = (lastAnnAt + ANN_MIN_GAP_MS) - t;
+  if (wait > 8) {
+    annTimer = setTimeout(flushAnnouncerQueue, wait);
+    return;
+  }
+
+  const next = annQueue.shift();
+  if (next) {
+    lastAnnAt = t;
+    playAnnouncerCue(next.cue, next.opts);
+  }
+  if (annQueue.length > 0) {
+    annTimer = setTimeout(flushAnnouncerQueue, ANN_MIN_GAP_MS);
+  }
+}
+
+function enqueueAnnouncer(rawCue, opts = {}) {
+  let cue = String(rawCue || '').toLowerCase().trim();
+  if (cue === 'tower') cue = 'tower_down';
+  const prio = ANN_PRIORITY[cue];
+  if (!prio) return false;
+
+  if (S.isMuted() || S.isHidden() || S.getBusVolume('master') <= 0.005 || S.getBusVolume('announcer') <= 0.005) {
+    return false;
+  }
+
+  const t = nowMs();
+  if (annQueue.length === 0 && (t - lastAnnAt) >= ANN_MIN_GAP_MS) {
+    lastAnnAt = t;
+    return playAnnouncerCue(cue, opts);
+  }
+
+  annQueue.push({ cue, opts, prio, seq: ++annSeq });
+  annQueue.sort((a, b) => (b.prio - a.prio) || (a.seq - b.seq));
+  if (annQueue.length > ANN_MAX_LEN) {
+    annQueue.length = ANN_MAX_LEN;
+  }
+
+  if (!annTimer) {
+    const delay = Math.max(10, (lastAnnAt + ANN_MIN_GAP_MS) - t);
+    annTimer = setTimeout(flushAnnouncerQueue, delay);
+  }
+  return true;
+}
+
+// Keep continuous recall hum and queued cues clean when switching browser tabs.
+S.onVisibilityChange((isHiddenNow) => {
+  if (isHiddenNow) {
+    stopRecallChannel();
+    clearAnnouncerQueue();
+  }
+});
 
 // ----------------------------------------------------------------- champion audio families
 const CHAMP_FAMILY = {
@@ -313,21 +755,29 @@ function playSkillKind(kind, fam, ccType, wall, spatial) {
 
 // ----------------------------------------------------------------- public API
 export const AudioManager = {
-  // ----- volume / mute -----
+  music: AudioMusic,
+
+  // ----- volume / mute / buses -----
   // (These do not write the save — callers persist via SaveManager.setMuted / setSettings.)
   isMuted() { return S.isMuted(); },
-  setMuted(m) { S.setMuted(m); },
-  toggleMute() { S.setMuted(!S.isMuted()); return S.isMuted(); },
+  setMuted(m) {
+    S.setMuted(m);
+    if (m) stopRecallChannel();
+  },
+  toggleMute() {
+    const next = !S.isMuted();
+    S.setMuted(next);
+    if (next) stopRecallChannel();
+    return S.isMuted();
+  },
   getVolume() { return S.getVolume(); },
   /** Master volume 0..1 (settings.volume). Independent of mute. */
-  setVolume(v) { S.setVolume(v); },
-  /** Re-read mute + volume from the save (e.g. after another tab/scene changed them). */
-  applySaved() {
-    try {
-      S.setMuted(SaveManager.isMuted());
-      S.setVolume(SaveManager.getSettings().volume);
-    } catch {}
-  },
+  setVolume(v) { return S.setBusVolume('master', v); },
+  /** Bus volume 0..1 for 'master' | 'sfx' | 'music' | 'announcer'. */
+  setBusVolume(bus, v) { return S.setBusVolume(bus, v); },
+  getBusVolume(bus = 'master') { return S.getBusVolume(bus); },
+  /** Re-read mute + all bus volumes from the save (e.g. after another tab/scene changed them). */
+  applySaved() { syncFromSave(); },
 
   // Call from a click/keydown handler once to wake up the AudioContext.
   prime() { S.prime(); },
@@ -345,8 +795,8 @@ export const AudioManager = {
   },
   combo(tier) {
     const base = 523.3 * Math.pow(1.18, Math.max(0, tier || 0));
-    S.tone(base, 115, 'sine', 0.07, 3);
-    S.tone(base * 1.5, 135, 'triangle', 0.055, 3, null, 48);
+    S.tone(base, 115, 'sine', 0.07, 3, null, 0, 'announcer');
+    S.tone(base * 1.5, 135, 'triangle', 0.055, 3, null, 48, 'announcer');
   },
 
   // ----- skill SFX (one per category) -----
@@ -364,17 +814,19 @@ export const AudioManager = {
     S.sweep(440, 210, 210, 'sine', 0.042, null, 0, 4);
   },
 
-  // ----- pickup-flavored chord for big events -----
+  // ----- pickup-flavored chord for big events (announcer bus) -----
   victory() {
-    S.whoosh({ f0: 450, f1: 2600, q: 2.8, durMs: 240, gain: 0.045, pink: true });
-    S.digital({ notes: [523.3, 659.3, 784, 1046.5], stepMs: 88, durMs: 220, type: 'triangle', gain: 0.075 });
-    S.tone(1568, 300, 'sine', 0.08, 6, null, 460);
+    stopRecallChannel();
+    S.whoosh({ f0: 450, f1: 2600, q: 2.8, durMs: 240, gain: 0.045, pink: true, bus: 'announcer' });
+    S.digital({ notes: [523.3, 659.3, 784, 1046.5], stepMs: 88, durMs: 220, type: 'triangle', gain: 0.075, bus: 'announcer' });
+    S.tone(1568, 300, 'sine', 0.08, 6, null, 460, 'announcer');
   },
   failure() {
+    stopRecallChannel();
     // Office notification two-tone ding then descending fizz
-    S.tone(830.6, 180, 'sine', 0.06, 4);
-    S.tone(622.3, 185, 'sine', 0.06, 4, null, 200);
-    S.sweep(440, 105, 420, 'sawtooth', 0.05, null, 430, 8);
+    S.tone(830.6, 180, 'sine', 0.06, 4, null, 0, 'announcer');
+    S.tone(622.3, 185, 'sine', 0.06, 4, null, 200, 'announcer');
+    S.sweep(440, 105, 420, 'sawtooth', 0.05, null, 430, 8, 'announcer');
   },
 
   // ----- time pressure -----
@@ -388,14 +840,14 @@ export const AudioManager = {
   // ----- Office Chaos (MP world events + boss) -----
   paChime() {
     // Office PA "ding-dong" before the PM speaks
-    S.tone(784, 265, 'sine', 0.07, 6);
-    S.tone(622.3, 430, 'sine', 0.065, 6, null, 240);
+    S.tone(784, 265, 'sine', 0.07, 6, null, 0, 'announcer');
+    S.tone(622.3, 430, 'sine', 0.065, 6, null, 240, 'announcer');
   },
   alarm() {
     // Prod-down siren: rising/falling sweeps
-    S.sweep(520, 980, 260, 'square', 0.036, null, 0, 4);
-    S.sweep(980, 520, 260, 'square', 0.036, null, 270, 4);
-    S.sweep(520, 980, 260, 'square', 0.036, null, 560, 4);
+    S.sweep(520, 980, 260, 'square', 0.036, null, 0, 4, 'announcer');
+    S.sweep(980, 520, 260, 'square', 0.036, null, 270, 4, 'announcer');
+    S.sweep(520, 980, 260, 'square', 0.036, null, 560, 4, 'announcer');
   },
   bossRoar() {
     S.sweep(185, 56, 720, 'sawtooth', 0.065, null, 0, 20);
@@ -420,9 +872,18 @@ export const AudioManager = {
   },
   uiClick() { S.tone(880, 28, 'square', 0.03, 1); },
   uiHover() { S.tone(1100, 18, 'sine', 0.018, 1); },
-  /** Settings slider preview — a short chime at the new volume. */
-  volumePreview() {
-    if (!throttled('volprev', 120)) S.tone(660, 95, 'sine', 0.062, 3);
+  /** Settings slider preview — plays a short reference chime on the target bus. */
+  volumePreview(bus = 'sfx') {
+    if (throttled('volprev:' + bus, 120)) return;
+    if (bus === 'announcer') {
+      S.tone(784, 105, 'sine', 0.06, 3, null, 0, 'announcer');
+      S.tone(1046.5, 130, 'triangle', 0.05, 3, null, 60, 'announcer');
+    } else if (bus === 'music') {
+      S.tone(293.66, 220, 'triangle', 0.065, 10, null, 0, 'music');
+      S.tone(440.0, 220, 'sine', 0.052, 12, null, 28, 'music');
+    } else {
+      S.tone(660, 95, 'sine', 0.062, 3, null, 0, 'sfx');
+    }
   },
 
   // ----- generic impact (wall stun, smite, anything that "connects") -----
@@ -433,7 +894,7 @@ export const AudioManager = {
     S.sweep(175 * j, 58, 72, 'triangle', 0.065, spatial, 0, 2);
   },
 
-  // ----- Team Mode (Office Siege) legacy hooks (upgraded) -----
+  // ----- Team Mode (Office Siege) combat & match hooks -----
   teamAttack(ranged = false, spatial = null) {
     if (!isAudible(spatial) || throttled('tatk', 85)) return;
     const j = jitter(0.06);
@@ -458,30 +919,80 @@ export const AudioManager = {
     S.whoosh({ f0: base * 0.6, f1: base * 3.2, q: 2.5, durMs: 130, gain: 0.068, pink: true, spatial });
     S.sweep(base * 0.72, base * 1.38, 110, 'triangle', 0.048, spatial, 8, 3);
   },
-  /** A champion died. mine = YOUR champion (sad trombone); else a crisp kill sting. */
-  teamDeath(mine = false, spatial = null) {
-    if (mine) {
+  /**
+   * Champion death cue.
+   * Local death routes combat crash on 'sfx' and sad burnout sting on 'announcer'.
+   * Non-local death routes spatialized impact on 'sfx'.
+   */
+  teamDeath(isLocal = false, spatial = null) {
+    if (isLocal) {
+      stopRecallChannel();
       if (throttled('tdeathme', 600)) return;
-      S.digital({ notes: [392, 370, 349.2], stepMs: 165, durMs: 195, type: 'sawtooth', gain: 0.048 });
-      S.sweep(330, 105, 520, 'sawtooth', 0.052, null, 510, 8);
+      if (isAudible(spatial)) {
+        S.heavySlam({ subF0: 115, subF1: 34, durMs: 210, gain: 0.075, spatial, bus: 'sfx' });
+        S.noiseBurst({ durMs: 95, gain: 0.042, filterType: 'bandpass', f0: 1450, f1: 340, q: 2.0, pink: false, attackMs: 2, spatial, bus: 'sfx' });
+      }
+      S.digital({ notes: [392, 370, 349.2], stepMs: 165, durMs: 195, type: 'sawtooth', gain: 0.046, delayMs: 40, bus: 'announcer' });
+      S.sweep(330, 105, 520, 'sawtooth', 0.05, null, 540, 8, 'announcer');
     } else {
       if (!isAudible(spatial) || throttled('tdeath', 140)) return;
-      S.whoosh({ f0: 1800, f1: 380, q: 2.2, durMs: 150, gain: 0.055, pink: true, spatial });
-      S.sweep(720, 250, 155, 'square', 0.042, spatial, 0, 2);
-      S.tone(987.8, 130, 'sine', 0.05, 3, spatial, 85);
+      S.whoosh({ f0: 1800, f1: 380, q: 2.2, durMs: 150, gain: 0.055, pink: true, spatial, bus: 'sfx' });
+      S.sweep(720, 250, 155, 'square', 0.042, spatial, 0, 2, 'sfx');
+      S.tone(987.8, 130, 'sine', 0.05, 3, spatial, 85, 'sfx');
     }
   },
-  /** A tower fell. ours = we LOST one (seismic rumble); else we took one (collapse + fanfare). */
+  /**
+   * Structure collapse combat impact (datacenter rack overload + collapse boom on 'sfx').
+   * Production Core (isCore === true) stages a 5-beat meltdown aligned with the 2.2s 3D cascade.
+   */
+  structureCollapse(isCore = false, spatial = null) {
+    if (!isCore && !isAudible(spatial)) return;
+    if (throttled(isCore ? 'scol_core' : 'scol_twr', isCore ? 800 : 320)) return;
+
+    if (isCore) {
+      stopRecallChannel();
+      S.duckMusic(0.35, 1600);
+      // Beat 1 (0.00-0.40s): 3 staggered critical reactor overload arcs + whine
+      S.zap({ f0: 2600, f1: 420, durMs: 120, gain: 0.068, delayMs: 0, bus: 'sfx' });
+      S.zap({ f0: 2950, f1: 360, durMs: 130, gain: 0.076, delayMs: 140, bus: 'sfx' });
+      S.zap({ f0: 3300, f1: 300, durMs: 140, gain: 0.084, delayMs: 280, bus: 'sfx' });
+      S.sweep(145, 520, 400, 'sawtooth', 0.052, null, 0, 24, 'sfx');
+      // Beat 2 (0.40-0.56s): Inward implosion vacuum hold
+      S.whoosh({ f0: 2500, f1: 180, q: 2.8, durMs: 165, gain: 0.095, pink: true, delayMs: 400, bus: 'sfx' });
+      // Beat 3 (0.56-0.85s): Main detonation climax
+      S.heavySlam({ subF0: 152, subF1: 24, durMs: 720, gain: 0.16, delayMs: 560, bus: 'sfx' });
+      S.noiseBurst({ durMs: 880, gain: 0.108, filterType: 'lowpass', f0: 1450, f1: 140, q: 1.3, pink: true, attackMs: 6, delayMs: 565, bus: 'sfx' });
+      S.zap({ f0: 3400, f1: 220, durMs: 240, gain: 0.078, delayMs: 575, bus: 'sfx' });
+      // Beat 4 (0.90, 1.15, 1.40s): Chain server ruptures
+      S.heavySlam({ subF0: 130, subF1: 32, durMs: 260, gain: 0.082, delayMs: 900, bus: 'sfx' });
+      S.noiseBurst({ durMs: 240, gain: 0.064, filterType: 'lowpass', f0: 1100, f1: 220, q: 1.5, pink: true, attackMs: 4, delayMs: 1150, bus: 'sfx' });
+      S.heavySlam({ subF0: 118, subF1: 36, durMs: 240, gain: 0.064, delayMs: 1150, bus: 'sfx' });
+      S.noiseBurst({ durMs: 210, gain: 0.052, filterType: 'bandpass', f0: 1800, f1: 380, q: 2.2, pink: true, attackMs: 4, delayMs: 1400, bus: 'sfx' });
+      return;
+    }
+
+    // Server-rack tower collapse: Beat 1 electrical overload -> Beat 2 heavy collapse boom
+    S.zap({ f0: 3000, f1: 380, durMs: 160, gain: 0.074, spatial, bus: 'sfx' });
+    S.sweep(900, 145, 175, 'sawtooth', 0.044, spatial, 10, 4, 'sfx');
+    S.heavySlam({ subF0: 132, subF1: 28, durMs: 440, gain: 0.13, spatial, delayMs: 115, bus: 'sfx' });
+    S.noiseBurst({ durMs: 560, gain: 0.086, filterType: 'lowpass', f0: 1120, f1: 165, q: 1.5, pink: true, attackMs: 8, spatial, delayMs: 130, bus: 'sfx' });
+    S.zap({ f0: 2400, f1: 520, durMs: 95, gain: 0.044, spatial, delayMs: 280, bus: 'sfx' });
+  },
+  /**
+   * Legacy + combined towerDown hook: spatialized combat collapse on 'sfx' + global cue on 'announcer'.
+   */
   towerDown(ours = false, spatial = null) {
     if (throttled('tower', 400)) return;
-    S.heavySlam({ subF0: 120, subF1: 28, durMs: 420, gain: 0.125, spatial });
-    S.noiseBurst({ durMs: 520, gain: 0.08, filterType: 'lowpass', f0: 820, f1: 180, q: 1.4, pink: true, attackMs: 10, spatial, delayMs: 45 });
-    if (ours) {
-      S.tone(98, 420, 'sawtooth', 0.048, 8, spatial, 20);
-      S.tone(82.4, 540, 'sawtooth', 0.046, 10, spatial, 230);
-    } else {
-      S.digital({ notes: [523.3, 659.3, 784, 1046.5], stepMs: 78, durMs: 190, type: 'triangle', gain: 0.065, spatial, delayMs: 125 });
+    if (isAudible(spatial)) {
+      S.heavySlam({ subF0: 120, subF1: 28, durMs: 420, gain: 0.125, spatial, bus: 'sfx' });
+      S.noiseBurst({ durMs: 520, gain: 0.08, filterType: 'lowpass', f0: 820, f1: 180, q: 1.4, pink: true, attackMs: 10, spatial, delayMs: 45, bus: 'sfx' });
     }
+    enqueueAnnouncer('tower_down', { ours: !!ours });
+  },
+
+  /** Priority-queued match announcer stingers on 'announcer' bus with automatic BGM ducking. */
+  announcer(cue, opts = {}) {
+    return enqueueAnnouncer(cue, opts);
   },
 
   // ----- Champion-specific combat SFX -----
@@ -584,18 +1095,34 @@ export const AudioManager = {
   // ----- progression, economy & tactical cues -----
   levelUp() {
     if (throttled('lvlup', 250)) return;
-    S.whoosh({ f0: 540, f1: 2850, q: 2.8, durMs: 215, gain: 0.046, pink: true });
-    S.digital({ notes: [523.3, 659.3, 784, 1046.5, 1318.5], stepMs: 44, durMs: 215, type: 'triangle', gain: 0.065 });
+    S.whoosh({ f0: 540, f1: 2850, q: 2.8, durMs: 215, gain: 0.046, pink: true, bus: 'announcer' });
+    S.digital({ notes: [523.3, 659.3, 784, 1046.5, 1318.5], stepMs: 44, durMs: 215, type: 'triangle', gain: 0.065, bus: 'announcer' });
   },
   recallStart() {
     if (throttled('recstart', 200)) return;
-    S.digital({ notes: [440, 587.3, 659.3], stepMs: 62, durMs: 145, type: 'sine', gain: 0.048 });
-    S.whoosh({ f0: 360, f1: 1320, q: 3.4, durMs: 225, gain: 0.032, pink: true });
+    S.digital({ notes: [440, 587.3, 659.3], stepMs: 62, durMs: 145, type: 'sine', gain: 0.048, bus: 'sfx' });
+    S.whoosh({ f0: 360, f1: 1320, q: 3.4, durMs: 225, gain: 0.032, pink: true, bus: 'sfx' });
+  },
+  /** Escalating cyber-terminal channel hum for local recall (progress 0..1). */
+  recallChannelUpdate(progress) {
+    updateRecallChannel(progress);
+  },
+  stopRecallChannel() {
+    stopRecallChannel();
+  },
+  /** Interrupted / cancelled recall: stops channel hum and plays descending shatter chirp. */
+  recallCancel() {
+    stopRecallChannel();
+    if (throttled('reccancel', 180)) return;
+    S.sweep(680, 145, 190, 'sawtooth', 0.056, null, 0, 3, 'sfx');
+    S.noiseBurst({ durMs: 115, gain: 0.052, filterType: 'bandpass', f0: 2900, f1: 720, q: 3.8, pink: false, attackMs: 2, bus: 'sfx' });
+    S.sweep(240, 115, 120, 'square', 0.032, null, 35, 2, 'sfx');
   },
   recallDone() {
+    stopRecallChannel();
     if (throttled('recdone', 250)) return;
-    S.whoosh({ f0: 420, f1: 3250, q: 2.4, durMs: 195, gain: 0.068, pink: true });
-    S.digital({ notes: [659.3, 880, 1318.5], stepMs: 36, durMs: 225, type: 'sine', gain: 0.062, delayMs: 28 });
+    S.whoosh({ f0: 420, f1: 3250, q: 2.4, durMs: 195, gain: 0.068, pink: true, bus: 'sfx' });
+    S.digital({ notes: [659.3, 880, 1318.5], stepMs: 36, durMs: 225, type: 'sine', gain: 0.062, delayMs: 28, bus: 'sfx' });
   },
   shopBuy() {
     if (throttled('shopbuy', 70)) return;
@@ -608,14 +1135,54 @@ export const AudioManager = {
     S.tone(1568, 56, 'sine', 0.044, 2);
     S.tone(1174.7, 88, 'triangle', 0.04, 2, null, 42);
   },
-  ping(enemy = false) {
-    if (throttled(enemy ? 'pinge' : 'pinga', 140)) return;
-    if (enemy) {
-      S.tone(1318.5, 76, 'square', 0.056, 2);
-      S.tone(1568, 96, 'square', 0.06, 2, null, 92);
-    } else {
-      S.tone(880, 138, 'sine', 0.056, 4);
-      S.tone(1318.5, 175, 'sine', 0.048, 4, null, 65);
+  /**
+   * 5 distinct office-themed tactical pings routed on 'announcer' bus:
+   * 'default' | 'danger' | 'missing' | 'omw' | 'assist'
+   * Backward-compatible with legacy boolean argument (true -> 'danger', false -> 'default').
+   */
+  ping(kind = 'default', spatial = null) {
+    let k = kind;
+    if (k === true) k = 'danger';
+    else if (k === false || !k) k = 'default';
+    else k = String(k).toLowerCase();
+
+    if (!isAudible(spatial) || throttled('ping:' + k, 110)) return;
+    const B = 'announcer';
+
+    switch (k) {
+      case 'danger':
+        // Urgent dual-tone pager buzz (988 Hz / 740 Hz x2, square-filtered, 220 ms)
+        filteredTone({ freq: 988, durMs: 52, type: 'square', gain: 0.052, cutoff: 2200, attackMs: 2, delayMs: 0, spatial, bus: B });
+        filteredTone({ freq: 740, durMs: 52, type: 'square', gain: 0.048, cutoff: 2100, attackMs: 2, delayMs: 52, spatial, bus: B });
+        filteredTone({ freq: 988, durMs: 52, type: 'square', gain: 0.054, cutoff: 2200, attackMs: 2, delayMs: 112, spatial, bus: B });
+        filteredTone({ freq: 740, durMs: 58, type: 'square', gain: 0.05, cutoff: 2100, attackMs: 2, delayMs: 164, spatial, bus: B });
+        break;
+
+      case 'missing':
+        // Rising inquisitive 2-note chime (587 Hz -> 784 Hz, triangle, 180 ms)
+        S.tone(587.3, 95, 'triangle', 0.058, 3, spatial, 0, B);
+        S.sweep(587.3, 784.0, 105, 'triangle', 0.054, spatial, 75, 3, B);
+        break;
+
+      case 'omw':
+        // Crisp 3-note ascending deploy arpeggio (523 -> 659 -> 1047 Hz, 210 ms)
+        S.digital({ notes: [523.3, 659.3, 1046.5], stepMs: 55, durMs: 100, type: 'triangle', gain: 0.062, spatial, bus: B });
+        break;
+
+      case 'assist':
+        // Warm double bell chime (659 Hz -> 880 Hz, sine + harmonic, 190 ms)
+        S.tone(659.3, 110, 'sine', 0.06, 3, spatial, 0, B);
+        S.tone(1318.5, 85, 'triangle', 0.024, 3, spatial, 0, B);
+        S.tone(880.0, 125, 'sine', 0.064, 3, spatial, 80, B);
+        S.tone(1760.0, 95, 'triangle', 0.026, 3, spatial, 80, B);
+        break;
+
+      case 'default':
+      default:
+        // Single clean sine/triangle chirp (880 Hz -> 1175 Hz, 90 ms)
+        S.sweep(880, 1175, 90, 'sine', 0.062, spatial, 0, 3, B);
+        S.tone(1175, 72, 'triangle', 0.036, 2, spatial, 55, B);
+        break;
     }
   },
   trapTrigger(spatial = null) {

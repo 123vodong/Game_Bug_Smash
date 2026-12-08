@@ -1,0 +1,26 @@
+{
+  "skills": {
+    "audio-design": {
+      "commit": "38c4a0267b7fc7e454a53186992ba30d209f04ac",
+      "computedHash": "7003d643b81eb827300c05e4d587f0d0a2b9933af571b02daf7135b12aca9fd9",
+      "skillPath": "skills/disciplines/audio-design/SKILL.md",
+      "source": "gamedev-skills/awesome-gamedev-agent-skills",
+      "sourceType": "github"
+    },
+    "build-game-audio-feedback": {
+      "commit": "6f5ed48224e2ae56f5f9b18cbbd804dbfc233076",
+      "computedHash": "80fad632da978194758698c9f8e75ad0c8d45bf3a7ba267fcd75e30f7a1c1391",
+      "skillPath": "agent-skills/game-development/build-game-audio-feedback/SKILL.md",
+      "source": "MengTo/Skills",
+      "sourceType": "github"
+    },
+    "ui-sound-design": {
+      "commit": "6cb4be41a19a5556ffd94f04e641e18b623ac483",
+      "computedHash": "1bfab6446d0d277aba585282fef697bc56d1ac08d257a427932fb17343b807fc",
+      "skillPath": "skills/ui-sound-design/SKILL.md",
+      "source": "dannyjpwilliams/ui-sound-design-skill",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

@@ -4,9 +4,11 @@
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 //
 // createCamera({THREE, canvas, source, mode}) -> { camera, update(dtSec, shake), resize(w,h), dispose,
-//   locked, setLock(b), toggleLock(), panTo(x,y), endPeek(), zoom,
-//   addTrauma(amount, dirX, dirZ), pulseFov(deltaDeg, dur), punchFov(deltaDeg, dur),
-//   setReducedMotion(flag), reducedMotion, trauma, fovOffset }
+//   locked, setLock(b), setLocked(b), toggleLock(), panTo(x,y), endPeek(), zoom,
+//   focusEvent(simX, simY, opts), clearFocusEvent(), setFollowId(id), getFollowId(),
+//   setEdgeSpeedMul(v), setShake(enabled), addTrauma(amount, dirX, dirZ),
+//   pulseFov(deltaDeg, dur), punchFov(deltaDeg, dur), setReducedMotion(flag),
+//   reducedMotion, trauma, fovOffset }
 // Scene units: sim px * 0.01, sim y -> scene z (same as Renderer). The follow target comes from camera.userData.pred
 // (set by Input.js each frame, sim px: the predicted own position) and falls back to the server position of
 // source.localId. The api is also reachable as camera.userData.cam (Input.js uses it for Y / minimap peek).
@@ -38,9 +40,13 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
   camera.userData = camera.userData || {};
   const target = new THREE.Vector3(30, 0, 30);    // current smoothed look-at (ground)
   const free = new THREE.Vector3(30, 0, 30);      // free-camera desired look-at
+  const focusTarget = new THREE.Vector3(30, 0, 30);
+  const lastFollowPos = new THREE.Vector3(30, 0, 30);
   let locked = true, peek = false, centerHeld = false;
   let zoom = ZOOM_DEFAULT, zoomGoal = ZOOM_DEFAULT, zoomVel = 0, inited = false;
-  let panVelX = 0, panVelZ = 0;
+  let panVelX = 0, panVelZ = 0, edgeSpeedMul = 1.0, shakeEnabled = true;
+  let followId = null, hasLastFollow = false;
+  let focusActive = false, focusLeft = 0;
   let w = 1280, h = 720, px = -1, py = -1, pin = false, ptype = 'mouse', midDrag = null, disposed = false;
   let shakeT = 0, trauma = 0, traumaDirX = 0, traumaDirZ = 0;
   let fovOffset = 0, fovVel = 0, fovOmega = 16;
@@ -54,6 +60,21 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
 
   const clampW = (v) => Math.max(0, Math.min(WORLD_MAX, v));
   const followPoint = (out) => {
+    if (followId != null) {
+      const st = source && source.state ? source.state() : null;
+      const ch = st && st.champions && st.champions.get && st.champions.get(followId);
+      if (ch && Number.isFinite(ch.x) && Number.isFinite(ch.y)) {
+        lastFollowPos.set(clampW(ch.x * S), 0, clampW((ch.y + FOLLOW_Y_PX) * S));
+        hasLastFollow = true;
+        out.copy(lastFollowPos);
+        return true;
+      }
+      if (hasLastFollow) {
+        out.copy(lastFollowPos);
+        return true;
+      }
+      return false;
+    }
     const p = camera.userData.pred;
     let x, y;
     if (p) { x = p.x; y = p.y; } else {
@@ -65,7 +86,7 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
   const unitsPerPx = () => (2 * zoom * Math.tan(FOV * Math.PI / 360)) / Math.max(1, h); // ground units per screen px (horizontal)
 
   function addTrauma(amount = 0.25, dirX = 0, dirZ = 0) {
-    if (reducedMotion) return;
+    if (reducedMotion || !shakeEnabled) return;
     const a = Number(amount);
     if (!Number.isFinite(a) || a <= 0) return;
     trauma = Math.min(1, trauma + a);
@@ -112,21 +133,96 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
     }
   }
 
+  function focusEvent(simX, simY, { zoom: targetZoom = 14.5, dur = 3.0 } = {}) {
+    if (!Number.isFinite(simX) || !Number.isFinite(simY)) return;
+    focusActive = true;
+    focusLeft = Math.max(0.1, Number(dur) || 3.0);
+    focusTarget.set(clampW(simX * S), 0, clampW(simY * S));
+    peek = false;
+    midDrag = null;
+    panVelX = 0;
+    panVelZ = 0;
+    inited = true;
+    if (reducedMotion) {
+      // Reduced motion: snap target immediately, keep current zoomGoal unchanged, zero shake/FOV punch.
+      target.copy(focusTarget);
+      free.copy(focusTarget);
+    } else if (Number.isFinite(targetZoom)) {
+      zoomGoal = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, targetZoom));
+    }
+  }
+
+  function clearFocusEvent() {
+    focusActive = false;
+    focusLeft = 0;
+    panVelX = 0;
+    panVelZ = 0;
+    free.copy(target);
+  }
+
+  function setFollowId(id) {
+    if (id === null || id === undefined || id === '') {
+      followId = null;
+      hasLastFollow = false;
+      return;
+    }
+    followId = id;
+    hasLastFollow = false;
+    peek = false;
+    midDrag = null;
+    panVelX = 0;
+    panVelZ = 0;
+  }
+
+  function getFollowId() {
+    return followId;
+  }
+
+  function setEdgeSpeedMul(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return;
+    edgeSpeedMul = Math.max(0.4, Math.min(2.0, n));
+  }
+
+  function setShake(enabled) {
+    shakeEnabled = !!enabled;
+    if (!shakeEnabled) {
+      trauma = 0;
+      traumaDirX = 0;
+      traumaDirZ = 0;
+    }
+  }
+
+  function setLock(b) {
+    locked = !!b; peek = false; panVelX = 0; panVelZ = 0;
+    if (!locked) free.copy(target);
+    try { window.localStorage.setItem(LOCK_KEY, locked ? '1' : '0'); } catch (_) { /* session only */ }
+  }
+
   const api = {
     get locked() { return locked; },
     get zoom() { return zoomGoal; },
     get reducedMotion() { return reducedMotion; },
     get trauma() { return trauma; },
     get fovOffset() { return fovOffset; },
-    setLock(b) {
-      locked = !!b; peek = false; panVelX = 0; panVelZ = 0;
-      if (!locked) free.copy(target);
-      try { window.localStorage.setItem(LOCK_KEY, locked ? '1' : '0'); } catch (_) { /* session only */ }
-    },
-    toggleLock() { api.setLock(!locked); },
+    get edgeSpeedMul() { return edgeSpeedMul; },
+    get shakeEnabled() { return shakeEnabled; },
+    setLock,
+    setLocked: setLock,
+    toggleLock() { setLock(!locked); },
     /** minimap drag: look at sim point (x,y) without changing the lock preference */
-    panTo(x, y) { peek = true; panVelX = 0; panVelZ = 0; free.set(clampW(x * S), 0, clampW(y * S)); },
+    panTo(x, y) {
+      if (focusActive) return;
+      if (followId != null) { followId = null; hasLastFollow = false; }
+      peek = true; panVelX = 0; panVelZ = 0; free.set(clampW(x * S), 0, clampW(y * S));
+    },
     endPeek() { peek = false; panVelX = 0; panVelZ = 0; if (!locked) free.copy(target); },
+    focusEvent,
+    clearFocusEvent,
+    setFollowId,
+    getFollowId,
+    setEdgeSpeedMul,
+    setShake,
     addTrauma,
     pulseFov,
     punchFov: pulseFov,
@@ -137,6 +233,7 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
   const rel = (ev) => { const r = canvas.getBoundingClientRect(); px = ev.clientX - r.left; py = ev.clientY - r.top; pin = px >= 0 && py >= 0 && px <= r.width && py <= r.height; ptype = ev.pointerType || 'mouse'; };
   const onMove = (ev) => {
     rel(ev);
+    if (focusActive) { midDrag = null; return; }
     if (midDrag) {
       if (!(ev.buttons & 4)) { midDrag = null; return; }
       const u = unitsPerPx();
@@ -147,9 +244,11 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
   };
   const onDown = (ev) => {
     rel(ev);
+    if (focusActive) return;
     if (ev.button === 1 && ptype === 'mouse') { // middle-drag pans (and frees) the camera
       ev.preventDefault();
-      if (locked) api.setLock(false);
+      if (followId != null) { followId = null; hasLastFollow = false; }
+      if (locked) setLock(false);
       panVelX = 0; panVelZ = 0;
       midDrag = { px, py, fx: target.x, fz: target.z }; free.copy(target);
     }
@@ -158,6 +257,7 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
   const onLeave = () => { pin = false; };
   const onWheel = (ev) => {
     ev.preventDefault();
+    if (focusActive) return;
     zoomGoal = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoomGoal * Math.exp(ev.deltaY * 0.0012)));
   };
   const typing = (ev) => { const t = ev.target; return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable); };
@@ -196,42 +296,68 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
       }
     }
 
-    const have = followPoint(want);
-    if (have) {
-      if (!inited) { inited = true; target.copy(want); free.copy(want); }
-      const follow = centerHeld || (locked && !peek);
-      if (follow) {
-        panVelX = 0;
-        panVelZ = 0;
-        target.lerp(want, approach(dt, centerHeld ? 14 : 7));
-        free.copy(target);
+    if (focusActive) {
+      focusLeft -= dt;
+      panVelX = 0;
+      panVelZ = 0;
+      if (reducedMotion) {
+        target.copy(focusTarget);
       } else {
-        // Smooth proportional edge pan with 110ms exponential inertia decay (free camera, mouse only)
-        if (peek || midDrag) {
+        target.lerp(focusTarget, approach(dt, 3.2));
+      }
+      free.copy(target);
+      if (focusLeft <= 0) {
+        focusActive = false;
+        focusLeft = 0;
+      }
+    } else {
+      let edgeX = 0, edgeY = 0;
+      if (pin && ptype === 'mouse' && !(px === 0 && py === 0)) {
+        if (px < EDGE_PX) edgeX = -smoothstep(0, EDGE_PX, EDGE_PX - px);
+        else if (px > w - EDGE_PX) edgeX = smoothstep(0, EDGE_PX, EDGE_PX - (w - px));
+        if (py < EDGE_PX) edgeY = -smoothstep(0, EDGE_PX, EDGE_PX - py);
+        else if (py > h - EDGE_PX) edgeY = smoothstep(0, EDGE_PX, EDGE_PX - (h - py));
+      }
+      // Edge-panning releases spectator followId seamlessly into free-cam.
+      if (followId != null && !centerHeld && !peek && !midDrag && (edgeX !== 0 || edgeY !== 0)) {
+        followId = null;
+        hasLastFollow = false;
+        locked = false;
+        free.copy(target);
+      }
+
+      const have = followPoint(want);
+      const isSpectatorFree = !have && (!locked || peek || midDrag || (source && source.isSpectator));
+      if (have || isSpectatorFree) {
+        if (have && !inited) { inited = true; target.copy(want); free.copy(want); }
+        const follow = have && (centerHeld || ((locked || followId != null) && !peek));
+        if (follow) {
           panVelX = 0;
           panVelZ = 0;
+          target.lerp(want, approach(dt, centerHeld ? 14 : 7));
+          free.copy(target);
         } else {
-          let edgeX = 0, edgeY = 0;
-          if (pin && ptype === 'mouse' && !(px === 0 && py === 0)) {
-            if (px < EDGE_PX) edgeX = -smoothstep(0, EDGE_PX, EDGE_PX - px);
-            else if (px > w - EDGE_PX) edgeX = smoothstep(0, EDGE_PX, EDGE_PX - (w - px));
-            if (py < EDGE_PX) edgeY = -smoothstep(0, EDGE_PX, EDGE_PX - py);
-            else if (py > h - EDGE_PX) edgeY = smoothstep(0, EDGE_PX, EDGE_PX - (h - py));
+          // Smooth proportional edge pan with 110ms exponential inertia decay (free camera, mouse only)
+          if (peek || midDrag) {
+            panVelX = 0;
+            panVelZ = 0;
+          } else {
+            const u = unitsPerPx();
+            const spd = EDGE_SPEED * edgeSpeedMul;
+            const wantVx = edgeX * spd * u;
+            const wantVz = edgeY * spd * u / Math.sin(PITCH);
+            const blend = approach(dt, 1 / PAN_DECAY_TAU);
+            panVelX += (wantVx - panVelX) * blend;
+            panVelZ += (wantVz - panVelZ) * blend;
+            if (Math.abs(panVelX) < 1e-4) panVelX = 0;
+            if (Math.abs(panVelZ) < 1e-4) panVelZ = 0;
+            if (panVelX !== 0 || panVelZ !== 0) {
+              free.x = clampW(free.x + panVelX * dt);
+              free.z = clampW(free.z + panVelZ * dt);
+            }
           }
-          const u = unitsPerPx();
-          const wantVx = edgeX * EDGE_SPEED * u;
-          const wantVz = edgeY * EDGE_SPEED * u / Math.sin(PITCH);
-          const blend = approach(dt, 1 / PAN_DECAY_TAU);
-          panVelX += (wantVx - panVelX) * blend;
-          panVelZ += (wantVz - panVelZ) * blend;
-          if (Math.abs(panVelX) < 1e-4) panVelX = 0;
-          if (Math.abs(panVelZ) < 1e-4) panVelZ = 0;
-          if (panVelX !== 0 || panVelZ !== 0) {
-            free.x = clampW(free.x + panVelX * dt);
-            free.z = clampW(free.z + panVelZ * dt);
-          }
+          target.lerp(free, approach(dt, 16));
         }
-        target.lerp(free, approach(dt, 16));
       }
     }
 
@@ -267,7 +393,8 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
     }
 
     // Deterministic squared-trauma + legacy shake evaluation (zero Math.random)
-    if (reducedMotion) {
+    const noShake = reducedMotion || !shakeEnabled;
+    if (noShake) {
       trauma = 0;
       traumaDirX = 0;
       traumaDirZ = 0;
@@ -279,8 +406,8 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
       }
     }
 
-    const legacyAmp = reducedMotion ? 0 : Math.min(MAX_TRAUMA_POS, Math.max(0, Number(shake) || 0));
-    const traumaSq = reducedMotion ? 0 : trauma * trauma;
+    const legacyAmp = noShake ? 0 : Math.min(MAX_TRAUMA_POS, Math.max(0, Number(shake) || 0));
+    const traumaSq = noShake ? 0 : trauma * trauma;
     const traumaAmp = traumaSq * MAX_TRAUMA_POS;
     const amp = Math.min(MAX_TRAUMA_POS, Math.max(traumaAmp, legacyAmp));
     const d = zoom;
@@ -311,6 +438,9 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
   }
   function dispose() {
     if (disposed) return; disposed = true;
+    clearFocusEvent();
+    followId = null;
+    hasLastFollow = false;
     canvas.removeEventListener('pointerdown', onDown);
     removeEventListener('pointermove', onMove);
     removeEventListener('pointerup', onUp);
@@ -330,10 +460,19 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
     dispose,
     get locked() { return locked; },
     setLock: api.setLock,
+    setLocked: api.setLocked,
     toggleLock: api.toggleLock,
     panTo: api.panTo,
     endPeek: api.endPeek,
     get zoom() { return zoomGoal; },
+    focusEvent: api.focusEvent,
+    clearFocusEvent: api.clearFocusEvent,
+    setFollowId: api.setFollowId,
+    getFollowId: api.getFollowId,
+    setEdgeSpeedMul: api.setEdgeSpeedMul,
+    setShake: api.setShake,
+    get edgeSpeedMul() { return edgeSpeedMul; },
+    get shakeEnabled() { return shakeEnabled; },
     addTrauma: api.addTrauma,
     pulseFov: api.pulseFov,
     punchFov: api.punchFov,

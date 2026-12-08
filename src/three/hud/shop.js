@@ -1,15 +1,26 @@
-// hud/shop.js - Cyber-IDE Office Supply Store (C8) & shared vector HUD/Item/Stat SVG registry.
-// Grid + category tabs + detail card (SVG stats / clickable recipe tree / passive) + hover tooltip
-// + inventory with refund prices, recommended build, can-afford glow, 10 s undo, touch support.
-// Zero raw emoji characters anywhere.
+// hud/shop.js - LoL (Patch 14.19+) + AoV Office Supply Store & shared vector HUD/Item/Stat SVG registry.
+// Full-color 48x48 item icons, atomic multi-component right-click/double-click smart-buy, auto-queue
+// circular HUD progress ring, real server-backed 100% Undo, compact LoL All-Items icon grid, and
+// interactive build tree. Zero raw emoji characters anywhere.
 // Author: Duke Nguyen <duc.nguyen@onethesis.com>
 import { CHAMPIONS } from '../../../shared/moba/champions.js';
-import { ITEMS, SHOP_ORDER, recipePlan, buyBlocker } from '../../../shared/moba/items.js';
-import { sellValue, INVENTORY_SLOTS, SELL_UNDO_MS, SELL_REFUND_PCT } from '../../../shared/moba/rules.js';
+import {
+  ITEMS,
+  SHOP_ORDER,
+  recipePlan,
+  buyBlocker,
+  missingComponents,
+  smartBuyPlan,
+  itemMatchesFilter,
+  situationalCountersFor,
+} from '../../../shared/moba/items.js';
+import { sellValue, INVENTORY_SLOTS, SELL_REFUND_PCT } from '../../../shared/moba/rules.js';
 import { AudioManager } from '../../core/AudioManager.js';
 import { t, tText, getLang, onLangChange } from '../../core/I18n.js';
 import { esc, TIER_CSS, buildsInto } from './tooltip.js';
 import { UI_ICONS, champCrestSvg } from './select-icons.js';
+import { ITEM_ICONS_A } from './item-icons-a.js';
+import { ITEM_ICONS_B, ITEM_FALLBACK_SVG } from './item-icons-b.js';
 
 const _svgCache = new Map();
 
@@ -18,9 +29,12 @@ function resizeSvgCached(group, key, rawSvg, size) {
   const ck = `${group}:${key}:${s}`;
   let out = _svgCache.get(ck);
   if (out === undefined) {
-    out = rawSvg
-      .replace(/width="[^"]*"/, `width="${s}"`)
-      .replace(/height="[^"]*"/, `height="${s}"`);
+    out = String(rawSvg || '').replace(/<svg\b([^>]*)>/i, (_, attrs) => {
+      let a = attrs;
+      a = /\bwidth="[^"]*"/i.test(a) ? a.replace(/\bwidth="[^"]*"/i, `width="${s}"`) : `${a} width="${s}"`;
+      a = /\bheight="[^"]*"/i.test(a) ? a.replace(/\bheight="[^"]*"/i, `height="${s}"`) : `${a} height="${s}"`;
+      return `<svg${a}>`;
+    });
     _svgCache.set(ck, out);
   }
   return out;
@@ -33,7 +47,7 @@ export function iconHtml(svgStr, size = 16, extraClass = '', color = '') {
   return `<span class="${cls}" style="width:${s}px;height:${s}px${col}">${svgStr}</span>`;
 }
 
-// ── Crisp inline Stat Vector Icons (20x20 viewBox, currentColor) ──
+// -- Crisp inline Stat Vector Icons (20x20 viewBox, currentColor) --
 export const STAT_ICONS = {
   ad: UI_ICONS.sword,
   ap: UI_ICONS.spark,
@@ -54,17 +68,53 @@ export const STAT_ICONS = {
   gold: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><polygon points="10,2.2 16.6,6 16.6,14 10,17.8 3.4,14 3.4,6" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.2"/><polygon points="10,5.6 13.6,7.8 13.6,12.2 10,14.4 6.4,12.2 6.4,7.8" fill="currentColor" fill-opacity="0.55"/></svg>',
   cs: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><ellipse cx="10" cy="11" rx="4.4" ry="5.5" stroke="currentColor" stroke-width="1.6" fill="currentColor" fill-opacity="0.18"/><line x1="10" y1="5.5" x2="10" y2="16.5" stroke="currentColor" stroke-width="1.4"/><path d="M8.2 5.6L6.6 3.2M11.8 5.6L13.4 3.2M5.6 9H3M14.4 9H17M5.6 12.2H3.2M14.4 12.2H16.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
   kda: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M4.2 15.8L15.4 4.6M12.2 4.2L15.8 4.2L15.8 7.8M15.8 15.8L4.6 4.6M7.8 4.2L4.2 4.2L4.2 7.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  crit: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="7.2" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.5V5.8M12 18.2V21.5M2.5 12H5.8M18.2 12H21.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M12 8.2L13.3 10.7L15.8 12L13.3 13.3L12 15.8L10.7 13.3L8.2 12L10.7 10.7L12 8.2Z" fill="currentColor"/></svg>',
   tower: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><rect x="5" y="2.8" width="10" height="4.2" rx="0.8" stroke="currentColor" stroke-width="1.5"/><rect x="5" y="8" width="10" height="4.2" rx="0.8" stroke="currentColor" stroke-width="1.5"/><rect x="5" y="13.2" width="10" height="4.2" rx="0.8" stroke="currentColor" stroke-width="1.5"/><circle cx="7.4" cy="4.9" r="0.8" fill="currentColor"/><circle cx="7.4" cy="10.1" r="0.8" fill="currentColor"/><circle cx="7.4" cy="15.3" r="0.8" fill="currentColor"/></svg>',
   core: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><polygon points="10,2.2 17.8,10 10,17.8 2.2,10" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.18"/><polygon points="10,6 14,10 10,14 6,10" fill="currentColor"/></svg>',
 };
+STAT_ICONS.mp = STAT_ICONS.mana;
+STAT_ICONS.cdr = STAT_ICONS.haste;
+STAT_ICONS.ls = STAT_ICONS.lifesteal;
 
-// ── Crisp inline HUD Action & State Vector Icons (20x20 viewBox) ──
+// -- Crisp inline HUD Action & State Vector Icons (zero raw emojis) --
 export const HUD_ICONS = {
   shop: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M3 4.2H5.4L7.1 12.6H15.2L17 6.4H6.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="8.2" cy="15.8" r="1.3" fill="currentColor"/><circle cx="14.2" cy="15.8" r="1.3" fill="currentColor"/></svg>',
   undo: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M7.6 5.4L3.8 9L7.6 12.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.6 9H12.2C14.6 9 16.4 10.6 16.4 12.7C16.4 14.8 14.6 16.2 12.2 16.2H9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
-  close: UI_ICONS.close,
-  check: UI_ICONS.check,
-  star: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><polygon points="10,2.4 12.3,7.3 17.6,8 13.7,11.7 14.7,17 10,14.4 5.3,17 6.3,11.7 2.4,8 7.7,7.3" stroke="currentColor" stroke-width="1.5" fill="currentColor" fill-opacity="0.28" stroke-linejoin="round"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><rect x="6" y="4.5" width="4.2" height="15" rx="1.2" stroke="currentColor" stroke-width="2" fill="currentColor" fill-opacity="0.18"/><rect x="13.8" y="4.5" width="4.2" height="15" rx="1.2" stroke="currentColor" stroke-width="2" fill="currentColor" fill-opacity="0.18"/></svg>',
+  play: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M6.8 4.6L19.4 12L6.8 19.4V4.6Z" stroke="currentColor" stroke-width="2" fill="currentColor" fill-opacity="0.24" stroke-linejoin="round"/></svg>',
+  door: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M13.5 4.2H6.2C5.2 4.2 4.5 5 4.5 6V18C4.5 19 5.2 19.8 6.2 19.8H13.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M10.5 12H20M16.6 8.6L20 12L16.6 15.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  close: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M6 6L18 18M18 6L6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  check: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M4.8 12.6L9.6 17.4L19.4 7.2" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  chat: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M4.2 5.4H19.8C20.5 5.4 21 5.9 21 6.6V15.4C21 16.1 20.5 16.6 19.8 16.6H9.4L5 20.2V16.6H4.2C3.5 16.6 3 16.1 3 15.4V6.6C3 5.9 3.5 5.4 4.2 5.4Z" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.14" stroke-linejoin="round"/><path d="M7.5 9.8H16.5M7.5 13H13.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  menu: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M4 6.5H20M4 12H20M4 17.5H20" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  flag: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M5.5 20.5V4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M5.5 4.8H18.5L15.6 9.2L18.5 13.6H5.5" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.2" stroke-linejoin="round"/></svg>',
+  trophy: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M7 4.2H17V10.4C17 13.2 14.8 15.4 12 15.4C9.2 15.4 7 13.2 7 10.4V4.2Z" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.18" stroke-linejoin="round"/><path d="M7 6.2H4.2V8.8C4.2 10.4 5.4 11.6 7 11.6M17 6.2H19.8V8.8C19.8 10.4 18.6 11.6 17 11.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 15.4V19.6M8.2 19.8H15.8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  chart: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M3.5 19.5H20.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><rect x="5.2" y="12.2" width="3.2" height="7.3" rx="0.7" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.22"/><rect x="10.4" y="8" width="3.2" height="11.5" rx="0.7" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.22"/><rect x="15.6" y="4.5" width="3.2" height="15" rx="0.7" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.22"/></svg>',
+  medal: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M8.2 3.5L10.4 9.2M15.8 3.5L13.6 9.2M7.2 3.5H16.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="14.5" r="5.6" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.18"/><circle cx="12" cy="14.5" r="2" fill="currentColor"/></svg>',
+  rankUp: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M5.5 11.5L12 5L18.5 11.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5.5 18L12 11.5L18.5 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="0.65"/></svg>',
+  rankDown: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M5.5 6L12 12.5L18.5 6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="0.65"/><path d="M5.5 12.5L12 19L18.5 12.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  star: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><polygon points="12,3.2 14.7,8.8 20.8,9.6 16.4,13.9 17.5,20 12,17 6.5,20 7.6,13.9 3.2,9.6 9.3,8.8" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.22" stroke-linejoin="round"/></svg>',
+  starFilled: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><polygon points="12,3.2 14.7,8.8 20.8,9.6 16.4,13.9 17.5,20 12,17 6.5,20 7.6,13.9 3.2,9.6 9.3,8.8" stroke="currentColor" stroke-width="1.6" fill="currentColor" stroke-linejoin="round"/></svg>',
+  clipboard: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><rect x="5.2" y="5.4" width="13.6" height="15.2" rx="1.8" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.14"/><rect x="8.8" y="3.2" width="6.4" height="3.6" rx="1" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.25"/><path d="M8.6 11.2H15.4M8.6 14.8H15.4M8.6 18H12.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+  sparkle: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M12 2.8L14.3 9.7L21.2 12L14.3 14.3L12 21.2L9.7 14.3L2.8 12L9.7 9.7L12 2.8Z" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.26" stroke-linejoin="round"/><path d="M18.4 4.2V7.2M16.9 5.7H19.9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  bot: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><rect x="4.2" y="7.6" width="15.6" height="11.6" rx="2.6" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.14"/><line x1="12" y1="7.6" x2="12" y2="4.2" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="12" cy="3.4" r="1.2" fill="currentColor"/><circle cx="8.8" cy="12.8" r="1.4" fill="currentColor"/><circle cx="15.2" cy="12.8" r="1.4" fill="currentColor"/><line x1="8.8" y1="16.2" x2="15.2" y2="16.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+  bug: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><ellipse cx="12" cy="13.4" rx="5" ry="6.2" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.18"/><path d="M9.4 7.8C9.4 6 10.6 4.8 12 4.8C13.4 4.8 14.6 6 14.6 7.8" stroke="currentColor" stroke-width="1.8"/><line x1="12" y1="7.4" x2="12" y2="19.6" stroke="currentColor" stroke-width="1.6"/><path d="M9.6 5.2L7.4 3.4M14.4 5.2L16.6 3.4M7 10.8H3.8M20.2 10.8H17M6.8 14.2H3.6M20.4 14.2H17.2M7.6 17.4L4.8 19.2M16.4 17.4L19.2 19.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+  chair: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><rect x="7.4" y="3.6" width="9.2" height="8.4" rx="2" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.16"/><path d="M6.2 14.2H17.8M12 14.2V19.6M7.8 19.8H16.2" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
+  tower: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><rect x="5.4" y="3.2" width="13.2" height="5" rx="1" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.16"/><rect x="5.4" y="9.5" width="13.2" height="5" rx="1" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.16"/><rect x="5.4" y="15.8" width="13.2" height="5" rx="1" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.16"/><circle cx="8.6" cy="5.7" r="1.1" fill="currentColor"/><circle cx="8.6" cy="12" r="1.1" fill="currentColor"/><circle cx="8.6" cy="18.3" r="1.1" fill="currentColor"/></svg>',
+  sliders: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M4 6.5H20M4 12H20M4 17.5H20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="9" cy="6.5" r="2.2" stroke="currentColor" stroke-width="1.8" fill="currentColor"/><circle cx="15.5" cy="12" r="2.2" stroke="currentColor" stroke-width="1.8" fill="currentColor"/><circle cx="10.5" cy="17.5" r="2.2" stroke="currentColor" stroke-width="1.8" fill="currentColor"/></svg>',
+  keyboard: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><rect x="2.8" y="6" width="18.4" height="12" rx="2" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.14"/><path d="M6 9.8H7.8M10 9.8H11.8M14 9.8H15.8M17.8 9.8H18.4M6 12.8H7.8M10 12.8H11.8M14 12.8H15.8M7.2 15.4H16.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  camera: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M3.4 8.2C3.4 7.1 4.3 6.2 5.4 6.2H8L9.6 4.2H14.4L16 6.2H18.6C19.7 6.2 20.6 7.1 20.6 8.2V17.4C20.6 18.5 19.7 19.4 18.6 19.4H5.4C4.3 19.4 3.4 18.5 3.4 17.4V8.2Z" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.14" stroke-linejoin="round"/><circle cx="12" cy="12.8" r="3.4" stroke="currentColor" stroke-width="1.8"/></svg>',
+  stackTrace: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.14"/><line x1="3" y1="8.4" x2="21" y2="8.4" stroke="currentColor" stroke-width="1.6"/><path d="M6.8 11.8L9.4 14L6.8 16.2M11.6 12.4H17.4M11.6 15.8H15.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  spectate: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M2.4 12C4.8 7.6 8.2 5.6 12 5.6C15.8 5.6 19.2 7.6 21.6 12C19.2 16.4 15.8 18.4 12 18.4C8.2 18.4 4.8 16.4 2.4 12Z" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.14"/><circle cx="12" cy="12" r="3.2" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/></svg>',
+  pingDefault: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="8.2" stroke="currentColor" stroke-width="1.8" opacity="0.55"/><circle cx="12" cy="12" r="4.6" stroke="currentColor" stroke-width="1.9"/><circle cx="12" cy="12" r="1.7" fill="currentColor"/></svg>',
+  pingDanger: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M12 3.4L20.8 19.2H3.2L12 3.4Z" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.18" stroke-linejoin="round"/><line x1="12" y1="9.2" x2="12" y2="14" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/><circle cx="12" cy="16.8" r="1.15" fill="currentColor"/></svg>',
+  pingMissing: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.8" stroke-dasharray="3.2 2.4"/><path d="M9.6 9.6C9.6 8.2 10.7 7.2 12.1 7.2C13.5 7.2 14.5 8.1 14.5 9.4C14.5 10.6 13.6 11.2 12.6 11.8C12.1 12.1 11.9 12.5 11.9 13.2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="16.5" r="1.15" fill="currentColor"/></svg>',
+  pingOmw: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M7 5.2L12 10.2L17 5.2" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" opacity="0.65"/><path d="M7 10.4L12 15.4L17 10.4" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><ellipse cx="12" cy="18.6" rx="6.8" ry="2.2" stroke="currentColor" stroke-width="1.7"/></svg>',
+  pingAssist: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="8.4" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.14"/><path d="M12 7.4V16.6M7.4 12H16.6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  stun: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M12 12C12 10.4 13.6 9.6 14.8 10.4C16.4 11.4 16.4 14.2 14.6 15.4C12 17 8.4 15.8 7.4 13C6.2 9.4 8.6 5.6 12.6 5.2C16.8 4.8 20 8.2 19.8 12.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="5.2" cy="6.8" r="1.2" fill="currentColor"/><circle cx="18.4" cy="18" r="1.2" fill="currentColor"/></svg>',
+  silence: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M5.2 6.2H18.8C19.6 6.2 20.2 6.8 20.2 7.6V14.8C20.2 15.6 19.6 16.2 18.8 16.2H10.2L6.2 19.4V16.2H5.2C4.4 16.2 3.8 15.6 3.8 14.8V7.6C3.8 6.8 4.4 6.2 5.2 6.2Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><line x1="4.4" y1="19.6" x2="19.6" y2="4.4" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>',
+  retreat: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M9.4 6.2L4.2 11.4L9.4 16.6" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/><path d="M5.2 11.4H14.6C17.4 11.4 19.6 13.4 19.6 16C19.6 18 18.2 19.4 16.2 19.8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  swap: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M4.5 8.2H19M15.2 4.6L19.2 8.2L15.2 11.8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M19.5 15.8H5M8.8 12.2L4.8 15.8L8.8 19.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   skull: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M4.2 9.4C4.2 5.9 6.8 3.2 10 3.2C13.2 3.2 15.8 5.9 15.8 9.4C15.8 11.6 14.7 13.3 13.4 14.2V16.6H6.6V14.2C5.3 13.3 4.2 11.6 4.2 9.4Z" stroke="currentColor" stroke-width="1.6" fill="currentColor" fill-opacity="0.14"/><circle cx="7.8" cy="9.6" r="1.3" fill="currentColor"/><circle cx="12.2" cy="9.6" r="1.3" fill="currentColor"/><path d="M8.6 16.6V14.2M11.4 16.6V14.2" stroke="currentColor" stroke-width="1.4"/></svg>',
   bulb: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M10 2.8C6.9 2.8 4.6 5.1 4.6 8.1C4.6 10.1 5.8 11.6 7.2 12.8V14.8H12.8V12.8C14.2 11.6 15.4 10.1 15.4 8.1C15.4 5.1 13.1 2.8 10 2.8Z" stroke="currentColor" stroke-width="1.6" fill="currentColor" fill-opacity="0.16"/><line x1="7.8" y1="17.2" x2="12.2" y2="17.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
   recall: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M3.2 9.8L10 3.6L16.8 9.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M5.4 8.4V16.4H14.6V8.4" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><rect x="8.6" y="11.6" width="2.8" height="4.8" fill="currentColor" fill-opacity="0.45"/></svg>',
@@ -72,9 +122,12 @@ export const HUD_ICONS = {
   eye: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M2.2 10C4.1 6.4 6.9 4.6 10 4.6C13.1 4.6 15.9 6.4 17.8 10C15.9 13.6 13.1 15.4 10 15.4C6.9 15.4 4.1 13.6 2.2 10Z" stroke="currentColor" stroke-width="1.7"/><circle cx="10" cy="10" r="2.6" fill="currentColor"/></svg>',
   lock: UI_ICONS.lock,
   unlock: UI_ICONS.unlock,
-  bot: UI_ICONS.bot,
   crown: UI_ICONS.crown,
   warn: UI_ICONS.warn,
+  shield: UI_ICONS.shield,
+  target: UI_ICONS.range,
+  gold: STAT_ICONS.gold,
+  mp: STAT_ICONS.mana,
   shieldLock: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M10 2.4L16.4 5V10C16.4 13.8 13.6 16.6 10 17.8C6.4 16.6 3.6 13.8 3.6 10V5L10 2.4Z" stroke="currentColor" stroke-width="1.6" fill="currentColor" fill-opacity="0.16"/><rect x="7.4" y="9.4" width="5.2" height="4" rx="0.8" fill="currentColor"/><path d="M8.3 9.4V8.1C8.3 7.1 9.1 6.4 10 6.4C10.9 6.4 11.7 7.1 11.7 8.1V9.4" stroke="currentColor" stroke-width="1.4"/></svg>',
   goldenBug: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><polygon points="10,2.8 14.8,6.6 14.2,14.2 10,17.4 5.8,14.2 5.2,6.6" stroke="currentColor" stroke-width="1.6" fill="currentColor" fill-opacity="0.24"/><line x1="10" y1="3.4" x2="10" y2="16.8" stroke="currentColor" stroke-width="1.3"/><path d="M5.2 8.2L2.4 7M14.8 8.2L17.6 7M5.5 12.2L2.6 13.4M14.5 12.2L17.4 13.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
   deadlineClock: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><circle cx="10" cy="11" r="6" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.14"/><path d="M3.6 5.6L6.6 3.2M16.4 5.6L13.4 3.2M10 11V7.6M10 11L12.8 12.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
@@ -89,77 +142,47 @@ export const HUD_ICONS = {
   settings: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="3" stroke="currentColor" stroke-width="1.7"/><path d="M10 2.6V4.6M10 15.4V17.4M2.6 10H4.6M15.4 10H17.4M4.8 4.8L6.2 6.2M13.8 13.8L15.2 15.2M15.2 4.8L13.8 6.2M6.2 13.8L4.8 15.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
   soundOn: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M3.5 7.8H6.8L11.2 4.2V15.8L6.8 12.2H3.5V7.8Z" stroke="currentColor" stroke-width="1.6" fill="currentColor" fill-opacity="0.18" stroke-linejoin="round"/><path d="M13.8 7.2C14.8 8 15.4 9 15.4 10C15.4 11 14.8 12 13.8 12.8M15.8 5.2C17.2 6.5 18 8.2 18 10C18 11.8 17.2 13.5 15.8 14.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
   soundOff: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M3.5 7.8H6.8L11.2 4.2V15.8L6.8 12.2H3.5V7.8Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M13.6 7.4L17.4 12.6M17.4 7.4L13.6 12.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
+  search: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><circle cx="8.8" cy="8.8" r="5.4" stroke="currentColor" stroke-width="1.8"/><path d="M13 13L17 17" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  pin: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M12.4 3.2L16.8 7.6L14.4 9.2L12.8 13L11.6 14.2L8.6 11.2L4 16L8.8 11.4L5.8 8.4L7 7.2L10.8 5.6L12.4 3.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>',
+  pinFilled: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M12.4 3.2L16.8 7.6L14.4 9.2L12.8 13L11.6 14.2L8.6 11.2L4 16L8.8 11.4L5.8 8.4L7 7.2L10.8 5.6L12.4 3.2Z" stroke="currentColor" stroke-width="1.4" fill="currentColor" stroke-linejoin="round"/></svg>',
+  plus: '<svg viewBox="0 0 20 20" width="14" height="14" fill="none" aria-hidden="true"><path d="M10 4.2V15.8M4.2 10H15.8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>',
 };
+HUD_ICONS.mute = HUD_ICONS.soundOff;
+HUD_ICONS.unmute = HUD_ICONS.soundOn;
 
-// ── Crisp 24x24 Office-Gear Vector Item Icons (all 41 items in shared/moba/items.js) ──
-const ITEM_SVG = {
-  coffee: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M4.5 9.5H16V16.6C16 18.6 14.4 20.2 12.4 20.2H8.1C6.1 20.2 4.5 18.6 4.5 16.6V9.5Z" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity="0.18"/><path d="M16 11.2H18.2C19.6 11.2 20.5 12.2 20.5 13.5C20.5 14.8 19.6 15.8 18.2 15.8H16" stroke="currentColor" stroke-width="1.8"/><path d="M7.8 6.8L8.8 3.8M12 6.8L13 3.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
-  mouse: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><rect x="6.5" y="4" width="11" height="16.5" rx="5.5" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.16"/><line x1="12" y1="4" x2="12" y2="10.2" stroke="currentColor" stroke-width="1.6"/><rect x="10.9" y="6.8" width="2.2" height="3.6" rx="1" fill="currentColor"/></svg>',
-  tech_book: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M5 4.2H17.5C18.3 4.2 19 4.9 19 5.7V18.3C19 19.1 18.3 19.8 17.5 19.8H5V4.2Z" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.16"/><line x1="8.2" y1="4.2" x2="8.2" y2="19.8" stroke="currentColor" stroke-width="1.6"/><path d="M11 9.5L13 11.2L11 12.9M14 13.2H16.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  chair: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><rect x="7.5" y="3.5" width="9" height="8.5" rx="2" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.16"/><path d="M6.5 14H17.5M12 14V19.5M8 19.5H16" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
-  hoodie: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M8.5 5.2L5 8L3.5 14.5L6.5 15.4L7.5 11.5V19.6H16.5V11.5L17.5 15.4L20.5 14.5L19 8L15.5 5.2C14.2 6.8 9.8 6.8 8.5 5.2Z" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.18" stroke-linejoin="round"/></svg>',
-  power_bank: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><rect x="6" y="5" width="12" height="15.5" rx="2" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.16"/><rect x="9.5" y="2.8" width="5" height="2.2" rx="0.6" fill="currentColor"/><path d="M13 8.4L9.6 13H12.2L11 17.4L14.4 12.6H11.8L13 8.4Z" fill="currentColor"/></svg>',
-  pomodoro: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><circle cx="12" cy="13" r="7.2" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.16"/><path d="M9.5 3.4H14.5M12 3.4V5.8M12 13V9.2M12 13L15.2 14.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
-  sneakers: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M3.5 15.6V11.2L7.5 8.5L11 11.8L18.5 13C19.8 13.2 20.6 14.2 20.6 15.5V17.4H3.5V15.6Z" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.18" stroke-linejoin="round"/><line x1="3.5" y1="19.5" x2="20.6" y2="19.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
-  sticky_notes: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M5 4.5H19V14.5L14.5 19.5H5V4.5Z" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.16" stroke-linejoin="round"/><path d="M14.5 19.5V14.5H19" stroke="currentColor" stroke-width="1.6"/><line x1="8" y1="9.2" x2="16" y2="9.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><line x1="8" y1="12.5" x2="13" y2="12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
-  caffeine: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><rect x="5.2" y="8.4" width="13.6" height="7.2" rx="3.6" transform="rotate(-35 12 12)" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.18"/><line x1="9.6" y1="9.2" x2="14.4" y2="14.8" stroke="currentColor" stroke-width="1.7"/></svg>',
-  red_pen: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M16.6 3.8L20.2 7.4L8.6 19L4 20L5 15.4L16.6 3.8Z" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.18" stroke-linejoin="round"/><line x1="14" y1="6.4" x2="17.6" y2="10" stroke="currentColor" stroke-width="1.6"/></svg>',
-  rgb_keyboard: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><rect x="2.8" y="6.8" width="18.4" height="10.4" rx="1.8" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.16"/><path d="M5.8 10H7.6M9.6 10H11.4M13.4 10H15.2M17.2 10H18.4M6.5 13.8H17.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
-  ultrawide: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M2.6 6.2C7.8 7.6 16.2 7.6 21.4 6.2V15.8C16.2 14.6 7.8 14.6 2.6 15.8V6.2Z" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.18" stroke-linejoin="round"/><path d="M12 15.4V19.2M8.4 19.2H15.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
-  gauntlet: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M7.5 13.5V6.5C7.5 5.4 8.4 4.5 9.5 4.5H15C16.4 4.5 17.5 5.6 17.5 7V14.5C17.5 17.5 15.2 19.8 12.2 19.8H10.2C7.8 19.8 6 18 6 15.6V11.2L7.5 13.5Z" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.18"/><path d="M10.8 4.5V10.5M14.2 4.5V10.5" stroke="currentColor" stroke-width="1.5"/></svg>',
-  headphones: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M4.5 14V12C4.5 7.9 7.9 4.5 12 4.5C16.1 4.5 19.5 7.9 19.5 12V14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><rect x="3.5" y="13" width="4" height="6.8" rx="1.6" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.22"/><rect x="16.5" y="13" width="4" height="6.8" rx="1.6" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.22"/></svg>',
-  stackoverflow: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M5 14.5V19.5H19V14.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><line x1="8" y1="16.5" x2="16" y2="16.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><line x1="8.4" y1="13.2" x2="16.2" y2="14.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><line x1="9.6" y1="9.6" x2="17" y2="11.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><line x1="11.8" y1="5.8" x2="18.2" y2="9.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
-  standing_desk: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><rect x="3" y="6.8" width="18" height="3.2" rx="1" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.2"/><path d="M6.5 10V19.5M17.5 10V19.5M4.5 19.5H8.5M15.5 19.5H19.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
-  server_rack: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><rect x="5" y="3.2" width="14" height="5" rx="1" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.16"/><rect x="5" y="9.5" width="14" height="5" rx="1" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.16"/><rect x="5" y="15.8" width="14" height="5" rx="1" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.16"/><circle cx="8" cy="5.7" r="1" fill="currentColor"/><circle cx="8" cy="12" r="1" fill="currentColor"/><circle cx="8" cy="18.3" r="1" fill="currentColor"/></svg>',
-  rubber_duck: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><circle cx="10.2" cy="8.2" r="3.4" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.18"/><path d="M6.8 8.2L3.5 9.2L7 10.4" fill="currentColor"/><path d="M7.5 13.2C7.5 12 10 11.4 13.5 11.8C17.2 12.2 19.5 11 20.2 13.6C20.8 16.4 18.2 19.2 13.2 19.2C8.8 19.2 6.8 17 7.5 13.2Z" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.18"/></svg>',
-  jetpack: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><rect x="6" y="4.5" width="4.8" height="11" rx="2.4" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.18"/><rect x="13.2" y="4.5" width="4.8" height="11" rx="2.4" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.18"/><line x1="10.8" y1="9" x2="13.2" y2="9" stroke="currentColor" stroke-width="1.8"/><path d="M7.2 16.5L8.4 20.5L9.6 16.5M14.4 16.5L15.6 20.5L16.8 16.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  slippers: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M4 15.5C4 12.5 7 10.5 11 10.5C15 10.5 19.8 12.4 20 15.8C20.1 17.5 18.5 18.6 16.5 18.6H6.8C5.2 18.6 4 17.3 4 15.5Z" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.18"/><path d="M9.5 10.8C10.5 13.2 12 14.5 14.5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
-  smartwatch: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><rect x="6.8" y="6.8" width="10.4" height="10.4" rx="2.4" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.18"/><path d="M9 6.8V3.4H15V6.8M9 17.2V20.6H15V17.2" stroke="currentColor" stroke-width="1.6"/><path d="M12 9.6V12.2L14 13.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
-  second_monitor: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><rect x="2.6" y="6" width="8.4" height="9.2" rx="1.2" stroke="currentColor" stroke-width="1.6" fill="currentColor" fill-opacity="0.16"/><rect x="13" y="6" width="8.4" height="9.2" rx="1.2" stroke="currentColor" stroke-width="1.6" fill="currentColor" fill-opacity="0.16"/><path d="M6.8 15.2V18.8M17.2 15.2V18.8M4.5 18.8H19.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
-  cloud_credits: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M6.8 18.2H17.4C19.6 18.2 21.2 16.6 21.2 14.5C21.2 12.6 19.8 11.1 18 10.9C17.4 7.8 14.7 5.6 11.5 5.6C8.2 5.6 5.5 8 5.2 11.2C3.8 11.7 2.8 13.1 2.8 14.7C2.8 16.7 4.6 18.2 6.8 18.2Z" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.18"/></svg>',
-  energy_crate: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><rect x="7" y="4.2" width="10" height="15.8" rx="1.8" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.16"/><path d="M13.2 8.2L9.4 13H12.2L10.8 17L14.6 12.2H11.8L13.2 8.2Z" fill="currentColor"/></svg>',
-  vpn_hoodie: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M12 3.2L19.4 6.2V11.8C19.4 16.3 16.3 19.4 12 20.8C7.7 19.4 4.6 16.3 4.6 11.8V6.2L12 3.2Z" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.16"/><rect x="9" y="10.8" width="6" height="4.8" rx="1" stroke="currentColor" stroke-width="1.5"/><path d="M10.2 10.8V9.2C10.2 8.2 11 7.4 12 7.4C13 7.4 13.8 8.2 13.8 9.2V10.8" stroke="currentColor" stroke-width="1.5"/></svg>',
-  letter_opener: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M19.5 4.5L10.5 13.5L8.2 11.2L17.2 2.2L19.5 4.5Z" fill="currentColor"/><path d="M6.8 10.2L13.8 17.2M4.5 19.5L9.5 14.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
-  kanban: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="1.6" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.12"/><rect x="6" y="7.5" width="3.2" height="9" rx="0.6" fill="currentColor" fill-opacity="0.8"/><rect x="10.4" y="7.5" width="3.2" height="6.2" rx="0.6" fill="currentColor" fill-opacity="0.6"/><rect x="14.8" y="7.5" width="3.2" height="4.2" rx="0.6" fill="currentColor" fill-opacity="0.45"/></svg>',
-  team_lunch: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><rect x="3.8" y="6" width="16.4" height="12.4" rx="2" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.16"/><line x1="12" y1="6" x2="12" y2="18.4" stroke="currentColor" stroke-width="1.6"/><line x1="12" y1="12.2" x2="20.2" y2="12.2" stroke="currentColor" stroke-width="1.6"/></svg>',
-  firewall: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="1.5" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.16"/><line x1="3.5" y1="9.6" x2="20.5" y2="9.6" stroke="currentColor" stroke-width="1.6"/><line x1="3.5" y1="14.3" x2="20.5" y2="14.3" stroke="currentColor" stroke-width="1.6"/><line x1="9.5" y1="5" x2="9.5" y2="9.6" stroke="currentColor" stroke-width="1.5"/><line x1="14.5" y1="9.6" x2="14.5" y2="14.3" stroke="currentColor" stroke-width="1.5"/><line x1="9.5" y1="14.3" x2="9.5" y2="19" stroke="currentColor" stroke-width="1.5"/></svg>',
-  midnight_oil: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M12 3.2C14.2 6 15.2 7.8 15.2 9.6C15.2 11.4 13.8 12.8 12 12.8C10.2 12.8 8.8 11.4 8.8 9.6C8.8 7.8 9.8 6 12 3.2Z" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.24"/><rect x="8.5" y="13.2" width="7" height="7" rx="1" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.16"/></svg>',
-  thornmail_rack: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M12 3.4L18.6 6.4V12C18.6 16.2 15.8 19.2 12 20.6C8.2 19.2 5.4 16.2 5.4 12V6.4L12 3.4Z" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.16"/><path d="M5.4 8L2.8 6.4M18.6 8L21.2 6.4M5.4 12.5L2.6 12.5M18.6 12.5L21.4 12.5M7.2 16.8L4.8 18.6M16.8 16.8L19.2 18.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
-  grievous_linter: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><circle cx="7" cy="17" r="2.6" stroke="currentColor" stroke-width="1.7"/><circle cx="7" cy="7" r="2.6" stroke="currentColor" stroke-width="1.7"/><path d="M9.2 8.4L19.5 16.5M9.2 15.6L19.5 7.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
-  crit_compiler: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M13.5 2.8L5.5 13H11.5L10.2 21.2L18.5 10.8H12.5L13.5 2.8Z" stroke="currentColor" stroke-width="1.6" fill="currentColor" fill-opacity="0.28" stroke-linejoin="round"/></svg>',
-  frost_cache: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M12 3V21M4.2 7.5L19.8 16.5M19.8 7.5L4.2 16.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="12" r="2.8" fill="currentColor" fill-opacity="0.35" stroke="currentColor" stroke-width="1.4"/></svg>',
-  guardian_backup: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M12 4L18.5 7.2V12.5C18.5 16.4 15.8 19.3 12 20.6C8.2 19.3 5.5 16.4 5.5 12.5V7.2L12 4Z" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.16"/><path d="M12 8.6V15.4M8.6 12H15.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
-  armor_shredder: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><circle cx="8.5" cy="9.5" r="4.2" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.18"/><path d="M11.6 12.6L19.8 20.8M16.5 17.5L19 15M14.2 15.2L16.5 12.9" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
-  freeze_frame: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><polygon points="12,2.6 20.2,7.3 20.2,16.7 12,21.4 3.8,16.7 3.8,7.3" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.16"/><rect x="8.4" y="8" width="2.6" height="8" rx="0.6" fill="currentColor"/><rect x="13" y="8" width="2.6" height="8" rx="0.6" fill="currentColor"/></svg>',
-  git_revert: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M9 6.5L4.5 11L9 15.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5.5 11H14.5C17.2 11 19.4 12.9 19.4 15.3C19.4 17.7 17.2 19.4 14.5 19.4H11" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
-  shield_breaker: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><path d="M12 3.2L18.8 6.2V11.8C18.8 15.6 16.2 18.6 12 20.2C7.8 18.6 5.2 15.6 5.2 11.8V6.2L12 3.2Z" stroke="currentColor" stroke-width="1.6" opacity="0.55"/><path d="M12 4.5L9.8 11L14.2 12.5L11.2 19.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  shadow_proxy: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><rect x="3.5" y="9" width="7.2" height="5.4" rx="2.4" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.22"/><rect x="13.3" y="9" width="7.2" height="5.4" rx="2.4" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.22"/><path d="M10.7 11.4H13.3M3.5 11L2.2 10.4M20.5 11L21.8 10.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>',
-};
+// -- Full-color 48x48 Office-Gear Vector Item Icons (all 41 items in shared/moba/items.js) --
+const ITEM_SVG = { ...ITEM_ICONS_A, ...ITEM_ICONS_B };
 
-const ITEM_FALLBACK_SVG = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><polygon points="12,3 20,7.6 20,16.4 12,21 4,16.4 4,7.6" stroke="currentColor" stroke-width="1.8" fill="currentColor" fill-opacity="0.16"/><circle cx="12" cy="12" r="2.6" fill="currentColor"/></svg>';
-
-const ITEM_TIER_COL = {
-  consumable: '#50e88a',
-  basic: '#38bdf8',
-  core: '#f0d58a',
-  active: '#0ac8b9',
-};
-
-export function statIconHtml(key, size = 14, color = '') {
-  const raw = STAT_ICONS[key] || STAT_ICONS.ad;
-  return iconHtml(resizeSvgCached('st', key, raw, size), size, `bsi-st bsi-${key}`, color);
+function isCssColor(v) {
+  return typeof v === 'string' && /^(#|rgba?\(|hsla?\(|var\(|currentColor$|transparent$)/i.test(v.trim());
 }
 
-export function hudIconHtml(key, size = 15, color = '') {
+function splitIconArgs(colorOrCls, colorArg) {
+  if (colorArg) return [colorOrCls || '', colorArg];
+  if (!colorOrCls) return ['', ''];
+  return isCssColor(colorOrCls) ? ['', colorOrCls] : [colorOrCls, ''];
+}
+
+export function statIconHtml(key, size = 14, colorOrCls = '', colorArg = '') {
+  const raw = STAT_ICONS[key] || STAT_ICONS.ad;
+  const [extraCls, col] = splitIconArgs(colorOrCls, colorArg);
+  const cls = extraCls ? `bsi-st bsi-${key} ${extraCls}` : `bsi-st bsi-${key}`;
+  return iconHtml(resizeSvgCached('st', key, raw, size), size, cls, col);
+}
+
+export function hudIconHtml(key, size = 15, colorOrCls = '', colorArg = '') {
   const raw = HUD_ICONS[key] || HUD_ICONS.shop;
-  return iconHtml(resizeSvgCached('hd', key, raw, size), size, `bsi-hd bsi-${key}`, color);
+  const [extraCls, col] = splitIconArgs(colorOrCls, colorArg);
+  const cls = extraCls ? `bsi-hd bsi-${key} ${extraCls}` : `bsi-hd bsi-${key}`;
+  return iconHtml(resizeSvgCached('hd', key, raw, size), size, cls, col);
 }
 
 export function itemIconHtml(itemId, size = 24) {
-  const it = itemId && ITEMS[itemId] ? ITEMS[itemId] : null;
-  const col = it?.active ? ITEM_TIER_COL.active : (ITEM_TIER_COL[it?.tier] || '#e9f1f5');
-  const raw = ITEM_SVG[itemId] || ITEM_FALLBACK_SVG;
-  return iconHtml(resizeSvgCached('it', itemId || 'none', raw, size), size, 'bsi-item', col);
+  const s = Math.max(10, Math.round(Number(size) || 24));
+  const key = itemId || 'none';
+  const raw = ITEM_SVG[key] || ITEM_FALLBACK_SVG;
+  const svg = resizeSvgCached('it', key, raw, s);
+  return `<span class="bsi bsi-item" style="width:${s}px;height:${s}px">${svg}</span>`;
 }
 
 export function teamIconHtml(team, size = 16) {
@@ -168,7 +191,7 @@ export function teamIconHtml(team, size = 16) {
   return hudIconHtml(key, size, col);
 }
 
-// ── Deterministic Cyber-IDE vector skill glyph fallback (zero raw emoji!) ──
+// -- Deterministic Cyber-IDE vector skill glyph fallback (zero raw emoji) --
 const SKILL_ARCH_SVG = {
   proj: '<svg viewBox="0 0 32 32" width="32" height="32" fill="none" aria-hidden="true"><polygon points="16,3 28,9.8 28,22.2 16,29 4,22.2 4,9.8" stroke="currentColor" stroke-width="1.4" opacity="0.35"/><path d="M7 22L23 10M15 9.5L23.5 9.5L22.5 18" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="11" cy="19" r="2.2" fill="currentColor"/></svg>',
   cone: '<svg viewBox="0 0 32 32" width="32" height="32" fill="none" aria-hidden="true"><path d="M7 24L13 7C18.8 8.2 23.4 12.8 25 18.6L7 24Z" stroke="currentColor" stroke-width="2" fill="currentColor" fill-opacity="0.22" stroke-linejoin="round"/><path d="M12.5 18.5L20 11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
@@ -205,42 +228,92 @@ export function skillFallbackSvg(sk, size = 32) {
   return iconHtml(resizeSvgCached('sk', arch, SKILL_ARCH_SVG[arch], size), size, 'bsi-skill', col);
 }
 
-// ── Emoji-free Shop Item Detail / Tooltip Card HTML ──
+// -- Emoji-free Shop Item Detail / Tooltip Card HTML --
 const SHOP_STAT_META = {
-  ad: ['AD', 0, '#f0d58a'],
-  ap: ['AP', 0, '#a78bfa'],
-  hp: ['HP', 0, '#52e07a'],
-  mana: ['Mana', 0, '#38bdf8'],
-  manaRegen: ['Mana/s', 1, '#38bdf8'],
-  armor: ['Armor', 0, '#fbbf24'],
-  armorPen: ['Armor Pen', 2, '#f97316'],
-  mr: ['MR', 0, '#60a5fa'],
-  mrPen: ['MR Pen', 2, '#c084fc'],
-  ms: ['Move Speed', 0, '#50e88a'],
-  as: ['Atk Speed', 2, '#fde047'],
-  haste: ['CDR', 2, '#0ac8b9'],
-  lifesteal: ['Lifesteal', 2, '#fb7185'],
-  apPct: ['Total AP', 2, '#a78bfa'],
+  ad: ['shop.stat.ad', 0, '#f0d58a'],
+  ap: ['shop.stat.ap', 0, '#a78bfa'],
+  hp: ['shop.stat.hp', 0, '#52e07a'],
+  mana: ['shop.stat.mana', 0, '#38bdf8'],
+  manaRegen: ['shop.stat.manaRegen', 1, '#38bdf8'],
+  armor: ['shop.stat.armor', 0, '#fbbf24'],
+  armorPen: ['shop.stat.armorPen', 2, '#f97316'],
+  mr: ['shop.stat.mr', 0, '#60a5fa'],
+  mrPen: ['shop.stat.mrPen', 2, '#c084fc'],
+  ms: ['shop.stat.ms', 0, '#50e88a'],
+  as: ['shop.stat.as', 2, '#fde047'],
+  haste: ['shop.stat.haste', 2, '#0ac8b9'],
+  lifesteal: ['shop.stat.lifesteal', 2, '#fb7185'],
+  apPct: ['shop.stat.apPct', 2, '#a78bfa'],
 };
 
+const STAT_SEARCH_TERMS = {
+  ad: 'ad attack damage physical',
+  ap: 'ap ability power magic spell',
+  hp: 'hp health tank life',
+  mana: 'mana mp',
+  manaRegen: 'mana regen mp',
+  armor: 'armor tank defense physical',
+  armorPen: 'armor pen shred penetration tank',
+  mr: 'mr magic resist tank defense',
+  mrPen: 'mr pen magic penetration',
+  ms: 'ms move speed boots mobility',
+  as: 'as attack speed',
+  haste: 'cdr haste cooldown reduction',
+  lifesteal: 'lifesteal vamp heal sustain',
+  apPct: 'ap percent magic',
+};
+
+const COUNTER_TAG = {
+  grievous_linter: ['shop.ctag.antiHeal', '#fb7185'],
+  armor_shredder: ['shop.ctag.armorPen', '#f97316'],
+  shield_breaker: ['shop.ctag.antiShield', '#facc15'],
+  freeze_frame: ['shop.ctag.stasis', '#38bdf8'],
+  git_revert: ['shop.ctag.cleanse', '#4ade80'],
+  shadow_proxy: ['shop.ctag.stealth', '#c084fc'],
+  thornmail_rack: ['shop.ctag.antiCrit', '#f59e0b'],
+  vpn_hoodie: ['shop.ctag.magicDef', '#60a5fa'],
+  guardian_backup: ['shop.ctag.lifeline', '#f0d58a'],
+  frost_cache: ['shop.ctag.slowField', '#67e8f9'],
+  midnight_oil: ['shop.ctag.mrPen', '#a78bfa'],
+  firewall: ['shop.ctag.hybridDef', '#94a3b8'],
+  server_rack: ['shop.ctag.dmgCut', '#fbbf24'],
+  standing_desk: ['shop.ctag.dualResist', '#cbd5e1'],
+  gauntlet: ['shop.ctag.execute', '#ef4444'],
+};
+
+function localizeBlocker(reason) {
+  if (!reason) return t('shop.cannotBuy');
+  if (reason === 'inventory full') return t('shop.block.full');
+  if (reason === 'already own boots') return t('shop.block.boots');
+  if (reason === 'already own active') return t('shop.block.active');
+  if (reason === 'unknown item') return t('shop.cannotBuy');
+  return reason[0].toUpperCase() + reason.slice(1);
+}
+
 function fmtShopStat(k, v) {
-  const [lab, mode, col] = SHOP_STAT_META[k] || [k, 0, '#e9f1f5'];
+  const [labKey, mode, col] = SHOP_STAT_META[k] || [k, 0, '#e9f1f5'];
+  const lab = SHOP_STAT_META[k] ? t(labKey) : k;
   const val = mode === 2 ? `+${Math.round(v * 100)}%` : `+${v}`;
-  return `<span class="st">${statIconHtml(k, 13, col)}<b>${val}</b> ${lab}</span>`;
+  return `<span class="st">${statIconHtml(k, 13, col)}<b>${val}</b> ${esc(lab)}</span>`;
+}
+
+function fmtStatPill(k, v) {
+  const [labKey, mode, col] = SHOP_STAT_META[k] || [k, 0, '#e9f1f5'];
+  const lab = SHOP_STAT_META[k] ? t(labKey) : k;
+  const val = mode === 2 ? `+${Math.round(v * 100)}%` : `+${v}`;
+  return `<span class="bsx-spill" style="--sc:${col}">${statIconHtml(k, 12, col)}<b>${val}</b><span>${esc(lab)}</span></span>`;
 }
 
 function shopRecipeHtml(it, items) {
   if (!it.recipe) return '';
-  const pool = items.slice();
-  const comp = it.recipe.map((c) => {
+  const mc = missingComponents(items, it.id);
+  const comp = it.recipe.map((c, idx) => {
     const ci = ITEMS[c];
-    const k = pool.indexOf(c);
-    const have = k >= 0;
-    if (have) pool[k] = null;
+    const have = !!(mc && mc.ownedFlags && mc.ownedFlags[idx]);
     const badge = have ? hudIconHtml('check', 10, '#52e07a') : `${ci ? ci.cost : ''}`;
-    return `<span class="rc${have ? ' have' : ''}" title="${esc(ci && ci.name)} (${ci ? ci.cost : 0}g)">${itemIconHtml(c, 20)}<i>${badge}</i></span>`;
+    return `<span class="rc${have ? ' have' : ''}" title="${esc(ci && ci.name)} (${ci ? ci.cost : 0}g)">${itemIconHtml(c, 22)}<i>${badge}</i></span>`;
   }).join('<u>+</u>');
-  return `<div class="ic-rec"><span class="lab">${esc(t('shop.requires'))}</span>${comp}<u>=</u><span class="rc fin">${itemIconHtml(it.id, 20)}</span></div>`;
+  return `<div class="ic-rec"><span class="lab">${esc(t('shop.requires'))}</span>${comp}<u>=</u><span class="rc fin">${itemIconHtml(it.id, 22)}</span></div>`;
 }
 
 export function shopItemCardHtml(id, items, gold) {
@@ -249,148 +322,545 @@ export function shopItemCardHtml(id, items, gold) {
   const plan = recipePlan(items, id);
   const cost = it.consumable ? it.cost : plan.cost;
   const stats = it.stats ? Object.entries(it.stats).map(([k, v]) => fmtShopStat(k, v)).join('') : '';
-  const eff = it.effect ? `<div class="ic-pas">${hudIconHtml('active', 13, '#52e07a')}<span>Use: heal ${it.effect.heal || 0} HP, ${it.effect.mana || 0} mana over ${(it.effect.ms || 0) / 1000}s</span></div>` : '';
-  const pas = it.passive ? `<div class="ic-pas">${hudIconHtml(it.active ? 'active' : 'passive', 13, it.active ? '#0ac8b9' : '#f0d58a')}<span>${esc(it.passive.desc)}</span></div>` : '';
+  const eff = it.effect
+    ? `<div class="ic-pas">${hudIconHtml('active', 13, '#52e07a')}<span>${esc(t('shop.useEffect', { heal: it.effect.heal || 0, mana: it.effect.mana || 0, sec: (it.effect.ms || 0) / 1000 }))}</span></div>`
+    : '';
+  const pas = it.passive
+    ? `<div class="ic-pas">${hudIconHtml(it.active ? 'active' : 'passive', 13, it.active ? '#0ac8b9' : '#f0d58a')}<span>${esc(tText(`item.passive.${id}`, it.passive.desc))}</span></div>`
+    : '';
   const into = !it.consumable && it.tier !== 'core' ? buildsInto(id) : [];
   const intoHtml = into.length
-    ? `<div class="ic-rec"><span class="lab">${esc(t('shop.buildsInto'))}</span>${into.map((o) => `<span class="rc" title="${esc(ITEMS[o].name)}">${itemIconHtml(o, 20)}</span>`).join('')}</div>`
+    ? `<div class="ic-rec"><span class="lab">${esc(t('shop.buildsInto'))}</span>${into.map((o) => `<span class="rc" title="${esc(ITEMS[o].name)}">${itemIconHtml(o, 22)}</span>`).join('')}</div>`
     : '';
-  const tier = it.tier === 'consumable' ? 'CONSUMABLE' : it.tier === 'basic' ? 'BASIC' : 'CORE' + (it.group ? ' · ' + it.group.toUpperCase() : '');
+  const grpLabel = it.group === 'boots' ? t('shop.flt.boots')
+    : it.group === 'active' ? t('shop.flt.active')
+    : (it.group ? it.group.toUpperCase() : '');
+  const tier = it.tier === 'consumable'
+    ? t('shop.tier.consumable')
+    : it.tier === 'basic'
+      ? t('shop.tab.basic')
+      : t('shop.tab.core') + (grpLabel ? ' / ' + grpLabel : '');
   const desc = tText(`item.${id}`, it.desc || '');
-  return `<div class="ic-h"><span class="e">${itemIconHtml(id, 30)}</span><div><div class="ic-n">${esc(it.name)}</div><div class="ic-t" style="color:${TIER_CSS[it.tier] || '#fff'}">${tier}</div></div><div class="ic-c">${statIconHtml('gold', 14, '#f0d58a')}<span>${cost}</span>${plan.discount ? ` <s>${it.cost}</s>` : ''}</div></div>`
+  const shortHint = Number.isFinite(gold) && gold > 0 && gold < cost ? ` (-${cost - gold}g)` : '';
+  return `<div class="ic-h"><span class="e">${itemIconHtml(id, 36)}</span><div><div class="ic-n">${esc(it.name)}</div><div class="ic-t" style="color:${TIER_CSS[it.tier] || '#fff'}">${esc(tier)}</div></div><div class="ic-c" title="${esc(shortHint)}">${statIconHtml('gold', 14, '#f0d58a')}<span>${cost}</span>${plan.discount ? ` <s>${it.cost}</s>` : ''}</div></div>`
     + (stats ? `<div class="ic-st">${stats}</div>` : '')
     + eff + pas + shopRecipeHtml(it, items) + intoHtml
     + `<div class="ic-d">${esc(desc)}</div>`;
 }
 
-// ── Shop Controller ──
-const el = (parent, tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; if (parent) parent.appendChild(e); return e; };
+// -- Shop Controller --
+const el = (parent, tag, cls, html) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (html != null) e.innerHTML = html;
+  if (parent) parent.appendChild(e);
+  return e;
+};
 const toArr = (a) => (!a ? [] : Array.isArray(a) ? a : Array.from(a));
-const SECTIONS = [
-  ['consumable', 'SNACKS'],
-  ['basic', 'BASIC GEAR'],
-  ['core', 'CORE GEAR (COMBINE COMPONENTS)'],
+const allBuildsInto = (id) => SHOP_ORDER.filter((o) => ITEMS[o] && ITEMS[o].recipe && ITEMS[o].recipe.includes(id));
+
+const PRIMARY_TABS = [
+  ['rec', 'shop.tab.rec'],
+  ['all', 'shop.tab.all'],
+  ['consumable', 'shop.tab.consumable'],
+  ['basic', 'shop.tab.basic'],
+  ['core', 'shop.tab.core'],
 ];
-const TABS = [
-  ['all', 'ALL'],
-  ['rec', 'RECOMMENDED'],
-  ['consumable', 'SNACKS'],
-  ['basic', 'BASIC'],
-  ['core', 'CORE'],
+
+const STAT_FILTERS = [
+  ['all', 'shop.flt.all'],
+  ['ad', 'shop.flt.ad'],
+  ['ap', 'shop.flt.ap'],
+  ['as', 'shop.flt.as'],
+  ['tank', 'shop.flt.tank'],
+  ['util', 'shop.flt.util'],
+  ['boots', 'shop.flt.boots'],
+  ['active', 'shop.flt.active'],
 ];
-const UNDO_MS = SELL_UNDO_MS > 0 ? SELL_UNDO_MS : 10000;
+
+const LOLQ_RING_R = 21;
+const LOLQ_RING_CIRC = 2 * Math.PI * LOLQ_RING_R;
 
 export function createShop({ root, source, toast = () => {}, tooltip = null }) {
   const panel = el(root, 'div', 'bsx-panel bsx-shop bsh-pop');
   panel.hidden = true;
+
+  // Header: title + live gold + status + search box + undo + close
   const head = el(panel, 'div', 'bsx-ph');
   const title = el(head, 'div', 'bsx-pt');
-  const undoBtn = el(head, 'button', 'bsh-btn bsx-undo', `${hudIconHtml('undo', 14)}<span>UNDO</span>`);
-  const closeBtn = el(head, 'button', 'bsh-btn bsx-close', `${hudIconHtml('close', 14)}<span>CLOSE</span>`);
-  undoBtn.hidden = true;
+  const searchWrap = el(head, 'div', 'bsx-search-wrap');
+  el(searchWrap, 'span', 'bsx-search-ico', hudIconHtml('search', 14, '#8ea3b0'));
+  const searchInput = document.createElement('input');
+  searchInput.type = 'text';
+  searchInput.className = 'bsx-search';
+  searchInput.placeholder = t('shop.searchPlaceholder');
+  searchInput.autocomplete = 'off';
+  searchInput.spellcheck = false;
+  searchInput.setAttribute('aria-label', t('shop.searchPlaceholder'));
+  searchWrap.appendChild(searchInput);
+  const searchClr = el(searchWrap, 'button', 'bsx-search-clr', hudIconHtml('close', 11, '#8ea3b0'));
+  searchClr.type = 'button';
+  searchClr.title = t('shop.clearSearch');
+  searchClr.hidden = true;
 
-  const tabBar = el(panel, 'div', 'bsx-tabs');
+  const headActs = el(head, 'div', 'bsx-ph-acts');
+  const undoBtn = el(headActs, 'button', 'bsh-btn bsx-undo', `${hudIconHtml('undo', 14, '#52e07a')}<span>${esc(t('shop.undoAction'))}</span>`);
+  undoBtn.type = 'button';
+  undoBtn.hidden = true;
+  undoBtn.disabled = true;
+  const closeBtn = el(headActs, 'button', 'bsh-btn bsx-close', `${hudIconHtml('close', 14)}<span>${esc(t('shop.close'))}</span>`);
+  closeBtn.type = 'button';
+
+  // Navigation bar: primary tabs + compact stat filters
+  const navBar = el(panel, 'div', 'bsx-nav');
+  const tabBar = el(navBar, 'div', 'bsx-tabs');
   const tabBtns = {};
-  for (const [k, label] of TABS) {
-    const b = el(tabBar, 'button', `bsh-btn bsx-tab${k === 'all' ? ' on' : ''}`, label);
+  for (const [k, labelKey] of PRIMARY_TABS) {
+    const b = el(tabBar, 'button', `bsh-btn bsx-tab${k === 'rec' ? ' on' : ''}`, esc(t(labelKey)));
+    b.type = 'button';
     b.dataset.tab = k;
     tabBtns[k] = b;
   }
+  const filterBar = el(navBar, 'div', 'bsx-filters');
+  const filterBtns = {};
+  for (const [k, labelKey] of STAT_FILTERS) {
+    const b = el(filterBar, 'button', `bsh-btn bsx-flt${k === 'all' ? ' on' : ''}`, esc(t(labelKey)));
+    b.type = 'button';
+    b.dataset.flt = k;
+    filterBtns[k] = b;
+  }
 
+  // Body: Left catalog + Right inspector (scrollable details + sticky buy/inventory dock)
   const body = el(panel, 'div', 'bsx-shop-b');
   const left = el(body, 'div', 'bsx-shop-l');
   const right = el(body, 'div', 'bsx-shop-r');
-  const detail = el(right, 'div', 'bsx-detail');
-  const actRow = el(right, 'div', 'bsx-act');
-  const invWrap = el(right, 'div', 'bsx-inv');
-  const recWrap = el(right, 'div', 'bsx-rec');
+  const rScroll = el(right, 'div', 'bsx-r-scroll');
+  const buildsIntoWrap = el(rScroll, 'div', 'bsx-into');
+  buildsIntoWrap.hidden = true;
+  const detail = el(rScroll, 'div', 'bsx-detail');
+  const rFoot = el(right, 'div', 'bsx-r-foot');
+  const actRow = el(rFoot, 'div', 'bsx-act');
+  const invWrap = el(rFoot, 'div', 'bsx-inv');
 
-  const nudge = el(root, 'button', 'bsx-nudge bsh-pop');
-  nudge.hidden = true;
+  // LoL Item Queue progress ring (always visible when queued) + In-Base AoV Quick-Buy cards
+  const qbar = el(root, 'div', 'bsx-qbar bsh-pop');
+  qbar.hidden = true;
 
-  let open = false, meRef = null, ctxRef = {}, selItem = '', selSlot = -1, activeTab = 'all';
-  let sig = '', lastUndoSlot = -1, disposed = false;
-  let prevItems = null, prevChamp = '', lastPointerType = 'mouse', nudgeItem = '', nudgeSig = '';
-  let lastTitleHtml = '', lastUndoHtml = '';
-  const localBoughtAt = [0, 0, 0, 0, 0, 0];
+  let open = false, meRef = null, ctxRef = {}, selItem = '', selSlot = -1;
+  let activeTab = 'rec', activeFilter = 'all', searchQuery = '', pinnedItem = '';
+  let sig = '', serverUndoCount = 0, disposed = false;
+  let prevChamp = '', lastPointerType = 'mouse', qbarSig = '', lastQbarGold = -1;
+  let lastTitleHtml = '', lastUndoHtml = '', lastBrowseKey = '';
+  let searchCacheLang = '', searchIndex = new Map();
   const cleanup = [];
   const on = (tEl, ev, fn) => { tEl.addEventListener(ev, fn); cleanup.push(() => tEl.removeEventListener(ev, fn)); };
   const send = (type, msg) => { try { source.send(type, msg || {}); } catch (_) { /* closed */ } };
 
-  const inv = () => (meRef ? toArr(meRef.items) : []);
-  const boughtAt = (i) => {
-    if (localBoughtAt[i]) return localBoughtAt[i];
-    const b = meRef && (meRef._boughtAt || meRef.boughtAt);
-    return b && b[i] ? b[i] : 0;
-  };
-  const undoable = (i) => { const b = boughtAt(i); return !!b && Date.now() - b <= UNDO_MS; };
-  const refund = (i) => {
-    const it = ITEMS[inv()[i]];
-    if (!it) return 0;
-    const b = boughtAt(i), now = Date.now();
-    if (SELL_UNDO_MS > 0) return sellValue(it.cost, b, now);
-    return b && now - b <= UNDO_MS ? it.cost : sellValue(it.cost, b, now);
-  };
-  const rowInfo = (id) => {
-    const it = ITEMS[id], items = inv(), gold = meRef ? meRef.gold | 0 : 0;
-    const plan = recipePlan(items, id), cost = it.consumable ? it.cost : plan.cost;
-    const why = buyBlocker(items, id);
-    return { it, cost, why, afford: gold >= cost, canShop: !!ctxRef.canShop, gold, plan };
-  };
-  const reason = (r) => (
-    !r.canShop ? t('shop.returnShop')
-      : r.why ? (r.why[0].toUpperCase() + r.why.slice(1))
-        : r.gold < r.cost ? t('shop.needGold', { gold: r.cost - r.gold })
-          : ''
-  );
-
-  function syncBoughtAt(me) {
-    if (!me) { prevItems = null; prevChamp = ''; localBoughtAt.fill(0); return; }
-    const cur = toArr(me.items);
-    if (prevItems === null || (me.champ && me.champ !== prevChamp)) {
-      prevChamp = me.champ || '';
-      prevItems = cur.slice();
-      localBoughtAt.fill(0);
-      return;
-    }
-    const now = Date.now();
-    for (let i = 0; i < INVENTORY_SLOTS; i++) {
-      const id = cur[i] || '';
-      if (!id) localBoughtAt[i] = 0;
-      else if (id !== (prevItems[i] || '')) localBoughtAt[i] = now;
-    }
-    prevItems = cur.slice();
+  if (source && typeof source.on === 'function') {
+    const offUndo = source.on('shopUndo', (m) => {
+      if (disposed) return;
+      serverUndoCount = Math.max(0, Number(m?.count) || 0);
+      sig = '';
+      render();
+    });
+    if (typeof offUndo === 'function') cleanup.push(offUndo);
   }
 
-  function buy(id) {
-    const r = rowInfo(id), why = reason(r);
-    if (why) { AudioManager.failure?.(); toast(`[SHOP] ${why}`, '#ff8a8a'); return; }
+  const inv = () => (meRef ? toArr(meRef.items) : []);
+  const owns = (id) => inv().includes(id);
+  const ownedCount = (id) => {
+    let n = 0;
+    for (const x of inv()) if (x === id) n++;
+    return n;
+  };
+  const refund = (i) => {
+    const it = ITEMS[inv()[i]];
+    return it ? sellValue(it.cost, 0, 0) : 0;
+  };
+
+  function recommended(me) {
+    const d = me && CHAMPIONS[me.champ];
+    return d && Array.isArray(d.build) ? d.build.filter((id) => ITEMS[id]) : [];
+  }
+
+  function ensureSearchIndex() {
+    const lang = getLang();
+    if (lang === searchCacheLang && searchIndex.size > 0) return;
+    searchCacheLang = lang;
+    searchIndex = new Map();
+    for (const id of SHOP_ORDER) {
+      const it = ITEMS[id];
+      if (!it) continue;
+      const parts = [
+        id,
+        it.name || '',
+        it.tier || '',
+        it.group || '',
+        it.desc || '',
+        it.passive?.id || '',
+        it.passive?.desc || '',
+        tText(`item.${id}`, ''),
+        it.passive ? tText(`item.passive.${id}`, '') : '',
+      ];
+      if (it.active) parts.push('active', t('shop.flt.active'));
+      if (it.stats) {
+        for (const k of Object.keys(it.stats)) {
+          parts.push(STAT_SEARCH_TERMS[k] || k);
+          if (SHOP_STAT_META[k]) parts.push(t(SHOP_STAT_META[k][0]));
+        }
+      }
+      if (COUNTER_TAG[id]) parts.push(t(COUNTER_TAG[id][0]));
+      searchIndex.set(id, parts.join(' ').toLowerCase());
+    }
+  }
+
+  function matchesSearch(id, q) {
+    if (!q) return true;
+    ensureSearchIndex();
+    const hay = searchIndex.get(id) || '';
+    const tokens = q.split(/\s+/).filter(Boolean);
+    for (const tok of tokens) {
+      if (!hay.includes(tok)) return false;
+    }
+    return true;
+  }
+
+  function syncStaticLabels() {
+    searchInput.placeholder = t('shop.searchPlaceholder');
+    searchInput.setAttribute('aria-label', t('shop.searchPlaceholder'));
+    searchClr.title = t('shop.clearSearch');
+    closeBtn.innerHTML = `${hudIconHtml('close', 14)}<span>${esc(t('shop.close'))}</span>`;
+    if (undoBtn.hidden) {
+      undoBtn.innerHTML = `${hudIconHtml('undo', 14, '#52e07a')}<span>${esc(t('shop.undoAction'))}</span>`;
+    }
+    for (const [k, labelKey] of PRIMARY_TABS) {
+      if (tabBtns[k]) tabBtns[k].textContent = t(labelKey);
+    }
+    for (const [k, labelKey] of STAT_FILTERS) {
+      if (filterBtns[k]) filterBtns[k].textContent = t(labelKey);
+    }
+  }
+
+  function syncNavButtons() {
+    for (const k in tabBtns) tabBtns[k].classList.toggle('on', k === activeTab);
+    for (const k in filterBtns) filterBtns[k].classList.toggle('on', k === activeFilter);
+  }
+
+  function syncChampItems(me) {
+    if (!me) {
+      prevChamp = '';
+      serverUndoCount = 0;
+      return;
+    }
+    if (prevChamp && me.champ && me.champ !== prevChamp) {
+      pinnedItem = '';
+      selItem = '';
+      selSlot = -1;
+      serverUndoCount = 0;
+    }
+    prevChamp = me.champ || '';
+    const cur = toArr(me.items);
+    if (pinnedItem && cur.includes(pinnedItem) && !ITEMS[pinnedItem]?.consumable) {
+      pinnedItem = '';
+    }
+  }
+
+  function playBuySfx() {
     if (AudioManager.shopBuy) AudioManager.shopBuy();
     else AudioManager.reward?.();
-    send('buy', { item: id });
+  }
+
+  function smartBuy(targetId, opts = null) {
+    const target = ITEMS[targetId];
+    if (!target) return;
+    const items = inv();
+    const gold = meRef ? meRef.gold | 0 : 0;
+    const canShop = !!ctxRef.canShop;
+    const sbp = smartBuyPlan(items, gold, targetId);
+    const blocker = buyBlocker(items, targetId);
+    const groupBlocked = !!(blocker && blocker.startsWith('already own'));
+    const canQueue = !target.consumable && !owns(targetId) && !groupBlocked;
+
+    // Case 1: In base & full item affordable/combinable
+    if (canShop && sbp.mode === 'full') {
+      playBuySfx();
+      send('buy', target.consumable ? { item: targetId } : { item: targetId, smart: true });
+      if (pinnedItem && pinnedItem === targetId) pinnedItem = '';
+      if (opts && opts.showFullToast) {
+        toast({ icon: 'shop', text: t('shop.boughtItem', { item: target.name, cost: sbp.cost }) }, '#52e07a');
+      }
+      sig = '';
+      qbarSig = '';
+      if (!open) updateQuickBar();
+      return;
+    }
+
+    // Case 2: In base & 1+ missing components affordable -> atomic multi-part buy + auto-queue Core target
+    if (canShop && sbp.mode === 'component' && Array.isArray(sbp.buyIds) && sbp.buyIds.length > 0) {
+      const partNames = sbp.buyIds.map((cid) => ITEMS[cid]?.name || cid).join(' + ');
+      playBuySfx();
+      send('buy', { item: targetId, smart: true });
+      if (!target.consumable && target.tier === 'core' && !owns(targetId)) {
+        pinnedItem = targetId;
+      }
+      toast({ icon: 'shop', text: t('shop.boughtPart', { part: partNames, cost: sbp.cost, target: target.name }) }, '#22d3ee');
+      sig = '';
+      qbarSig = '';
+      if (!open) updateQuickBar();
+      return;
+    }
+
+    // Case 4: Permanently blocked (already own boots/active, or inventory full with 0 buyable paths)
+    if (groupBlocked || sbp.mode === 'blocked') {
+      AudioManager.failure?.();
+      toast({ icon: 'shop', text: localizeBlocker(sbp.reason || blocker) }, '#ff8a8a');
+      return;
+    }
+
+    // Case 3: Away from base OR need_gold (0 components affordable) -> LoL Patch 14.19 auto-queue
+    if (!canShop || sbp.mode === 'need_gold') {
+      if (canQueue && pinnedItem !== targetId) {
+        pinnedItem = targetId;
+        AudioManager.uiClick?.();
+        toast({ icon: 'pinFilled', text: t('shop.queuedToast', { item: target.name }) }, '#f0d58a');
+        sig = '';
+        qbarSig = '';
+        if (!open) updateQuickBar();
+        return;
+      }
+      AudioManager.uiClick?.();
+      if (!canShop) {
+        toast({ icon: 'shop', text: t('shop.returnShop') }, '#f0d58a');
+      } else if (sbp.nextComponentId && ITEMS[sbp.nextComponentId] && sbp.nextComponentCost > gold) {
+        const partShort = sbp.nextComponentCost - gold;
+        toast({ icon: 'shop', text: t('shop.needPartToast', { partGold: partShort, part: ITEMS[sbp.nextComponentId].name, fullGold: sbp.goldShort }) }, '#f0d58a');
+      } else {
+        const short = Number.isFinite(sbp.goldShort) ? sbp.goldShort : Math.max(1, (sbp.fullCost || target.cost) - gold);
+        toast({ icon: 'shop', text: t('shop.needShort', { gold: short }) }, '#f0d58a');
+      }
+      return;
+    }
+
+    AudioManager.failure?.();
+    toast({ icon: 'shop', text: localizeBlocker(sbp.reason || blocker) }, '#ff8a8a');
+  }
+
+  function buyTreeComponent(cid, parentId) {
+    const comp = ITEMS[cid];
+    if (!comp) return;
+    const items = inv();
+    const gold = meRef ? meRef.gold | 0 : 0;
+    const why = buyBlocker(items, cid);
+    if (ctxRef.canShop && !why && gold >= comp.cost) {
+      playBuySfx();
+      send('buy', { item: cid });
+      if (parentId && parentId !== cid && ITEMS[parentId]) {
+        toast({ icon: 'shop', text: t('shop.boughtPart', { part: comp.name, cost: comp.cost, target: ITEMS[parentId].name }) }, '#22d3ee');
+      } else {
+        toast({ icon: 'shop', text: t('shop.boughtItem', { item: comp.name, cost: comp.cost }) }, '#52e07a');
+      }
+      selItem = parentId || cid;
+      selSlot = -1;
+      sig = '';
+      qbarSig = '';
+      return;
+    }
+    selItem = cid;
+    selSlot = -1;
+    smartBuy(cid);
+  }
+
+  function quickBuyExact(buyId, targetId) {
+    const it = ITEMS[buyId];
+    if (!it) return;
+    if (!ctxRef.canShop) {
+      AudioManager.failure?.();
+      toast({ icon: 'shop', text: t('shop.returnShop') }, '#ff8a8a');
+      return;
+    }
+    const items = inv();
+    const gold = meRef ? meRef.gold | 0 : 0;
+    const plan = recipePlan(items, buyId);
+    const cost = it.consumable ? it.cost : plan.cost;
+    const why = buyBlocker(items, buyId);
+    if (why || gold < cost) {
+      AudioManager.failure?.();
+      const msg = why ? localizeBlocker(why) : t('shop.needShort', { gold: cost - gold });
+      toast({ icon: 'shop', text: msg }, '#ff8a8a');
+      return;
+    }
+    playBuySfx();
+    send('buy', { item: buyId });
+    if (targetId && targetId !== buyId && ITEMS[targetId]) {
+      toast({ icon: 'shop', text: t('shop.boughtPart', { part: it.name, cost, target: ITEMS[targetId].name }) }, '#22d3ee');
+    } else {
+      toast({ icon: 'shop', text: t('shop.boughtItem', { item: it.name, cost }) }, '#52e07a');
+    }
+    if (pinnedItem && pinnedItem === buyId) pinnedItem = '';
     sig = '';
+    qbarSig = '';
+    updateQuickBar();
   }
 
   function sell(slot) {
-    if (!ctxRef.canShop) { AudioManager.failure?.(); toast(`[SHOP] ${t('shop.returnSell')}`, '#ff8a8a'); return; }
+    if (!ctxRef.canShop) {
+      AudioManager.failure?.();
+      toast({ icon: 'shop', text: t('shop.returnSell') }, '#ff8a8a');
+      return;
+    }
     if (!inv()[slot]) return;
     if (AudioManager.shopSell) AudioManager.shopSell();
     else AudioManager.uiClick?.();
     send('sell', { slot });
     selSlot = -1;
     sig = '';
+    qbarSig = '';
   }
 
+  function undoAction() {
+    if (!ctxRef.canShop || serverUndoCount <= 0) return;
+    if (AudioManager.shopSell) AudioManager.shopSell();
+    else AudioManager.uiClick?.();
+    send('undo', {});
+    toast({ icon: 'undo', text: t('shop.undoDone') }, '#52e07a');
+    selSlot = -1;
+    sig = '';
+    qbarSig = '';
+  }
+
+  function togglePin(id) {
+    if (!id || !ITEMS[id] || ITEMS[id].consumable) return;
+    AudioManager.uiClick?.();
+    if (pinnedItem === id) {
+      pinnedItem = '';
+      toast({ icon: 'pin', text: t('shop.unqueueToast', { item: ITEMS[id].name }) }, '#8ea3b0');
+    } else {
+      pinnedItem = id;
+      toast({ icon: 'pinFilled', text: t('shop.queuedToast', { item: ITEMS[id].name }) }, '#f0d58a');
+    }
+    sig = '';
+    qbarSig = '';
+    if (open) render();
+    else updateQuickBar();
+  }
+
+  // Search input keyboard isolation (typing never leaks to game skill hotkeys Q/W/E/R/P)
+  on(searchInput, 'keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (searchInput.value) {
+        searchInput.value = '';
+        searchQuery = '';
+        searchClr.hidden = true;
+        sig = '';
+        render();
+      } else {
+        searchInput.blur();
+        close();
+      }
+    }
+  });
+  on(searchInput, 'keyup', (e) => e.stopPropagation());
+  on(searchInput, 'keypress', (e) => e.stopPropagation());
+  on(searchInput, 'input', () => {
+    searchQuery = searchInput.value.trim().toLowerCase();
+    searchClr.hidden = !searchInput.value;
+    sig = '';
+    render();
+  });
+  on(searchClr, 'click', (e) => {
+    e.stopPropagation();
+    searchInput.value = '';
+    searchQuery = '';
+    searchClr.hidden = true;
+    searchInput.focus();
+    sig = '';
+    render();
+  });
+
+  // Panel pointer/click/double-click/right-click handlers
   on(panel, 'pointerdown', (e) => { lastPointerType = e.pointerType || 'mouse'; });
   on(panel, 'click', (e) => {
     const tabEl = e.target.closest('[data-tab]');
     if (tabEl) {
       const nextTab = tabEl.dataset.tab;
-      if (nextTab && nextTab !== activeTab) {
+      if (nextTab && (nextTab !== activeTab || (nextTab === 'rec' && activeFilter !== 'all'))) {
         activeTab = nextTab;
-        for (const k in tabBtns) tabBtns[k].classList.toggle('on', k === activeTab);
+        if (nextTab === 'rec') activeFilter = 'all';
+        syncNavButtons();
         AudioManager.uiClick?.();
         sig = '';
+        render();
+      }
+      return;
+    }
+    const fltEl = e.target.closest('[data-flt]');
+    if (fltEl) {
+      const nextFlt = fltEl.dataset.flt;
+      if (nextFlt) {
+        activeFilter = nextFlt === activeFilter && nextFlt !== 'all' ? 'all' : nextFlt;
+        if (activeFilter !== 'all' && activeTab === 'rec') activeTab = 'all';
+        syncNavButtons();
+        AudioManager.uiClick?.();
+        sig = '';
+        render();
+      }
+      return;
+    }
+    const qadd = e.target.closest('[data-act="smartbuy"]');
+    if (qadd) {
+      e.stopPropagation();
+      const v = qadd.dataset.v;
+      if (v && ITEMS[v]) {
+        selItem = v;
+        selSlot = -1;
+        smartBuy(v);
+        render();
+      }
+      return;
+    }
+    const pinBtn = e.target.closest('[data-act="pin"]');
+    if (pinBtn) {
+      e.stopPropagation();
+      togglePin(pinBtn.dataset.v);
+      return;
+    }
+    const unpinBtn = e.target.closest('[data-act="unpin"]');
+    if (unpinBtn) {
+      e.stopPropagation();
+      if (pinnedItem) togglePin(pinnedItem);
+      return;
+    }
+    const resetBtn = e.target.closest('[data-act="resetFilter"]');
+    if (resetBtn) {
+      searchInput.value = '';
+      searchQuery = '';
+      searchClr.hidden = true;
+      activeFilter = 'all';
+      activeTab = 'all';
+      syncNavButtons();
+      AudioManager.uiClick?.();
+      sig = '';
+      render();
+      return;
+    }
+    const treeNode = e.target.closest('[data-tree]');
+    if (treeNode) {
+      const tid = treeNode.dataset.tree;
+      if (tid && ITEMS[tid]) {
+        const pt = e.pointerType || lastPointerType;
+        const touch = pt === 'touch' || pt === 'pen';
+        const already = selItem === tid && selSlot < 0;
+        if (touch && already) {
+          if (treeNode.dataset.treeRole === 'child') buyTreeComponent(tid, treeNode.dataset.treeParent || '');
+          else smartBuy(tid);
+        } else {
+          selItem = tid;
+          selSlot = -1;
+          AudioManager.uiClick?.();
+          sig = '';
+        }
         render();
       }
       return;
@@ -398,7 +868,13 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     const pickNode = e.target.closest('[data-pick]');
     if (pickNode) {
       const pid = pickNode.dataset.pick;
-      if (pid && ITEMS[pid]) { AudioManager.uiClick?.(); selItem = pid; selSlot = -1; sig = ''; render(); }
+      if (pid && ITEMS[pid]) {
+        AudioManager.uiClick?.();
+        selItem = pid;
+        selSlot = -1;
+        sig = '';
+        render();
+      }
       return;
     }
     const tgt = e.target.closest('[data-act]');
@@ -408,200 +884,865 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     const touch = pt === 'touch' || pt === 'pen';
     if (act === 'close') { AudioManager.uiClick?.(); close(); return; }
     if (act === 'item') {
-      selItem = v; selSlot = -1;
-      if (touch) buy(v);
-      else { AudioManager.uiClick?.(); sig = ''; }
+      const already = selItem === v && selSlot < 0;
+      selItem = v;
+      selSlot = -1;
+      if (touch && already) {
+        smartBuy(v);
+      } else {
+        AudioManager.uiClick?.();
+        sig = '';
+      }
       render();
-    } else if (act === 'buy') { selItem = v; selSlot = -1; buy(v); render(); }
-    else if (act === 'pick') { AudioManager.uiClick?.(); selItem = v; selSlot = -1; sig = ''; render(); }
-    else if (act === 'slot') { AudioManager.uiClick?.(); selSlot = selSlot === Number(v) ? -1 : Number(v); sig = ''; render(); }
-    else if (act === 'sell') sell(Number(v));
-    else if (act === 'undo') { if (lastUndoSlot >= 0) sell(lastUndoSlot); }
+    } else if (act === 'slot') {
+      AudioManager.uiClick?.();
+      const idx = Number(v);
+      selSlot = selSlot === idx ? -1 : idx;
+      sig = '';
+      render();
+    } else if (act === 'sell') {
+      sell(Number(v));
+      render();
+    } else if (act === 'undo') {
+      undoAction();
+      render();
+    }
   });
+
+  on(panel, 'keydown', (e) => {
+    if (e.target === searchInput) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      const card = e.target.closest('.bsx-it[data-v]');
+      if (card) {
+        e.preventDefault();
+        const v = card.dataset.v;
+        if (selItem === v && selSlot < 0) smartBuy(v);
+        else { selItem = v; selSlot = -1; AudioManager.uiClick?.(); sig = ''; }
+        render();
+      }
+    }
+  });
+
   on(panel, 'dblclick', (e) => {
-    const tgt = e.target.closest('[data-act="item"]');
+    if (lastPointerType === 'touch' || lastPointerType === 'pen') return;
+    if (e.target.closest('[data-act="smartbuy"], [data-act="pin"], [data-act="unpin"]')) return;
+    const tgt = e.target.closest('[data-act="item"], [data-tree], [data-pick]');
     if (!tgt) return;
-    const v = tgt.dataset.v;
-    if (!v) return;
-    selItem = v; selSlot = -1; buy(v); render();
+    const id = tgt.dataset.tree || tgt.dataset.pick || tgt.dataset.v;
+    if (!id || !ITEMS[id]) return;
+    if (tgt.dataset.treeRole === 'child') {
+      buyTreeComponent(id, tgt.dataset.treeParent || '');
+    } else {
+      selItem = id;
+      selSlot = -1;
+      smartBuy(id);
+    }
+    render();
   });
+
   on(panel, 'contextmenu', (e) => {
-    const tgt = e.target.closest('[data-act="slot"]');
-    if (tgt) { e.preventDefault(); sell(Number(tgt.dataset.v)); }
+    const slotEl = e.target.closest('[data-act="slot"]');
+    if (slotEl) {
+      e.preventDefault();
+      sell(Number(slotEl.dataset.v));
+      render();
+      return;
+    }
+    const itemEl = e.target.closest('[data-act="item"], [data-tree], [data-pick]');
+    if (itemEl) {
+      e.preventDefault();
+      const id = itemEl.dataset.tree || itemEl.dataset.pick || itemEl.dataset.v;
+      if (id && ITEMS[id]) {
+        if (itemEl.dataset.treeRole === 'child') {
+          buyTreeComponent(id, itemEl.dataset.treeParent || '');
+        } else {
+          selItem = id;
+          selSlot = -1;
+          smartBuy(id);
+        }
+        render();
+      }
+    }
   });
+
   on(panel, 'pointerover', (e) => {
     if (!tooltip || e.pointerType !== 'mouse') return;
-    const tgt = e.target.closest('[data-act="item"],[data-act="buy"],[data-act="pick"],[data-pick],[data-act="slot"]');
+    const tgt = e.target.closest('[data-act="item"], [data-tree], [data-pick], [data-act="slot"]');
     if (!tgt) { tooltip.hide(); return; }
-    const id = tgt.dataset.pick || (tgt.dataset.act === 'slot' ? inv()[Number(tgt.dataset.v)] : tgt.dataset.v);
-    if (id && ITEMS[id]) tooltip.show(shopItemCardHtml(id, inv(), 0), tgt);
+    const id = tgt.dataset.tree || tgt.dataset.pick || (tgt.dataset.act === 'slot' ? inv()[Number(tgt.dataset.v)] : tgt.dataset.v);
+    if (id && ITEMS[id]) tooltip.show(shopItemCardHtml(id, inv(), meRef ? meRef.gold | 0 : 0), tgt);
     else tooltip.hide();
   });
   on(panel, 'pointerleave', () => tooltip && tooltip.hide());
-  cleanup.push(onLangChange(() => { sig = ''; nudgeSig = ''; lastTitleHtml = ''; lastUndoHtml = ''; if (open) render(); else updateNudge(); }));
+
+  // LoL Item Queue progress ring + In-Base AoV Quick-Buy Bar events
+  on(qbar, 'pointerdown', (e) => e.stopPropagation());
+  on(qbar, 'click', (e) => {
+    e.stopPropagation();
+    const lolq = e.target.closest('[data-qact="lolq"]');
+    if (lolq) {
+      AudioManager.uiClick?.();
+      const qid = lolq.dataset.qitem || pinnedItem;
+      if (qid && ITEMS[qid]) selItem = qid;
+      selSlot = -1;
+      openIt();
+      return;
+    }
+    const openBtn = e.target.closest('[data-qact="open"]');
+    if (openBtn) { AudioManager.uiClick?.(); openIt(); return; }
+    const card = e.target.closest('[data-qbuy]');
+    if (card) {
+      if (card.dataset.qsmart === '1' && card.dataset.qtarget) {
+        smartBuy(card.dataset.qtarget, { showFullToast: true });
+      } else {
+        quickBuyExact(card.dataset.qbuy, card.dataset.qtarget || '');
+      }
+    }
+  });
+  on(qbar, 'contextmenu', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const lolq = e.target.closest('[data-qact="lolq"]');
+    if (lolq && pinnedItem && ITEMS[pinnedItem]) {
+      const name = ITEMS[pinnedItem].name;
+      pinnedItem = '';
+      AudioManager.uiClick?.();
+      toast({ icon: 'pin', text: t('shop.unqueueToast', { item: name }) }, '#8ea3b0');
+      if (tooltip) tooltip.hide();
+      sig = '';
+      qbarSig = '';
+      updateQuickBar();
+    }
+  });
+  on(qbar, 'pointerover', (e) => {
+    if (!tooltip || e.pointerType !== 'mouse') return;
+    const lolq = e.target.closest('[data-qact="lolq"]');
+    if (lolq) {
+      const qid = lolq.dataset.qitem || pinnedItem;
+      if (qid && ITEMS[qid]) tooltip.show(shopItemCardHtml(qid, inv(), meRef ? meRef.gold | 0 : 0), lolq, { above: true });
+      return;
+    }
+    const card = e.target.closest('[data-qbuy]');
+    if (!card) { tooltip.hide(); return; }
+    const id = card.dataset.qtip || card.dataset.qbuy;
+    if (id && ITEMS[id]) tooltip.show(shopItemCardHtml(id, inv(), meRef ? meRef.gold | 0 : 0), card, { above: true });
+  });
+  on(qbar, 'pointerleave', () => tooltip && tooltip.hide());
+
+  cleanup.push(onLangChange(() => {
+    searchCacheLang = '';
+    sig = '';
+    qbarSig = '';
+    lastTitleHtml = '';
+    lastUndoHtml = '';
+    syncStaticLabels();
+    if (open) render();
+    else updateQuickBar();
+  }));
   closeBtn.onclick = () => { AudioManager.uiClick?.(); close(); };
-  undoBtn.onclick = () => { if (lastUndoSlot >= 0) sell(lastUndoSlot); };
-  nudge.onclick = () => { AudioManager.uiClick?.(); if (nudgeItem) selItem = nudgeItem; openIt(); };
+  undoBtn.onclick = () => { undoAction(); render(); };
 
-  function recommended(me) {
-    const d = me && CHAMPIONS[me.champ];
-    return d && Array.isArray(d.build) ? d.build.filter((id) => ITEMS[id]) : [];
-  }
-  const owns = (id) => inv().includes(id);
+  // Build up to 2 instant-buy candidates for the In-Base AoV Quick-Buy Bar
+  function computeQuickCards() {
+    const items = inv();
+    const gold = meRef ? meRef.gold | 0 : 0;
+    const cards = [];
+    const usedTargets = new Set();
+    const usedSig = new Set();
 
-  function wireRecipeClicks(showId) {
-    const it = ITEMS[showId];
-    if (!it) return;
-    const recs = detail.querySelectorAll('.ic-rec');
-    let ri = 0;
-    if (it.recipe && recs[ri]) {
-      const nodes = recs[ri].querySelectorAll('.rc:not(.fin)');
-      it.recipe.forEach((cid, idx) => {
-        const n = nodes[idx];
-        if (n && ITEMS[cid]) { n.dataset.pick = cid; n.classList.add('rc-click'); }
-      });
-      ri++;
+    const tryTarget = (targetId, isPinned) => {
+      if (!targetId || !ITEMS[targetId] || cards.length >= 2 || usedTargets.has(targetId)) return;
+      if (!ITEMS[targetId].consumable && owns(targetId)) return;
+      const sbp = smartBuyPlan(items, gold, targetId);
+      const buyIds = Array.isArray(sbp.buyIds) && sbp.buyIds.length ? sbp.buyIds : (sbp.buyId ? [sbp.buyId] : []);
+      if ((sbp.mode === 'full' || sbp.mode === 'component') && buyIds.length > 0) {
+        const bKey = sbp.mode === 'full' ? `full:${targetId}` : `part:${buyIds.join('+')}`;
+        if (usedSig.has(bKey)) return;
+        cards.push({
+          buyId: buyIds[0],
+          buyIds,
+          cost: sbp.cost,
+          targetId,
+          mode: sbp.mode,
+          isPinned,
+          useSmart: !ITEMS[targetId].consumable,
+        });
+        usedTargets.add(targetId);
+        usedSig.add(bKey);
+      }
+    };
+
+    if (pinnedItem && ITEMS[pinnedItem] && !owns(pinnedItem)) {
+      tryTarget(pinnedItem, true);
     }
-    const into = !it.consumable && it.tier !== 'core' ? buildsInto(showId) : [];
-    if (into.length && recs[ri]) {
-      const nodes = recs[ri].querySelectorAll('.rc');
-      into.forEach((oid, idx) => {
-        const n = nodes[idx];
-        if (n && ITEMS[oid]) { n.dataset.pick = oid; n.classList.add('rc-click'); }
-      });
-    }
-  }
 
-  function updateNudge() {
-    if (open || !ctxRef.canShop || !meRef) { if (!nudge.hidden) nudge.hidden = true; return; }
-    const items = inv(), gold = meRef.gold | 0;
     const rec = recommended(meRef);
-    const nextRec = rec.find((id) => {
-      if (owns(id) || buyBlocker(items, id)) return false;
-      const it = ITEMS[id], cost = it.consumable ? it.cost : recipePlan(items, id).cost;
-      return gold >= cost;
-    }) || '';
-    if (!nextRec) { if (!nudge.hidden) nudge.hidden = true; nudgeItem = ''; return; }
-    const it = ITEMS[nextRec];
-    nudgeItem = nextRec;
-    const ns = `${nextRec}|${it.name}`;
-    if (ns !== nudgeSig) {
-      nudgeSig = ns;
-      nudge.innerHTML = `${hudIconHtml('shop', 14, '#0ac8b9')}<span>BUY</span>${itemIconHtml(nextRec, 18)}<b>${esc(it.name)}</b><kbd>P</kbd>`;
+    for (const id of rec) {
+      if (cards.length >= 2) break;
+      if (id === pinnedItem) continue;
+      if (owns(id) || buyBlocker(items, id)) continue;
+      tryTarget(id, false);
     }
-    if (nudge.hidden) nudge.hidden = false;
+
+    // Fallback: boots upgrade if owning basic sneakers and none added yet
+    if (cards.length < 2 && owns('sneakers')) {
+      for (const bid of ['jetpack', 'smartwatch', 'slippers']) {
+        if (cards.length >= 2) break;
+        if (rec.includes(bid)) tryTarget(bid, false);
+      }
+    }
+
+    // Fallback: Coffee snack when injured and no 2nd candidate
+    const coffee = ITEMS.coffee;
+    if (cards.length < 2 && coffee && meRef && (meRef.maxHp || 0) > 0 && meRef.hp < meRef.maxHp * 0.85 && gold >= coffee.cost && !usedTargets.has('coffee')) {
+      cards.push({ buyId: 'coffee', buyIds: ['coffee'], cost: coffee.cost, targetId: 'coffee', mode: 'full', isPinned: false, useSmart: false });
+      usedTargets.add('coffee');
+    }
+
+    return cards;
+  }
+
+  function updateQuickBar() {
+    const isSpec = !!(source && source.isSpectator);
+    if (open || !meRef || isSpec) {
+      if (!qbar.hidden) {
+        qbar.hidden = true;
+        qbar.innerHTML = '';
+        qbar.classList.remove('lolq-only');
+        qbarSig = '';
+        lastQbarGold = -1;
+      }
+      return;
+    }
+
+    const items = inv();
+    const gold = meRef.gold | 0;
+    const canShop = !!ctxRef.canShop;
+    const hasQueue = !!(pinnedItem && ITEMS[pinnedItem] && !ITEMS[pinnedItem].consumable && !owns(pinnedItem));
+    const cards = canShop ? computeQuickCards() : [];
+
+    if (!hasQueue && !cards.length) {
+      if (!qbar.hidden) {
+        qbar.hidden = true;
+        qbar.innerHTML = '';
+        qbar.classList.remove('lolq-only');
+        qbarSig = '';
+        lastQbarGold = -1;
+      }
+      return;
+    }
+
+    let qIt = null, fullCost = 0, ready = false, shortGold = 0, dashOffset = LOLQ_RING_CIRC;
+    let ownedFlags = [];
+    if (hasQueue) {
+      qIt = ITEMS[pinnedItem];
+      const qPlan = recipePlan(items, pinnedItem);
+      fullCost = qPlan.cost;
+      ready = gold >= fullCost;
+      shortGold = Math.max(0, fullCost - gold);
+      const pct = fullCost <= 0 ? 1 : Math.max(0, Math.min(1, gold / fullCost));
+      dashOffset = LOLQ_RING_CIRC * (1 - pct);
+      if (qIt.recipe && qIt.recipe.length) {
+        const mc = missingComponents(items, pinnedItem);
+        ownedFlags = mc.ownedFlags || [];
+      }
+    }
+
+    const lolqOnly = hasQueue && !cards.length;
+    qbar.classList.toggle('lolq-only', lolqOnly);
+
+    const nextSig = [
+      getLang(),
+      canShop ? 1 : 0,
+      hasQueue ? pinnedItem : '',
+      ready ? 1 : 0,
+      ownedFlags.map((f) => (f ? 1 : 0)).join(''),
+      cards.map((c) => `${c.targetId}:${c.buyIds.join('+')}:${c.cost}:${c.mode}:${c.isPinned ? 1 : 0}`).join(','),
+    ].join('|');
+
+    if (nextSig !== qbarSig) {
+      qbarSig = nextSig;
+      lastQbarGold = gold;
+      let html = '';
+
+      if (hasQueue && qIt) {
+        const ownedParts = ownedFlags.filter(Boolean).length;
+        const partHtml = ownedFlags.length
+          ? `<span class="bsx-lolq-parts">${ownedFlags.map((f) => `<i class="bsx-lolq-pip${f ? ' on' : ''}"></i>`).join('')}<b>${ownedParts}/${ownedFlags.length}</b></span>`
+          : '';
+        html += `<button type="button" class="bsx-lolq${ready ? ' ready' : ''}${canShop ? ' in-base' : ''}" data-qact="lolq" data-qitem="${pinnedItem}" title="${esc(t('shop.queueHudTip', { item: qIt.name }))}">`
+          + `<span class="bsx-lolq-dial">`
+          + `<svg class="bsx-lolq-ring" viewBox="0 0 48 48" width="48" height="48" aria-hidden="true">`
+          + `<circle class="bsx-lolq-bg" cx="24" cy="24" r="${LOLQ_RING_R}"/>`
+          + `<circle class="bsx-lolq-arc" cx="24" cy="24" r="${LOLQ_RING_R}" stroke-dasharray="${LOLQ_RING_CIRC.toFixed(2)}" stroke-dashoffset="${dashOffset.toFixed(2)}" transform="rotate(-90 24 24)"/>`
+          + `</svg>`
+          + `<span class="bsx-lolq-ico">${itemIconHtml(pinnedItem, 36)}</span>`
+          + `</span>`
+          + `<span class="bsx-lolq-meta">`
+          + `<span class="bsx-lolq-cd${ready ? ' ready' : ''}">${ready ? esc(t('shop.queueReady')) : `-${shortGold}g`}</span>`
+          + partHtml
+          + `</span></button>`;
+      }
+
+      if (canShop && cards.length) {
+        for (const c of cards) {
+          const buyIt = ITEMS[c.buyId];
+          const tgtIt = ITEMS[c.targetId];
+          const isPart = c.mode === 'component' && tgtIt && c.targetId !== c.buyId;
+          const multi = isPart && c.buyIds.length > 1;
+          const icoId = multi ? c.targetId : c.buyId;
+          const titleLabel = multi
+            ? `${t('shop.buyParts', { n: c.buyIds.length })}: ${c.buyIds.map((cid) => ITEMS[cid]?.name || cid).join(' + ')}`
+            : buyIt.name;
+          html += `<button type="button" class="bsx-qcard${isPart ? ' part' : ' full'}${c.isPinned ? ' pinned' : ''}" data-qbuy="${c.buyId}" data-qtarget="${c.targetId}" data-qtip="${icoId}" data-qsmart="${c.useSmart ? '1' : '0'}" title="${esc(t('shop.quickBuyTitle', { item: titleLabel }))}">`
+            + `<span class="bsx-qc-ico">${itemIconHtml(icoId, 30)}</span>`
+            + `<span class="bsx-qc-meta">`
+            + `<span class="bsx-qc-top"><b>${esc(titleLabel)}</b>${c.isPinned ? `<i class="bsx-qc-pin">${hudIconHtml('pinFilled', 10, '#f0d58a')}</i>` : ''}</span>`
+            + `<span class="bsx-qc-sub"><em class="bsx-qc-cost">-${c.cost}g</em>${isPart ? `<span class="bsx-qc-for">${esc(t('shop.forItem', { item: tgtIt.name }))}</span>` : `<span class="bsx-qc-now">${esc(t('shop.quickBuy'))}</span>`}</span>`
+            + `</span></button>`;
+        }
+        html += `<button type="button" class="bsh-btn bsx-qopen" data-qact="open" title="${esc(t('shop.title'))} (P)">${hudIconHtml('shop', 14, '#f0d58a')}<span>${esc(t('hud.shop'))}</span><kbd>P</kbd></button>`;
+      }
+
+      qbar.innerHTML = html;
+    } else if (hasQueue && gold !== lastQbarGold) {
+      lastQbarGold = gold;
+      const arcEl = qbar.querySelector('.bsx-lolq-arc');
+      if (arcEl) arcEl.setAttribute('stroke-dashoffset', dashOffset.toFixed(2));
+      const cdEl = qbar.querySelector('.bsx-lolq-cd');
+      if (cdEl) cdEl.textContent = ready ? t('shop.queueReady') : `-${shortGold}g`;
+    }
+    if (qbar.hidden) qbar.hidden = false;
+  }
+
+  function renderCardHtml(id, items, gold, canShop, recSet, counterMeta) {
+    const it = ITEMS[id];
+    if (!it) return '';
+    const sbp = smartBuyPlan(items, gold, id);
+    const plan = sbp.plan || recipePlan(items, id);
+    const cost = it.consumable ? it.cost : plan.cost;
+    const isRec = recSet.has(id);
+    const count = ownedCount(id);
+    const got = !it.consumable && count > 0 && (isRec || it.tier === 'core' || it.group === 'boots' || it.group === 'active');
+    const isPinned = pinnedItem === id;
+    const isSel = selItem === id && selSlot < 0;
+    const canFull = canShop && sbp.mode === 'full';
+    const canPart = canShop && sbp.mode === 'component';
+    const isBlocked = sbp.mode === 'blocked';
+    const isPoor = !canFull && !canPart && !got && gold < cost;
+
+    let stateCls = 'idle';
+    if (canFull) stateCls = 'can-full';
+    else if (canPart) stateCls = 'can-part';
+    else if (got) stateCls = 'is-owned';
+    else if (!canShop) stateCls = 'is-away';
+    else if (isBlocked) stateCls = 'is-blocked';
+    else if (isPoor) stateCls = 'is-poor';
+
+    let mc = null;
+    let ownedParts = 0;
+    if (it.recipe && it.recipe.length && !got) {
+      mc = missingComponents(items, id);
+      for (const f of mc.ownedFlags) if (f) ownedParts++;
+    }
+
+    let statusTag = '';
+    if (counterMeta) {
+      statusTag = `<span class="bsx-ctag" style="--cc:${counterMeta[1]}">${esc(t(counterMeta[0]))}</span>`;
+    } else if (canPart) {
+      statusTag = `<span class="bsx-ptag">${esc(t('shop.buyPartShort'))}</span>`;
+    } else if (mc && ownedParts > 0) {
+      statusTag = `<span class="bsx-prog">${ownedParts}/${mc.ownedFlags.length}</span>`;
+    }
+
+    let cornerBadge = '';
+    if (got) {
+      cornerBadge = `<span class="bsx-badge own">${hudIconHtml('check', 10, '#52e07a')}<span>${esc(t('shop.owned'))}</span></span>`;
+    } else if (isPinned) {
+      cornerBadge = `<span class="bsx-badge pin">${hudIconHtml('pinFilled', 10, '#f0d58a')}<span>${esc(t('shop.pinShort'))}</span></span>`;
+    } else if (it.tier === 'basic' && count > 0) {
+      cornerBadge = `<span class="bsx-badge cnt">x${count}</span>`;
+    } else if (it.active) {
+      cornerBadge = `<span class="bsx-badge actv">${esc(t('shop.actShort'))}</span>`;
+    }
+
+    let qadd = '';
+    if (canFull || canPart) {
+      const partCount = Array.isArray(sbp.buyIds) ? sbp.buyIds.length : 1;
+      const qTitle = canFull
+        ? `${t('shop.buy')} ${it.name} (-${sbp.cost}g)`
+        : partCount > 1
+          ? `${t('shop.buyParts', { n: partCount })} (-${sbp.cost}g)`
+          : `${t('shop.buyPart', { item: ITEMS[sbp.buyId]?.name || sbp.buyId })} (-${sbp.cost}g)`;
+      qadd = `<button type="button" class="bsx-qadd${canPart ? ' part' : ''}" data-act="smartbuy" data-v="${id}" title="${esc(qTitle)}">${hudIconHtml('plus', 11)}</button>`;
+    }
+
+    const tierCls = it.active ? 'active' : it.tier;
+    return `<div class="bsx-it ${stateCls}${isSel ? ' sel' : ''}${isRec ? ' rec' : ''}${it.active ? ' actv' : ''}${isPinned ? ' pinned' : ''}" role="button" tabindex="0" data-act="item" data-v="${id}">`
+      + `<span class="bsx-it-ico tier-${tierCls}">${itemIconHtml(id, 38)}</span>`
+      + `<div class="bsx-it-info">`
+      + `<div class="n">${esc(it.name)}</div>`
+      + `<div class="bsx-it-sub">`
+      + `<span class="c${isPoor ? ' poor' : ''}">${statIconHtml('gold', 11, isPoor ? '#ff8a8a' : '#f0d58a')}<span>${cost}</span>${plan.discount ? `<s>${it.cost}</s>` : ''}</span>`
+      + statusTag
+      + `</div></div>`
+      + cornerBadge
+      + qadd
+      + `</div>`;
+  }
+
+  function renderCompactTileHtml(id, items, gold, canShop, recSet) {
+    const it = ITEMS[id];
+    if (!it) return '';
+    const sbp = smartBuyPlan(items, gold, id);
+    const plan = sbp.plan || recipePlan(items, id);
+    const cost = it.consumable ? it.cost : plan.cost;
+    const isRec = recSet.has(id);
+    const count = ownedCount(id);
+    const got = !it.consumable && count > 0 && (isRec || it.tier === 'core' || it.group === 'boots' || it.group === 'active');
+    const isPinned = pinnedItem === id;
+    const isSel = selItem === id && selSlot < 0;
+    const canFull = canShop && sbp.mode === 'full';
+    const canPart = canShop && sbp.mode === 'component';
+    const isBlocked = sbp.mode === 'blocked';
+    const isPoor = !canFull && !canPart && !got && gold < cost;
+
+    let stateCls = 'idle';
+    if (canFull) stateCls = 'can-full';
+    else if (canPart) stateCls = 'can-part';
+    else if (got) stateCls = 'is-owned';
+    else if (isBlocked) stateCls = 'is-blocked';
+    else if (!canShop) stateCls = 'is-away';
+    else if (isPoor) stateCls = 'is-poor';
+
+    let ownedParts = 0, totalParts = 0;
+    if (it.recipe && it.recipe.length && !got) {
+      const mc = missingComponents(items, id);
+      totalParts = mc.ownedFlags.length;
+      for (const f of mc.ownedFlags) if (f) ownedParts++;
+    }
+
+    let cornerR = '';
+    if (got) {
+      cornerR = `<span class="bsx-tbadge-c own">${hudIconHtml('check', 10, '#52e07a')}</span>`;
+    } else if (isPinned) {
+      cornerR = `<span class="bsx-tbadge-c pin">${hudIconHtml('pinFilled', 10, '#f0d58a')}</span>`;
+    } else if (it.tier === 'basic' && count > 0) {
+      cornerR = `<span class="bsx-tbadge-c cnt">x${count}</span>`;
+    } else if (it.active) {
+      cornerR = `<span class="bsx-tbadge-c actv">${hudIconHtml('active', 9, '#5eead4')}</span>`;
+    }
+
+    const cornerL = ownedParts > 0 && totalParts > 0
+      ? `<span class="bsx-tbadge-l">${ownedParts}/${totalParts}</span>`
+      : '';
+
+    const tierCls = it.active ? 'active' : it.tier;
+    const costCol = isPoor ? '#ff8a8a' : (plan.discount > 0 ? '#5eead4' : '#f0d58a');
+    return `<div class="bsx-it compact ${stateCls}${isSel ? ' sel' : ''}${isRec ? ' rec' : ''}${it.active ? ' actv' : ''}${isPinned ? ' pinned' : ''}" role="button" tabindex="0" aria-label="${esc(it.name)} (${cost}g)" data-act="item" data-v="${id}">`
+      + `<span class="bsx-tile-ico tier-${tierCls}">${itemIconHtml(id, 46)}</span>`
+      + `<span class="c${isPoor ? ' poor' : ''}${plan.discount > 0 ? ' disc' : ''}">${statIconHtml('gold', 10, costCol)}<span>${cost}</span></span>`
+      + cornerL
+      + cornerR
+      + `</div>`;
+  }
+
+  function renderInspector(showId, items, gold, canShop) {
+    if (!showId || !ITEMS[showId]) {
+      buildsIntoWrap.hidden = true;
+      buildsIntoWrap.innerHTML = '';
+      detail.innerHTML = `<div class="bsx-empty-det">${esc(t('shop.pickHint'))}</div>`;
+      return;
+    }
+
+    const it = ITEMS[showId];
+    const sbp = smartBuyPlan(items, gold, showId);
+    const plan = sbp.plan || recipePlan(items, showId);
+    const cost = it.consumable ? it.cost : plan.cost;
+    const isPinned = pinnedItem === showId;
+
+    // 1. Builds Into strip (top of inspector)
+    const into = !it.consumable && it.tier !== 'core' ? allBuildsInto(showId) : [];
+    if (into.length) {
+      buildsIntoWrap.hidden = false;
+      buildsIntoWrap.innerHTML = `<div class="bsx-into-lb"><span>${esc(t('shop.buildsInto'))}</span><small>${esc(t('shop.treeHint'))}</small></div>`
+        + `<div class="bsx-into-row">${into.map((oid) => {
+          const op = smartBuyPlan(items, gold, oid);
+          const cls = canShop && op.mode === 'full' ? ' ok' : (canShop && op.mode === 'component' ? ' part' : '');
+          const oCost = ITEMS[oid].consumable ? ITEMS[oid].cost : (op.plan ? op.plan.cost : ITEMS[oid].cost);
+          return `<button type="button" class="bsx-into-it${cls}" data-pick="${oid}" title="${esc(ITEMS[oid].name)} (${oCost}g)">${itemIconHtml(oid, 30)}<small>${oCost}</small></button>`;
+        }).join('')}</div>`;
+    } else {
+      buildsIntoWrap.hidden = true;
+      buildsIntoWrap.innerHTML = '';
+    }
+
+    // 2. Hero Card
+    const tierBadge = it.tier === 'consumable'
+      ? `<span class="bsx-tbadge t-cons">${esc(t('shop.tab.consumable'))}</span>`
+      : it.tier === 'basic'
+        ? `<span class="bsx-tbadge t-basic">${esc(t('shop.tab.basic'))}</span>`
+        : `<span class="bsx-tbadge t-core">${esc(t('shop.tab.core'))}</span>`;
+    const groupBadge = it.active
+      ? `<span class="bsx-tbadge t-actv">${esc(t('shop.activeTag'))}</span>`
+      : it.group === 'boots'
+        ? `<span class="bsx-tbadge t-boots">${esc(t('shop.flt.boots'))}</span>`
+        : '';
+    const pinHtml = !it.consumable
+      ? `<button type="button" class="bsh-btn bsx-pin${isPinned ? ' on' : ''}" data-act="pin" data-v="${showId}" title="${esc(t('shop.pinTitle'))}">${hudIconHtml(isPinned ? 'pinFilled' : 'pin', 13)}<span>${esc(isPinned ? t('shop.queued') : t('shop.queue'))}</span></button>`
+      : '';
+    const statsHtml = it.stats
+      ? `<div class="bsx-stat-pills">${Object.entries(it.stats).map(([k, v]) => fmtStatPill(k, v)).join('')}</div>`
+      : '';
+    const effHtml = it.effect
+      ? `<div class="bsx-eff-box cons">${hudIconHtml('active', 14, '#52e07a')}<div><b>${esc(t('shop.tier.consumable'))}:</b> ${esc(t('shop.useEffect', { heal: it.effect.heal || 0, mana: it.effect.mana || 0, sec: (it.effect.ms || 0) / 1000 }))}</div></div>`
+      : '';
+    const pasHtml = it.passive
+      ? `<div class="bsx-eff-box${it.active ? ' actv' : ''}">${hudIconHtml(it.active ? 'active' : 'passive', 14, it.active ? '#0ac8b9' : '#f0d58a')}<div>${esc(tText(`item.passive.${showId}`, it.passive.desc))}</div></div>`
+      : '';
+    const desc = tText(`item.${showId}`, it.desc || '');
+
+    let heroHtml = `<div class="bsx-hero">`
+      + `<div class="bsx-hero-top">`
+      + `<span class="bsx-hero-ico tier-${it.active ? 'active' : it.tier}">${itemIconHtml(showId, 52)}</span>`
+      + `<div class="bsx-hero-mid">`
+      + `<div class="bsx-hero-n">${esc(it.name)}</div>`
+      + `<div class="bsx-hero-meta">${tierBadge}${groupBadge}<span class="bsx-hero-cost">${statIconHtml('gold', 13, '#f0d58a')}<b>${cost}</b>${plan.discount ? `<s>${it.cost}</s>` : ''}</span></div>`
+      + `</div>`
+      + pinHtml
+      + `</div>`
+      + statsHtml + effHtml + pasHtml
+      + (desc ? `<div class="bsx-hero-desc">${esc(desc)}</div>` : '')
+      + `</div>`;
+
+    // 3. Interactive Visual Recipe Tree (when item has recipe)
+    if (it.recipe && it.recipe.length) {
+      const mc = missingComponents(items, showId);
+      const compCostSum = it.recipe.reduce((acc, cid) => acc + (ITEMS[cid]?.cost || 0), 0);
+      const combineFee = Math.max(0, it.cost - compCostSum);
+      const rootReady = canShop && sbp.mode === 'full';
+      const rootTag = rootReady
+        ? t('shop.combineCost', { cost: sbp.cost })
+        : plan.discount > 0
+          ? t('shop.goldLeft', { cost })
+          : t('shop.combineFee', { cost: combineFee });
+
+      const kidsHtml = it.recipe.map((cid, idx) => {
+        const ci = ITEMS[cid];
+        if (!ci) return '';
+        const owned = !!(mc && mc.ownedFlags && mc.ownedFlags[idx]);
+        const compBlocked = !owned && !!buyBlocker(items, cid);
+        const compReady = !owned && canShop && !compBlocked && gold >= ci.cost;
+        const compPoor = !owned && !compReady && gold < ci.cost;
+        const nCls = owned ? 'owned' : compReady ? 'ready' : compPoor ? 'poor' : 'idle';
+        const stLabel = owned
+          ? `${hudIconHtml('check', 11, '#52e07a')}<span>${esc(t('shop.owned'))}</span>`
+          : compReady
+            ? `<span>${esc(t('shop.buy'))} ${ci.cost}g</span>`
+            : `<span>${ci.cost}g</span>`;
+        return `<div class="bsx-tree-branch${owned ? ' owned' : ''}">`
+          + `<button type="button" class="bsx-tree-node ${nCls}" data-tree="${cid}" data-tree-role="child" data-tree-parent="${showId}" title="${esc(ci.name)} (${ci.cost}g) - ${esc(t('shop.treeHint'))}">`
+          + `<span class="bsx-tn-ico">${itemIconHtml(cid, 34)}</span>`
+          + `<span class="bsx-tn-name">${esc(ci.name)}</span>`
+          + `<span class="bsx-tn-st">${stLabel}</span>`
+          + `</button></div>`;
+      }).join('');
+
+      heroHtml += `<div class="bsx-tree">`
+        + `<div class="bsx-tree-hd"><span>${esc(t('shop.buildTree'))}</span><small>${esc(t('shop.treeHint'))}</small></div>`
+        + `<div class="bsx-tree-top">`
+        + `<button type="button" class="bsx-tree-root${rootReady ? ' ready' : ''}" data-tree="${showId}" data-tree-role="root" title="${esc(t('shop.smartHint'))}">`
+        + `<span class="bsx-tr-ico">${itemIconHtml(showId, 36)}</span>`
+        + `<span class="bsx-tr-meta"><b>${esc(it.name)}</b><small>${esc(rootTag)}</small></span>`
+        + `</button></div>`
+        + `<div class="bsx-tree-kids">${kidsHtml}</div>`
+        + `</div>`;
+    }
+
+    detail.innerHTML = heroHtml;
+  }
+
+  function renderActionRow(showId, items, gold, canShop) {
+    const pct = Math.round((SELL_REFUND_PCT || 0.75) * 100);
+    if (selSlot >= 0 && items[selSlot] && ITEMS[items[selSlot]]) {
+      const sit = ITEMS[items[selSlot]];
+      actRow.innerHTML = `<button type="button" class="bsh-btn bsx-sellb" data-act="sell" data-v="${selSlot}">`
+        + `${statIconHtml('gold', 15, '#ffe1ad')}`
+        + `<span>${esc(t('shop.sell'))} ${esc(sit.name.toUpperCase())} +${refund(selSlot)}g (${pct}%)</span>`
+        + `</button>`
+        + `<div class="bsx-hint">${esc(t('shop.sellNowHint'))}</div>`;
+      return;
+    }
+
+    if (!showId || !ITEMS[showId]) {
+      actRow.innerHTML = '';
+      return;
+    }
+
+    const it = ITEMS[showId];
+    const sbp = smartBuyPlan(items, gold, showId);
+    const blocker = buyBlocker(items, showId);
+    const groupBlocked = !!(blocker && blocker.startsWith('already own'));
+    const canQueue = !it.consumable && !owns(showId) && !groupBlocked && sbp.mode !== 'blocked';
+    const isQueued = pinnedItem === showId;
+
+    if (!canShop) {
+      if (canQueue) {
+        actRow.innerHTML = `<button type="button" class="bsh-btn bsx-buyb queue${isQueued ? ' queued' : ''}" data-act="pin" data-v="${showId}">`
+          + `${hudIconHtml(isQueued ? 'pinFilled' : 'pin', 14)}`
+          + `<span class="bsx-buy-lbl">${esc(isQueued ? t('shop.queued') : t('shop.queue'))}: ${esc(it.name.toUpperCase())}</span>`
+          + `</button>`
+          + `<div class="bsx-hint">${esc(t('shop.returnHint'))}</div>`;
+        return;
+      }
+      actRow.innerHTML = `<button type="button" class="bsh-btn bsx-buyb off" disabled>${hudIconHtml('lock', 14)}<span>${esc(t('shop.returnBtn'))}</span></button>`
+        + `<div class="bsx-hint">${esc(t('shop.returnHint'))}</div>`;
+      return;
+    }
+
+    if (sbp.mode === 'full') {
+      const saved = sbp.plan && sbp.plan.discount > 0
+        ? t('shop.savedHint', { discount: sbp.plan.discount })
+        : t('shop.smartHint');
+      actRow.innerHTML = `<button type="button" class="bsh-btn bsx-buyb full" data-act="smartbuy" data-v="${showId}">`
+        + `${hudIconHtml('shop', 15)}<span class="bsx-buy-lbl">${esc(t('shop.buy'))} ${esc(it.name.toUpperCase())}</span>`
+        + `<span class="bsx-buy-cost">${statIconHtml('gold', 13, '#ffeaa0')}<b>-${sbp.cost}g</b></span>`
+        + `</button><div class="bsx-hint">${esc(saved)}</div>`;
+      return;
+    }
+
+    if (sbp.mode === 'component' && Array.isArray(sbp.buyIds) && sbp.buyIds.length > 0) {
+      let btnLabel = '';
+      if (sbp.buyIds.length === 1) {
+        const comp = ITEMS[sbp.buyIds[0]];
+        btnLabel = t('shop.buyPart', { item: (comp ? comp.name : sbp.buyIds[0]).toUpperCase() });
+      } else {
+        const names = sbp.buyIds.map((cid) => (ITEMS[cid]?.name || cid).toUpperCase()).join(' + ');
+        btnLabel = `${t('shop.buyParts', { n: sbp.buyIds.length })}: ${names}`;
+      }
+      actRow.innerHTML = `<button type="button" class="bsh-btn bsx-buyb part" data-act="smartbuy" data-v="${showId}" title="${esc(btnLabel)} (-${sbp.cost}g)">`
+        + `${hudIconHtml('plus', 14)}<span class="bsx-buy-lbl">${esc(btnLabel)}</span>`
+        + `<span class="bsx-buy-cost">${statIconHtml('gold', 13, '#cffafe')}<b>-${sbp.cost}g</b></span>`
+        + `</button>`
+        + `<div class="bsx-hint">${esc(t('shop.fullCombineHint', { cost: sbp.fullCost }))}</div>`;
+      return;
+    }
+
+    if (sbp.mode === 'blocked') {
+      const whyTxt = (sbp.reason ? localizeBlocker(sbp.reason) : t('shop.cannotBuy')).toUpperCase();
+      actRow.innerHTML = `<button type="button" class="bsh-btn bsx-buyb off" disabled>${hudIconHtml('warn', 14)}<span>${esc(whyTxt)}</span></button>`
+        + `<div class="bsx-hint">${esc(t('shop.sellFreeHint'))}</div>`;
+      return;
+    }
+
+    const needFull = Number.isFinite(sbp.goldShort) ? sbp.goldShort : Math.max(1, (sbp.fullCost || it.cost) - gold);
+    const nextComp = sbp.nextComponentId && ITEMS[sbp.nextComponentId] ? ITEMS[sbp.nextComponentId] : null;
+    const subHint = nextComp && sbp.nextComponentCost > gold
+      ? t('shop.nextPartHint', { item: nextComp.name, cost: sbp.nextComponentCost, gold: sbp.nextComponentCost - gold })
+      : t('shop.smartHint');
+    if (canQueue) {
+      actRow.innerHTML = `<div class="bsx-act-split">`
+        + `<button type="button" class="bsh-btn bsx-buyb off" disabled>${statIconHtml('gold', 14, '#ff8a8a')}<span>${esc(t('shop.needShort', { gold: needFull }))}</span></button>`
+        + `<button type="button" class="bsh-btn bsx-qbtn${isQueued ? ' on' : ''}" data-act="pin" data-v="${showId}">${hudIconHtml(isQueued ? 'pinFilled' : 'pin', 13)}<span>${esc(isQueued ? t('shop.queued') : t('shop.queue'))}</span></button>`
+        + `</div><div class="bsx-hint">${esc(subHint)}</div>`;
+      return;
+    }
+    actRow.innerHTML = `<button type="button" class="bsh-btn bsx-buyb off" disabled>${statIconHtml('gold', 14, '#ff8a8a')}<span>${esc(t('shop.needShort', { gold: needFull }))}</span></button>`
+      + `<div class="bsx-hint">${esc(subHint)}</div>`;
+  }
+
+  function renderInventoryDock(items) {
+    const filled = items.filter(Boolean).length;
+    const pinIt = pinnedItem && ITEMS[pinnedItem] ? ITEMS[pinnedItem] : null;
+    const pinChip = pinIt
+      ? `<div class="bsx-inv-pin">`
+        + `<button type="button" class="bsx-inv-pin-go" data-pick="${pinnedItem}" title="${esc(t('shop.inspectPin'))}">${hudIconHtml('pinFilled', 11, '#f0d58a')}${itemIconHtml(pinnedItem, 18)}<span>${esc(pinIt.name)}</span></button>`
+        + `<button type="button" class="bsx-inv-pin-x" data-act="unpin" title="${esc(t('shop.unpinTitle'))}">${hudIconHtml('close', 10, '#8ea3b0')}</button>`
+        + `</div>`
+      : '';
+
+    let ih = `<div class="bsx-inv-hd"><span class="lab">${esc(t('shop.inventory'))} <b>${filled}/${INVENTORY_SLOTS}</b> <small>${esc(t('shop.rClickSells'))}</small></span>${pinChip}</div>`
+      + `<div class="bsx-inv-row">`;
+    for (let i = 0; i < INVENTORY_SLOTS; i++) {
+      const it = ITEMS[items[i]];
+      if (it) {
+        ih += `<button type="button" class="bsx-slot on${selSlot === i ? ' sel' : ''}" data-act="slot" data-v="${i}" title="${esc(t('shop.slotTitle', { item: it.name, gold: refund(i) }))}">`
+          + `${itemIconHtml(it.id, 30)}<small>${refund(i)}g</small></button>`;
+      } else {
+        ih += `<div class="bsx-slot empty"><span>${i + 1}</span></div>`;
+      }
+    }
+    invWrap.innerHTML = ih + '</div>';
   }
 
   function render() {
     if (!open) return;
-    const me = meRef, items = inv(), gold = me ? me.gold | 0 : 0, canShop = !!ctxRef.canShop, now = Date.now();
-    let u = -1, ub = 0;
-    items.forEach((id, i) => {
-      const b = id ? boughtAt(i) : 0;
-      if (b && now - b <= UNDO_MS && b > ub) { ub = b; u = i; }
-    });
-    lastUndoSlot = u;
+    const me = meRef, items = inv(), gold = me ? me.gold | 0 : 0, canShop = !!ctxRef.canShop;
+    const canUndo = serverUndoCount > 0 && canShop;
 
-    const rec = recommended(me);
-    const nextRec = rec.find((id) => !owns(id) && !buyBlocker(items, id)) || '';
-    if (!selItem && selSlot < 0) selItem = nextRec || 'mouse';
     const def = me && CHAMPIONS[me.champ];
-    const rows = SHOP_ORDER.filter((id) => ITEMS[id]).map((id) => rowInfo(id));
+    const rec = recommended(me);
+    const recSet = new Set(rec);
+    const nextRec = rec.find((id) => !owns(id) && !buyBlocker(items, id)) || '';
+    if (!selItem && selSlot < 0) selItem = pinnedItem || nextRec || 'mouse';
 
+    // Update header title / gold / status independently of search input focus
     const titleHtml = `${hudIconHtml('shop', 16, '#f0d58a')}<span>${esc(t('shop.title'))}</span>`
       + `<span class="bsx-gold-pill">${statIconHtml('gold', 14, '#f0d58a')}<b>${gold}</b></span>`
-      + (canShop ? '' : `<span class="bsx-away-tag">${esc(t('shop.outBase'))}</span>`);
+      + (canShop
+        ? `<span class="bsx-base-tag">${esc(t('shop.baseTag'))}</span>`
+        : `<span class="bsx-away-tag" title="${esc(t('shop.outBase'))}">${esc(t('shop.awayTag'))}</span>`);
     if (titleHtml !== lastTitleHtml) { lastTitleHtml = titleHtml; title.innerHTML = titleHtml; }
 
-    if (undoBtn.hidden === (u >= 0)) undoBtn.hidden = u < 0;
-    if (u >= 0) {
-      const remS = Math.max(0, Math.ceil((UNDO_MS - (now - ub)) / 1000));
-      const uh = `${hudIconHtml('undo', 14, '#52e07a')}<span>${esc(t('shop.undo'))}</span>${itemIconHtml(items[u], 16)}<b>+${refund(u)}g</b><small>(${remS}s)</small>`;
+    if (undoBtn.hidden === canUndo) undoBtn.hidden = !canUndo;
+    undoBtn.disabled = !canUndo;
+    if (canUndo) {
+      const uh = `${hudIconHtml('undo', 14, '#52e07a')}<span>${esc(t('shop.undoAction'))}</span>`
+        + (serverUndoCount > 1 ? `<small>x${serverUndoCount}</small>` : '');
       if (uh !== lastUndoHtml) { lastUndoHtml = uh; undoBtn.innerHTML = uh; }
     }
 
     const s = [
-      getLang(), activeTab, items.join(','),
-      gold >= 0 ? rows.map((r) => (r.afford ? 1 : 0) + (r.why ? 'x' : '') + r.cost).join('') : '',
-      canShop ? 1 : 0, selItem, selSlot, u, u >= 0 ? Math.floor((now - ub) / 1000) : '', me && me.champ,
+      getLang(), activeTab, activeFilter, searchQuery, pinnedItem, items.join(','), gold,
+      canShop ? 1 : 0, selItem, selSlot, serverUndoCount, me && me.champ,
     ].join('|');
     if (s === sig) return;
     sig = s;
 
-    // Item grid filtered by activeTab
+    const browseKey = `${activeTab}|${activeFilter}|${searchQuery}`;
+    const preserveScroll = browseKey === lastBrowseKey;
+    const prevScrollTop = preserveScroll ? left.scrollTop : 0;
+    lastBrowseKey = browseKey;
+
     let h = '';
-    if (activeTab === 'rec') {
-      const recRows = rows.filter((r) => rec.includes(r.it.id));
-      h += `<div class="bsx-sec" style="color:#f0d58a">RECOMMENDED BUILD</div><div class="bsx-grid">`;
-      for (const r of recRows) {
-        const state = !canShop ? 'away' : r.why ? 'blocked' : r.afford ? 'ok' : 'poor', off = state !== 'ok';
-        const got = owns(r.it.id);
-        h += `<button class="bsh-btn bsx-it ${state}${off ? ' off' : ''}${selItem === r.it.id && selSlot < 0 ? ' sel' : ''} rec${r.it.active ? ' actv' : ''}" data-act="item" data-v="${r.it.id}">`
-          + `<span class="e">${itemIconHtml(r.it.id, 24)}</span>`
-          + `<span class="n">${esc(r.it.name)}</span>`
-          + `<span class="c">${statIconHtml('gold', 12, '#f0d58a')}<span>${r.cost}</span>${r.plan.discount ? ' <s>' + r.it.cost + '</s>' : ''}</span>`
-          + `<i class="star">${got ? hudIconHtml('check', 11, '#52e07a') : hudIconHtml('star', 11, '#f0d58a')}</i></button>`;
+    if (activeTab === 'rec' && !searchQuery && activeFilter === 'all') {
+      const crest = me && me.champ ? champCrestSvg(me.champ, 22) : '';
+      h += `<div class="bsx-rec-banner">`
+        + `<span class="bsx-rb-ch">${crest}<b>${esc(def ? def.name : t('shop.tab.rec'))}</b>${def && def.role ? `<small>${esc(def.role.toUpperCase())}</small>` : ''}</span>`
+        + `<span class="bsx-rb-tip">${esc(t('shop.recTip'))}</span>`
+        + `</div>`;
+
+      // 1. STARTER & BOOTS
+      const starterList = ['coffee'];
+      let hasBoots = false;
+      for (const id of rec) {
+        const it = ITEMS[id];
+        if (!it) continue;
+        if (it.group === 'boots') hasBoots = true;
+        if ((it.tier === 'basic' || it.group === 'boots') && !starterList.includes(id)) {
+          starterList.push(id);
+        }
       }
+      if (!hasBoots && ITEMS.sneakers && !starterList.includes('sneakers')) starterList.push('sneakers');
+
+      h += `<div class="bsx-sec sec-starter"><span>${esc(t('shop.sec.starter'))}</span></div><div class="bsx-grid">`;
+      for (const id of starterList) h += renderCardHtml(id, items, gold, canShop, recSet, null);
       h += '</div>';
-    } else {
-      for (const [tier, label] of SECTIONS) {
-        if (activeTab !== 'all' && activeTab !== tier) continue;
-        h += `<div class="bsx-sec" style="color:${TIER_CSS[tier]}">${label}</div><div class="bsx-grid">`;
-        for (const r of rows) {
-          if (r.it.tier !== tier) continue;
-          const state = !canShop ? 'away' : r.why ? 'blocked' : r.afford ? 'ok' : 'poor', off = state !== 'ok';
-          const isRec = rec.includes(r.it.id), got = isRec && owns(r.it.id);
-          h += `<button class="bsh-btn bsx-it ${state}${off ? ' off' : ''}${selItem === r.it.id && selSlot < 0 ? ' sel' : ''}${isRec ? ' rec' : ''}${r.it.active ? ' actv' : ''}" data-act="item" data-v="${r.it.id}">`
-            + `<span class="e">${itemIconHtml(r.it.id, 24)}</span>`
-            + `<span class="n">${esc(r.it.name)}</span>`
-            + `<span class="c">${statIconHtml('gold', 12, '#f0d58a')}<span>${r.cost}</span>${r.plan.discount ? ' <s>' + r.it.cost + '</s>' : ''}</span>`
-            + `${isRec ? `<i class="star">${got ? hudIconHtml('check', 11, '#52e07a') : hudIconHtml('star', 11, '#f0d58a')}</i>` : ''}</button>`;
+
+      // 2. CORE BUILD
+      const coreList = rec.filter((id) => !starterList.includes(id));
+      if (coreList.length) {
+        h += `<div class="bsx-sec sec-core"><span>${esc(t('shop.sec.core'))}</span><small>${esc(t('shop.coreSub'))}</small></div><div class="bsx-grid">`;
+        for (const id of coreList) h += renderCardHtml(id, items, gold, canShop, recSet, null);
+        h += '</div>';
+      }
+
+      // 3. SITUATIONAL COUNTERS
+      const counters = (situationalCountersFor(def) || []).filter((id) => ITEMS[id]);
+      if (counters.length) {
+        h += `<div class="bsx-sec sec-counter"><span>${esc(t('shop.sec.counters'))}</span><small>${esc(t('shop.counterSub'))}</small></div><div class="bsx-grid">`;
+        for (const id of counters) {
+          h += renderCardHtml(id, items, gold, canShop, recSet, COUNTER_TAG[id] || ['shop.ctag.counter', '#38bdf8']);
         }
         h += '</div>';
       }
+    } else {
+      const matched = SHOP_ORDER.filter((id) => {
+        const it = ITEMS[id];
+        if (!it) return false;
+        if (!searchQuery && activeTab !== 'all' && activeTab !== 'rec' && it.tier !== activeTab) return false;
+        if (activeFilter !== 'all' && !itemMatchesFilter(it, activeFilter)) return false;
+        if (searchQuery && !matchesSearch(id, searchQuery)) return false;
+        return true;
+      });
+
+      if (!matched.length) {
+        h = `<div class="bsx-empty">`
+          + `${hudIconHtml('search', 28, '#487284')}`
+          + `<b>${esc(t('shop.noMatches'))}</b>`
+          + `<small>${esc(t('shop.noMatchesSub'))}</small>`
+          + `<button type="button" class="bsh-btn" data-act="resetFilter">${esc(t('shop.resetFilters'))}</button>`
+          + `</div>`;
+      } else {
+        const groups = [
+          [t('shop.sec.snacks'), 'sec-cons', matched.filter((id) => ITEMS[id].tier === 'consumable')],
+          [t('shop.sec.basic'), 'sec-basic', matched.filter((id) => ITEMS[id].tier === 'basic' && ITEMS[id].group !== 'boots')],
+          [t('shop.sec.bootsActive'), 'sec-actv', matched.filter((id) => ITEMS[id].group === 'boots' || ITEMS[id].group === 'active')],
+          [t('shop.sec.coreGear'), 'sec-core', matched.filter((id) => ITEMS[id].tier === 'core' && ITEMS[id].group !== 'boots' && ITEMS[id].group !== 'active')],
+        ];
+        for (const [label, cls, ids] of groups) {
+          if (!ids.length) continue;
+          h += `<div class="bsx-sec ${cls}"><span>${esc(label)}</span><small>${ids.length}</small></div><div class="bsx-grid lol-compact">`;
+          for (const id of ids) h += renderCompactTileHtml(id, items, gold, canShop, recSet);
+          h += '</div>';
+        }
+      }
     }
     left.innerHTML = h;
+    left.scrollTop = prevScrollTop;
 
-    // Detail + buy/sell action
     const showId = selSlot >= 0 ? items[selSlot] : selItem;
-    detail.innerHTML = showId ? shopItemCardHtml(showId, items, gold) : `<div class="ic-d">${esc(t('shop.pickHint'))}</div>`;
-    if (showId) wireRecipeClicks(showId);
-
-    const pct = Math.round((SELL_REFUND_PCT || 0.75) * 100);
-    if (selSlot >= 0 && items[selSlot]) {
-      actRow.innerHTML = `<button class="bsh-btn bsx-sellb" data-act="sell" data-v="${selSlot}">${statIconHtml('gold', 14, '#ffe1ad')}<span>${esc(t('shop.sell'))} +${refund(selSlot)}g${undoable(selSlot) ? ` (${esc(t('shop.undo'))})` : ` (${pct}%)`}</span></button>`;
-    } else if (showId) {
-      const r = rowInfo(showId), why = reason(r);
-      actRow.innerHTML = `<button class="bsh-btn bsx-buyb${why ? ' off' : ''}" data-act="buy" data-v="${showId}">${hudIconHtml('shop', 14)}<span>${esc(t('shop.buy'))}</span>${statIconHtml('gold', 13, '#f0d58a')}<b>${r.cost}</b></button>`
-        + (why ? `<div class="bsx-why">${esc(why)}</div>` : `<div class="bsx-hint">${esc(t('shop.hint'))}</div>`);
-    } else {
-      actRow.innerHTML = '';
-    }
-
-    // Inventory slots
-    let ih = `<div class="lab">${esc(t('shop.inventory'))} ${items.filter(Boolean).length}/${INVENTORY_SLOTS} <small>(${esc(t('shop.sellHint'))})</small></div><div class="row">`;
-    for (let i = 0; i < INVENTORY_SLOTS; i++) {
-      const it = ITEMS[items[i]];
-      ih += it
-        ? `<button class="bsx-slot on${selSlot === i ? ' sel' : ''}${undoable(i) ? ' undo' : ''}" data-act="slot" data-v="${i}">${itemIconHtml(it.id, 22)}<small>${refund(i)}g</small></button>`
-        : '<div class="bsx-slot"></div>';
-    }
-    invWrap.innerHTML = ih + '</div>';
-
-    // Recommended build strip
-    const crest = me && me.champ ? champCrestSvg(me.champ, 18) : '';
-    recWrap.innerHTML = rec.length
-      ? `<div class="lab">${hudIconHtml('star', 12, '#f0d58a')}<span>${esc(t('shop.recommended'))}</span>${crest ? `<span class="rec-ch">${crest}${esc(def ? def.name : '')}</span>` : ''}</div>`
-        + `<div class="row">${rec.map((id) => `<button class="bsx-slot rcm${owns(id) ? ' have' : ''}${id === nextRec ? ' next' : ''}" data-act="pick" data-v="${id}" title="${esc(ITEMS[id].name)}">${itemIconHtml(id, 22)}<small>${owns(id) ? hudIconHtml('check', 10, '#52e07a') : recipePlan(items, id).cost}</small></button>`).join('')}</div>`
-        + (nextRec ? `<div class="bsx-next"><span>NEXT:</span>${itemIconHtml(nextRec, 15)}<b>${esc(ITEMS[nextRec].name)}</b></div>` : '')
-      : '';
+    renderInspector(showId, items, gold, canShop);
+    renderActionRow(showId, items, gold, canShop);
+    renderInventoryDock(items);
   }
 
-  function close() { if (!open) return; open = false; panel.hidden = true; if (tooltip) tooltip.hide(); updateNudge(); }
-  function openIt() { open = true; panel.hidden = false; nudge.hidden = true; sig = ''; selSlot = -1; render(); }
+  function close() {
+    if (!open) return;
+    open = false;
+    panel.hidden = true;
+    searchInput.value = '';
+    searchQuery = '';
+    searchClr.hidden = true;
+    searchInput.blur();
+    left.innerHTML = '';
+    buildsIntoWrap.innerHTML = '';
+    detail.innerHTML = '';
+    actRow.innerHTML = '';
+    invWrap.innerHTML = '';
+    sig = '';
+    if (tooltip) tooltip.hide();
+    updateQuickBar();
+  }
+
+  function openIt() {
+    open = true;
+    panel.hidden = false;
+    qbar.hidden = true;
+    qbar.innerHTML = '';
+    qbar.classList.remove('lolq-only');
+    qbarSig = '';
+    lastQbarGold = -1;
+    sig = '';
+    selSlot = -1;
+    syncStaticLabels();
+    syncNavButtons();
+    render();
+  }
 
   return {
-    update(me, ctx) { if (disposed) return; meRef = me || null; ctxRef = ctx || {}; syncBoughtAt(meRef); if (open) render(); else updateNudge(); },
+    update(me, ctx) {
+      if (disposed) return;
+      meRef = me || null;
+      ctxRef = ctx || {};
+      if (!ctxRef.canShop && !meRef?.dead && serverUndoCount > 0) {
+        serverUndoCount = 0;
+        sig = '';
+      }
+      syncChampItems(meRef);
+      if (open) render();
+      else updateQuickBar();
+    },
     toggle() { if (open) close(); else openIt(); },
     open: openIt,
     close,
@@ -610,7 +1751,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
       disposed = true;
       cleanup.forEach((f) => { try { f(); } catch (_) { /* ignore */ } });
       panel.remove();
-      nudge.remove();
+      qbar.remove();
     },
   };
 }

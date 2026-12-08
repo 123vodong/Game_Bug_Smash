@@ -28,6 +28,87 @@ const CHAMP_MONOGRAMS = {
   em: 'EM', cabler: 'CB', viral: 'VI', clip: 'CP', ticket: 'TI', aide: 'AI',
 };
 
+const PING_RIPPLE_MS = 2400;
+const PING_RIPPLE_MAX = 12;
+const PING_STYLE = {
+  default: { color: '#38bdf8' },
+  danger: { color: '#ff5e5e' },
+  missing: { color: '#f5b841' },
+  omw: { color: '#22d3ee' },
+  assist: { color: '#4ade80' },
+};
+
+function normalizePingKind(m) {
+  const k = m && typeof m.kind === 'string' ? m.kind : '';
+  if (PING_STYLE[k]) return k;
+  if (m && (m.type === 'omw' || m.kind === 'omw')) return 'omw';
+  if (m && (m.enemy === true || m.type === 'danger')) return 'danger';
+  return 'default';
+}
+
+function drawPingGlyph(g, kind, px, py, col) {
+  g.save();
+  g.fillStyle = 'rgba(6, 11, 18, 0.84)';
+  g.beginPath();
+  g.arc(px, py, 5.4, 0, Math.PI * 2);
+  g.fill();
+  g.strokeStyle = col;
+  g.lineWidth = 1.1;
+  g.stroke();
+
+  g.strokeStyle = col;
+  g.fillStyle = col;
+  g.lineCap = 'round';
+  g.lineJoin = 'round';
+
+  if (kind === 'danger') {
+    g.lineWidth = 1.7;
+    g.beginPath();
+    g.moveTo(px, py - 2.9);
+    g.lineTo(px, py + 0.6);
+    g.stroke();
+    g.beginPath();
+    g.arc(px, py + 2.6, 0.95, 0, Math.PI * 2);
+    g.fill();
+  } else if (kind === 'missing') {
+    g.lineWidth = 1.45;
+    g.beginPath();
+    g.arc(px, py - 1.4, 1.55, Math.PI * 0.95, Math.PI * 0.12, false);
+    g.lineTo(px, py + 0.9);
+    g.stroke();
+    g.beginPath();
+    g.arc(px, py + 2.7, 0.85, 0, Math.PI * 2);
+    g.fill();
+  } else if (kind === 'omw') {
+    g.lineWidth = 1.45;
+    g.beginPath();
+    g.moveTo(px - 2.4, py - 2.3);
+    g.lineTo(px, py - 0.1);
+    g.lineTo(px + 2.4, py - 2.3);
+    g.moveTo(px - 2.4, py + 0.4);
+    g.lineTo(px, py + 2.6);
+    g.lineTo(px + 2.4, py + 0.4);
+    g.stroke();
+  } else if (kind === 'assist') {
+    g.lineWidth = 1.65;
+    g.beginPath();
+    g.moveTo(px - 2.6, py);
+    g.lineTo(px + 2.6, py);
+    g.moveTo(px, py - 2.6);
+    g.lineTo(px, py + 2.6);
+    g.stroke();
+  } else {
+    g.lineWidth = 1.25;
+    g.beginPath();
+    g.arc(px, py, 3.1, 0, Math.PI * 2);
+    g.stroke();
+    g.beginPath();
+    g.arc(px, py, 1.35, 0, Math.PI * 2);
+    g.fill();
+  }
+  g.restore();
+}
+
 function drawDiamond(g, x, y, r) {
   g.beginPath();
   g.moveTo(x, y - r);
@@ -37,7 +118,7 @@ function drawDiamond(g, x, y, r) {
   g.closePath();
 }
 
-export function createMinimap({ source, project, parent, hooks = null }) {
+export function createMinimap({ source, project, parent, hooks = null, getVisionCanvas = null, camera = null }) {
   const root = document.createElement('div');
   root.className = 'bsh-mm bsh-pop';
   const bg = document.createElement('canvas');
@@ -47,10 +128,11 @@ export function createMinimap({ source, project, parent, hooks = null }) {
 
   const world = source.world || {};
   const WW = world.w || 6000, WH = world.h || 6000;
-  let size = 0, dpr = 1, k = 1, aim = null, lastSend = 0, drag = false;
+  let size = 0, dpr = 1, k = 1, aim = null, lastSend = 0, drag = false, specEndTimer = 0;
   let lowFx = IS_MOBILE, lastDraw = 0, needLayout = true;
   const gpings = [];
   const ripples = [];
+  const isSpectator = () => !!(source && source.isSpectator);
   const markLayout = () => { needLayout = true; };
   addEventListener('resize', markLayout);
   const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(markLayout) : null;
@@ -62,26 +144,28 @@ export function createMinimap({ source, project, parent, hooks = null }) {
     const now = performance.now();
     const ms = Math.max(600, Number.isFinite(m.ms) ? Math.min(2000, m.ms) : 900);
     gpings.push({ x0: m.x0, y0: m.y0, x1: m.x1, y1: m.y1, born: now, until: now + ms });
-    addRipple(m.x1, m.y1, 'danger', ms);
+    addRipple(m.x1, m.y1, 'danger', ms, m.team || '');
   }
 
-  function addRipple(x, y, kind = 'danger', ms = 1200) {
+  function addRipple(x, y, kind = 'default', ms = PING_RIPPLE_MS, team = '') {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-    while (ripples.length >= 8) ripples.shift();
+    while (ripples.length >= PING_RIPPLE_MAX) ripples.shift();
     const now = performance.now();
-    ripples.push({ x, y, kind, born: now, until: now + ms });
+    const kNorm = PING_STYLE[kind] ? kind : 'default';
+    ripples.push({ x, y, kind: kNorm, team: team === 'blue' || team === 'red' ? team : '', born: now, until: now + ms });
   }
 
   const offFx = source && source.on ? source.on('fx', (m) => {
     if (!m) return;
     if (m.k === 'gping') addGping(m);
     else if (m.k === 'ping' && Number.isFinite(m.x) && Number.isFinite(m.y)) {
-      addRipple(m.x, m.y, m.kind === 'omw' || m.type === 'omw' ? 'omw' : 'danger', 1300);
+      addRipple(m.x, m.y, normalizePingKind(m), PING_RIPPLE_MS, m.team || '');
     }
   }) : null;
   const offPing = source && source.on ? source.on('ping', (m) => {
-    if (m && Number.isFinite(m.x) && Number.isFinite(m.y)) {
-      addRipple(m.x, m.y, m.kind === 'omw' || m.type === 'omw' ? 'omw' : 'danger', 1300);
+    if (!m || m.denied === true) return;
+    if (Number.isFinite(m.x) && Number.isFinite(m.y)) {
+      addRipple(m.x, m.y, normalizePingKind(m), PING_RIPPLE_MS, m.team || '');
     }
   }) : null;
 
@@ -258,6 +342,16 @@ export function createMinimap({ source, project, parent, hooks = null }) {
     g.restore();
   }
 
+  function screenToWorld(clientX, clientY) {
+    if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
+    const r = dyn.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0)) return null;
+    if (clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom) return null;
+    return {
+      x: Math.max(0, Math.min(WW, ((clientX - r.left) / r.width) * WW)),
+      y: Math.max(0, Math.min(WH, ((clientY - r.top) / r.height) * WH)),
+    };
+  }
   const toWorld = (e) => {
     const r = dyn.getBoundingClientRect();
     return {
@@ -266,6 +360,7 @@ export function createMinimap({ source, project, parent, hooks = null }) {
     };
   };
   const send = (e, force) => {
+    if (isSpectator()) return;
     const now = performance.now();
     if (!force && now - lastSend < MOVE_MIN_MS) return;
     lastSend = now;
@@ -275,15 +370,41 @@ export function createMinimap({ source, project, parent, hooks = null }) {
 
   let pd = null;
   const down = (e) => {
+    if (e.altKey && e.button === 0 && !isSpectator()) return; // allow Alt+drag ping wheel over minimap
     e.preventDefault(); e.stopPropagation();
     try { dyn.setPointerCapture(e.pointerId); } catch (_) { /* ok */ }
+    if (isSpectator()) {
+      clearTimeout(specEndTimer);
+      specEndTimer = 0;
+      const w = toWorld(e);
+      pd = { x: e.clientX, y: e.clientY, at: performance.now(), moved: false, touch: e.pointerType === 'touch' || e.pointerType === 'pen', spec: true };
+      if (camera) {
+        camera.setFollowId?.(null);
+        if (camera.locked) camera.setLock?.(false);
+        camera.panTo?.(w.x, w.y);
+      } else if (hooks && hooks.onView) {
+        hooks.onView(w.x, w.y, 'down');
+      }
+      return;
+    }
     if (!hooks) { drag = true; send(e, true); return; }
     if (e.button === 2) { const w = toWorld(e); hooks.onTap(w.x, w.y); return; }
     const touch = e.pointerType === 'touch' || e.pointerType === 'pen';
-    pd = { x: e.clientX, y: e.clientY, at: performance.now(), moved: false, touch };
+    pd = { x: e.clientX, y: e.clientY, at: performance.now(), moved: false, touch, spec: false };
     if (!touch) { const w = toWorld(e); hooks.onView(w.x, w.y, 'down'); }
   };
   const move = (e) => {
+    if (pd && pd.spec) {
+      if (Math.abs(e.clientX - pd.x) + Math.abs(e.clientY - pd.y) > 4) pd.moved = true;
+      const w = toWorld(e);
+      if (camera) {
+        camera.setFollowId?.(null);
+        camera.panTo?.(w.x, w.y);
+      } else if (hooks && hooks.onView) {
+        hooks.onView(w.x, w.y, 'move');
+      }
+      return;
+    }
     if (!hooks) { if (drag) send(e, false); return; }
     if (!pd) return;
     if (Math.abs(e.clientX - pd.x) + Math.abs(e.clientY - pd.y) > 8) pd.moved = true;
@@ -292,6 +413,19 @@ export function createMinimap({ source, project, parent, hooks = null }) {
   };
   const up = () => {
     drag = false;
+    if (pd && pd.spec) {
+      pd = null;
+      if (camera) {
+        clearTimeout(specEndTimer);
+        specEndTimer = setTimeout(() => {
+          specEndTimer = 0;
+          if (!camera.getFollowId?.()) camera.endPeek?.();
+        }, 220);
+      } else if (hooks && hooks.onView) {
+        hooks.onView(0, 0, 'up');
+      }
+      return;
+    }
     if (!hooks || !pd) return;
     const d = pd; pd = null;
     if (d.touch && !d.moved && performance.now() - d.at < 350) {
@@ -434,23 +568,36 @@ export function createMinimap({ source, project, parent, hooks = null }) {
 
     const srvNow = source.srvNow ? source.srvNow() : Date.now();
     const myChamp = st.champions && st.champions.get ? st.champions.get(myId) : null;
-    const myTeam = myChamp ? myChamp.team : 'blue';
+    const myTeam = isSpectator() ? 'all' : (myChamp ? myChamp.team : 'blue');
 
-    // 1. Allied CCTV ward vision rings (drawn underneath structures & units)
+    // 0. 3D Fog of War synchronized shroud (drawn underneath wards, structures, units, champions & frustum)
+    const visionCanvas = typeof getVisionCanvas === 'function' ? getVisionCanvas() : null;
+    if (visionCanvas) {
+      g.save();
+      g.imageSmoothingEnabled = true;
+      g.drawImage(visionCanvas, 0, 0, size, size);
+      g.restore();
+    }
+
+    // 1. CCTV ward vision rings (drawn underneath structures & units; dual-team in spectator mode)
     if (st.units) {
       st.units.forEach((u) => {
-        if (!u.alive || u.kind !== 'ward' || u.team !== myTeam) return;
+        if (!u.alive || u.kind !== 'ward') return;
+        if (myTeam !== 'all' && u.team !== myTeam) return;
+        if (myTeam === 'all' && u.team !== 'blue' && u.team !== 'red') return;
         const wx = u.x * k, wy = u.y * k;
         const vr = Math.max(8, (u.vision || 750) * k);
+        const isSpecBlue = myTeam === 'all' && u.team === 'blue';
+        const isSpecRed = myTeam === 'all' && u.team === 'red';
         g.save();
-        g.fillStyle = 'rgba(10, 200, 185, 0.10)';
+        g.fillStyle = isSpecBlue ? 'rgba(56, 189, 248, 0.11)' : isSpecRed ? 'rgba(248, 113, 113, 0.11)' : 'rgba(10, 200, 185, 0.10)';
         g.beginPath(); g.arc(wx, wy, vr, 0, Math.PI * 2); g.fill();
         g.setLineDash([2.5, 2.5]);
-        g.strokeStyle = 'rgba(10, 200, 185, 0.55)';
+        g.strokeStyle = isSpecBlue ? 'rgba(56, 189, 248, 0.62)' : isSpecRed ? 'rgba(248, 113, 113, 0.62)' : 'rgba(10, 200, 185, 0.55)';
         g.lineWidth = 0.9;
         g.stroke();
         g.setLineDash([]);
-        g.fillStyle = '#0ac8b9';
+        g.fillStyle = isSpecBlue ? '#38bdf8' : isSpecRed ? '#f87171' : '#0ac8b9';
         g.beginPath(); g.arc(wx, wy, 2.3, 0, Math.PI * 2); g.fill();
         g.restore();
       });
@@ -589,25 +736,31 @@ export function createMinimap({ source, project, parent, hooks = null }) {
       }
     }
 
-    // 8. Expanding concentric ping ripples
+    // 8. Expanding concentric tactical ping ripples (all 5 kinds + Canvas 2D vector glyphs)
     if (ripples.length) {
       for (let i = ripples.length - 1; i >= 0; i--) {
         const rp = ripples[i];
         if (now >= rp.until) { ripples.splice(i, 1); continue; }
         const prog = Math.max(0, Math.min(1, (now - rp.born) / (rp.until - rp.born)));
-        const col = rp.kind === 'omw' ? '#0ac8b9' : '#ff5e5e';
+        const style = PING_STYLE[rp.kind] || PING_STYLE.default;
+        const col = style.color;
         const px = rp.x * k, py = rp.y * k;
         g.save();
         for (let ringIdx = 0; ringIdx < 2; ringIdx++) {
-          const p2 = (prog + ringIdx * 0.38) % 1;
+          const p2 = (prog + ringIdx * 0.42) % 1;
           g.globalAlpha = (1 - p2) * 0.9;
           g.strokeStyle = col;
           g.lineWidth = 1.6;
-          g.beginPath(); g.arc(px, py, 3 + p2 * 14, 0, Math.PI * 2); g.stroke();
+          g.beginPath(); g.arc(px, py, 3.5 + p2 * 15, 0, Math.PI * 2); g.stroke();
         }
-        g.globalAlpha = 1 - prog;
-        g.fillStyle = col;
-        g.beginPath(); g.arc(px, py, 2.2, 0, Math.PI * 2); g.fill();
+        if (myTeam === 'all' && (rp.team === 'blue' || rp.team === 'red')) {
+          g.globalAlpha = (1 - prog) * 0.85;
+          g.strokeStyle = rp.team === 'blue' ? '#38bdf8' : '#f87171';
+          g.lineWidth = 1.4;
+          g.beginPath(); g.arc(px, py, 7 + prog * 13, 0, Math.PI * 2); g.stroke();
+        }
+        g.globalAlpha = prog < 0.72 ? 1 : Math.max(0, (1 - prog) / 0.28);
+        drawPingGlyph(g, rp.kind, px, py, col);
         g.restore();
       }
     }
@@ -633,6 +786,7 @@ export function createMinimap({ source, project, parent, hooks = null }) {
     el: root,
     draw,
     addGping,
+    screenToWorld,
     setAim(p) { aim = p ? { x: p.x, y: p.y } : null; },
     setQuality(settings) {
       const next = resolveLowFx(settings);
@@ -643,6 +797,8 @@ export function createMinimap({ source, project, parent, hooks = null }) {
       if (size > 0) layout();
     },
     dispose() {
+      clearTimeout(specEndTimer);
+      specEndTimer = 0;
       if (typeof offFx === 'function') offFx();
       if (typeof offPing === 'function') offPing();
       removeEventListener('resize', markLayout);

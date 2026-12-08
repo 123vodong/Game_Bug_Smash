@@ -11,6 +11,65 @@ const MOTE_COUNT = 96;
 const MOTE_SPAN = 28.0;
 const MOTE_HEIGHT = 4.2;
 
+// Pre-allocated atmosphere shift presets (zero per-frame allocations; <=30% chromatic deviation)
+const ATMO_PRESETS = {
+  normal: {
+    fogCol: new THREE.Color(0x0d151d),
+    fogMul: 1.00,
+    sunCol: new THREE.Color(0xfff1dc),
+    hemiCol: new THREE.Color(0xc8e4ff),
+    rimCol: new THREE.Color(0x7ec8f2),
+    rimMid: 0.55,
+    rimAmp: 0.00,
+    rimFreq: 0.0,
+    rimSteady: 0.55,
+    moteTint: new THREE.Vector3(1.00, 1.00, 1.00),
+  },
+  deadline_blue: {
+    fogCol: new THREE.Color(0x0b1c2c),
+    fogMul: 1.08,
+    sunCol: new THREE.Color(0xe6f5ff),
+    hemiCol: new THREE.Color(0xb6e4ff),
+    rimCol: new THREE.Color(0x39c8ff),
+    rimMid: 0.58,
+    rimAmp: 0.14,
+    rimFreq: 2.2,
+    rimSteady: 0.60,
+    moteTint: new THREE.Vector3(0.85, 1.08, 1.15),
+  },
+  deadline_red: {
+    fogCol: new THREE.Color(0x1c1118),
+    fogMul: 1.08,
+    sunCol: new THREE.Color(0xffe2cc),
+    hemiCol: new THREE.Color(0xd4c8e8),
+    rimCol: new THREE.Color(0xff5268),
+    rimMid: 0.58,
+    rimAmp: 0.14,
+    rimFreq: 2.2,
+    rimSteady: 0.60,
+    moteTint: new THREE.Vector3(1.15, 0.85, 0.88),
+  },
+  crunch: {
+    fogCol: new THREE.Color(0x1c1215),
+    fogMul: 1.14,
+    sunCol: new THREE.Color(0xffd4ad),
+    hemiCol: new THREE.Color(0xc4bce8),
+    rimCol: new THREE.Color(0xff6842),
+    rimMid: 0.74, // 0.66 + 0.16 * (0.5 + 0.5 * sin(t * 3.0))
+    rimAmp: 0.08,
+    rimFreq: 3.0,
+    rimSteady: 0.70,
+    moteTint: new THREE.Vector3(1.18, 0.84, 0.72),
+  },
+};
+
+function colorDiffMax(a, b) {
+  const dr = a.r > b.r ? a.r - b.r : b.r - a.r;
+  const dg = a.g > b.g ? a.g - b.g : b.g - a.g;
+  const db = a.b > b.b ? a.b - b.b : b.b - a.b;
+  return dr > dg ? (dr > db ? dr : db) : (dg > db ? dg : db);
+}
+
 function mulberry32(seed) {
   let a = seed >>> 0;
   return () => {
@@ -61,6 +120,7 @@ function createAmbientMotes() {
     uFocus: { value: new THREE.Vector2(30.0, 30.0) },
     uSpan: { value: MOTE_SPAN },
     uHeight: { value: MOTE_HEIGHT },
+    uTint: { value: new THREE.Vector3(1.0, 1.0, 1.0) },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -105,6 +165,7 @@ function createAmbientMotes() {
     `,
     fragmentShader: /* glsl */ `
       precision highp float;
+      uniform vec3 uTint;
       varying vec3 vColor;
       varying float vAlpha;
 
@@ -113,7 +174,7 @@ function createAmbientMotes() {
         float r2 = dot(p, p);
         if (r2 > 0.25) discard;
         float soft = smoothstep(0.25, 0.02, r2);
-        gl_FragColor = vec4(vColor, soft * vAlpha);
+        gl_FragColor = vec4(min(vColor * uTint, vec3(0.84)), soft * vAlpha);
       }
     `,
   });
@@ -183,12 +244,26 @@ export function makeLights(scene, opts = {}) {
   // Atmospheric depth separation via FogExp2 and deep cyber-slate horizon
   const fog = new THREE.FogExp2(FOG_COLOR, FOG_DENSITY_5V5);
   scene.fog = fog;
-  if (scene.background && scene.background.isColor) scene.background.setHex(FOG_COLOR);
-  else scene.background = new THREE.Color(FOG_COLOR);
+  const bgColor = (scene.background && scene.background.isColor)
+    ? scene.background.setHex(FOG_COLOR)
+    : new THREE.Color(FOG_COLOR);
+  scene.background = bgColor;
 
   // Pooled ambient floating data-dust cloud (1 draw call on high/med, disabled on low/lite)
   const motesObj = createAmbientMotes();
   scene.add(motesObj.points);
+
+  // Pre-allocated scratch colors/state for zero-allocation global atmosphere shifts
+  const curFogCol = ATMO_PRESETS.normal.fogCol.clone();
+  const curSunCol = ATMO_PRESETS.normal.sunCol.clone();
+  const curHemiCol = ATMO_PRESETS.normal.hemiCol.clone();
+  const curRimCol = ATMO_PRESETS.normal.rimCol.clone();
+  let atmoFogMul = 1.0;
+  let curRimMid = ATMO_PRESETS.normal.rimMid;
+  let curRimAmp = 0.0;
+  let activeRimFreq = 2.2;
+  let atmoSettled = true;
+  let isLiteMode = false;
 
   let lastX = 30.0;
   let lastZ = 30.0;
@@ -239,6 +314,7 @@ export function makeLights(scene, opts = {}) {
     if (!settings) return;
     const size = resolveShadowSize(settings.shadow);
     const isLite = !!(settings.lite || settings.ibl === false || settings.lodMode === 'low');
+    isLiteMode = isLite;
     const hasIbl = !isLite && !!(scene.environment || settings.ibl);
 
     const prevRimVisible = rim.visible;
@@ -247,7 +323,7 @@ export function makeLights(scene, opts = {}) {
     hemi.intensity = hasIbl ? 0.85 : 1.35;
     sun.intensity = isLite ? 2.25 : 2.45;
     rim.visible = !isLite;
-    rim.intensity = isLite ? 0.0 : 0.55;
+    rim.intensity = isLite ? 0.0 : curRimMid;
 
     sun.castShadow = size > 0;
     sun.shadow.radius = shadowRadiusFor(size);
@@ -266,9 +342,13 @@ export function makeLights(scene, opts = {}) {
     }
 
     baseFogDensity = settings.fogDensity != null ? settings.fogDensity : (isLite ? 0.0038 : FOG_DENSITY_5V5);
-    fog.density = baseFogDensity * biomeFogScale;
+    fog.density = baseFogDensity * biomeFogScale * atmoFogMul;
 
     motesObj.points.visible = !isLite && settings.ambientMotes !== false;
+
+    if ((rim.visible && !prevRimVisible) || (motesObj.points.visible && !prevMotesVisible)) {
+      atmoSettled = false;
+    }
 
     if (resized || (rim.visible && !prevRimVisible) || (motesObj.points.visible && !prevMotesVisible)) {
       follow(lastX, lastZ);
@@ -278,7 +358,97 @@ export function makeLights(scene, opts = {}) {
   const setBiome = (world) => {
     const isCompactStory = !!(world && world.id && world.id !== '5v5');
     biomeFogScale = isCompactStory ? (FOG_DENSITY_STORY / FOG_DENSITY_5V5) : 1.0;
-    fog.density = baseFogDensity * biomeFogScale;
+    fog.density = baseFogDensity * biomeFogScale * atmoFogMul;
+  };
+
+  const setAtmosphere = (mode, dt, t, reducedMotion = false) => {
+    const key = (mode && ATMO_PRESETS[mode]) ? mode : 'normal';
+    if (key === 'normal' && atmoSettled) return;
+
+    const preset = ATMO_PRESETS[key];
+    const stepDt = (dt > 0 && dt < 0.25) ? dt : (dt >= 0.25 ? 0.25 : 0);
+    const k = stepDt > 0 ? (1 - Math.exp(-stepDt * 1.4)) : 0;
+    const time = (t != null && Number.isFinite(t)) ? t : elapsed;
+
+    if (key !== 'normal') atmoSettled = false;
+
+    if (k > 0) {
+      curFogCol.lerp(preset.fogCol, k);
+      curSunCol.lerp(preset.sunCol, k);
+      curHemiCol.lerp(preset.hemiCol, k);
+      atmoFogMul += (preset.fogMul - atmoFogMul) * k;
+
+      fog.color.copy(curFogCol);
+      bgColor.copy(curFogCol);
+      fog.density = baseFogDensity * biomeFogScale * atmoFogMul;
+      sun.color.copy(curSunCol);
+      hemi.color.copy(curHemiCol);
+    }
+
+    if (!isLiteMode && rim.visible) {
+      const wantRimMid = reducedMotion ? preset.rimSteady : preset.rimMid;
+      const wantRimAmp = reducedMotion ? 0.0 : preset.rimAmp;
+      if (preset.rimFreq > 0) activeRimFreq = preset.rimFreq;
+      if (k > 0) {
+        curRimCol.lerp(preset.rimCol, k);
+        curRimMid += (wantRimMid - curRimMid) * k;
+        curRimAmp += (wantRimAmp - curRimAmp) * k;
+        rim.color.copy(curRimCol);
+      }
+      rim.intensity = curRimMid + (curRimAmp > 1e-4 ? curRimAmp * Math.sin(time * activeRimFreq) : 0);
+    }
+
+    if (!isLiteMode && motesObj.points.visible && k > 0) {
+      motesObj.uniforms.uTint.value.lerp(preset.moteTint, k);
+    }
+
+    if (key === 'normal' && k > 0) {
+      let maxErr = Math.max(
+        colorDiffMax(curFogCol, preset.fogCol),
+        colorDiffMax(curSunCol, preset.sunCol),
+        colorDiffMax(curHemiCol, preset.hemiCol),
+        Math.abs(atmoFogMul - preset.fogMul),
+      );
+      if (!isLiteMode && rim.visible) {
+        maxErr = Math.max(
+          maxErr,
+          colorDiffMax(curRimCol, preset.rimCol),
+          Math.abs(curRimMid - preset.rimMid),
+          curRimAmp,
+        );
+      }
+      if (!isLiteMode && motesObj.points.visible) {
+        const mTint = motesObj.uniforms.uTint.value;
+        maxErr = Math.max(
+          maxErr,
+          Math.abs(mTint.x - 1.0),
+          Math.abs(mTint.y - 1.0),
+          Math.abs(mTint.z - 1.0),
+        );
+      }
+      if (maxErr < 0.001) {
+        curFogCol.copy(preset.fogCol);
+        curSunCol.copy(preset.sunCol);
+        curHemiCol.copy(preset.hemiCol);
+        atmoFogMul = preset.fogMul;
+        fog.color.copy(curFogCol);
+        bgColor.copy(curFogCol);
+        fog.density = baseFogDensity * biomeFogScale * atmoFogMul;
+        sun.color.copy(curSunCol);
+        hemi.color.copy(curHemiCol);
+        if (!isLiteMode && rim.visible) {
+          curRimCol.copy(preset.rimCol);
+          curRimMid = preset.rimMid;
+          curRimAmp = 0.0;
+          rim.color.copy(curRimCol);
+          rim.intensity = curRimMid;
+        }
+        if (!isLiteMode && motesObj.points.visible) {
+          motesObj.uniforms.uTint.value.copy(preset.moteTint);
+        }
+        atmoSettled = true;
+      }
+    }
   };
 
   const update = (dt, t) => {
@@ -312,6 +482,7 @@ export function makeLights(scene, opts = {}) {
     follow,
     setQuality,
     setBiome,
+    setAtmosphere,
     update,
     dispose,
   };

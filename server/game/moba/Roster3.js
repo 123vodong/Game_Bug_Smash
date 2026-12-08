@@ -94,11 +94,11 @@ export class Roster3 {
     }
     if (h.cable && (src._cableUntil || 0) > now) {
       src._cableUntil = 0;
-      room._dealDamage(src, t, scaledAmount(h.cable.atk.dmg, src.level, src.ad, src.ap, src.maxHp), { kind: 'passive' });
+      room._dealDamage(src, t, scaledAmount(h.cable.atk.dmg, src.level, src.ad, src.ap, src.maxHp), { kind: 'passive', slot: 'p', label: 'Cable Management' });
     }
     if (h.algo && (src._algoUntil || 0) > now && now >= (src._algoCd || 0)) {
       src._algoUntil = 0; src._algoCd = now + h.algo.gapMs;
-      room._dealDamage(src, t, scaledAmount(h.algo.dmg, src.level, src.ad, src.ap, src.maxHp), { kind: 'passive', dmgType: 'magic' });
+      room._dealDamage(src, t, scaledAmount(h.algo.dmg, src.level, src.ad, src.ap, src.maxHp), { kind: 'passive', dmgType: 'magic', slot: 'p', label: 'Algorithm' });
     }
     const s = h.sla;
     if (s && t.etype === 'champ' && now >= (src._slaAt || 0) && t._marks?.[s.tag]?.until > now) {

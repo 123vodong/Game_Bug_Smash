@@ -472,7 +472,7 @@ export class Objects {
         const mk = e._marks?.[dt.tag];
         if (!mk) continue;
         delete e._marks[dt.tag];
-        if (mk.until > now && mk.n > 0 && !e.dead) room._dealDamage(ch, e, base * dt.pctPerStack * mk.n, { kind: 'skill', trueDmg: true });
+        if (mk.until > now && mk.n > 0 && !e.dead) room._dealDamage(ch, e, base * dt.pctPerStack * mk.n, { kind: 'skill', trueDmg: true, slot });
       }
     }
     room.kits.feed('resolve');
@@ -502,7 +502,7 @@ export class Objects {
     const room = this.room, sp = p.spec;
     for (const c of room.champs.values()) {
       if (c.dead || c.team !== p.team || Math.hypot(c.x - p.x, c.y - p.y) > r + c.radius * 0.5) continue;
-      if (p.healAmt) room._heal(c, p.healAmt);
+      if (p.healAmt) room._heal(c, p.healAmt, p.owner);
       if (sp.buff) room._addBuff(c, p.slot, sp.buff, now + (sp.duration || 0));
     }
   }
@@ -675,7 +675,7 @@ export class Objects {
       const x0 = e.x, y0 = e.y;
       room._teleport(e, d.x, d.y);
       e._tpUntil = now + gap;
-      if (e.etype === 'champ') { e.order = null; room._cancelRecall(e); } else if (e.utype === 'minion') room._resumePath?.(e);
+      if (e.etype === 'champ') { e.order = null; e.attackMove = null; room._cancelRecall(e); } else if (e.utype === 'minion') room._resumePath?.(e);
       room._fx({ k: 'tp', id: e.id, x0: round(x0), y0: round(y0), x1: round(e.x), y1: round(e.y), via: p.oid });
     };
     for (const c of room.champs.values()) if (!c.dead) go(c);
@@ -736,7 +736,7 @@ export class Objects {
         t.nextShotAt = now + o.atkMs * (oc ? oc.atkMul : 1);
         t.lastShotAt = now;
         room._fx({ k: 'shot', oid: t.oid, x: round(t.x), y: round(t.y), tx: round(tgt.x), ty: round(tgt.y), color: t.color });
-        room._dealDamage(t.owner, tgt, t.dmgAmt, { kind: 'spell', dmgType: t.dmgType });
+        room._dealDamage(t.owner, tgt, t.dmgAmt, { kind: 'spell', dmgType: t.dmgType, slot: t.slot || 'q' });
         if (tgt.etype === 'champ') room._fx({ k: 'hit', id: tgt.id, color: t.color });
         t.heat += h.perShot * (oc ? oc.heatMul : 1);
         if (t.heat >= h.max) {

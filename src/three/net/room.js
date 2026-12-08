@@ -12,7 +12,7 @@ import { getPid, saveMatch, loadMatch, clearMatch, joinError, CLOSE_TAKEN_OVER, 
 
 const RECONNECT_EVERY_MS = 2000, ATTEMPT_MS = 5000, DEFAULT_GRACE_S = 30;
 // Same list as TeamModeScene MSG_TYPES / RoomSource (SimSource.js); keep in sync.
-const TYPES = ['welcome', 'time', 'atk', 'fx', 'feed', 'announce', 'gold', 'chat', 'chatHistory', 'vote', 'voteEnd', 'voteDeny', 'rank', 'dummyDps', 'story'];
+const TYPES = ['welcome', 'time', 'atk', 'fx', 'feed', 'announce', 'gold', 'chat', 'chatHistory', 'vote', 'voteEnd', 'voteDeny', 'rank', 'dummyDps', 'story', 'ping', 'deathRecap', 'matchStats', 'shopUndo'];
 
 export function teamServerUrl() {
   const loc = window.location;
@@ -78,6 +78,7 @@ export function createNetSource(room0, { world = null, onPracticeOffline = null,
   const facade = {
     kind: 'online', world, get room() { return room; },
     get localId() { return inner ? inner.localId : ''; },
+    get isSpectator() { return !!(inner && inner.isSpectator); },
     state() { return inner.state(); },
     send(type, msg) { if (inner && !loopTimer) inner.send(type, msg); },
     on(type, fn) {

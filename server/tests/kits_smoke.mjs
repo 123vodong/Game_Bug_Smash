@@ -48,8 +48,9 @@ const T0 = 1_000_000;
   const t = champ('tester', 'blue', 3000, 3000);
   const q = t.def.skills.q;
   const p0 = room.kits.prepare(t, q, { f: 0 }), p1 = room.kits.prepare(t, q, { f: 1 }), pq = room.kits.prepare(t, q, { f: q.hold.quick });
-  assert.equal(Math.round(p0.spec.range), 600); assert.equal(Math.round(p1.spec.range), 1500);
-  assert.ok(Math.abs(p0.mul - 0.6) < 1e-9 && Math.abs(p1.mul - 1.8) < 1e-9);
+  assert.equal(Math.round(p0.spec.range), Math.round(q.range * q.hold.scale.range[0]));
+  assert.equal(Math.round(p1.spec.range), Math.round(q.range * q.hold.scale.range[1]));
+  assert.ok(Math.abs(p0.mul - q.hold.scale.dmg[0]) < 1e-9 && Math.abs(p1.mul - q.hold.scale.dmg[1]) < 1e-9);
   assert.ok(pq.mul > p0.mul && pq.mul < p1.mul);
   // hold protocol: start, fraction, cancel
   room.kits.holdStart(t, 'q', q, aimAt(3500, 3000), T0);
@@ -65,7 +66,7 @@ const T0 = 1_000_000;
   assert.ok(room.kits.prepare(m, m.def.skills.q), 'Q needs none');
   m._res.orbs = 2.5;
   const pr = room.kits.prepare(m, m.def.skills.r);
-  assert.equal(pr.units, 2); assert.ok(Math.abs(pr.mul - 1.5) < 1e-9);
+  assert.equal(pr.units, 2); assert.ok(Math.abs(pr.mul - (1 + 2 * m.def.skills.r.spend.per.dmg)) < 1e-9);
   room.kits.commit(m, 'r', m.def.skills.r, pr, T0, 80000, aimAt(3000, 3000), {});
   assert.ok(Math.abs(m._res.orbs - 0.5) < 1e-9);
 }

@@ -91,37 +91,51 @@ export const SettingsPanel = {
 
 function buildSettings(scene, c, m, onLangRefresh) {
   const s = SaveManager.getSettings();
-  const colW = 760;
-  let y = -162;
-  // Volume
-  c.add(label(scene, -colW / 2, y, t('set.volume'), { fontSize: 18 }).setOrigin(0, 0.5));
-  const vol = slider(scene, 30, y, 380, s.volume, (v, final) => {
-    AudioManager.setVolume(v);
-    if (final) { SaveManager.setSettings({ volume: v }); AudioManager.volumePreview(); }
-  });
-  c.add(vol);
-  y += 56;
+  const colW = 800;
+  const clampVol = (v, fb) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : fb;
+  };
+  const addBusSlider = (lx, sx, rowY, title, bus, key, val, fb, previewBus) => {
+    c.add(label(scene, lx, rowY, title, { fontSize: 15 }).setOrigin(0, 0.5));
+    c.add(slider(scene, sx, rowY, 190, clampVol(val, fb), (v, final) => {
+      AudioManager.setBusVolume(bus, v);
+      if (final) {
+        SaveManager.setSettings({ [key]: v });
+        AudioManager.volumePreview(previewBus);
+      }
+    }));
+  };
+
+  let y = -168;
+  // 2x2 audio bus mixer: Master, SFX, Music, Announcer
+  addBusSlider(-colW / 2, -175, y, t('set.volume'), 'master', 'volume', s.volume, 0.8, 'sfx');
+  addBusSlider(20, 235, y, 'SFX', 'sfx', 'sfxVolume', s.sfxVolume, 1.0, 'sfx');
+  y += 50;
+  addBusSlider(-colW / 2, -175, y, 'Music', 'music', 'musicVolume', s.musicVolume, 0.55, 'music');
+  addBusSlider(20, 235, y, 'Announcer', 'announcer', 'announcerVolume', s.announcerVolume, 0.9, 'announcer');
+  y += 52;
   const mute = toggle(scene, 0, y, colW, t('set.sound'), !SaveManager.isMuted(), (on) => {
     SaveManager.setMuted(!on); AudioManager.setMuted(!on);
     if (on) AudioManager.volumePreview();
   }, { sub: t('set.soundSub') });
   c.add(mute);
-  y += 56;
+  y += 54;
   c.add(toggle(scene, 0, y, colW, t('set.shake'), s.shake, (on) => {
     SaveManager.setSettings({ shake: on }); fxPrefsChanged();
     if (on) scene.cameras.main.shake(160, 0.006);
   }, { sub: t('set.shakeSub') }));
-  y += 56;
+  y += 54;
   c.add(toggle(scene, 0, y, colW, t('set.flashes'), s.flashes, (on) => {
     SaveManager.setSettings({ flashes: on }); fxPrefsChanged();
   }, { sub: t('set.flashesSub') }));
-  y += 60;
+  y += 56;
   c.add(label(scene, -colW / 2, y - 9, t('set.fx'), { fontSize: 18 }).setOrigin(0, 0.5));
   c.add(label(scene, -colW / 2, y + 13, t('set.fxSub'), { fontSize: 12, color: '#8fa8b8' }).setOrigin(0, 0.5));
   c.add(segmented(scene, colW / 2 - 165, y, 104, 38, [
     { id: 'auto', text: 'AUTO' }, { id: 'high', text: 'HIGH' }, { id: 'low', text: 'LOW' },
   ], SaveManager.getTeamFx(), (id) => SaveManager.setTeamFx(id), NEON.teal));
-  y += 62;
+  y += 58;
   c.add(label(scene, -colW / 2, y - 9, t('set.lang'), { fontSize: 18 }).setOrigin(0, 0.5));
   c.add(label(scene, -colW / 2, y + 13, t('set.langSub'), { fontSize: 12, color: '#8fa8b8' }).setOrigin(0, 0.5));
   c.add(segmented(scene, colW / 2 - 110, y, 104, 38, [
@@ -131,7 +145,7 @@ function buildSettings(scene, c, m, onLangRefresh) {
     AudioManager.uiClick?.();
     onLangRefresh?.();
   }, NEON.cyan));
-  y += 66;
+  y += 60;
   c.add(button(scene, -colW / 2 + 150, y, 300, 44, t('set.replay'), {
     color: NEON.yellow, fontSize: 15,
     onClick: () => {

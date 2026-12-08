@@ -288,7 +288,7 @@ export class SkillEngine {
     this.room._fx({ k: 'blink', sid: ch.id, slot, x0: round(cx), y0: round(cy), x1: round(ax), y1: round(ay) }); // one fx links both ends
     const sh = spec.shield ? this.amount(ch, spec.shield) : 0;
     for (const who of [ch, ally]) {
-      if (sh) this.room._addShield(who, sh, until);
+      if (sh) this.room._addShield(who, sh, until, ch);
       if (spec.buff) this.room._addBuff(who, slot, spec.buff, until);
     }
     this.room._fx({ k: 'buff', sid: ch.id, slot, color: spec.color });
@@ -567,8 +567,8 @@ export class SkillEngine {
 
   _self(ch, slot, spec, now) {
     const until = now + (spec.duration || 0);
-    if (spec.shield) this.room._addShield(ch, this.amount(ch, spec.shield), until);
-    if (spec.heal) this.room._heal(ch, this.amount(ch, spec.heal));
+    if (spec.shield) this.room._addShield(ch, this.amount(ch, spec.shield), until, ch);
+    if (spec.heal) this.room._heal(ch, this.amount(ch, spec.heal), ch);
     if (spec.buff) this.room._addBuff(ch, slot, spec.buff, until);
     if (spec.spellShieldMs > 0) ch._spellShieldUntil = Math.max(ch._spellShieldUntil || 0, now + spec.spellShieldMs);
     if (spec.invisMs > 0) ch._stealthUntil = now + spec.invisMs;
@@ -592,8 +592,8 @@ export class SkillEngine {
       if (a.team !== ch.team || a.dead) continue;
       if (Math.hypot(a.x - ch.x, a.y - ch.y) > r) continue;
       if (spec.cleanse) this.room.cc.cleanse(a, now); // batch 3: Aide R
-      if (heal) this.room._heal(a, heal);
-      if (shield) this.room._addShield(a, shield, until);
+      if (heal) this.room._heal(a, heal, ch);
+      if (shield) this.room._addShield(a, shield, until, ch);
       if (spec.buff) this.room._addBuff(a, slot, spec.buff, until);
       this.room.attach?.allyGrant(ch, a, spec, now, !!(heal || shield)); // batch 3: host spell shield, Inbox Zero
       if (spec.spellShieldMs > 0) a._spellShieldUntil = Math.max(a._spellShieldUntil || 0, now + spec.spellShieldMs);
@@ -622,7 +622,7 @@ export class SkillEngine {
     }
     const slot = spec._slot || caster._lastCastSlot || 'q';
     if (t.utype === 'obj') { // v6: placed objects take damage only (immune to CC / knockback / execute / marks)
-      if (amount > 0) this.room._dealDamage(caster, t, amount, { kind: 'skill', dmgType: skillDamageType(spec) });
+      if (amount > 0) this.room._dealDamage(caster, t, amount, { kind: 'skill', dmgType: skillDamageType(spec), slot });
       if (!quiet) this.room._fx({ k: 'hit', id: t.id, casterId: caster.id, slot, color: spec.color });
       return;
     }
@@ -636,11 +636,11 @@ export class SkillEngine {
     if (spec.execute && t.maxHp > 0) dmg += (spec.execute.missingHpPct || 0) * Math.max(0, t.maxHp - t.hp);
     const useTrue = !!(spec._returnLeg && spec.returnTrueDmg);
     const bleedN = spec.trueBleed ? this.room.bleed.consume(caster, t, now) : 0; // batch 1: the stacks are cashed in by this hit
-    if (dmg > 0) this.room._dealDamage(caster, t, dmg, { kind: 'skill', dmgType: useTrue ? 'true' : skillDamageType(spec), trueDmg: useTrue });
+    if (dmg > 0) this.room._dealDamage(caster, t, dmg, { kind: 'skill', dmgType: useTrue ? 'true' : skillDamageType(spec), trueDmg: useTrue, slot });
     if (bleedN > 0 && this.room._isAlive(t)) {
       const tb = spec.trueBleed;
       const extra = bleedN * (this.amount(caster, tb.perStack, slot) + (tb.missingHpPctPerStack || 0) * Math.max(0, t.maxHp - t.hp));
-      this.room._dealDamage(caster, t, extra, { kind: 'skill', trueDmg: true });
+      this.room._dealDamage(caster, t, extra, { kind: 'skill', trueDmg: true, slot });
       this.room._fx({ k: 'verdict', sid: caster.id, tid: t.id, n: bleedN, x: round(t.x), y: round(t.y), kill: !this.room._isAlive(t) });
       this.room.kits?.feed('verdict', { a: caster.def?.name || caster.name, b: t.name });
     }
@@ -656,7 +656,7 @@ export class SkillEngine {
     if (spec.stackOnKill && !this.room._isAlive(t)) this.room.growth.onKill(caster, t, spec, now);
     const hoh = spec.healOnHit;
     if (hoh && this.room._isAlive(caster) && (t.etype === 'champ' || (hoh.units && t.etype === 'unit')) && (!hoh.max || (caster._hohN = (caster._hohN || 0) + 1) <= hoh.max)) {
-      this.room._heal(caster, this.amount(caster, hoh, slot));
+      this.room._heal(caster, this.amount(caster, hoh, slot), caster);
     }
     if (t.etype === 'champ' && spec.cdRefundOnHit && caster.cd) {
       const refMs = spec.cdRefundOnHit.ms || 1000;
@@ -668,7 +668,7 @@ export class SkillEngine {
         const mk = t._marks[spec.detonate.tag];
         delete t._marks[spec.detonate.tag];
         if (mk.until > now && mk.n > 0) {
-          this.room._dealDamage(caster, t, dmg * (spec.detonate.pctPerStack || 0.2) * mk.n, { kind: 'skill', trueDmg: true });
+          this.room._dealDamage(caster, t, dmg * (spec.detonate.pctPerStack || 0.2) * mk.n, { kind: 'skill', trueDmg: true, slot });
         }
       }
       for (const mk of [spec.mark, spec.markAlso]) { // markAlso: a second mark from the same hit (Growth W: tracked + spotted)
@@ -684,12 +684,12 @@ export class SkillEngine {
         for (const foe of this.room.champs.values()) {
           if (n < 2 && foe.id !== t.id && !foe.dead && foe.team !== caster.team && Math.hypot(foe.x - t.x, foe.y - t.y) <= 260) {
             n++;
-            this.room._dealDamage(caster, foe, dmg * 0.45, { kind: 'skill', dmgType: skillDamageType(spec) });
+            this.room._dealDamage(caster, foe, dmg * 0.45, { kind: 'skill', dmgType: skillDamageType(spec), slot });
           }
         }
       }
       if (caster.champ === 'model' && slot === 'r' && augs.includes('evo_model_nova')) {
-        this.room._applyCC(t, { slow: { pct: 0.3, ms: 2500 } }, now);
+        this.room._applyCC(t, { slow: { pct: 0.3, ms: 2500 } }, now, caster);
         t._auditUntil = now + 2500;
       }
     }
@@ -867,7 +867,7 @@ export class SkillEngine {
     if (a.heal > 0) {
       for (const c of this.room.champs.values()) {
         if (c.dead || c.team !== a.team) continue;
-        if (Math.hypot(c.x - a.x, c.y - a.y) <= a.r + c.radius * 0.5) this.room._heal(c, a.heal);
+        if (Math.hypot(c.x - a.x, c.y - a.y) <= a.r + c.radius * 0.5) this.room._heal(c, a.heal, a.owner);
       }
     }
   }

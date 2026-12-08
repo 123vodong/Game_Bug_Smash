@@ -1,17 +1,54 @@
-// Procedural WebAudio synthesis engine for Bug Smash.
+// Procedural WebAudio synthesis engine and multi-bus mixer for Bug Smash.
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 //
 // Zero external audio files, zero per-call AudioBuffer allocations.
-// Uses a lazy AudioContext, master GainNode, DynamicsCompressorNode limiter,
-// and two pre-allocated 2.0-second noise buffers (white + Paul Kellet pink).
+// Routing topology:
+//   [sfxGain, musicGain -> musicDuckGain, announcerGain]
+//     -> masterGain -> DynamicsCompressorNode -> destination
+// Uses a lazy singleton AudioContext, click-free AudioParam ramping,
+// tab-visibility auto-suspend, and two pre-allocated 2.0-second noise buffers
+// (white + Paul Kellet pink).
 
 let ctx = null;
 let masterGain = null;
+let sfxGain = null;
+let musicGain = null;
+let musicDuckGain = null;
+let announcerGain = null;
 let compressor = null;
 let whiteBuf = null;
 let pinkBuf = null;
+
 let muted = false;
-let volume = 0.8;
+let hidden = typeof document !== 'undefined' ? !!document.hidden : false;
+let suspendTimer = null;
+let visListenersAttached = false;
+
+const busVols = {
+  master: 0.8,
+  sfx: 1.0,
+  music: 0.55,
+  announcer: 0.9,
+};
+
+let duckTimer = null;
+let duckUntil = 0;
+let duckDepth = 1.0;
+
+const visListeners = new Set();
+const mixListeners = new Set();
+
+function clamp01(v, fallback) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : fallback;
+}
+
+// Quadratic perceptual slider curve: spreads audible resolution across 0..1
+// and reaches digital silence at 0.
+function sliderToGain(v) {
+  const c = clamp01(v, 0);
+  return c <= 0.0005 ? 0 : c * c;
+}
 
 function safeFreq(f) {
   return Number.isFinite(f) ? Math.max(20, Math.min(20000, f)) : 440;
@@ -25,11 +62,116 @@ function safeGain(g) {
   return Number.isFinite(g) ? Math.max(0.0002, Math.min(1.5, g)) : 0.06;
 }
 
-function applyGain() {
-  if (!masterGain) return;
+function notifyMix() {
+  for (const fn of mixListeners) {
+    try { fn(); } catch {}
+  }
+}
+
+function notifyVisibility(isNowHidden) {
+  for (const fn of visListeners) {
+    try { fn(isNowHidden); } catch {}
+  }
+}
+
+/**
+ * Click-free gain ramp helper using cancelScheduledValues + setTargetAtTime.
+ * Reaches true 0 after 80ms (or 4.5*tcSec if longer) when target <= 0.0001.
+ */
+export function rampGain(param, target, tcSec = 0.018, audioCtx = ctx) {
+  if (!param) return;
+  const raw = Math.max(0, Number.isFinite(target) ? target : 0);
+  const safeTarget = Math.max(0.0001, raw);
+  const tc = Math.max(0.002, Number.isFinite(tcSec) ? tcSec : 0.018);
+
+  if (!audioCtx) {
+    try { param.value = raw; } catch {}
+    return;
+  }
+
+  const now = audioCtx.currentTime;
   try {
-    masterGain.gain.value = muted ? 0 : volume;
-  } catch {}
+    const cur = Number.isFinite(param.value) ? param.value : safeTarget;
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(cur, now);
+    param.setTargetAtTime(safeTarget, now, tc);
+    if (raw <= 0.0001) {
+      param.setValueAtTime(0, now + Math.max(0.08, tc * 4.5));
+    }
+  } catch {
+    try { param.value = raw; } catch {}
+  }
+}
+
+function applyMasterGain(tcSec = 0.018) {
+  if (!masterGain) return;
+  const target = (muted || hidden) ? 0 : sliderToGain(busVols.master);
+  rampGain(masterGain.gain, target, (muted || hidden) ? Math.min(tcSec, 0.015) : tcSec, ctx);
+}
+
+function applyBusNode(bus, tcSec = 0.018) {
+  if (bus === 'master') {
+    applyMasterGain(tcSec);
+    return;
+  }
+  const node = bus === 'sfx' ? sfxGain : bus === 'music' ? musicGain : bus === 'announcer' ? announcerGain : null;
+  if (!node) return;
+  rampGain(node.gain, sliderToGain(busVols[bus]), tcSec, ctx);
+}
+
+function handleHide() {
+  if (hidden) return;
+  hidden = true;
+  if (suspendTimer) {
+    clearTimeout(suspendTimer);
+    suspendTimer = null;
+  }
+  if (masterGain && ctx) {
+    rampGain(masterGain.gain, 0, 0.015, ctx);
+  }
+  notifyVisibility(true);
+  if (ctx && ctx.state === 'running' && typeof ctx.suspend === 'function') {
+    suspendTimer = setTimeout(() => {
+      suspendTimer = null;
+      if (hidden && ctx && ctx.state === 'running') {
+        try { ctx.suspend(); } catch {}
+      }
+    }, 45);
+  }
+}
+
+function handleShow() {
+  if (!hidden) return;
+  hidden = false;
+  if (suspendTimer) {
+    clearTimeout(suspendTimer);
+    suspendTimer = null;
+  }
+  if (ctx && !muted && busVols.master > 0) {
+    if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+      try { ctx.resume(); } catch {}
+    }
+    applyMasterGain(0.025);
+  }
+  notifyVisibility(false);
+}
+
+function attachVisibilityListeners() {
+  if (visListenersAttached) return;
+  visListenersAttached = true;
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    hidden = !!document.hidden;
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) handleHide();
+      else handleShow();
+    });
+  }
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', () => handleHide());
+    window.addEventListener('pageshow', () => {
+      if (typeof document === 'undefined' || !document.hidden) handleShow();
+    });
+  }
 }
 
 function buildNoiseBuffers(c) {
@@ -72,17 +214,37 @@ function getCtx() {
         || (typeof globalThis !== 'undefined' && (globalThis.AudioContext || globalThis.webkitAudioContext));
       if (!AudioCtx) return null;
       ctx = new AudioCtx();
+      attachVisibilityListeners();
+
+      const now = ctx.currentTime;
       masterGain = ctx.createGain();
-      masterGain.gain.value = muted ? 0 : volume;
+      masterGain.gain.setValueAtTime((muted || hidden) ? 0 : sliderToGain(busVols.master), now);
+
+      sfxGain = ctx.createGain();
+      sfxGain.gain.setValueAtTime(sliderToGain(busVols.sfx), now);
+
+      musicGain = ctx.createGain();
+      musicGain.gain.setValueAtTime(sliderToGain(busVols.music), now);
+
+      musicDuckGain = ctx.createGain();
+      musicDuckGain.gain.setValueAtTime(duckDepth, now);
+
+      announcerGain = ctx.createGain();
+      announcerGain.gain.setValueAtTime(sliderToGain(busVols.announcer), now);
+
+      sfxGain.connect(masterGain);
+      musicGain.connect(musicDuckGain);
+      musicDuckGain.connect(masterGain);
+      announcerGain.connect(masterGain);
 
       try {
         if (typeof ctx.createDynamicsCompressor === 'function') {
           compressor = ctx.createDynamicsCompressor();
-          compressor.threshold.value = -14;
-          compressor.knee.value = 18;
-          compressor.ratio.value = 6;
-          compressor.attack.value = 0.004;
-          compressor.release.value = 0.14;
+          compressor.threshold.setValueAtTime(-14, now);
+          compressor.knee.setValueAtTime(18, now);
+          compressor.ratio.setValueAtTime(6, now);
+          compressor.attack.setValueAtTime(0.004, now);
+          compressor.release.setValueAtTime(0.14, now);
           masterGain.connect(compressor);
           compressor.connect(ctx.destination);
         } else {
@@ -101,36 +263,130 @@ function getCtx() {
     } catch {
       ctx = null;
       masterGain = null;
+      sfxGain = null;
+      musicGain = null;
+      musicDuckGain = null;
+      announcerGain = null;
       return null;
     }
   }
-  if (ctx.state === 'suspended') {
+  if (!hidden && ctx.state === 'suspended') {
     try { ctx.resume(); } catch {}
   }
   return ctx;
 }
 
-function ready(spatial) {
-  if (muted || volume <= 0) return null;
+function resolveDest(destOrBus) {
+  if (!destOrBus || destOrBus === 'sfx') return sfxGain || masterGain;
+  if (typeof destOrBus === 'string') {
+    if (destOrBus === 'music') return musicGain || masterGain;
+    if (destOrBus === 'announcer') return announcerGain || masterGain;
+    if (destOrBus === 'master') return masterGain;
+    return sfxGain || masterGain;
+  }
+  return destOrBus;
+}
+
+function ready(spatial, bus = 'sfx') {
+  if (muted || hidden || busVols.master <= 0.0005) return null;
+  if (typeof bus === 'string' && Object.prototype.hasOwnProperty.call(busVols, bus) && busVols[bus] <= 0.0005) {
+    return null;
+  }
   if (spatial && typeof spatial.gain === 'number' && spatial.gain <= 0.01) return null;
   const c = getCtx();
   if (!c || !masterGain) return null;
   return c;
 }
 
+// ----------------------------------------------------------------- mixer API
+
+export function getContext() {
+  return getCtx();
+}
+
+export function getBus(bus = 'sfx') {
+  if (!ctx) getCtx();
+  return resolveDest(bus);
+}
+
+export function setBusVolume(bus, v) {
+  const key = Object.prototype.hasOwnProperty.call(busVols, bus) ? bus : 'master';
+  const next = clamp01(v, busVols[key]);
+  busVols[key] = next;
+  applyBusNode(key, 0.018);
+  notifyMix();
+  return next;
+}
+
+export function getBusVolume(bus = 'master') {
+  return Object.prototype.hasOwnProperty.call(busVols, bus) ? busVols[bus] : busVols.master;
+}
+
 /**
- * Connect an audio node to masterGain with optional spatial attenuation and stereo panning.
+ * Sidechain-style smooth ducking on dedicated musicDuckGain so user's musicVolume
+ * slider is never overwritten. Overlapping ducks hold the deepest dip and longest window.
+ */
+export function duckMusic(depth = 0.48, holdMs = 900) {
+  const targetDepth = Math.max(0.05, Math.min(1, Number.isFinite(depth) ? depth : 0.48));
+  const hold = Math.max(80, Number.isFinite(holdMs) ? holdMs : 900);
+  const nowMs = Date.now();
+
+  duckDepth = Math.min(duckDepth, targetDepth);
+  duckUntil = Math.max(duckUntil, nowMs + hold);
+
+  if (musicDuckGain && ctx) {
+    rampGain(musicDuckGain.gain, duckDepth, 0.04, ctx);
+  }
+
+  if (duckTimer) clearTimeout(duckTimer);
+  const delay = Math.max(40, duckUntil - nowMs);
+  duckTimer = setTimeout(() => {
+    duckTimer = null;
+    duckDepth = 1.0;
+    duckUntil = 0;
+    if (musicDuckGain && ctx) {
+      rampGain(musicDuckGain.gain, 1.0, 0.28, ctx);
+    }
+  }, delay);
+}
+
+export function getNoiseBuffer(pink = false) {
+  if (!ctx) getCtx();
+  return pink ? pinkBuf : whiteBuf;
+}
+
+export function isHidden() {
+  return hidden;
+}
+
+export function onVisibilityChange(fn) {
+  if (typeof fn !== 'function') return () => {};
+  visListeners.add(fn);
+  return () => { visListeners.delete(fn); };
+}
+
+export function onMixChange(fn) {
+  if (typeof fn !== 'function') return () => {};
+  mixListeners.add(fn);
+  return () => { mixListeners.delete(fn); };
+}
+
+/**
+ * Connect an audio node to a named bus ('sfx' | 'music' | 'announcer' | 'master')
+ * or an explicit AudioNode, with optional spatial attenuation and stereo panning.
  * Returns false and skips routing when spatial.gain <= 0.01.
  */
-export function connectOut(c, node, spatial, dest = masterGain) {
+export function connectOut(c, node, spatial, destOrBus = 'sfx') {
+  const dest = resolveDest(destOrBus);
   if (!c || !node || !dest) return false;
   const sGain = spatial && typeof spatial.gain === 'number' ? spatial.gain : 1;
   if (sGain <= 0.01) return false;
 
+  const now = c.currentTime;
   let tail = node;
   if (Math.abs(sGain - 1) > 0.002) {
     const sg = c.createGain();
-    sg.gain.value = Math.max(0, Math.min(2, sGain));
+    sg.gain.setValueAtTime(Math.max(0, Math.min(2, sGain)), now);
     tail.connect(sg);
     tail = sg;
   }
@@ -139,7 +395,7 @@ export function connectOut(c, node, spatial, dest = masterGain) {
   if (Math.abs(pan) > 0.03 && typeof c.createStereoPanner === 'function') {
     try {
       const p = c.createStereoPanner();
-      p.pan.value = Math.max(-0.85, Math.min(0.85, pan));
+      p.pan.setValueAtTime(Math.max(-0.85, Math.min(0.85, pan)), now);
       tail.connect(p);
       p.connect(dest);
       return true;
@@ -150,6 +406,16 @@ export function connectOut(c, node, spatial, dest = masterGain) {
 
   tail.connect(dest);
   return true;
+}
+
+function attachCleanup(src, nodes) {
+  if (!src) return;
+  src.onended = () => {
+    try { src.disconnect(); } catch {}
+    for (let i = 0; i < nodes.length; i++) {
+      try { nodes[i].disconnect(); } catch {}
+    }
+  };
 }
 
 function startNoiseSource(c, pink, t0, dur) {
@@ -166,8 +432,8 @@ function startNoiseSource(c, pink, t0, dur) {
 
 // ----------------------------------------------------------------- primitives
 
-function tone(freq, durMs, type = 'sine', gain = 0.06, attackMs = 4, spatial = null, delayMs = 0) {
-  const c = ready(spatial);
+function tone(freq, durMs, type = 'sine', gain = 0.06, attackMs = 4, spatial = null, delayMs = 0, bus = 'sfx') {
+  const c = ready(spatial, bus);
   if (!c) return;
   const t0 = c.currentTime + Math.max(0, (delayMs || 0) / 1000);
   const dur = safeDur(durMs);
@@ -184,13 +450,14 @@ function tone(freq, durMs, type = 'sine', gain = 0.06, attackMs = 4, spatial = n
   g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
 
   osc.connect(g);
-  if (!connectOut(c, g, spatial, masterGain)) return;
+  if (!connectOut(c, g, spatial, bus)) return;
+  attachCleanup(osc, [g]);
   osc.start(t0);
   osc.stop(t0 + dur + 0.02);
 }
 
-function sweep(f0, f1, durMs, type = 'square', gain = 0.06, spatial = null, delayMs = 0, attackMs = 5) {
-  const c = ready(spatial);
+function sweep(f0, f1, durMs, type = 'square', gain = 0.06, spatial = null, delayMs = 0, attackMs = 5, bus = 'sfx') {
+  const c = ready(spatial, bus);
   if (!c) return;
   const t0 = c.currentTime + Math.max(0, (delayMs || 0) / 1000);
   const dur = safeDur(durMs);
@@ -208,7 +475,8 @@ function sweep(f0, f1, durMs, type = 'square', gain = 0.06, spatial = null, dela
   g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
 
   osc.connect(g);
-  if (!connectOut(c, g, spatial, masterGain)) return;
+  if (!connectOut(c, g, spatial, bus)) return;
+  attachCleanup(osc, [g]);
   osc.start(t0);
   osc.stop(t0 + dur + 0.02);
 }
@@ -224,8 +492,9 @@ function noiseBurst({
   attackMs = 3,
   spatial = null,
   delayMs = 0,
+  bus = 'sfx',
 } = {}) {
-  const c = ready(spatial);
+  const c = ready(spatial, bus);
   if (!c) return;
   const t0 = c.currentTime + Math.max(0, (delayMs || 0) / 1000);
   const dur = safeDur(durMs);
@@ -250,7 +519,11 @@ function noiseBurst({
 
   src.connect(filter);
   filter.connect(g);
-  connectOut(c, g, spatial, masterGain);
+  if (!connectOut(c, g, spatial, bus)) {
+    try { src.stop(t0); } catch {}
+    return;
+  }
+  attachCleanup(src, [filter, g]);
 }
 
 /**
@@ -266,8 +539,9 @@ function whoosh({
   pink = true,
   spatial = null,
   delayMs = 0,
+  bus = 'sfx',
 } = {}) {
-  const c = ready(spatial);
+  const c = ready(spatial, bus);
   if (!c) return;
   const t0 = c.currentTime + Math.max(0, (delayMs || 0) / 1000);
   const dur = safeDur(durMs);
@@ -291,7 +565,11 @@ function whoosh({
 
   src.connect(bp);
   bp.connect(g);
-  connectOut(c, g, spatial, masterGain);
+  if (!connectOut(c, g, spatial, bus)) {
+    try { src.stop(t0); } catch {}
+    return;
+  }
+  attachCleanup(src, [bp, g]);
 
   // Layer 2: High-shelf / air-cut shimmer
   const shimmerDur = Math.max(0.025, dur * 0.82);
@@ -315,7 +593,11 @@ function whoosh({
   srcAir.connect(hp);
   hp.connect(shelf);
   shelf.connect(gAir);
-  connectOut(c, gAir, spatial, masterGain);
+  if (!connectOut(c, gAir, spatial, bus)) {
+    try { srcAir.stop(t0); } catch {}
+    return;
+  }
+  attachCleanup(srcAir, [hp, shelf, gAir]);
 }
 
 /**
@@ -329,8 +611,9 @@ function slash({
   gain = 0.085,
   spatial = null,
   delayMs = 0,
+  bus = 'sfx',
 } = {}) {
-  const c = ready(spatial);
+  const c = ready(spatial, bus);
   if (!c) return;
   const p = Math.max(0.4, Math.min(2.5, pitch || 1));
   const b = Math.max(0.4, Math.min(2.5, bright || 1));
@@ -345,6 +628,7 @@ function slash({
     pink: true,
     spatial,
     delayMs: baseDelay,
+    bus,
   });
 
   noiseBurst({
@@ -358,9 +642,10 @@ function slash({
     attackMs: 2,
     spatial,
     delayMs: baseDelay + 7,
+    bus,
   });
 
-  sweep(2350 * p * b, 920 * p, durMs * 0.48, 'triangle', gain * 0.22, spatial, baseDelay + 4, 2);
+  sweep(2350 * p * b, 920 * p, durMs * 0.48, 'triangle', gain * 0.22, spatial, baseDelay + 4, 2, bus);
 
   noiseBurst({
     durMs: 18,
@@ -372,6 +657,7 @@ function slash({
     attackMs: 1,
     spatial,
     delayMs: baseDelay,
+    bus,
   });
 }
 
@@ -385,13 +671,14 @@ function heavySlam({
   gain = 0.11,
   spatial = null,
   delayMs = 0,
+  bus = 'sfx',
 } = {}) {
-  const c = ready(spatial);
+  const c = ready(spatial, bus);
   if (!c) return;
   const baseDelay = Math.max(0, delayMs || 0);
 
-  sweep(subF0, subF1, durMs, 'sine', gain * 1.05, spatial, baseDelay, 3);
-  sweep(subF0 * 1.85, Math.max(30, subF1 * 1.35), durMs * 0.62, 'triangle', gain * 0.45, spatial, baseDelay, 2);
+  sweep(subF0, subF1, durMs, 'sine', gain * 1.05, spatial, baseDelay, 3, bus);
+  sweep(subF0 * 1.85, Math.max(30, subF1 * 1.35), durMs * 0.62, 'triangle', gain * 0.45, spatial, baseDelay, 2, bus);
 
   noiseBurst({
     durMs: durMs * 0.85,
@@ -404,6 +691,7 @@ function heavySlam({
     attackMs: 2,
     spatial,
     delayMs: baseDelay,
+    bus,
   });
 
   noiseBurst({
@@ -417,6 +705,7 @@ function heavySlam({
     attackMs: 1,
     spatial,
     delayMs: baseDelay,
+    bus,
   });
 }
 
@@ -430,8 +719,9 @@ function zap({
   gain = 0.07,
   spatial = null,
   delayMs = 0,
+  bus = 'sfx',
 } = {}) {
-  const c = ready(spatial);
+  const c = ready(spatial, bus);
   if (!c) return;
   const baseDelay = Math.max(0, delayMs || 0);
 
@@ -446,9 +736,10 @@ function zap({
     attackMs: 1,
     spatial,
     delayMs: baseDelay,
+    bus,
   });
 
-  sweep(f0, f1, durMs, 'sawtooth', gain * 0.52, spatial, baseDelay, 2);
+  sweep(f0, f1, durMs, 'sawtooth', gain * 0.52, spatial, baseDelay, 2, bus);
   sweep(
     Math.max(120, f0 * 0.68),
     Math.max(80, f1 * 1.55),
@@ -458,6 +749,7 @@ function zap({
     spatial,
     baseDelay + Math.round(durMs * 0.22),
     2,
+    bus,
   );
 }
 
@@ -472,8 +764,9 @@ function beam({
   gain = 0.075,
   spatial = null,
   delayMs = 0,
+  bus = 'sfx',
 } = {}) {
-  const c = ready(spatial);
+  const c = ready(spatial, bus);
   if (!c) return;
   const baseDelay = Math.max(0, delayMs || 0);
   const t0 = c.currentTime + baseDelay / 1000;
@@ -505,7 +798,8 @@ function beam({
   osc1.connect(bp);
   osc2.connect(bp);
   bp.connect(g);
-  if (!connectOut(c, g, spatial, masterGain)) return;
+  if (!connectOut(c, g, spatial, bus)) return;
+  attachCleanup(osc1, [osc2, bp, g]);
 
   osc1.start(t0);
   osc2.start(t0);
@@ -523,6 +817,7 @@ function beam({
     attackMs: 10,
     spatial,
     delayMs: baseDelay,
+    bus,
   });
 }
 
@@ -536,8 +831,9 @@ function liquid({
   gain = 0.075,
   spatial = null,
   delayMs = 0,
+  bus = 'sfx',
 } = {}) {
-  const c = ready(spatial);
+  const c = ready(spatial, bus);
   if (!c) return;
   const baseDelay = Math.max(0, delayMs || 0);
 
@@ -552,9 +848,10 @@ function liquid({
     attackMs: 6,
     spatial,
     delayMs: baseDelay,
+    bus,
   });
 
-  sweep(f0, f0 * 2.35, Math.min(72, durMs * 0.45), 'sine', gain * 0.52, spatial, baseDelay + 10, 2);
+  sweep(f0, f0 * 2.35, Math.min(72, durMs * 0.45), 'sine', gain * 0.52, spatial, baseDelay + 10, 2, bus);
   sweep(
     f0 * 1.35,
     Math.max(f0 * 2.0, f1 * 1.15),
@@ -564,6 +861,7 @@ function liquid({
     spatial,
     baseDelay + Math.round(durMs * 0.3),
     2,
+    bus,
   );
 }
 
@@ -578,23 +876,24 @@ function digital({
   gain = 0.055,
   spatial = null,
   delayMs = 0,
+  bus = 'sfx',
 } = {}) {
-  const c = ready(spatial);
+  const c = ready(spatial, bus);
   if (!c || !Array.isArray(notes) || notes.length === 0) return;
   const baseDelay = Math.max(0, delayMs || 0);
   for (let i = 0; i < notes.length; i++) {
     const f = notes[i];
     if (!Number.isFinite(f)) continue;
     const decay = Math.max(0.55, 1 - i * 0.06);
-    tone(f, durMs, type, gain * decay, 3, spatial, baseDelay + i * stepMs);
+    tone(f, durMs, type, gain * decay, 3, spatial, baseDelay + i * stepMs, bus);
   }
 }
 
 /**
  * Mechanical trap snap: spring click + high-Q metallic jaw snap + tight low thump.
  */
-function trapSnap({ gain = 0.09, spatial = null, delayMs = 0 } = {}) {
-  const c = ready(spatial);
+function trapSnap({ gain = 0.09, spatial = null, delayMs = 0, bus = 'sfx' } = {}) {
+  const c = ready(spatial, bus);
   if (!c) return;
   const baseDelay = Math.max(0, delayMs || 0);
 
@@ -608,6 +907,7 @@ function trapSnap({ gain = 0.09, spatial = null, delayMs = 0 } = {}) {
     attackMs: 1,
     spatial,
     delayMs: baseDelay,
+    bus,
   });
 
   noiseBurst({
@@ -621,10 +921,11 @@ function trapSnap({ gain = 0.09, spatial = null, delayMs = 0 } = {}) {
     attackMs: 1,
     spatial,
     delayMs: baseDelay + 6,
+    bus,
   });
 
-  sweep(1950, 720, 55, 'square', gain * 0.34, spatial, baseDelay + 4, 1);
-  sweep(220, 62, 85, 'triangle', gain * 0.72, spatial, baseDelay + 8, 2);
+  sweep(1950, 720, 55, 'square', gain * 0.34, spatial, baseDelay + 4, 1, bus);
+  sweep(220, 62, 85, 'triangle', gain * 0.72, spatial, baseDelay + 8, 2, bus);
 }
 
 const ULT_CHORDS = {
@@ -645,8 +946,8 @@ const ULT_CHORDS = {
  * Dramatic 3-layer ultimate stinger:
  * rising air-shear wind whoosh + deep sub swell + family-matched power harmonic chord.
  */
-function ultHorn({ family = 'cyber', gain = 0.095, spatial = null, delayMs = 0 } = {}) {
-  const c = ready(spatial);
+function ultHorn({ family = 'cyber', gain = 0.095, spatial = null, delayMs = 0, bus = 'sfx' } = {}) {
+  const c = ready(spatial, bus);
   if (!c) return;
   const baseDelay = Math.max(0, delayMs || 0);
   const fam = ULT_CHORDS[family] ? family : 'cyber';
@@ -662,11 +963,12 @@ function ultHorn({ family = 'cyber', gain = 0.095, spatial = null, delayMs = 0 }
     pink: true,
     spatial,
     delayMs: baseDelay,
+    bus,
   });
 
   // Layer 2: Deep sub-bass swell and drop
-  sweep(70, 118, 195, 'sine', gain * 0.85, spatial, baseDelay, 32);
-  sweep(118, 46, 260, 'sine', gain * 0.76, spatial, baseDelay + 165, 10);
+  sweep(70, 118, 195, 'sine', gain * 0.85, spatial, baseDelay, 32, bus);
+  sweep(118, 46, 260, 'sine', gain * 0.76, spatial, baseDelay + 165, 10, bus);
 
   // Layer 3: Family-matched power harmonic chord + signature accent
   digital({
@@ -677,38 +979,49 @@ function ultHorn({ family = 'cyber', gain = 0.095, spatial = null, delayMs = 0 }
     gain: gain * 0.56,
     spatial,
     delayMs: baseDelay + 55,
+    bus,
   });
 
   if (fam === 'blade' || fam === 'jab') {
-    slash({ pitch: fam === 'blade' ? 1.05 : 1.2, bright: 1.25, durMs: 190, gain: gain * 0.78, spatial, delayMs: baseDelay + 70 });
+    slash({ pitch: fam === 'blade' ? 1.05 : 1.2, bright: 1.25, durMs: 190, gain: gain * 0.78, spatial, delayMs: baseDelay + 70, bus });
   } else if (fam === 'heavy' || fam === 'shield') {
-    heavySlam({ subF0: 140, subF1: 34, durMs: 280, gain: gain * 0.92, spatial, delayMs: baseDelay + 95 });
+    heavySlam({ subF0: 140, subF1: 34, durMs: 280, gain: gain * 0.92, spatial, delayMs: baseDelay + 95, bus });
   } else if (fam === 'electric') {
-    zap({ f0: 2800, f1: 320, durMs: 185, gain: gain * 0.76, spatial, delayMs: baseDelay + 75 });
+    zap({ f0: 2800, f1: 320, durMs: 185, gain: gain * 0.76, spatial, delayMs: baseDelay + 75, bus });
   } else if (fam === 'water') {
-    liquid({ f0: 320, f1: 1680, durMs: 230, gain: gain * 0.78, spatial, delayMs: baseDelay + 75 });
+    liquid({ f0: 320, f1: 1680, durMs: 230, gain: gain * 0.78, spatial, delayMs: baseDelay + 75, bus });
   } else if (fam === 'sniper') {
-    beam({ f0: 620, f1: 1850, durMs: 240, gain: gain * 0.72, spatial, delayMs: baseDelay + 70 });
+    beam({ f0: 620, f1: 1850, durMs: 240, gain: gain * 0.72, spatial, delayMs: baseDelay + 70, bus });
   } else if (fam === 'laptop') {
-    noiseBurst({ durMs: 28, gain: gain * 0.55, filterType: 'bandpass', f0: 2900, q: 4.5, pink: false, attackMs: 1, spatial, delayMs: baseDelay + 85 });
-    noiseBurst({ durMs: 32, gain: gain * 0.62, filterType: 'bandpass', f0: 3600, q: 4.0, pink: false, attackMs: 1, spatial, delayMs: baseDelay + 125 });
+    noiseBurst({ durMs: 28, gain: gain * 0.55, filterType: 'bandpass', f0: 2900, q: 4.5, pink: false, attackMs: 1, spatial, delayMs: baseDelay + 85, bus });
+    noiseBurst({ durMs: 32, gain: gain * 0.62, filterType: 'bandpass', f0: 3600, q: 4.0, pink: false, attackMs: 1, spatial, delayMs: baseDelay + 125, bus });
   }
 }
 
 export const AudioSynth = {
   getCtx,
-  prime() { getCtx(); },
+  getContext,
+  prime() {
+    getCtx();
+    notifyMix();
+  },
   isMuted() { return muted; },
   setMuted(m) {
     muted = !!m;
-    applyGain();
+    applyMasterGain(muted ? 0.015 : 0.02);
+    notifyMix();
   },
-  getVolume() { return volume; },
-  setVolume(v) {
-    const n = Number(v);
-    volume = Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : volume;
-    applyGain();
-  },
+  getVolume() { return busVols.master; },
+  setVolume(v) { return setBusVolume('master', v); },
+  setBusVolume,
+  getBusVolume,
+  getBus,
+  rampGain,
+  duckMusic,
+  getNoiseBuffer,
+  isHidden,
+  onVisibilityChange,
+  onMixChange,
   connectOut,
   tone,
   sweep,

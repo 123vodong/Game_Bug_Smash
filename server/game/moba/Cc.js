@@ -91,12 +91,18 @@ export class Cc {
         if (t._hold) room.kits.holdCancel(t);
         if (t._tether) room.rewind.endTether(t);
       }
-      if (type === 'charm' || type === 'fear') { t.order = null; t.atkTarget = ''; }
+      if (type === 'charm' || type === 'fear') { t.order = null; t.attackMove = null; t.atkTarget = ''; }
       if (type === 'fear') { t._fearFrom = { x: src ? src.x : t.x - 1, y: src ? src.y : t.y }; t._fearDir = null; }
       if (type === 'taunt') t._tauntOn = true;
       if (type === 'suppress' && src && src !== t && src.etype === 'champ') {
         src._suppressing = { tid: t.id, until: t.suppressUntil, breakDist: Number(s.breakDist) || 420, cdPct: s.cancelCdPct ?? 0.5, slot: '', spec: null, amount: 0 };
         room._fx({ k: 'suppress', sid: src.id, tid: t.id, ms });
+      }
+    }
+    if (champ && ms > 0 && src) {
+      const attacker = src.ownerId ? room.champs.get(src.ownerId) : src;
+      if (attacker && attacker.etype === 'champ' && attacker.team !== t.team && attacker._stats) {
+        attacker._stats.ccMs += Math.round(ms);
       }
     }
     room._fx({ k: 'cc', id: t.id, type, ms, sid: src ? src.id : '', x, y });
@@ -119,7 +125,7 @@ export class Cc {
    */
   forced(ch, dt, now) {
     const room = this.room;
-    if (ch._tauntOn && !(now < (ch.tauntUntil || 0))) { ch._tauntOn = false; ch.order = null; ch.atkTarget = ''; }
+    if (ch._tauntOn && !(now < (ch.tauntUntil || 0))) { ch._tauntOn = false; ch.order = null; ch.attackMove = null; ch.atkTarget = ''; }
     if (now < (ch.charmUntil || 0)) {
       const src = this._srcOf(ch, 'charm', now);
       if (!src) { this._end(ch, 'charm', 'src_dead'); return false; }
@@ -135,6 +141,7 @@ export class Cc {
     if (now < (ch.tauntUntil || 0)) {
       const src = this._srcOf(ch, 'taunt', now);
       if (!src || !room.canSee(ch.team, src, now)) { this._end(ch, 'taunt', 'src_dead'); return false; }
+      ch.attackMove = null;
       ch.order = { type: 'attack', id: src.id };
       ch.atkTarget = src.id;
     }

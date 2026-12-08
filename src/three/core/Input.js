@@ -1,41 +1,61 @@
-// Input (breakdown 3.3, task C5): DOM -> source.send. Ported (copy) from TeamModeScene.js: _onPointerDown/_onKeyDown
-// (~982-1082), _order/_castSend + flush in update (~1450,1500,2019), _predict (~2431), fx snaps (~837-938).
+// Input (breakdown 3.3, task C5): DOM -> source.send.
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
 //
 // createInput({canvas, source, pick, project, camera, mode}) -> input
 //   input.update(dtSec)      per frame (flushes throttled order/cast queue, runs prediction, drag-move repeat)
+//   input.applySettings(s)   reloads remappable keybinds, cast modes, attack-move, and target-champs-only prefs
 //   input.dispose()
 //   input.pred               {x,y}|null  predicted own position (sim px). ALSO written to camera.userData.pred each frame
-//                            (Camera.js follows it). Units/HUD should draw the local champion at input.pred online.
 //   input.mouseWorld         {x,y}|null  cursor on the ground (sim px)
 //   input.selectedId         id|null     desktop left-click inspect target
 //   input.isBlocked          assignable () => bool; return true while a modal/shop/chat overlay is open (HUD sets it)
 //   input.hooks              assignable callbacks, all optional: {scoreboard(bool), chat(), shop(), info(), escape(),
-//                            select(id|null), ping({x,y,enemy}), toast(msg), clickMark(x,y,isAttack)}
+//                            select(id|null), pingWheel, minimapScreenToWorld(cx,cy), setTargetChampsOnly(bool),
+//                            toast(msgOrObj,color,iconKey), deny(slot,text), clickMark(x,y,attackOrColor),
+//                            hoverPick(x,y), setHover(info)}
 //   input.minimapTap(x,y)    HUD minimap click (sim px) -> move order        input.minimapView(x,y,'down'|'move'|'up') camera peek
 //   input.cast(slot,viaButton) / input.spell(slot,viaButton) / input.upgrade(slot) / input.recall() / input.attackNearest()
 //                            / input.stop() / input.vote(yes): for HUD buttons (viaButton = auto-aim, as on touch)
-// Sim px: world 0..6000 (same as server). pick(sx,sy) takes canvas-relative CSS px -> {ground:{x,y}|null, unitId|null}
-// where ground is in sim px (Renderer.pick contract). Prediction needs source.world.nav (findPath/isBlocked/pushOut).
 import * as R from '../../../shared/moba/rules.js';
 import { CHAMP_RADIUS } from '../../../shared/moba/map.js';
 import { CHAMPIONS, resolveSkill, parseKitTags, parseCcTags, CC_TYPES, autoAimsAtEnemy, autoAimReach } from '../../../shared/moba/champions.js';
 import { SPELLS } from '../../../shared/moba/spells.js';
 import { t } from '../../core/I18n.js';
 import { AudioManager } from '../../core/AudioManager.js';
-import { SaveManager } from '../../core/SaveManager.js';
+import { SaveManager, DEFAULT_KEYBINDS } from '../../core/SaveManager.js';
 import { createAim } from './aim.js';
 import * as THREE from 'three';
 
-const PRED_SNAP_PX = 120;     // mirrors TeamModeScene PRED_SNAP_PX
-const DRAG_ORDER_MS = 100;    // held-button move repeat (Phaser: _dragAt)
-const STICK_ORDER_MS = 110;   // arrow-key move cadence
-const MOUSE_IDLE_MS = 1000;   // mouse idle -> auto-aim
-const AUTO_AIM_SELF_PX = 60;  // cursor on your own champion -> auto-aim
-const PING_COOLDOWN_MS = 900;
+const PRED_SNAP_PX = 120;      // mirrors TeamModeScene PRED_SNAP_PX
+const DRAG_ORDER_MS = 100;     // held-button move repeat (Phaser: _dragAt)
+const STICK_ORDER_MS = 110;    // arrow-key move cadence
+const MOUSE_IDLE_MS = 1000;    // mouse idle -> auto-aim
+const AUTO_AIM_SELF_PX = 60;   // cursor on your own champion -> auto-aim
 const AIM_DRAG_PX = 14;        // touch: finger travel from a skill button before it counts as a drag-aim
-const NO_AIM_TYPES = new Set(['stance', 'echo', 'timebox', 'pickup', 'objcmd', 'resolve', 'rewind']); // mirrors TeamModeScene
-const FORCED_CC = new Set(['suppress', 'airborne', 'charm', 'fear', 'taunt']);   // mirrors TeamModeScene
+const PING_DEADZONE_PX = 26;   // radial ping wheel deadzone radius (CSS px)
+const CHAMP_PICK_RADIUS = 95;  // fallback champion pick radius when Target Champions Only filters out minions/towers
+const NO_AIM_TYPES = new Set(['stance', 'echo', 'timebox', 'pickup', 'objcmd', 'resolve', 'rewind']);
+const FORCED_CC = new Set(['suppress', 'airborne', 'charm', 'fear', 'taunt']);
+const SPEC_BLUE_KEYS = { Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3, Digit5: 4 };
+const SPEC_RED_KEYS = { Digit6: 0, Digit7: 1, Digit8: 2, Digit9: 3, Digit0: 4, KeyQ: 0, KeyW: 1, KeyE: 2, KeyR: 3, KeyT: 4 };
 const approach = (dt, k) => 1 - Math.exp(-dt * k);
+
+function resolvePingKindFallback(dx, dy) {
+  const dist = Math.hypot(dx, dy);
+  if (dist < PING_DEADZONE_PX) return 'default';
+  const adx = Math.abs(dx);
+  const ady = Math.abs(dy);
+  if (dy < 0 && ady >= adx) return 'danger';
+  if (dx > 0 && adx >= ady) return 'omw';
+  if (dy > 0 && ady >= adx) return 'assist';
+  return 'missing';
+}
+
+function ccIconKey(cc) {
+  if (cc === 'silence') return 'silence';
+  if (cc === 'fear' || cc === 'charm' || cc === 'taunt') return 'retreat';
+  return 'stun';
+}
 
 export function createInput({ canvas, source, pick, project, camera, mode = 'team' }) {
   const hooks = {};
@@ -45,7 +65,9 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
   let lastOrderAt = -1e9, pendingOrder = null, lastCastAt = -1e9, castQueue = [], pendingCast = null;
   let moveDest = null, movePath = null, dashUntil = 0, lastMoveDir = null;
   let ptrX = -1, ptrY = -1, ptrIn = false, ptrType = 'mouse', mouseMovedAt = 0, lastPtrX = -1, lastPtrY = -1;
-  let dragAt = 0, stickAt = 0, sticking = false, lastPingAt = 0, voteOpen = false, voteMine = false, noEnemyAt = -1e9, stunToastAt = -1e9, hoverAt = 0, lastCursor = '';
+  let rawClientX = 0, rawClientY = 0;
+  let dragAt = 0, stickAt = 0, sticking = false, voteOpen = false, voteMine = false, noEnemyAt = -1e9, stunToastAt = -1e9, hoverAt = 0, lastCursor = '';
+  let lastSpecFollowId = null;
   const keys = new Set();
   const now = () => performance.now();
   const cam = () => (camera && camera.userData && camera.userData.cam) || null;
@@ -57,20 +79,114 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     try { AudioManager.prime?.(); } catch (_) { /* ignore */ }
   };
 
+  // ---------------- live settings & remappable keybinds ----------------
+  let settings = SaveManager.getSettings();
+  let keybinds = SaveManager.getKeybinds();
+  let codeToAction = Object.create(null);
+
+  let armed = null; // { slot, kind: 'skill'|'spell', mode: 'quick_indicator'|'normal', keyCode, isHoldDrag }
+  let attackMoveArmed = false;
+  let targetChampsActive = false;
+  let pingSess = null; // { trigger: 'alt'|'key', keyCode, sx0, sy0, wx0, wy0, targetId, targetIsEnemyThreat, mouseUsed }
+
+  function rebuildKeybindMap() {
+    const map = Object.create(null);
+    const kb = keybinds || DEFAULT_KEYBINDS;
+    for (const action of Object.keys(DEFAULT_KEYBINDS)) {
+      const code = kb[action] || DEFAULT_KEYBINDS[action];
+      if (code) map[code] = action;
+    }
+    codeToAction = map;
+  }
+  rebuildKeybindMap();
+
+  function castModeFor(slot) {
+    const ov = settings && settings.slotCastModes && settings.slotCastModes[slot];
+    if (ov === 'quick' || ov === 'quick_indicator' || ov === 'normal') return ov;
+    return (settings && settings.castMode) || 'quick';
+  }
+
+  function syncCursorClasses() {
+    const am = !!attackMoveArmed;
+    const co = !!targetChampsActive;
+    if (canvas && canvas.classList) {
+      canvas.classList.toggle('bsh-cur-amove', am);
+      canvas.classList.toggle('bsh-cur-champonly', co);
+    }
+    const parent = canvas && canvas.parentElement;
+    if (parent && parent !== canvas && parent.classList) {
+      parent.classList.toggle('bsh-cur-amove', am);
+      parent.classList.toggle('bsh-cur-champonly', co);
+    }
+    if (am || co) {
+      if (lastCursor !== '') {
+        lastCursor = '';
+        canvas.style.cursor = '';
+      }
+    }
+  }
+
+  function setAttackMoveArmed(on) {
+    const next = !!on && !isSpectator();
+    if (next === attackMoveArmed) return;
+    attackMoveArmed = next;
+    syncCursorClasses();
+    if (!attackMoveArmed && !hoverSlot && !held && !armed && !(aimSess && aimSess.moved) && aim) {
+      aim.begin();
+      aim.end();
+    }
+  }
+
+  function setTargetChampsActive(on) {
+    const next = !!on && !isSpectator();
+    if (next === targetChampsActive) return;
+    targetChampsActive = next;
+    syncCursorClasses();
+    try { if (hooks.setTargetChampsOnly) hooks.setTargetChampsOnly(targetChampsActive); } catch (_) { /* ignore */ }
+  }
+
+  function clearArmed() {
+    if (!armed) return false;
+    armed = null;
+    if (!hoverSlot && !held && !attackMoveArmed && !(aimSess && aimSess.moved) && aim) {
+      aim.begin();
+      aim.end();
+    }
+    return true;
+  }
+
+  function applySettings(next) {
+    const src = next && typeof next === 'object' ? next : SaveManager.getSettings();
+    settings = { ...settings, ...src };
+    keybinds = src && src.keybinds ? { ...DEFAULT_KEYBINDS, ...src.keybinds } : SaveManager.getKeybinds();
+    rebuildKeybindMap();
+    if (settings.targetChampsMode !== 'toggle' && targetChampsActive) {
+      const tcCode = keybinds.targetChamps || DEFAULT_KEYBINDS.targetChamps;
+      if (!keys.has(tcCode)) setTargetChampsActive(false);
+    }
+    if (armed && castModeFor(armed.slot) === 'quick') clearArmed();
+  }
+
+  const offSettings = SaveManager.onSettingsChange((s) => {
+    if (!disposed) applySettings(s);
+  });
+
   const state = () => source.state();
+  const isSpectator = () => !!(source && source.isSpectator);
   const me = () => { const st = state(); return st && st.champions && st.champions.get ? st.champions.get(source.localId) : null; };
   const srvNow = () => (source.srvNow ? source.srvNow() : Date.now());
-  const toast = (m) => { try { hooks.toast && hooks.toast(m); } catch (_) { /* ignore */ } };
+  const toast = (m, color, iconKey) => { try { hooks.toast && hooks.toast(m, color, iconKey); } catch (_) { /* ignore */ } };
   const blocked = () => {
     if (disposed) return true;
     const st = state();
     if (!st || (st.phase && st.phase !== 'playing') || st.winner) return true;
     return !!(input.isBlocked && input.isBlocked());
   };
-  const canAct = () => { const m = me(); return !!m && !m.dead && !blocked(); };
+  const canAct = () => { if (isSpectator()) return false; const m = me(); return !!m && !m.dead && !blocked(); };
+  const canPing = () => { if (isSpectator() || blocked()) return false; return !!me(); };
   const send = (type, msg) => { try { source.send(type, msg); } catch (e) { console.error('[Input] send', type, e); } };
 
-  // ---------------- throttled order / cast (copy of _order / _castSend + update flush) ----------------
+  // ---------------- throttled order / cast ----------------
   function order(msg) {
     const t = now();
     if (t - lastOrderAt < R.MOVE_ORDER_RATE_MS + 10) { pendingOrder = msg; return; }
@@ -98,6 +214,10 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     const st = state(); if (!st || !id) return null;
     return (st.champions && st.champions.get(id)) || (st.units && st.units.get && st.units.get(id)) || (st.structures && st.structures.get && st.structures.get(id)) || null;
   };
+  const isChampId = (id) => {
+    const st = state();
+    return !!(id && st && st.champions && st.champions.get && st.champions.get(id));
+  };
   const myTeam = () => { const m = me(); return m ? m.team : ''; };
   const isEnemyId = (id) => { const e = entity(id); return !!e && e.team !== myTeam() && e.dead !== true && e.alive !== false && e.kind !== 'pet' && !e.invulnerable; };
   const posNow = () => input.pred || me();
@@ -114,54 +234,165 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     return best;
   }
 
+  function hasEnemyInAttackRange(pos, range, champsOnly) {
+    const st = state();
+    if (!st || !pos) return false;
+    let found = false;
+    const check = (e) => {
+      if (found || !e) return;
+      const rad = Number.isFinite(e.radius) ? e.radius : 0;
+      if (Math.hypot(e.x - pos.x, e.y - pos.y) <= range + rad) found = true;
+    };
+    if (st.champions) st.champions.forEach((e) => { if (!e.dead && e.team !== myTeam()) check(e); });
+    if (found || champsOnly) return found;
+    if (st.units) st.units.forEach((e) => { if (e.alive !== false && e.hp > 0 && e.kind !== 'pet' && e.team !== myTeam()) check(e); });
+    if (found) return true;
+    if (st.structures) st.structures.forEach((s) => { if (s.alive !== false && s.hp > 0 && !s.invulnerable && s.team !== myTeam()) check(s); });
+    return found;
+  }
+
+  /** Filtered canvas pick honoring Target Champions Only (also recovers enemy champs overlapped by minions/towers). */
+  function pickFiltered(sx, sy, champsOnly) {
+    const hit = pick ? pick(sx, sy) : null;
+    if (!hit) return null;
+    if (!champsOnly) return hit;
+    if (hit.unitId && isChampId(hit.unitId) && isEnemyId(hit.unitId)) return hit;
+    if (hit.ground) {
+      const champ = nearestEnemy(hit.ground.x, hit.ground.y, CHAMP_PICK_RADIUS, true);
+      return { ground: hit.ground, unitId: champ ? champ.id : null };
+    }
+    return { ground: hit.ground, unitId: null };
+  }
+
+  function specTeamIds(team) {
+    const st = state();
+    if (!st || !st.champions || !st.champions.forEach) return [];
+    const list = [];
+    st.champions.forEach((c, id) => {
+      if (c && c.team === team) list.push({ id, slot: Number.isFinite(c.slot) ? c.slot : 99 });
+    });
+    list.sort((a, b) => (a.slot - b.slot) || String(a.id).localeCompare(String(b.id)));
+    return list.map((x) => x.id);
+  }
+
+  function followSpectatorSlot(team, idx) {
+    const c = cam();
+    if (!c || typeof c.setFollowId !== 'function') return;
+    const ids = specTeamIds(team);
+    const id = ids[idx];
+    if (!id) return;
+    lastSpecFollowId = id;
+    c.setFollowId(id);
+  }
+
+  function toggleSpectatorFreeCam() {
+    const c = cam();
+    if (!c || typeof c.setFollowId !== 'function') return;
+    const cur = typeof c.getFollowId === 'function' ? c.getFollowId() : null;
+    if (cur) {
+      lastSpecFollowId = cur;
+      c.setFollowId(null);
+      if (typeof c.setLock === 'function') c.setLock(false);
+    } else {
+      const next = lastSpecFollowId || specTeamIds('blue')[0] || specTeamIds('red')[0] || null;
+      if (next) {
+        lastSpecFollowId = next;
+        c.setFollowId(next);
+      }
+    }
+  }
+
   // ---------------- orders ----------------
   function checkHardCcToast() {
     const m = me(); if (!m) return;
     const sn = srvNow();
     if ((m.stunnedUntil || 0) > sn || ccList(m).includes('suppress')) {
-      const t = now();
-      if (t - stunToastAt >= 1200) { stunToastAt = t; toast('💫 Stunned!'); }
+      const tNow = now();
+      if (tNow - stunToastAt >= 1200) { stunToastAt = tNow; toast({ icon: 'stun', text: 'Stunned!' }, '#ffd23f'); }
     }
   }
-  function moveOrder(x, y, mark) {
-    checkHardCcToast();
-    const w = source.world, c = w && w.clampToMap ? w.clampToMap(x, y) : { x, y };
-    order({ type: 'move', x: Math.round(c.x), y: Math.round(c.y) });
+  function predictMoveTo(cx, cy) {
+    const w = source.world;
     const from = posNow();
-    if (from) { const dx = c.x - from.x, dy = c.y - from.y, l = Math.hypot(dx, dy); if (l > 20) lastMoveDir = { x: dx / l, y: dy / l }; }
+    if (from) { const dx = cx - from.x, dy = cy - from.y, l = Math.hypot(dx, dy); if (l > 20) lastMoveDir = { x: dx / l, y: dy / l }; }
     let path = null;
-    if (from && w && w.nav && w.nav.findPath) { try { path = w.nav.findPath(from.x, from.y, c.x, c.y, CHAMP_RADIUS); } catch (_) { path = null; } }
-    if (!path || !path.length) path = [{ x: c.x, y: c.y }];
+    if (from && w && w.nav && w.nav.findPath) { try { path = w.nav.findPath(from.x, from.y, cx, cy, CHAMP_RADIUS); } catch (_) { path = null; } }
+    if (!path || !path.length) path = [{ x: cx, y: cy }];
     movePath = path.map((q) => ({ x: q.x, y: q.y }));
     const end = movePath[movePath.length - 1];
     moveDest = { x: end.x, y: end.y };
+    return end;
+  }
+  function moveOrder(x, y, mark) {
+    if (!canAct()) return;
+    checkHardCcToast();
+    const w = source.world, c = w && w.clampToMap ? w.clampToMap(x, y) : { x, y };
+    order({ type: 'move', x: Math.round(c.x), y: Math.round(c.y) });
+    const end = predictMoveTo(c.x, c.y);
     if (mark && hooks.clickMark) hooks.clickMark(end.x, end.y, false);
   }
   function attackOrder(id) {
+    if (!canAct()) return;
     const e = entity(id);
-    if (e && e.invulnerable) { toast('🛡️ That Firewall is still protected'); return; }
+    if (e && e.invulnerable) { toast({ icon: 'shieldLock', text: 'That Firewall is still protected' }, '#ffd27a'); return; }
     checkHardCcToast();
     order({ type: 'attack', id });
     moveDest = null; movePath = null;
     if (e && hooks.clickMark) hooks.clickMark(e.x, e.y, true);
   }
-  function stop() { if (!canAct()) return; cancelHeld(); order({ type: 'stop' }); moveDest = null; movePath = null; }
-  function attackNearest() {
+  function attackMoveOrder(x, y) {
+    if (!canAct()) return;
+    checkHardCcToast();
+    const w = source.world, c = w && w.clampToMap ? w.clampToMap(x, y) : { x, y };
+    order({
+      type: 'attackMove',
+      x: Math.round(c.x),
+      y: Math.round(c.y),
+      cursorTarget: settings.attackMoveCursor !== false,
+      champsOnly: !!targetChampsActive,
+    });
+    if (hooks.clickMark) hooks.clickMark(c.x, c.y, 0xff5e5e);
+    const m = me(), p = posNow();
+    const range = (m && m.range) || 300;
+    if (!hasEnemyInAttackRange(p, range, targetChampsActive)) {
+      predictMoveTo(c.x, c.y);
+    } else {
+      moveDest = null;
+      movePath = null;
+    }
+  }
+  function stop() {
+    if (!canAct()) return;
+    clearArmed();
+    setAttackMoveArmed(false);
+    cancelHeld();
+    order({ type: 'stop' });
+    moveDest = null; movePath = null;
+  }
+  function attackNearest(viaButton = false) {
     if (!canAct()) return;
     const m = me(), p = posNow(), reach = (m.range || 300) + 160;
-    const t = nearestEnemy(p.x, p.y, reach, true) || nearestEnemy(p.x, p.y, reach, false, null, true);
-    if (!t) { const n = now(); if (n - noEnemyAt > 3000) { noEnemyAt = n; toast('No enemy in range'); } return; }
-    attackOrder(t.id);
+    const co = !viaButton && ptrType !== 'touch' && targetChampsActive;
+    const tg = nearestEnemy(p.x, p.y, reach, true) || (co ? null : nearestEnemy(p.x, p.y, reach, false, null, true));
+    if (!tg) {
+      const n = now();
+      if (n - noEnemyAt > 3000) { noEnemyAt = n; toast({ icon: 'target', text: co ? 'No enemy champion in range' : 'No enemy in range' }); }
+      return;
+    }
+    attackOrder(tg.id);
   }
 
   // ---------------- casts ----------------
-  // Port of TeamModeScene._tryCast / _releaseCast / _cancelHeld / _autoAim (cast modes: tap, hold, drag, recast, global, ally targeting).
   let held = null, aimSess = null, aimFlash = null, hoverSlot = null, recastUntil = {};
   const ccList = (m) => parseCcTags((m && m.buffs) || '') || [];
   const ccForced = (m) => ccList(m).find((k) => FORCED_CC.has(k)) || '';
   const ccLabel = (k) => { const s = t(`cc.${k}`); return s === `cc.${k}` ? ((CC_TYPES[k] && CC_TYPES[k].label) || k) : s; };
   const kt = (key, def) => { const s = t(key); return s === key ? def : s; };
-  const deny = (slot, text) => { try { if (hooks.deny) hooks.deny(slot, text); } catch (_) { /* ignore */ } toast(text); };
+  const deny = (slot, payload) => {
+    const text = typeof payload === 'string' ? payload : (payload && payload.text) || '';
+    try { if (hooks.deny) hooks.deny(slot, text); } catch (_) { /* ignore */ }
+    toast(payload);
+  };
   const specFor = (m, slot) => (m ? resolveSkill(CHAMPIONS[m.champ], slot, parseKitTags(m.buffs).stance) : null);
   /** cursor on the ground; while a touch drag-aim is active, the dragged finger */
   const effMouse = () => (aimSess && aimSess.moved && aimSess.world ? aimSess.world : input.mouseWorld);
@@ -172,7 +403,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     if (now() - mouseMovedAt > MOUSE_IDLE_MS) return true;
     return Math.hypot(m.x - pos.x, m.y - pos.y) <= AUTO_AIM_SELF_PX;
   }
-  function allyNear(x, y, range, pos, toStruct) { // hovered / nearest living ally champion (never self) or allied tower (when toStruct) within range of the caster
+  function allyNear(x, y, range, pos, toStruct) {
     const st = state(); let best = null, bd = Infinity;
     const lim = (range || 600) + 40;
     if (st && st.champions) st.champions.forEach((v, id) => {
@@ -191,7 +422,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
   function targetNear(x, y, champOnly, sk, pos) {
     const st = state(), lim = sk && sk.type === 'target' && sk.range ? sk.range + 90 : Infinity;
     const okR = (e) => !pos || Math.hypot(e.x - pos.x, e.y - pos.y) <= lim;
-    const hit = pick && ptrIn && !(aimSess && aimSess.moved) ? pick(ptrX, ptrY) : null;
+    const hit = pick && ptrIn && !(aimSess && aimSess.moved) ? pickFiltered(ptrX, ptrY, !!champOnly) : null;
     if (hit && hit.unitId && isEnemyId(hit.unitId)) {
       const e = entity(hit.unitId), isChamp = !!(st && st.champions && st.champions.get(hit.unitId)), isStruct = !!(st && st.structures && st.structures.get && st.structures.get(hit.unitId));
       if (e && !isStruct && (isChamp || !champOnly) && okR(e)) return { id: hit.unitId, x: e.x, y: e.y };
@@ -200,7 +431,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     return nearestEnemy(x, y, 160, true, f) || (champOnly ? null : nearestEnemy(x, y, 160, false, f));
   }
   /** auto-aim (touch / button / idle mouse / cursor on self): self-casts, ally targeting, nearest enemy in spec reach, else facing */
-  function autoAim(sk, pos) {
+  function autoAim(sk, pos, champsOnlyOverride = false) {
     if (sk.type === 'self' || sk.type === 'allies' || NO_AIM_TYPES.has(sk.type)) return { x: pos.x, y: pos.y, id: null };
     if (sk.targets === 'ally') { const al = allyNear(pos.x, pos.y, sk.range, pos, !!sk.toStruct); if (al) return al; return sk.type === 'link' ? { x: pos.x, y: pos.y, id: null } : null; }
     if (sk.type === 'swap') { const al = allyNear(pos.x, pos.y, sk.range, pos); return al ? { x: al.x, y: al.y, id: null } : null; }
@@ -215,7 +446,8 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
       });
       const gt = spot || low; if (gt) return gt;
     } else if (autoAimsAtEnemy(sk)) {
-      const reach = autoAimReach(sk, R.AUTO_AIM_SLACK != null ? R.AUTO_AIM_SLACK : 150), champOnly = sk.targets === 'enemyChamp';
+      const reach = autoAimReach(sk, R.AUTO_AIM_SLACK != null ? R.AUTO_AIM_SLACK : 150);
+      const champOnly = sk.targets === 'enemyChamp' || !!champsOnlyOverride;
       const tg = nearestEnemy(pos.x, pos.y, reach, true) || (champOnly ? null : nearestEnemy(pos.x, pos.y, reach, false));
       if (tg) return { x: tg.x, y: tg.y, id: tg.id };
     }
@@ -234,114 +466,227 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     if (kit.reload && sk.type !== 'reload' && def && Object.values(def.skills || {}).some((s) => s.reload && s.reload.lockCasts)) return kt('kit.reloading', 'Reloading');
     return '';
   }
-  /** Q/W/E/R. manual = {x,y} ground point (touch drag-aim) forces manual aim; viaButton = auto-aim. Returns true when something was started/sent. */
-  function tryCast(slot, viaButton, manual) {
-    const m = me(); if (!m || blocked()) return false;
-    const sk = specFor(m, slot); if (!sk) return false;
+
+  function validateSkillCast(slot) {
+    const m = me(); if (!m || blocked() || isSpectator()) return null;
+    const sk = specFor(m, slot); if (!sk) return null;
     const sn = srvNow(), tNow = now();
-    if (m.dead) { deny(slot, '\u{1F480} You are respawning'); return false; }
-    if (slot === 'r' && (m.level || 1) < R.ULT_UNLOCK_LEVEL) { deny(slot, `\u{1F512} ${sk.name} unlocks at level ${R.ULT_UNLOCK_LEVEL}`); return false; }
-    if (m.ranks && !(m.ranks[slot] > 0)) { deny(slot, t('skill.unlearned')); return false; }
+    if (m.dead) { deny(slot, { icon: 'skull', text: 'You are respawning' }); return null; }
+    if (slot === 'r' && (m.level || 1) < R.ULT_UNLOCK_LEVEL) { deny(slot, { icon: 'lock', text: `${sk.name} unlocks at level ${R.ULT_UNLOCK_LEVEL}` }); return null; }
+    if (m.ranks && !(m.ranks[slot] > 0)) { deny(slot, { icon: 'lock', text: t('skill.unlearned') }); return null; }
     const kit = parseKitTags(m.buffs);
     const rcLive = (!!sk.recast && (recastUntil[slot] || 0) > tNow) || (sk.type === 'reload' && !!kit.reload) || (sk.type === 'tether' && !!kit.tether && !!(sk.tether && sk.tether.recastEnds));
     const left = (m['cd' + slot.toUpperCase()] || 0) - sn;
-    if (!rcLive && left > 0) { deny(slot, `${sk.icon || ''} ${sk.name} ready in ${(left / 1000).toFixed(1)}s`); return false; }
-    if (!rcLive && (m.mana || 0) < sk.mana) { deny(slot, '\u{1F4A7} Not enough mana'); return false; }
-    if ((m.stunnedUntil || 0) > sn) { deny(slot, '\u{1F4AB} Stunned!'); return false; }
-    const fc = ccForced(m); if (fc) { deny(slot, `${(CC_TYPES[fc] && CC_TYPES[fc].icon) || ''} ${ccLabel(fc)}`.trim()); return false; }
-    const kd = rcLive ? '' : kitDeny(m, sk, kit); if (kd) { deny(slot, kd); return false; }
+    if (!rcLive && left > 0) { deny(slot, { icon: 'hourglass', text: `${sk.name} ready in ${(left / 1000).toFixed(1)}s` }); return null; }
+    if (!rcLive && (m.mana || 0) < sk.mana) { deny(slot, { icon: 'mp', text: 'Not enough mana' }); return null; }
+    if ((m.stunnedUntil || 0) > sn) { deny(slot, { icon: 'stun', text: 'Stunned!' }); return null; }
+    const fc = ccForced(m);
+    if (fc) { deny(slot, { icon: ccIconKey(fc), text: ccLabel(fc) }); return null; }
+    if (ccList(m).includes('silence')) { deny(slot, { icon: 'silence', text: ccLabel('silence') }); return null; }
+    const kd = rcLive ? '' : kitDeny(m, sk, kit);
+    if (kd) { deny(slot, { icon: 'warn', text: kd }); return null; }
+    return { m, sk, sn, tNow, kit, rcLive };
+  }
+
+  function validateSpellCast(slot) {
+    const m = me(); if (!m || blocked() || isSpectator()) return null;
+    const K = slot.toUpperCase();
+    const spId = m['spell' + K];
+    if (!spId) { deny(slot, { icon: 'warn', text: 'No summoner spell in that slot' }); return null; }
+    if (m.dead) { deny(slot, { icon: 'skull', text: 'You are respawning' }); return null; }
+    const sn = srvNow();
+    const left = (m['cd' + K] || 0) - sn;
+    if (left > 0) { deny(slot, { icon: 'hourglass', text: `Ready in ${(left / 1000).toFixed(1)}s` }); return null; }
+    if ((m.stunnedUntil || 0) > sn) { deny(slot, { icon: 'stun', text: 'Stunned!' }); return null; }
+    const hc = ccList(m).find((k) => k === 'suppress' || k === 'airborne'); // spells stay usable under charm / fear / taunt / silence
+    if (hc) { deny(slot, { icon: ccIconKey(hc), text: ccLabel(hc) }); return null; }
+    return { m, K, spId, sp: SPELLS[spId] || null, sn };
+  }
+
+  /** Q/W/E/R. manual = {x,y} ground point forces manual aim; viaButton = auto-aim (touch / HUD). */
+  function tryCast(slot, viaButton, manual, keyCode = null) {
+    const v = validateSkillCast(slot);
+    if (!v) return false;
+    const { sk, tNow, rcLive } = v;
     const pos = posNow(); if (!pos) return false;
+    const co = !viaButton && ptrType !== 'touch' && targetChampsActive;
     const auto = !manual && (viaButton || autoAimWanted(pos));
     const em = manual || effMouse();
-    let aim = auto || !em ? autoAim(sk, pos) : { x: em.x, y: em.y, id: null };
-    if (!aim) { deny(slot, sk.targets === 'ally' ? kt('kit.noAlly', 'No ally in range') : '\u{1F3AF} No target in range'); return false; }
-    if (sk.targets === 'ally' && !aim.id) { const al = allyNear(aim.x, aim.y, sk.range, pos, !!sk.toStruct); if (al) aim = al; }
-    const mode = sk.input || 'tap';
-    if (mode === 'hold' || mode === 'drag') { // hold = down now / up on release; drag = A now / B on release
-      held = { slot, mode, viaButton: !!viaButton, auto, since: tNow, ax: aim.x, ay: aim.y, spec: sk };
-      if (mode === 'hold') castSend({ slot, x: Math.round(aim.x), y: Math.round(aim.y), ph: 'down' });
-      aimFlash = { slot, until: tNow + 260, x: aim.x, y: aim.y, id: null, auto };
+    let aimPt = auto || !em ? autoAim(sk, pos, co) : { x: em.x, y: em.y, id: null };
+    if (!aimPt) {
+      deny(slot, { icon: 'target', text: sk.targets === 'ally' ? kt('kit.noAlly', 'No ally in range') : 'No target in range' });
+      return false;
+    }
+    if (sk.targets === 'ally' && !aimPt.id) { const al = allyNear(aimPt.x, aimPt.y, sk.range, pos, !!sk.toStruct); if (al) aimPt = al; }
+    const inMode = sk.input || 'tap';
+    if (inMode === 'hold' || inMode === 'drag') {
+      held = { slot, mode: inMode, viaButton: !!viaButton, auto, since: tNow, ax: aimPt.x, ay: aimPt.y, spec: sk, keyCode: keyCode || keybinds[slot] || null, mouseTrigger: false };
+      if (inMode === 'hold') castSend({ slot, x: Math.round(aimPt.x), y: Math.round(aimPt.y), ph: 'down' });
+      aimFlash = { slot, until: tNow + 260, x: aimPt.x, y: aimPt.y, id: null, auto };
       return true;
     }
     if (sk.type === 'stance') recastUntil = {};
-    let id = aim.id || null;
+    let id = aimPt.id || null;
+    const champOnly = sk.targets === 'enemyChamp' || (sk.type === 'target' && co);
     if ((sk.type === 'target' || (sk.type === 'dash' && sk.toTarget)) && !id) {
-      const tg = targetNear(aim.x, aim.y, sk.targets === 'enemyChamp', sk, pos);
-      if (tg) { id = tg.id; aim = { x: tg.x, y: tg.y }; }
+      const tg = targetNear(aimPt.x, aimPt.y, champOnly, sk, pos);
+      if (tg) { id = tg.id; aimPt = { x: tg.x, y: tg.y }; }
     }
     if (sk.type === 'target') {
-      if (!id) { deny(slot, '\u{1F3AF} Point at an enemy'); return false; }
+      if (!id) { deny(slot, { icon: 'target', text: 'Point at an enemy' }); return false; }
       const tv = entity(id);
-      if (tv && Math.hypot(tv.x - pos.x, tv.y - pos.y) > sk.range + 90) { deny(slot, '\u{1F4CF} Out of range'); return false; }
+      if (tv && Math.hypot(tv.x - pos.x, tv.y - pos.y) > sk.range + 90) { deny(slot, { icon: 'target', text: 'Out of range' }); return false; }
     }
-    const msg = { slot, x: Math.round(aim.x), y: Math.round(aim.y) };
+    const msg = { slot, x: Math.round(aimPt.x), y: Math.round(aimPt.y) };
     if (id) msg.id = id;
     castSend(msg);
     if (sk.recast) recastUntil[slot] = rcLive ? 0 : tNow + sk.recast.ms;
     if (sk.type === 'dash' || sk.type === 'blink') { moveDest = null; movePath = null; }
-    aimFlash = { slot, until: tNow + 260, x: aim.x, y: aim.y, id: auto ? id : null, auto };
+    aimFlash = { slot, until: tNow + 260, x: aimPt.x, y: aimPt.y, id: auto ? id : null, auto };
     return true;
   }
-  /** key / button up: fire a held skill at the release aim, or send a drag's second point. manual = {x,y} release point (touch drag). */
+
+  /** key / button up: fire a held skill at the release aim, or send a drag's second point. */
   function release(slot, manual) {
     const h = held; if (!h || h.slot !== slot) return;
     held = null;
-    const m = me(); if (!m || blocked()) return;
+    const m = me(); if (!m || blocked() || isSpectator()) return;
     const pos = posNow(), mw = manual || effMouse();
-    let aim = h.auto || !mw ? autoAim(h.spec, pos) : { x: mw.x, y: mw.y, id: null };
-    if (!aim) aim = { x: h.ax, y: h.ay, id: null };
-    if (h.mode === 'hold') send('cast', { slot, x: Math.round(aim.x), y: Math.round(aim.y), ph: 'up' }); // up / cancel are exempt from the cast rate limit
+    let aimPt = h.auto || !mw ? autoAim(h.spec, pos) : { x: mw.x, y: mw.y, id: null };
+    if (!aimPt) aimPt = { x: h.ax, y: h.ay, id: null };
+    if (h.mode === 'hold') send('cast', { slot, x: Math.round(aimPt.x), y: Math.round(aimPt.y), ph: 'up' });
     else {
       const msg = { slot, x: Math.round(h.ax), y: Math.round(h.ay) };
-      if (!h.auto && mw) { msg.x2 = Math.round(mw.x); msg.y2 = Math.round(mw.y); } // auto / touch tap: no B = server default wall
+      if (!h.auto && mw) { msg.x2 = Math.round(mw.x); msg.y2 = Math.round(mw.y); }
       castSend(msg);
     }
-    aimFlash = { slot, until: now() + 260, x: aim.x, y: aim.y, id: null, auto: h.auto };
+    aimFlash = { slot, until: now() + 260, x: aimPt.x, y: aimPt.y, id: null, auto: h.auto };
   }
+
   /** Esc / S / stun / death: cancel a held charge (free) or drop a drag in progress. */
   function cancelHeld(sendIt = true) {
     const h = held; if (!h) return;
     held = null;
     if (h.mode === 'hold' && sendIt) send('cast', { slot: h.slot, x: Math.round(h.ax), y: Math.round(h.ay), ph: 'cancel' });
   }
+
   const cast = (slot, viaButton) => tryCast(slot, viaButton);
+
   function spell(slot, viaButton, manual) {
-    const m = me(); if (!m || blocked()) return;
-    const K = slot.toUpperCase();
-    if (!m['spell' + K]) { deny(slot, '❔ No summoner spell in that slot'); return; }
-    if (m.dead) { deny(slot, '\u{1F480} You are respawning'); return; }
-    const left = (m['cd' + K] || 0) - srvNow();
-    if (left > 0) { deny(slot, `Ready in ${(left / 1000).toFixed(1)}s`); return; }
-    if ((m.stunnedUntil || 0) > srvNow()) { deny(slot, '\u{1F4AB} Stunned!'); return; }
-    const hc = ccList(m).find((k) => k === 'suppress' || k === 'airborne'); // spells stay usable under charm / fear / taunt / silence
-    if (hc) { deny(slot, `${(CC_TYPES[hc] && CC_TYPES[hc].icon) || ''} ${ccLabel(hc)}`.trim()); return; }
-    const aim = manual ? { x: manual.x, y: manual.y, id: null } : aimFor(viaButton); if (!aim) return;
-    const msg = { slot, x: Math.round(aim.x), y: Math.round(aim.y) };
-    if (aim.id) msg.id = aim.id;
+    const v = validateSpellCast(slot);
+    if (!v) return false;
+    const { m, K, sp } = v;
+    const co = !viaButton && ptrType !== 'touch' && targetChampsActive;
+    let aimPt = null;
+    if (manual) {
+      let id = null;
+      if (sp && (sp.kind === 'dot' || sp.kind === 'smite')) {
+        const champOnly = sp.kind === 'dot' || co;
+        const hit = pick && ptrIn ? pickFiltered(ptrX, ptrY, champOnly) : null;
+        if (hit && hit.unitId && isEnemyId(hit.unitId) && (!champOnly || isChampId(hit.unitId))) {
+          id = hit.unitId;
+        } else {
+          const tg = nearestEnemy(manual.x, manual.y, 160, true) || (champOnly ? null : nearestEnemy(manual.x, manual.y, 160, false));
+          if (tg) id = tg.id;
+        }
+      }
+      aimPt = { x: manual.x, y: manual.y, id };
+    } else {
+      aimPt = aimFor(viaButton);
+    }
+    if (!aimPt) return false;
+    const msg = { slot, x: Math.round(aimPt.x), y: Math.round(aimPt.y) };
+    if (aimPt.id) msg.id = aimPt.id;
     castSend(msg, 'spell');
     if (m['spell' + K] === 'flash') { moveDest = null; movePath = null; }
+    return true;
   }
+
   /** aim for a summoner spell: cursor (+ nearest enemy id) or auto-aim */
   function aimFor(viaButton) {
     const pos = posNow(); if (!pos) return null;
+    const co = !viaButton && ptrType !== 'touch' && targetChampsActive;
     if (!viaButton && !autoAimWanted(pos)) {
       const m = effMouse(); let id = null;
-      const hit = pick && ptrIn ? pick(ptrX, ptrY) : null;
-      if (hit && hit.unitId && isEnemyId(hit.unitId)) id = hit.unitId;
-      else { const tg = nearestEnemy(m.x, m.y, 140, true); if (tg) id = tg.id; }
+      const hit = pick && ptrIn ? pickFiltered(ptrX, ptrY, co) : null;
+      if (hit && hit.unitId && isEnemyId(hit.unitId) && (!co || isChampId(hit.unitId))) id = hit.unitId;
+      else {
+        const tg = nearestEnemy(m.x, m.y, 140, true) || (co ? null : nearestEnemy(m.x, m.y, 140, false));
+        if (tg) id = tg.id;
+      }
       return { x: m.x, y: m.y, id };
     }
-    const tg = nearestEnemy(pos.x, pos.y, 900, true) || nearestEnemy(pos.x, pos.y, 700, false);
+    const tg = nearestEnemy(pos.x, pos.y, 900, true) || (co ? null : nearestEnemy(pos.x, pos.y, 700, false));
     if (tg) return { x: tg.x, y: tg.y, id: tg.id };
     const d = lastMoveDir || { x: 1, y: 0 };
     return { x: pos.x + d.x * 400, y: pos.y + d.y * 400, id: null };
   }
-  // ---- touch drag-from-button aiming (HUD): beginAim on pointerdown of a skill button, moveAim on move, endAim on up ----
+
+  // ---- Desktop Quick-Cast / Indicator / Normal Cast arming ----
+  function handleDesktopSkillDown(slot, code) {
+    const cm = castModeFor(slot);
+    if (cm === 'quick') {
+      clearArmed();
+      setAttackMoveArmed(false);
+      tryCast(slot, false, null, code);
+      return;
+    }
+    const v = validateSkillCast(slot);
+    if (!v) return;
+    const { sk } = v;
+    const inMode = sk.input || 'tap';
+    // Hold / drag kits keep native hold-release flow in quick_indicator; arm for LMB press+drag+release in normal.
+    if (inMode === 'hold' || inMode === 'drag') {
+      if (cm === 'quick_indicator') {
+        clearArmed();
+        setAttackMoveArmed(false);
+        tryCast(slot, false, null, code);
+        return;
+      }
+      setAttackMoveArmed(false);
+      armed = { slot, kind: 'skill', mode: 'normal', keyCode: code, isHoldDrag: true };
+      return;
+    }
+    const isSelfOrToggle = sk.type === 'self' || sk.type === 'toggle' || NO_AIM_TYPES.has(sk.type);
+    const hasArea = (sk.radius > 0) || (sk.range > 0) || !!(sk.rewind && sk.rewind.radius);
+    if (isSelfOrToggle) {
+      if (cm === 'quick_indicator' && !(sk.radius > 0)) {
+        clearArmed();
+        setAttackMoveArmed(false);
+        tryCast(slot, false, null, code);
+        return;
+      }
+      if (cm === 'normal' && (sk.type === 'toggle' || NO_AIM_TYPES.has(sk.type)) && !hasArea) {
+        clearArmed();
+        setAttackMoveArmed(false);
+        tryCast(slot, false, null, code);
+        return;
+      }
+    }
+    setAttackMoveArmed(false);
+    armed = { slot, kind: 'skill', mode: cm, keyCode: code, isHoldDrag: false };
+  }
+
+  function handleDesktopSpellDown(slot, code) {
+    const cm = castModeFor(slot);
+    if (cm === 'quick') {
+      clearArmed();
+      setAttackMoveArmed(false);
+      spell(slot, false);
+      return;
+    }
+    const v = validateSpellCast(slot);
+    if (!v) return;
+    setAttackMoveArmed(false);
+    armed = { slot, kind: 'spell', mode: cm, keyCode: code, isHoldDrag: false };
+  }
+
+  // ---- touch drag-from-button aiming (HUD): isolated from desktop cast modes / attack-move / targetChamps ----
   function groundAt(cx, cy) { const r = canvas.getBoundingClientRect(); const h = pick ? pick(cx - r.left, cy - r.top) : null; return h && h.ground ? { x: h.ground.x, y: h.ground.y } : null; }
   function beginAim(slot, ev) {
     if (!canAct() || !'qwerdf'.includes(slot)) return false;
     aimSess = { slot, sx: ev.clientX, sy: ev.clientY, cx: ev.clientX, cy: ev.clientY, moved: false, world: null };
-    if ('qwer'.includes(slot)) { const m = me(), sk = m && specFor(m, slot); if (sk && (sk.input === 'hold' || sk.input === 'drag')) tryCast(slot, true); } // starts the charge / first point (auto) now
+    if ('qwer'.includes(slot)) { const m = me(), sk = m && specFor(m, slot); if (sk && (sk.input === 'hold' || sk.input === 'drag')) tryCast(slot, true); }
     return true;
   }
   function moveAim(ev) {
@@ -350,7 +695,6 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     if (!s.moved && Math.hypot(s.cx - s.sx, s.cy - s.sy) > AIM_DRAG_PX) { s.moved = true; if (held && held.slot === s.slot) held.auto = false; }
     if (s.moved) s.world = groundAt(s.cx, s.cy) || s.world;
   }
-  /** cancel=true: finger released over the HUD / outside -> drop the aim (a held charge sends ph:'cancel') */
   function endAim(slot, ev, cancel) {
     const s = aimSess; if (!s || s.slot !== slot) return;
     if (ev) moveAim(ev);
@@ -365,21 +709,108 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     const m = me(); if (!canAct() || !m || !(m.skillPoints > 0) || !'qwer'.includes(slot)) return;
     send('upgrade', { slot });
   }
-  function recall() { const m = me(); if (!canAct() || !m) return; if ((m.recallUntil || 0) > srvNow()) return; send('recall'); moveDest = null; movePath = null; }
+  function recall() {
+    const m = me(); if (!canAct() || !m) return;
+    if ((m.recallUntil || 0) > srvNow()) return;
+    clearArmed(); setAttackMoveArmed(false);
+    send('recall'); moveDest = null; movePath = null;
+  }
   function vote(yes) {
-    if (!voteOpen || voteMine || source.kind === 'offline') return;
+    if (isSpectator() || !voteOpen || voteMine || source.kind === 'offline') return;
     voteMine = true; send('vote', { yes: !!yes });
   }
-  function ping() {
-    const st = state(); if (!st || st.phase !== 'playing' || !input.mouseWorld) return;
-    const t = now(); if (t - lastPingAt < PING_COOLDOWN_MS) return; lastPingAt = t;
-    const hit = pick && ptrIn ? pick(ptrX, ptrY) : null;
-    const enemy = !!(hit && hit.unitId && isEnemyId(hit.unitId));
-    if (hooks.ping) hooks.ping({ x: input.mouseWorld.x, y: input.mouseWorld.y, enemy }); // Phaser pings are local only (no send)
+
+  // ---------------- tactical radial ping wheel ----------------
+  function resolvePingAnchor(clientX, clientY) {
+    if (hooks.minimapScreenToWorld) {
+      const mmPos = hooks.minimapScreenToWorld(clientX, clientY);
+      if (mmPos && Number.isFinite(mmPos.x) && Number.isFinite(mmPos.y)) {
+        return { wx: mmPos.x, wy: mmPos.y, targetId: null, targetIsEnemyThreat: false, fromMinimap: true };
+      }
+    }
+    const r = canvas.getBoundingClientRect();
+    const sx = clientX - r.left;
+    const sy = clientY - r.top;
+    const hit = pick && sx >= 0 && sy >= 0 && sx <= r.width && sy <= r.height ? pick(sx, sy) : null;
+    if (hit && hit.ground) {
+      let targetId = null;
+      let targetIsEnemyThreat = false;
+      if (hit.unitId) {
+        const e = entity(hit.unitId);
+        const st = state();
+        const isChamp = !!(st && st.champions && st.champions.get && st.champions.get(hit.unitId));
+        const isStruct = !!(st && st.structures && st.structures.get && st.structures.get(hit.unitId));
+        const isEpic = !!(e && (e.kind === 'deadline' || e.kind === 'golden'));
+        if (e && e.dead !== true && e.alive !== false && (isChamp || isStruct || isEpic)) {
+          targetId = hit.unitId;
+          if (isEpic || (e.team && e.team !== myTeam())) targetIsEnemyThreat = true;
+        }
+      }
+      return { wx: hit.ground.x, wy: hit.ground.y, targetId, targetIsEnemyThreat, fromMinimap: false };
+    }
+    if (input.mouseWorld) {
+      return { wx: input.mouseWorld.x, wy: input.mouseWorld.y, targetId: null, targetIsEnemyThreat: false, fromMinimap: false };
+    }
+    return null;
+  }
+
+  function openPingWheel(trigger, clientX, clientY, keyCode) {
+    if (!canPing()) return false;
+    const anchor = resolvePingAnchor(clientX, clientY);
+    if (!anchor) return false;
+    clearArmed();
+    setAttackMoveArmed(false);
+    pingSess = {
+      trigger,
+      keyCode: keyCode || null,
+      sx0: clientX,
+      sy0: clientY,
+      wx0: anchor.wx,
+      wy0: anchor.wy,
+      targetId: anchor.targetId,
+      targetIsEnemyThreat: anchor.targetIsEnemyThreat,
+      mouseUsed: trigger === 'alt',
+    };
+    const pw = hooks.pingWheel;
+    if (pw && typeof pw.open === 'function') pw.open(clientX, clientY);
+    return true;
+  }
+
+  function commitPingWheel(clientX, clientY) {
+    const s = pingSess;
+    if (!s) return;
+    pingSess = null;
+    const pw = hooks.pingWheel;
+    let kind;
+    if (pw && typeof pw.update === 'function') {
+      kind = pw.update(clientX, clientY);
+      if (typeof pw.close === 'function') pw.close();
+    } else {
+      kind = resolvePingKindFallback(clientX - s.sx0, clientY - s.sy0);
+    }
+    const dist = Math.hypot(clientX - s.sx0, clientY - s.sy0);
+    if (dist < PING_DEADZONE_PX && kind === 'default' && s.targetIsEnemyThreat) {
+      kind = 'danger';
+    }
+    const w = source.world;
+    const clamped = w && w.clampToMap ? w.clampToMap(s.wx0, s.wy0) : { x: s.wx0, y: s.wy0 };
+    const msg = { kind: kind || 'default', x: Math.round(clamped.x), y: Math.round(clamped.y) };
+    if (s.targetId) msg.targetId = s.targetId;
+    send('ping', msg);
+  }
+
+  function cancelPingWheel() {
+    if (!pingSess) return false;
+    pingSess = null;
+    const pw = hooks.pingWheel;
+    if (pw && typeof pw.close === 'function') pw.close();
+    return true;
   }
 
   // ---------------- pointer ----------------
   function setPtr(ev) {
+    rawClientX = ev.clientX;
+    rawClientY = ev.clientY;
     const r = canvas.getBoundingClientRect();
     ptrX = ev.clientX - r.left; ptrY = ev.clientY - r.top;
     ptrType = ev.pointerType || 'mouse';
@@ -392,20 +823,99 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     if (h && h.ground) input.mouseWorld = { x: h.ground.x, y: h.ground.y };
   }
   let rightHeld = false, touchHeld = false;
+
+  // Capture-phase window listener so Alt+LMB ping works seamlessly over both canvas and minimap,
+  // and Right-Click cancels an open ping wheel before reaching any underlying widget.
+  const onWinPointerDownCapture = (ev) => {
+    if (disposed) return;
+    rawClientX = ev.clientX;
+    rawClientY = ev.clientY;
+    if (pingSess) {
+      if (ev.button === 2) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancelPingWheel();
+        return;
+      }
+      if (ev.button === 0 && pingSess.trigger === 'key') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        pingSess.mouseUsed = true;
+        return;
+      }
+    }
+    if (ev.altKey && ev.button === 0 && ev.pointerType !== 'touch' && ev.pointerType !== 'pen') {
+      const overMinimap = !!(hooks.minimapScreenToWorld && hooks.minimapScreenToWorld(ev.clientX, ev.clientY));
+      if (overMinimap || ev.target === canvas) {
+        primeAudio();
+        if (openPingWheel('alt', ev.clientX, ev.clientY, null)) {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
+      }
+    }
+  };
+
   const onDown = (ev) => {
     if (disposed) return;
     primeAudio();
     setPtr(ev); refreshMouse();
     if (ev.button === 1) return; // middle: camera drag handled by Camera.js
-    if (!canAct()) return;
-    if (ev.button === 2 && (held || (aimSess && aimSess.moved))) { cancelHeld(); aimSess = null; return; } // right-click cancels an aim in progress
-    const hit = pick ? pick(ptrX, ptrY) : null;
-    const g = hit && hit.ground; if (!g) return;
+    if (pingSess) return;
+
     const right = ev.button === 2, touch = ev.pointerType === 'touch' || ev.pointerType === 'pen';
+
+    if (isSpectator()) {
+      if (!right && !touch && !blocked()) {
+        const hit = pick ? pick(ptrX, ptrY) : null;
+        input.selectedId = (hit && hit.unitId) || null;
+        if (hooks.select) hooks.select(input.selectedId);
+      }
+      return;
+    }
+
+    if (!canAct()) return;
+
+    if (right) {
+      if (attackMoveArmed) { setAttackMoveArmed(false); return; }
+      if (armed) { clearArmed(); return; }
+      if (held || (aimSess && aimSess.moved)) { cancelHeld(); aimSess = null; return; }
+    }
+
+    const co = !touch && targetChampsActive;
+    const hit = pickFiltered(ptrX, ptrY, co);
+    const g = hit && hit.ground; if (!g) return;
+
+    if (!right && !touch) {
+      if (attackMoveArmed) {
+        setAttackMoveArmed(false);
+        attackMoveOrder(g.x, g.y);
+        return;
+      }
+      if (armed) {
+        if (armed.mode === 'normal') {
+          const a = armed;
+          armed = null;
+          if (a.kind === 'skill') {
+            const ok = tryCast(a.slot, false, g, a.keyCode);
+            if (ok && a.isHoldDrag && held && held.slot === a.slot) held.mouseTrigger = true;
+          } else {
+            spell(a.slot, false, g);
+          }
+        }
+        return;
+      }
+    }
+
+    if (right && ev.shiftKey && !touch) {
+      attackMoveOrder(g.x, g.y);
+      return;
+    }
+
     const picked = hit.unitId ? entity(hit.unitId) : null;
-    const invulnEnemy = !!(picked && picked.invulnerable && picked.team !== myTeam() && picked.alive !== false);
-    const enemyId = hit.unitId && (isEnemyId(hit.unitId) || invulnEnemy) ? hit.unitId : null;
-    if (!right && !touch) { // desktop left-click: attack an enemy under the cursor, else inspect / clear selection
+    const invulnEnemy = !co && !!(picked && picked.invulnerable && picked.team !== myTeam() && picked.alive !== false);
+    const enemyId = hit.unitId && ((isEnemyId(hit.unitId) && (!co || isChampId(hit.unitId))) || invulnEnemy) ? hit.unitId : null;
+    if (!right && !touch) {
       input.selectedId = hit.unitId || null;
       if (hooks.select) hooks.select(input.selectedId);
       if (enemyId) attackOrder(enemyId);
@@ -416,87 +926,196 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     if (right) rightHeld = true; else touchHeld = true;
     dragAt = now();
   };
-  function setCursor(c) { if (c !== lastCursor) { lastCursor = c; canvas.style.cursor = c; } }
+
+  function setCursor(c) {
+    if (attackMoveArmed || targetChampsActive) {
+      if (lastCursor !== '') { lastCursor = ''; canvas.style.cursor = ''; }
+      return;
+    }
+    if (c !== lastCursor) { lastCursor = c; canvas.style.cursor = c; }
+  }
   function clearHover() { if (hooks.setHover) hooks.setHover(null); setCursor(''); }
   const onMove = (ev) => {
     if (disposed) return;
-    setPtr(ev); refreshMouse();
-    const t = now();
-    if (t - hoverAt < 50) return;
-    hoverAt = t;
+    setPtr(ev);
+    if (pingSess) {
+      const pw = hooks.pingWheel;
+      if (pw && typeof pw.update === 'function') pw.update(ev.clientX, ev.clientY);
+      return;
+    }
+    refreshMouse();
+    const tNow = now();
+    if (tNow - hoverAt < 50) return;
+    hoverAt = tNow;
     const st = state();
     if (!ptrIn || !input.mouseWorld || !st || st.phase !== 'playing' || (input.isBlocked && input.isBlocked())) { clearHover(); return; }
-    const hv = hooks.hoverPick ? hooks.hoverPick(input.mouseWorld.x, input.mouseWorld.y) : null;
+    let hv = hooks.hoverPick ? hooks.hoverPick(input.mouseWorld.x, input.mouseWorld.y) : null;
+    if (targetChampsActive && hv && hv.rel === 'enemy' && !isChampId(hv.id)) {
+      const ch = nearestEnemy(input.mouseWorld.x, input.mouseWorld.y, CHAMP_PICK_RADIUS, true);
+      hv = ch ? { id: ch.id, rel: 'enemy' } : null;
+    }
     if (hooks.setHover) hooks.setHover(hv);
     setCursor(hv ? (hv.rel === 'ally' ? 'pointer' : 'crosshair') : '');
   };
-  const onUp = (ev) => { if (ev.button === 2) rightHeld = false; touchHeld = false; };
+  const onUp = (ev) => {
+    if (pingSess && ev.button === 0 && (pingSess.trigger === 'alt' || pingSess.mouseUsed)) {
+      commitPingWheel(ev.clientX, ev.clientY);
+    }
+    if (held && held.mouseTrigger && ev.button === 0) {
+      setPtr(ev);
+      const g = groundAt(ev.clientX, ev.clientY) || input.mouseWorld;
+      release(held.slot, g);
+    }
+    if (ev.button === 2) rightHeld = false;
+    touchHeld = false;
+  };
   const onLeave = () => { ptrIn = false; clearHover(); };
   const onCtx = (ev) => ev.preventDefault();
 
   // ---------------- keyboard ----------------
-  const typing = (ev) => { const t = ev.target; return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable); };
+  const typing = (ev) => { const el = ev.target; return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable); };
   const onKeyDown = (ev) => {
     if (disposed || typing(ev)) return;
     primeAudio();
     const code = ev.code;
     keys.add(code);
-    if (code === 'Escape') { if (held) { cancelHeld(); return; } hooks.escape && hooks.escape(); return; }
-    if (code === 'Tab') { ev.preventDefault(); if (!ev.repeat && !(input.isBlocked && input.isBlocked())) hooks.scoreboard && hooks.scoreboard(true); return; }
-    if (input.isBlocked && input.isBlocked()) return;
-    if (code === 'Enter') { hooks.chat && hooks.chat(); return; }
-    if (ev.ctrlKey && (code === 'KeyQ' || code === 'KeyW' || code === 'KeyE' || code === 'KeyR')) {
-      ev.preventDefault(); ev.stopPropagation();
-      if (!ev.repeat) upgrade(code[3].toLowerCase());
+
+    if (code === 'Escape') {
+      if (cancelPingWheel()) return;
+      if (attackMoveArmed) { setAttackMoveArmed(false); return; }
+      if (clearArmed()) return;
+      if (held) { cancelHeld(); return; }
+      hooks.escape && hooks.escape();
       return;
     }
-    if (ev.repeat) return;
-    switch (code) {
-      case 'KeyQ': case 'KeyW': case 'KeyE': case 'KeyR': {
-        const sl = code[3].toLowerCase();
-        if (ev.shiftKey || ev.ctrlKey) { ev.preventDefault(); ev.stopPropagation(); upgrade(sl); } else tryCast(sl, false);
-        break;
-      }
-      case 'KeyD': case 'KeyF': spell(code[3].toLowerCase(), false); break;
-      case 'KeyC': hooks.info && hooks.info(); break;
-      case 'KeyB': recall(); break;
-      case 'KeyP': hooks.shop && hooks.shop(); break;
-      case 'Space': ev.preventDefault(); attackNearest(); break; // Camera.js also treats held Space as "look at you"
-      case 'KeyS': stop(); break;
-      case 'Digit1': if (canAct()) send('active', {}); break;
-      case 'Digit4': if (canAct() && input.mouseWorld) send('ward', { x: input.mouseWorld.x, y: input.mouseWorld.y }); break;
-      case 'KeyG': ping(); break;
-      case 'KeyM': {
+    if (code === 'Tab') {
+      ev.preventDefault();
+      if (!ev.repeat && !(input.isBlocked && input.isBlocked())) hooks.scoreboard && hooks.scoreboard(true);
+      return;
+    }
+    if (input.isBlocked && input.isBlocked()) return;
+    if (code === 'Enter') { hooks.chat && hooks.chat(); return; }
+
+    // Spectator hotkeys: camera follow (1-5 Blue, 6-0 / Q-T Red), Space free-cam toggle, M mute.
+    if (isSpectator()) {
+      if (ev.repeat) return;
+      if (code in SPEC_BLUE_KEYS) { followSpectatorSlot('blue', SPEC_BLUE_KEYS[code]); return; }
+      if (code in SPEC_RED_KEYS) { followSpectatorSlot('red', SPEC_RED_KEYS[code]); return; }
+      if (code === 'Space') { ev.preventDefault(); toggleSpectatorFreeCam(); return; }
+      if (code === 'KeyM') {
         try {
           const muted = AudioManager.toggleMute();
           SaveManager.setMuted(muted);
-          toast(muted ? '🔇 Sound muted' : '🔊 Sound on');
+          toast(muted ? { icon: 'soundOff', text: 'Muted' } : { icon: 'soundOn', text: 'Sound on' });
         } catch (_) { /* ignore */ }
-        break;
       }
-      case 'KeyY': if (!voteOpen) toggleCamLock(); break;
-      default: break;
+      return;
+    }
+
+    const action = codeToAction[code] || '';
+    if (ev.ctrlKey && (action === 'q' || action === 'w' || action === 'e' || action === 'r')) {
+      ev.preventDefault(); ev.stopPropagation();
+      if (!ev.repeat) upgrade(action);
+      return;
+    }
+    if (ev.repeat) return;
+
+    if (code === 'Space') ev.preventDefault();
+
+    switch (action) {
+      case 'q': case 'w': case 'e': case 'r':
+        if (ev.shiftKey || ev.ctrlKey) { ev.preventDefault(); ev.stopPropagation(); upgrade(action); }
+        else handleDesktopSkillDown(action, code);
+        break;
+      case 'd': case 'f':
+        handleDesktopSpellDown(action, code);
+        break;
+      case 'attackMove':
+        if (canAct()) {
+          clearArmed();
+          cancelHeld();
+          setAttackMoveArmed(true);
+        }
+        break;
+      case 'targetChamps':
+        if (settings.targetChampsMode === 'toggle') setTargetChampsActive(!targetChampsActive);
+        else setTargetChampsActive(true);
+        break;
+      case 'info': hooks.info && hooks.info(); break;
+      case 'recall': recall(); break;
+      case 'shop': hooks.shop && hooks.shop(); break;
+      case 'attackNearest': attackNearest(false); break;
+      case 'stop': stop(); break;
+      case 'itemActive': if (canAct()) send('active', {}); break;
+      case 'ward': if (canAct() && input.mouseWorld) send('ward', { x: input.mouseWorld.x, y: input.mouseWorld.y }); break;
+      case 'ping':
+        if (!pingSess) openPingWheel('key', rawClientX, rawClientY, code);
+        break;
+      case 'camLock':
+        if (!(voteOpen && code === 'KeyY')) toggleCamLock();
+        break;
+      default:
+        if (code === 'KeyM') {
+          try {
+            const muted = AudioManager.toggleMute();
+            SaveManager.setMuted(muted);
+            toast(muted ? { icon: 'soundOff', text: 'Muted' } : { icon: 'soundOn', text: 'Sound on' });
+          } catch (_) { /* ignore */ }
+        }
+        break;
     }
   };
-  const onKeyUp = (ev) => {
-    keys.delete(ev.code);
-    if (held && (ev.code === 'KeyQ' || ev.code === 'KeyW' || ev.code === 'KeyE' || ev.code === 'KeyR')) release(ev.code[3].toLowerCase());
-    if (ev.code === 'Tab') { ev.preventDefault(); hooks.scoreboard && hooks.scoreboard(false); }
-  };
-  const onBlur = () => { cancelHeld(); aimSess = null; keys.clear(); rightHeld = touchHeld = false; hooks.scoreboard && hooks.scoreboard(false); };
 
-  // ---------------- prediction (copy of _predict) ----------------
+  const onKeyUp = (ev) => {
+    const code = ev.code;
+    keys.delete(code);
+    if (code === 'Tab') { ev.preventDefault(); hooks.scoreboard && hooks.scoreboard(false); }
+    if (pingSess && pingSess.trigger === 'key' && code === pingSess.keyCode) {
+      commitPingWheel(rawClientX, rawClientY);
+    }
+    if (armed && armed.mode === 'quick_indicator' && code === armed.keyCode) {
+      const a = armed;
+      armed = null;
+      refreshMouse();
+      const manual = (ptrIn && ptrType === 'mouse' && input.mouseWorld) ? input.mouseWorld : null;
+      if (a.kind === 'skill') tryCast(a.slot, false, manual, code);
+      else spell(a.slot, false, manual);
+    }
+    if (held && !held.mouseTrigger && (held.keyCode ? code === held.keyCode : code === keybinds[held.slot])) {
+      release(held.slot);
+    }
+    if (!isSpectator() && codeToAction[code] === 'targetChamps' && settings.targetChampsMode !== 'toggle') {
+      setTargetChampsActive(false);
+    }
+  };
+
+  const onBlur = () => {
+    cancelPingWheel();
+    clearArmed();
+    setAttackMoveArmed(false);
+    cancelHeld();
+    aimSess = null;
+    keys.clear();
+    rightHeld = touchHeld = false;
+    if (settings.targetChampsMode !== 'toggle') setTargetChampsActive(false);
+    hooks.scoreboard && hooks.scoreboard(false);
+  };
+  const onVisChange = () => {
+    if (typeof document !== 'undefined' && document.hidden) onBlur();
+  };
+
+  // ---------------- prediction ----------------
   function snapPred(x, y) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     moveDest = null; movePath = null;
     if (input.pred) { input.pred.x = x; input.pred.y = y; }
   }
-  function predict(c, dt, t) {
+  function predict(c, dt, tNow) {
     if (c.dead) { input.pred = { x: c.x, y: c.y }; moveDest = null; return; }
     if (!input.pred) input.pred = { x: c.x, y: c.y };
     const p = input.pred, sn = srvNow(), w = source.world, nav = w && w.nav;
     const err = Math.hypot(c.x - p.x, c.y - p.y);
-    if (t < dashUntil) { const k = approach(dt, 18); p.x += (c.x - p.x) * k; p.y += (c.y - p.y) * k; return; }
+    if (tNow < dashUntil) { const k = approach(dt, 18); p.x += (c.x - p.x) * k; p.y += (c.y - p.y) * k; return; }
     if (err > PRED_SNAP_PX) { p.x = c.x; p.y = c.y; if (err > 400) { moveDest = null; movePath = null; } return; }
     const canMove = !((c.stunnedUntil || 0) > sn) && !((c.rootedUntil || 0) > sn) && !((c.recallUntil || 0) > sn);
     if (moveDest && canMove) {
@@ -534,14 +1153,14 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
   // ---------------- source messages ----------------
   const sub = (type, fn) => { try { const off = source.on(type, (m) => { if (!disposed) fn(m || {}); }); if (off) subs.push(off); } catch (_) { /* ignore */ } };
   sub('fx', (m) => {
-    const mine = m.sid === source.localId, t = now();
+    const mine = m.sid === source.localId, tNow = now();
     switch (m.k) {
-      case 'dash': if (mine) { moveDest = null; movePath = null; dashUntil = t + 450; } break;
+      case 'dash': if (mine) { moveDest = null; movePath = null; dashUntil = tNow + 450; } break;
       case 'blink': if (mine) { moveDest = null; movePath = null; snapPred(m.x1, m.y1); } break;
       case 'spell': if (mine && m.spell === 'flash') snapPred(m.x1, m.y1); break;
       case 'tp': if (m.id === source.localId) snapPred(m.x1, m.y1); break;
       case 'rewind': { const e = Array.isArray(m.list) ? m.list.find((q) => q && q.id === source.localId) : null; if (e) snapPred(e.x1, e.y1); break; }
-      case 'reload': if (mine) { if (Number.isFinite(m.x1) && Number.isFinite(m.y1)) snapPred(m.x1, m.y1); else { moveDest = null; movePath = null; dashUntil = t + 350; } } break;
+      case 'reload': if (mine) { if (Number.isFinite(m.x1) && Number.isFinite(m.y1)) snapPred(m.x1, m.y1); else { moveDest = null; movePath = null; dashUntil = tNow + 350; } } break;
       default: break;
     }
   });
@@ -554,61 +1173,77 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
 
   // ---------------- aim preview (ground meshes, aim.js) ----------------
   let aim = null, aimTried = 0;
-  function getAim(t) {
-    if (aim || t - aimTried < 500) return aim;
-    aimTried = t;
-    const sc = (window.__three && window.__three.renderer && window.__three.renderer.scene) || null; // Renderer exposes its scene here
+  function getAim(tNow) {
+    if (aim || tNow - aimTried < 500) return aim;
+    aimTried = tNow;
+    const sc = (window.__three && window.__three.renderer && window.__three.renderer.scene) || null;
     if (sc) { try { aim = createAim({ THREE, scene: sc }); } catch (e) { console.warn('[Input] aim preview', e); } }
     return aim;
   }
-  function updatePreview(t, m) {
-    const A = getAim(t); if (!A) return;
-    const pos = posNow(), fl = aimFlash && t < aimFlash.until ? aimFlash : null;
-    const slot = held ? held.slot : aimSess && aimSess.moved ? aimSess.slot : hoverSlot || (fl && fl.slot);
+  function updatePreview(tNow, m) {
+    const A = getAim(tNow); if (!A) return;
+    const pos = posNow(), fl = aimFlash && tNow < aimFlash.until ? aimFlash : null;
+    const slot = held ? held.slot : (aimSess && aimSess.moved) ? aimSess.slot : armed ? armed.slot : (hoverSlot || (fl && fl.slot));
     const sk = m && !m.dead && pos && slot && 'qwer'.includes(slot) ? specFor(m, slot) : null;
     A.begin();
     if (sk) {
-      const live = !!held || !!(aimSess && aimSess.moved) || !!hoverSlot, a = live ? 1 : Math.max(0, (fl.until - t) / 260);
+      const live = !!held || !!(aimSess && aimSess.moved) || !!armed || !!hoverSlot;
+      const a = live ? 1 : Math.max(0, (fl.until - tNow) / 260);
       const nav = source.world && source.world.nav, kit = parseKitTags(m.buffs), em = effMouse();
-      if (held && held.mode === 'drag') A.drawDrag(sk, pos, { x: held.ax, y: held.ay }, held.auto || !em ? { x: held.ax, y: held.ay } : em, 1);
-      else if (!(sk.range === undefined && !sk.radius && !sk.obj && !(sk.rewind && sk.rewind.radius))) {
+      if (held && held.mode === 'drag') {
+        A.drawDrag(sk, pos, { x: held.ax, y: held.ay }, held.auto || !em ? { x: held.ax, y: held.ay } : em, 1);
+      } else if (armed && sk.type === 'self' && !sk.radius && !sk.range) {
+        A.drawSelf(pos, 110, sk.color ?? 0x39c2ff, a);
+      } else if (!(sk.range === undefined && !sk.radius && !sk.obj && !(sk.rewind && sk.rewind.radius))) {
         const charge = held && held.slot === slot && held.mode === 'hold' && sk.hold && sk.hold.maxMs > 0
-          ? Math.max(0, Math.min(1, (t - held.since) / sk.hold.maxMs)) : null;
+          ? Math.max(0, Math.min(1, (tNow - held.since) / sk.hold.maxMs)) : null;
         let tg = null, tpos = null;
-        if (!live) tg = fl; else if (autoAimWanted(pos) || (hoverSlot && !held)) tg = autoAim(sk, pos); else tg = em;
+        if (!live) tg = fl;
+        else if (armed) tg = em || autoAim(sk, pos, targetChampsActive);
+        else if (autoAimWanted(pos) || (hoverSlot && !held)) tg = autoAim(sk, pos, targetChampsActive);
+        else tg = em;
         if (tg) {
           const tid = live ? tg.id : fl.id; const te = tid ? entity(tid) : null;
+          const champOnly = sk.targets === 'enemyChamp' || (sk.type === 'target' && targetChampsActive);
           if (te) tpos = { x: te.x, y: te.y };
-          else if ((sk.type === 'target' || (sk.type === 'dash' && sk.toTarget)) && tg) { const tn = targetNear(tg.x, tg.y, sk.targets === 'enemyChamp', sk, pos); if (tn) tpos = tn; }
+          else if ((sk.type === 'target' || (sk.type === 'dash' && sk.toTarget)) && tg) { const tn = targetNear(tg.x, tg.y, champOnly, sk, pos); if (tn) tpos = tn; }
           else if ((sk.targets === 'ally' || sk.type === 'swap') && tg) { const al = allyNear(tg.x, tg.y, sk.range, pos, !!sk.toStruct); if (al) tpos = al; }
           A.drawSkill(sk, pos, tg, { alpha: a, nav, kit, targetPos: tpos, charge });
-        } else A.drawSkill(sk, pos, null, { alpha: a, nav, kit, charge });
+        } else {
+          A.drawSkill(sk, pos, null, { alpha: a, nav, kit, charge });
+        }
       }
     } else if (m && !m.dead && pos && (slot === 'd' || slot === 'f')) {
       const spId = m['spell' + slot.toUpperCase()];
       const sp = spId && SPELLS[spId];
       if (sp) {
-        const live = !!(aimSess && aimSess.moved) || !!hoverSlot;
-        const a = live ? 1 : (fl ? Math.max(0, (fl.until - t) / 260) : 1);
+        const live = !!(aimSess && aimSess.moved) || !!armed || !!hoverSlot;
+        const a = live ? 1 : (fl ? Math.max(0, (fl.until - tNow) / 260) : 1);
         const nav = source.world && source.world.nav, em = effMouse();
         if (sp.kind === 'blink') {
-          const tg = !live && fl ? fl : (autoAimWanted(pos) || (hoverSlot && !held) ? aimFor(true) : em);
+          const tg = !live && fl ? fl : (armed ? (em || aimFor(true)) : (autoAimWanted(pos) || (hoverSlot && !held) ? aimFor(true) : em));
           A.drawSkill({ type: 'blink', range: sp.range || 420, color: sp.color ?? 0xffe066 }, pos, tg, { alpha: a, nav });
         } else if (sp.kind === 'heal') {
           A.drawSelf(pos, sp.radius || 750, sp.color ?? 0x7ed957, a);
         } else if (sp.kind === 'haste' || sp.kind === 'shield') {
           A.drawSelf(pos, 110, sp.color ?? 0x39c2ff, a);
         } else if (sp.kind === 'dot' || sp.kind === 'smite') {
-          const tg = !live && fl ? fl : (autoAimWanted(pos) || (hoverSlot && !held) ? aimFor(true) : em);
+          const tg = !live && fl ? fl : (armed ? (em || aimFor(true)) : (autoAimWanted(pos) || (hoverSlot && !held) ? aimFor(true) : em));
           let tpos = null;
           if (tg) {
             const tid = tg.id; const te = tid ? entity(tid) : null;
             if (te) tpos = { x: te.x, y: te.y };
-            else { const tn = nearestEnemy(tg.x, tg.y, 160, sp.kind === 'dot'); if (tn) tpos = tn; }
+            else {
+              const champOnly = sp.kind === 'dot' || targetChampsActive;
+              const tn = nearestEnemy(tg.x, tg.y, 160, champOnly);
+              if (tn) tpos = tn;
+            }
           }
           A.drawSkill({ type: 'target', range: sp.range || 500, color: sp.color ?? 0xff7a1a }, pos, tg, { alpha: a, nav, targetPos: tpos });
         }
       }
+    } else if (attackMoveArmed && m && !m.dead && pos) {
+      A.drawSelf(pos, m.range || 300, 0xff5e5e, 0.9);
     }
     A.end();
   }
@@ -616,49 +1251,64 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
   // ---------------- per-frame ----------------
   input.update = function update(dtSec) {
     if (disposed) return;
-    const t = now(), dt = Math.min(0.1, Math.max(0, dtSec || 0));
-    flush(t);
+    const tNow = now(), dt = Math.min(0.1, Math.max(0, dtSec || 0));
+    flush(tNow);
     const m = me();
     if (m) {
-      predict(m, dt, t);
+      predict(m, dt, tNow);
       if (camera) { camera.userData = camera.userData || {}; camera.userData.pred = input.pred; camera.userData.dead = !!m.dead; }
-    } else input.pred = null;
-    refreshMouse(); // the camera moves under a still cursor
-    if (held && (!m || m.dead || (m.stunnedUntil || 0) > srvNow() || ccForced(m) || blocked())) cancelHeld(!(m && (m.dead || (m.stunnedUntil || 0) > srvNow()))); // stun / death / CC drop a charge or drag
-    if (aimSess && aimSess.moved) { aimSess.world = groundAt(aimSess.cx, aimSess.cy) || aimSess.world; }
-    updatePreview(t, m);
-    // held right button / touch: repeated move orders while dragging
-    if ((rightHeld || touchHeld) && ptrIn && canAct() && t - dragAt > DRAG_ORDER_MS) {
-      dragAt = t;
-      const h = pick ? pick(ptrX, ptrY) : null;
-      if (h && h.ground && !(h.unitId && isEnemyId(h.unitId))) moveOrder(h.ground.x, h.ground.y, false);
+    } else {
+      input.pred = null;
     }
-    // arrow keys -> move orders toward a point ahead (Phaser cursors)
+    refreshMouse();
+    if (!m || m.dead || blocked() || isSpectator()) {
+      if (armed) clearArmed();
+      if (attackMoveArmed) setAttackMoveArmed(false);
+    }
+    if (isSpectator() && targetChampsActive) setTargetChampsActive(false);
+    if (pingSess && (isSpectator() || blocked())) cancelPingWheel();
+    if (held && (!m || m.dead || (m.stunnedUntil || 0) > srvNow() || ccForced(m) || blocked())) {
+      cancelHeld(!(m && (m.dead || (m.stunnedUntil || 0) > srvNow())));
+    }
+    if (aimSess && aimSess.moved) { aimSess.world = groundAt(aimSess.cx, aimSess.cy) || aimSess.world; }
+    updatePreview(tNow, m);
+
+    if ((rightHeld || touchHeld) && ptrIn && canAct() && tNow - dragAt > DRAG_ORDER_MS) {
+      dragAt = tNow;
+      const co = !touchHeld && targetChampsActive;
+      const h = pickFiltered(ptrX, ptrY, co);
+      if (h && h.ground && !(h.unitId && isEnemyId(h.unitId) && (!co || isChampId(h.unitId)))) moveOrder(h.ground.x, h.ground.y, false);
+    }
+
     const ax = (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0), ay = (keys.has('ArrowDown') ? 1 : 0) - (keys.has('ArrowUp') ? 1 : 0);
     if ((ax || ay) && m && canAct()) {
       sticking = true;
-      if (t - stickAt > STICK_ORDER_MS) { stickAt = t; const l = Math.hypot(ax, ay), p = posNow(); moveOrder(p.x + (ax / l) * 260, p.y + (ay / l) * 260, false); }
+      if (tNow - stickAt > STICK_ORDER_MS) { stickAt = tNow; const l = Math.hypot(ax, ay), p = posNow(); moveOrder(p.x + (ax / l) * 260, p.y + (ay / l) * 260, false); }
     } else if (sticking) { sticking = false; if (canAct()) order({ type: 'stop' }); moveDest = null; }
   };
 
   // ---------------- public hooks for HUD ----------------
   input.minimapTap = (x, y) => { if (canAct()) moveOrder(x, y, true); };
   input.minimapView = (x, y, phase) => { const c = cam(); if (!c) return; if (phase === 'up') c.endPeek(); else c.panTo(x, y); };
-  input.beginAim = beginAim; input.moveAim = moveAim; input.endAim = endAim; input.release = release; input.cancelAim = () => { cancelHeld(); aimSess = null; };
+  input.beginAim = beginAim; input.moveAim = moveAim; input.endAim = endAim; input.release = release;
+  input.cancelAim = () => { cancelHeld(); clearArmed(); setAttackMoveArmed(false); aimSess = null; };
   function setHoverSlot(slot) {
     hoverSlot = slot && 'qwerdf'.includes(slot) ? slot : null;
-    if (!hoverSlot && !held && !(aimSess && aimSess.moved) && aim) {
+    if (!hoverSlot && !held && !armed && !attackMoveArmed && !(aimSess && aimSess.moved) && aim) {
       aim.begin();
       aim.end();
     }
   }
   input.setHoverSlot = setHoverSlot;
   input.hoverSlot = setHoverSlot;
+  input.applySettings = applySettings;
   input.toggleCamLock = toggleCamLock;
   input.heldInfo = () => held && { slot: held.slot, mode: held.mode, since: Date.now() - (now() - held.since), spec: held.spec };
   input.cast = cast; input.spell = spell; input.upgrade = upgrade; input.recall = recall;
-  input.attackNearest = attackNearest; input.stop = stop; input.vote = vote;
+  input.attackNearest = (viaButton = true) => attackNearest(viaButton);
+  input.stop = stop; input.vote = vote;
 
+  addEventListener('pointerdown', onWinPointerDownCapture, true);
   canvas.addEventListener('pointerdown', onDown);
   addEventListener('pointermove', onMove);
   addEventListener('pointerup', onUp);
@@ -667,10 +1317,20 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
   addEventListener('keydown', onKeyDown);
   addEventListener('keyup', onKeyUp);
   addEventListener('blur', onBlur);
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisChange);
 
   input.dispose = function dispose() {
     if (disposed) return; disposed = true;
+    cancelPingWheel();
+    clearArmed();
+    if (attackMoveArmed) { attackMoveArmed = false; }
+    if (targetChampsActive) {
+      targetChampsActive = false;
+      try { if (hooks.setTargetChampsOnly) hooks.setTargetChampsOnly(false); } catch (_) { /* ignore */ }
+    }
+    syncCursorClasses();
     clearHover();
+    removeEventListener('pointerdown', onWinPointerDownCapture, true);
     canvas.removeEventListener('pointerdown', onDown);
     removeEventListener('pointermove', onMove);
     removeEventListener('pointerup', onUp);
@@ -679,6 +1339,8 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     removeEventListener('keydown', onKeyDown);
     removeEventListener('keyup', onKeyUp);
     removeEventListener('blur', onBlur);
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisChange);
+    if (typeof offSettings === 'function') { try { offSettings(); } catch (_) { /* ignore */ } }
     if (aim) { try { aim.dispose(); } catch (_) { /* ignore */ } aim = null; }
     for (const off of subs) { try { off(); } catch (_) { /* ignore */ } }
     subs.length = 0; pendingOrder = null; pendingCast = null; castQueue = [];

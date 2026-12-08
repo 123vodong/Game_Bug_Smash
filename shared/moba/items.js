@@ -165,3 +165,240 @@ export function applyBuy(inventory, boughtAt, id, now) {
   if (boughtAt) boughtAt[slot] = now;
   return { ok: true, slot, cost: plan.cost, consumedSlots: plan.consumedSlots, discount: plan.discount };
 }
+
+/**
+ * Compute recipe component ownership and missing component ids using recipePlan's
+ * exact slot-consumption order (handles duplicate components like ['mouse', 'mouse']).
+ */
+export function missingComponents(inventory, targetId) {
+  const it = ITEMS[targetId];
+  const components = it?.recipe || [];
+  if (!it || !components.length) return { ownedFlags: [], missingIds: [], consumedSlots: [] };
+  const inv = inventory || [];
+  const used = new Set();
+  const ownedFlags = [];
+  const missingIds = [];
+  const consumedSlots = [];
+  for (const cid of components) {
+    let found = -1;
+    for (let i = 0; i < inv.length; i++) {
+      if (!used.has(i) && inv[i] === cid) { found = i; break; }
+    }
+    if (found >= 0) {
+      used.add(found);
+      consumedSlots.push(found);
+      ownedFlags.push(true);
+    } else {
+      ownedFlags.push(false);
+      missingIds.push(cid);
+    }
+  }
+  return { ownedFlags, missingIds, consumedSlots };
+}
+
+/**
+ * LoL (Patch 14.19+) / AoV smart-buy resolver:
+ *  - 'full':      can purchase or combine targetId immediately.
+ *  - 'component': auto-buys ALL affordable unblocked missing components greedily
+ *                 from highest cost to lowest (tie-break by recipe order), respecting
+ *                 gold, open inventory slots, and unique item groups.
+ *  - 'blocked':   permanent group conflict or inventory full with no valid buy path.
+ *  - 'need_gold': cannot afford full targetId or any unblocked missing component yet.
+ */
+export function smartBuyPlan(inventory, gold, targetId) {
+  const it = ITEMS[targetId];
+  if (!it) return { mode: 'blocked', reason: 'unknown item', targetId, buyId: '', buyIds: [], cost: 0, missing: [] };
+  const g = Number.isFinite(gold) ? gold : 0;
+  const plan = recipePlan(inventory, targetId);
+  const cost = it.consumable ? it.cost : plan.cost;
+  const blocker = buyBlocker(inventory, targetId);
+  const mc = missingComponents(inventory, targetId);
+
+  if (!blocker && g >= cost) {
+    return { mode: 'full', buyId: targetId, buyIds: [targetId], cost, fullCost: cost, targetId, plan, missing: mc.missingIds };
+  }
+
+  if (blocker && blocker.startsWith('already own')) {
+    return { mode: 'blocked', reason: blocker, targetId, buyId: '', buyIds: [], cost, fullCost: cost, plan, missing: mc.missingIds };
+  }
+
+  if (mc.missingIds.length > 0) {
+    const ordered = mc.missingIds
+      .map((cid, idx) => ({ cid, idx, cost: ITEMS[cid]?.cost || 0 }))
+      .filter((entry) => !!ITEMS[entry.cid])
+      .sort((a, b) => (b.cost - a.cost) || (a.idx - b.idx));
+
+    const simInv = Array.from({ length: 6 }, (_, i) => (inventory && inventory[i]) || '');
+    let remGold = g;
+    const buyIds = [];
+    let totalCost = 0;
+
+    for (const entry of ordered) {
+      const comp = ITEMS[entry.cid];
+      if (!comp || remGold < comp.cost) continue;
+      if (buyBlocker(simInv, entry.cid)) continue;
+      const simRes = applyBuy(simInv, null, entry.cid, 0);
+      if (!simRes.ok) continue;
+      buyIds.push(entry.cid);
+      totalCost += simRes.cost;
+      remGold -= simRes.cost;
+    }
+
+    if (buyIds.length > 0) {
+      return {
+        mode: 'component',
+        buyId: buyIds[0],
+        buyIds,
+        cost: totalCost,
+        fullCost: cost,
+        targetId,
+        plan,
+        missing: mc.missingIds,
+      };
+    }
+  }
+
+  if (blocker) {
+    return { mode: 'blocked', reason: blocker, targetId, buyId: '', buyIds: [], cost, fullCost: cost, plan, missing: mc.missingIds };
+  }
+
+  let nextComponentId = '';
+  let nextComponentCost = 0;
+  for (const cid of mc.missingIds) {
+    const comp = ITEMS[cid];
+    if (!comp || buyBlocker(inventory, cid)) continue;
+    if (!nextComponentId || comp.cost < nextComponentCost) {
+      nextComponentId = cid;
+      nextComponentCost = comp.cost;
+    }
+  }
+  return {
+    mode: 'need_gold',
+    buyId: '',
+    buyIds: [],
+    targetId,
+    cost,
+    fullCost: cost,
+    goldShort: Math.max(0, cost - g),
+    nextComponentId,
+    nextComponentCost,
+    plan,
+    missing: mc.missingIds,
+  };
+}
+
+/**
+ * Atomically apply a LoL-style smart buy (full item combine OR all affordable missing
+ * components in cost-descending order) in-place on `inventory` and `boughtAt`.
+ */
+export function applySmartBuy(inventory, boughtAt, gold, targetId, now) {
+  const it = ITEMS[targetId];
+  if (!it || it.consumable) return { ok: false, mode: 'blocked', reason: 'not combinable', bought: [], totalCost: 0 };
+  const sbp = smartBuyPlan(inventory, gold, targetId);
+  if (sbp.mode === 'full') {
+    const res = applyBuy(inventory, boughtAt, targetId, now);
+    if (!res.ok) return { ok: false, mode: 'blocked', reason: 'inventory full', bought: [], totalCost: 0 };
+    return { ok: true, mode: 'full', bought: [targetId], totalCost: res.cost, slot: res.slot };
+  }
+  if (sbp.mode === 'component' && sbp.buyIds.length > 0) {
+    const bought = [];
+    let totalCost = 0;
+    let lastSlot = -1;
+    let remGold = Number.isFinite(gold) ? gold : 0;
+    for (const cid of sbp.buyIds) {
+      const comp = ITEMS[cid];
+      if (!comp || remGold < comp.cost || buyBlocker(inventory, cid)) break;
+      const res = applyBuy(inventory, boughtAt, cid, now);
+      if (!res.ok) break;
+      bought.push(cid);
+      totalCost += res.cost;
+      remGold -= res.cost;
+      lastSlot = res.slot;
+    }
+    if (bought.length > 0) {
+      return { ok: true, mode: 'component', bought, totalCost, slot: lastSlot };
+    }
+  }
+  return { ok: false, mode: sbp.mode, reason: sbp.reason || 'cannot buy', bought: [], totalCost: 0 };
+}
+
+/** Check whether an item (object or id) matches a shop category filter key. */
+export function itemMatchesFilter(item, filterKey) {
+  const it = typeof item === 'string' ? ITEMS[item] : item;
+  if (!it) return false;
+  if (!filterKey || filterKey === 'all') return true;
+  const s = it.stats || {};
+  const pid = it.passive?.id || '';
+  switch (filterKey) {
+    case 'consumable': return !!it.consumable || it.tier === 'consumable';
+    case 'basic':      return it.tier === 'basic';
+    case 'core':       return it.tier === 'core';
+    case 'ad':         return !!(s.ad || s.armorPen || s.lifesteal || pid === 'crit' || pid === 'crit3' || pid === 'anti_shield');
+    case 'ap':         return !!(s.ap || s.apPct || s.mrPen);
+    case 'as':         return !!(s.as || pid === 'crit' || pid === 'crit3');
+    case 'tank':       return !!(s.hp || s.armor || s.mr);
+    case 'util':       return !!(s.haste || s.mana || s.manaRegen);
+    case 'boots':      return it.group === 'boots';
+    case 'active':     return !!it.active;
+    default:           return false;
+  }
+}
+
+const AP_ROLES = new Set(['mage', 'controller', 'support', 'artillery', 'enchanter', 'catcher']);
+
+const SITUATIONAL_AP = [
+  'freeze_frame',
+  'frost_cache',
+  'git_revert',
+  'grievous_linter',
+  'vpn_hoodie',
+  'guardian_backup',
+  'thornmail_rack',
+  'midnight_oil',
+  'firewall',
+  'shield_breaker',
+  'server_rack',
+  'standing_desk',
+];
+
+const SITUATIONAL_AD = [
+  'grievous_linter',
+  'armor_shredder',
+  'shield_breaker',
+  'git_revert',
+  'shadow_proxy',
+  'guardian_backup',
+  'thornmail_rack',
+  'vpn_hoodie',
+  'freeze_frame',
+  'frost_cache',
+  'server_rack',
+  'standing_desk',
+];
+
+/**
+ * Curated 6-item list of situational counter / defensive core items for a champion,
+ * excluding items already in `champDef.build`.
+ */
+export function situationalCountersFor(champDef) {
+  const build = Array.isArray(champDef?.build) ? champDef.build : [];
+  const inBuild = new Set(build);
+  let apScore = 0;
+  let adScore = 0;
+  for (const id of build) {
+    const s = ITEMS[id]?.stats;
+    if (!s) continue;
+    if (s.ap || s.apPct || s.mrPen) apScore += (s.ap || 0) + (s.apPct ? 50 : 0) + (s.mrPen ? 30 : 0);
+    if (s.ad || s.as || s.armorPen) adScore += (s.ad || 0) + (s.as ? 40 : 0) + (s.armorPen ? 30 : 0);
+  }
+  const role = String(champDef?.role || '').toLowerCase();
+  const favorsAp = apScore !== adScore ? apScore > adScore : AP_ROLES.has(role);
+  const pool = favorsAp ? SITUATIONAL_AP : SITUATIONAL_AD;
+  const out = [];
+  for (const id of pool) {
+    if (!ITEMS[id] || inBuild.has(id)) continue;
+    out.push(id);
+    if (out.length >= 6) break;
+  }
+  return out;
+}

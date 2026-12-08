@@ -16,7 +16,7 @@
 // EP-11 (Experience Pass 1): join option `hat`; started with { joinCode } (invite deep link
 // `?room=<roomId>`, main.js) → joins that room right away; 🔗 INVITE copies `<origin>/?room=<id>`.
 // NOTE: we never send 'hello' here (answered once per client; TeamModeScene needs that 'welcome').
-import { TEAM_INFO, TEAM_SIZE, ROOM_NAME_MAX, ROOM_MAX_HUMANS } from '../../shared/moba/rules.js';
+import { TEAM_INFO, TEAM_SIZE, ROOM_NAME_MAX, ROOM_MAX_HUMANS, ROOM_MAX_SPECTATORS } from '../../shared/moba/rules.js';
 import { BOT_LEVEL_ORDER, BOT_LEVEL_ALIASES, DEFAULT_BOT_LEVEL, normalizeBotLevel, nextBotLevel, getBotLevelMeta } from '../../shared/moba/botLevels.js';
 import { SaveManager } from '../core/SaveManager.js';
 import { getPid, takeover, joinError, CLOSE_TAKEN_OVER, DUP_TAB_TEXT } from '../core/Identity.js';
@@ -369,7 +369,9 @@ export default class TeamCustomScene extends Phaser.Scene {
       const selId = this._rooms[this._sel]?.roomId;
       this._rooms = (Array.isArray(arr) ? arr : []).filter((r) => r && typeof r.roomId === 'string').slice(0, 50).map((r) => ({
         roomId: r.roomId, roomName: String(r.roomName || '').slice(0, ROOM_NAME_MAX), host: String(r.host || ''),
-        humans: r.humans | 0, blue: r.blue | 0, red: r.red | 0, phase: String(r.phase || ''), locked: !!r.locked,
+        humans: r.humans | 0, blue: r.blue | 0, red: r.red | 0,
+        spectators: r.spectators | 0, maxSpectators: (r.maxSpectators | 0) || ROOM_MAX_SPECTATORS,
+        phase: String(r.phase || ''), locked: !!r.locked,
       }));
       const keep = this._rooms.findIndex((r) => r.roomId === selId);
       if (keep >= 0) this._sel = keep;
@@ -685,7 +687,7 @@ export default class TeamCustomScene extends Phaser.Scene {
     for (const team of ['blue', 'red']) {
       const L = COL[team], info = TEAM_INFO[team];
       const g = this.add.graphics();
-      drawPanel(g, L.x, 110, L.w, 444, { color: info.color, radius: 16, halo: 0.1 });
+      drawPanel(g, L.x, 110, L.w, 412, { color: info.color, radius: 16, halo: 0.1 });
       const hdr = this.add.text(L.x + 22, 140, `${info.emoji} ${info.name.toUpperCase()}`, {
         fontFamily: FONT_TITLE, fontSize: 20, color: info.css, stroke: '#000000', strokeThickness: 4,
       }).setOrigin(0, 0.5);
@@ -708,15 +710,27 @@ export default class TeamCustomScene extends Phaser.Scene {
         seats.push({ g: sg, icon, nm, tag, y });
       }
       const btn = makeButton(this, {
-        x: L.x + L.w / 2, y: 590, w: 300, h: 56, label: `JOIN ${team.toUpperCase()}`, sub: team === 'blue' ? '← · 1' : '→ · 2',
-        color: info.color, fontSize: 18, onClick: () => this._side(team),
+        x: team === 'blue' ? 280 : 1000, y: 594, w: 280, h: 50, label: `JOIN ${team.toUpperCase()}`, sub: team === 'blue' ? '← · 1' : '→ · 2',
+        color: info.color, fontSize: 17, onClick: () => this._side(team),
       });
       root.add(btn.root);
       this._cols[team] = { seats, count, btn, L, info };
     }
-    const vs = this.add.circle(cx, 330, 24, 0x0a0a14, 1).setStrokeStyle(2, 0xffffff, 0.7);
-    const vsT = this.add.text(cx, 330, 'VS', { fontFamily: FONT_TITLE, fontSize: 15, color: '#ffffff' }).setOrigin(0.5);
-    root.add([vs, vsT]);
+    const specBar = this.add.graphics();
+    specBar.fillStyle(0x0a1322, 0.92);
+    fillRR(specBar, 40, 530, 1200, 30, 8);
+    specBar.lineStyle(1, NEON.cyan, 0.45);
+    strokeRR(specBar, 40, 530, 1200, 30, 8);
+    this._specRowT = this.add.text(56, 545, `SPECTATORS (0/${ROOM_MAX_SPECTATORS}): none`, {
+      fontFamily: FONT_MONO, fontSize: 12, color: '#8fdcff',
+    }).setOrigin(0, 0.5);
+    this._specBtn = makeButton(this, {
+      x: cx, y: 594, w: 280, h: 50, label: `SPECTATE (0/${ROOM_MAX_SPECTATORS})`, sub: '3 · watch',
+      color: NEON.cyan, fontSize: 17, onClick: () => this._side('spectate'),
+    });
+    const vs = this.add.circle(cx, 320, 24, 0x0a0a14, 1).setStrokeStyle(2, 0xffffff, 0.7);
+    const vsT = this.add.text(cx, 320, 'VS', { fontFamily: FONT_TITLE, fontSize: 15, color: '#ffffff' }).setOrigin(0.5);
+    root.add([specBar, this._specRowT, this._specBtn.root, vs, vsT]);
 
     this._leaveBtn = makeButton(this, {
       x: 150, y: 668, w: 220, h: 56, label: t('ui.leave'), sub: 'ESC', color: NEON.red, fontSize: 18,
@@ -788,10 +802,25 @@ export default class TeamCustomScene extends Phaser.Scene {
       if (e.host) hostName = e.name;
     });
     for (const t of ['blue', 'red']) sides[t].sort((a, b) => (b.host - a.host));
+    let spectators = [];
+    try {
+      const parsed = JSON.parse(st.spectatorsJson || '[]');
+      if (Array.isArray(parsed)) {
+        spectators = parsed
+          .filter((x) => x && typeof x.id === 'string')
+          .map((x) => ({ id: x.id, name: String(x.name || 'Spectator'), host: x.id === hostId, me: x.id === me }));
+      }
+    } catch (_) { spectators = []; }
+    const meIsSpectator = spectators.some((x) => x.me);
+    if (meIsSpectator) myTeam = 'spectate';
+    if (!hostName) {
+      const specHost = spectators.find((x) => x.host);
+      if (specHost) hostName = specHost.name;
+    }
     const botLevel = normalizeBotLevel(st.botLevel, DEFAULT_BOT_LEVEL);
     return {
       phase: st.phase || '', roomName: String(st.roomName || ''), hostId, isHost: !!hostId && hostId === me,
-      hostName, sides, myTeam, humans: sides.blue.length + sides.red.length, botLevel,
+      hostName, sides, spectators, meIsSpectator, myTeam, humans: sides.blue.length + sides.red.length, botLevel,
     };
   }
 
@@ -813,7 +842,7 @@ export default class TeamCustomScene extends Phaser.Scene {
     }
     const startPending = this._startSentAt && now - this._startSentAt < 2500;
     const shownBotLevel = this._botPending ? this._botPending.level : s.botLevel;
-    const sig = JSON.stringify([s.roomName, s.hostId, s.isHost, s.myTeam, s.sides, shownBotLevel, !!this._botPending, !!this._sidePending, !!startPending, this._room?.roomId]);
+    const sig = JSON.stringify([s.roomName, s.hostId, s.isHost, s.myTeam, s.sides, s.spectators, shownBotLevel, !!this._botPending, !!this._sidePending, !!startPending, this._room?.roomId]);
     if (!force && sig === this._roomSig) return;
     this._roomSig = sig;
     this._rmName.setText(`🏠 ${clipName(s.roomName || 'Custom room', ROOM_NAME_MAX)}`);
@@ -847,6 +876,21 @@ export default class TeamCustomScene extends Phaser.Scene {
         .setSub(pend ? 'switching…' : (team === 'blue' ? '← · 1' : '→ · 2'))
         .setDimmed(mine || full || pend);
     }
+    const specN = s.spectators.length;
+    const specFull = specN >= ROOM_MAX_SPECTATORS;
+    const specPend = this._sidePending?.team === 'spectate';
+    if (this._specBtn) {
+      this._specBtn
+        .setLabel(s.meIsSpectator ? `SPECTATING (${specN}/${ROOM_MAX_SPECTATORS})` : `SPECTATE (${specN}/${ROOM_MAX_SPECTATORS})`)
+        .setSub(specPend ? 'switching...' : (s.meIsSpectator ? '3 · join team' : (specFull ? 'full' : '3 · watch')))
+        .setDimmed((!s.meIsSpectator && specFull) || specPend);
+    }
+    if (this._specRowT) {
+      const names = specN
+        ? s.spectators.map((sp) => `${clipName(sp.name, 14)}${sp.host ? ' [HOST]' : ''}${sp.me ? ' (you)' : ''}`).join('  |  ')
+        : 'none';
+      this._specRowT.setText(`SPECTATORS (${specN}/${ROOM_MAX_SPECTATORS}): ${names}`);
+    }
     const bots = Math.max(0, PER_SIDE * 2 - s.humans);
     const botMeta = getBotLevelMeta(shownBotLevel);
     const botLabel = String(tText(`bot.${botMeta.id}`, botMeta.shortLabel || botMeta.name || shownBotLevel)).toUpperCase();
@@ -867,13 +911,33 @@ export default class TeamCustomScene extends Phaser.Scene {
   _side(team) {
     const s = this._roomRead();
     if (!s || s.phase !== 'room') return;
-    const col = this._cols?.[team];
-    if (s.myTeam === team || (s.sides[team].length >= PER_SIDE)) { col?.btn.shake(); return; }
+    let targetTeam = team;
+    if (team === 'spectate') {
+      if (s.meIsSpectator) {
+        targetTeam = s.sides.blue.length <= s.sides.red.length && s.sides.blue.length < PER_SIDE
+          ? 'blue'
+          : (s.sides.red.length < PER_SIDE ? 'red' : (s.sides.blue.length < PER_SIDE ? 'blue' : ''));
+        if (!targetTeam) {
+          this._specBtn?.shake();
+          this._toast('Both teams are full', '#ff8a8a');
+          return;
+        }
+      } else if (s.spectators.length >= ROOM_MAX_SPECTATORS) {
+        this._specBtn?.shake();
+        return;
+      }
+    } else {
+      const col = this._cols?.[team];
+      if (s.myTeam === team || (s.sides[team].length >= PER_SIDE)) { col?.btn.shake(); return; }
+    }
     const now = Date.now();
-    if (now - this._sideAt < SIDE_GAP_MS || this._sidePending) { col?.btn.shake(); return; }
+    if (now - this._sideAt < SIDE_GAP_MS || this._sidePending) {
+      (targetTeam === 'spectate' ? this._specBtn : this._cols?.[targetTeam]?.btn)?.shake();
+      return;
+    }
     this._sideAt = now;
-    try { this._room.send('side', { team }); } catch (e) { console.warn('[TeamCustom] side failed', e?.message); return; }
-    this._sidePending = { team, at: now };
+    try { this._room.send('side', { team: targetTeam }); } catch (e) { console.warn('[TeamCustom] side failed', e?.message); return; }
+    this._sidePending = { team: targetTeam, at: now };
     AudioManager.uiClick();
     this._renderRoom(true);
   }
@@ -975,6 +1039,7 @@ export default class TeamCustomScene extends Phaser.Scene {
       if (this._mode === 'room') {
         if (k === 'ArrowLeft' || k === '1') this._side('blue');
         else if (k === 'ArrowRight' || k === '2') this._side('red');
+        else if (k === '3') this._side('spectate');
         else if (k === 'Enter') this._startNow();
         else if (k === 'c' || k === 'C') this._copyCode();
         else if (k === 'i' || k === 'I') this._copyInvite();

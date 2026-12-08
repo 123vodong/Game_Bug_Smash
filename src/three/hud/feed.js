@@ -1,26 +1,129 @@
-// Feed, chat, announce banner, toasts, coaching tip and the rollback vote prompt (C6).
-// Subscribes to source.on('feed'|'announce'|'chat'|'chatHistory'|'vote'|'voteEnd'|'voteDeny'|'dummyDps'); sends 'chat' and 'vote'.
+// hud/feed.js - Kill feed, tactical chat, announce banner, toasts, coaching tip and rollback vote prompt.
+// Subscribes to source.on('feed'|'announce'|'chat'|'chatHistory'|'vote'|'voteEnd'|'voteDeny'|'dummyDps'|'ping'); sends 'chat' and 'vote'.
+// Zero raw emoji characters anywhere; all badges render via inline SVG helpers.
+// Author: Duke Nguyen <duc.nguyen@onethesis.com>
 import { ROLLBACK_FROM_MS } from '../../../shared/moba/rules.js';
+import { EPIC_SPOTS } from '../../../shared/moba/map.js';
+import { hudIconHtml } from './shop.js';
+import { esc } from './tooltip.js';
 
 const FEED_MAX = 6, FEED_TTL = 10000, CHAT_MAX = 7, CHAT_TTL = 14000;
 const VOTE_MS = 20000; // mirrors shared/moba/rules.js ROLLBACK_VOTE_MS (bar length only)
 const VOTE_DENY = {
-  early: '🏳 Rollback opens at 12:00. Keep shipping, the sprint is not over.', cooldown: '🏳 Rollback on cooldown. The last one was rejected, remember?',
-  active: '🏳 You already voted. This is not a democracy of one.', phase: '🏳 Not now. The match is not running.',
+  early: 'Rollback opens at 12:00. Keep shipping, the sprint is not over.',
+  cooldown: 'Rollback on cooldown. The last one was rejected, remember?',
+  active: 'You already voted. This is not a democracy of one.',
+  phase: 'Not now. The match is not running.',
 };
-const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
-export function createFeed({ source, root, left, now: clock = () => Date.now() }) {
+const PING_META = {
+  default: { tag: 'Ping', icon: 'pingDefault', color: '#38bdf8' },
+  danger: { tag: 'Outage', icon: 'pingDanger', color: '#ff5e5e' },
+  missing: { tag: '404', icon: 'pingMissing', color: '#f5b841' },
+  omw: { tag: 'Deploy', icon: 'pingOmw', color: '#22d3ee' },
+  assist: { tag: 'Review', icon: 'pingAssist', color: '#4ade80' },
+};
+
+const BANNER_CUE_ICON = {
+  first_blood: 'skull',
+  double: 'sparkle',
+  triple: 'sparkle',
+  quadra: 'sparkle',
+  penta: 'trophy',
+  streak: 'sparkle',
+  shutdown: 'target',
+  ace: 'trophy',
+  deadline: 'deadlineClock',
+  golden: 'goldenBug',
+  tower_down: 'tower',
+  tower_respawn: 'tower',
+  crunch: 'warn',
+  rollback: 'flag',
+  match_end: 'trophy',
+};
+
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+};
+
+function isEmojiCodePoint(cp) {
+  return (cp >= 0x1F000 && cp <= 0x1FFFF)
+    || (cp >= 0x2300 && cp <= 0x27BF)
+    || (cp >= 0x2B00 && cp <= 0x2BFF)
+    || cp === 0xFE0F
+    || cp === 0x200D;
+}
+
+function stripLeadingEmojis(str) {
+  const chars = Array.from(String(str == null ? '' : str));
+  let i = 0;
+  while (i < chars.length) {
+    const ch = chars[i];
+    const cp = ch.codePointAt(0);
+    if (ch === ' ' || ch === '\t' || isEmojiCodePoint(cp)) { i++; continue; }
+    break;
+  }
+  return chars.slice(i).join('').trim();
+}
+
+function stripAllEmojis(str) {
+  let out = '';
+  for (const ch of String(str == null ? '' : str)) {
+    if (!isEmojiCodePoint(ch.codePointAt(0))) out += ch;
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+function inferBannerCue(b) {
+  if (b && typeof b.cue === 'string' && b.cue) return b.cue;
+  const t = String((b && b.title) || '').toUpperCase();
+  if (!t) return '';
+  if (t.includes('PENTA')) return 'penta';
+  if (t.includes('QUADRA')) return 'quadra';
+  if (t.includes('TRIPLE')) return 'triple';
+  if (t.includes('DOUBLE')) return 'double';
+  if (t.includes('FIRST BLOOD')) return 'first_blood';
+  if (t.includes('SHUTDOWN')) return 'shutdown';
+  if (t === 'ACE' || t.startsWith('ACE ')) return 'ace';
+  if (t.includes('DEADLINE')) return 'deadline';
+  if (t.includes('GOLDEN BUG')) return 'golden';
+  if (t.includes('CRUNCH')) return 'crunch';
+  if (t.includes('ROLLBACK')) return 'rollback';
+  if (t.includes('TOWER') || t.includes('FIREWALL') || t.includes('RACK')) return 'tower_down';
+  return '';
+}
+
+function inferZoneName(x, y) {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return 'Map';
+  if (EPIC_SPOTS.deadline && Math.hypot(x - EPIC_SPOTS.deadline.x, y - EPIC_SPOTS.deadline.y) < 520) return 'Deadline Pit';
+  if (EPIC_SPOTS.golden && Math.hypot(x - EPIC_SPOTS.golden.x, y - EPIC_SPOTS.golden.y) < 520) return 'Golden Pit';
+  if (x < 1450 && y > 4550) return 'Startup Base';
+  if (x > 4550 && y < 1450) return 'Enterprise Base';
+  if (x < 1250 || y < 1250) return 'Top';
+  if (x > 4750 || y > 4750) return 'Bot';
+  if (Math.abs((x + y) - 6000) < 880) return 'Mid';
+  if (Math.abs(x - y) < 760) return 'River';
+  return 'Jungle';
+}
+
+export function createFeed({ source, root, left, onBannerShow = null, now: clock = () => Date.now() }) {
   const offs = [], timers = new Set();
   const later = (fn, ms) => { const t = setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); return t; };
   let dead = false;
+  const isSpec = () => !!(source && source.isSpectator);
 
   // ---- kill feed ----
   const feedEl = el('div', 'bsh-feed bsh-mono bsh-stroke'); root.appendChild(feedEl);
   const feed = [];
   function addFeed(m) {
     if (!m || !m.text) return;
-    const me = source.localId, d = el('div', me && (m.a === me || m.b === me) ? 'mine' : '', String(m.text).slice(0, 96));
+    const me = source.localId;
+    const clean = stripAllEmojis(String(m.text)).slice(0, 96);
+    if (!clean) return;
+    const d = el('div', me && (m.a === me || m.b === me) ? 'mine' : '', clean);
     if (m.color) d.style.color = m.color;
     d._born = clock(); feed.push(d); feedEl.appendChild(d);
     while (feed.length > FEED_MAX) feed.shift().remove();
@@ -29,32 +132,71 @@ export function createFeed({ source, root, left, now: clock = () => Date.now() }
   // ---- chat ----
   const chatEl = el('div', 'bsh-chat bsh-mono bsh-stroke'); root.appendChild(chatEl);
   const chatLog = el('div'); chatLog.style.cssText = 'display:flex;flex-direction:column;gap:2px';
-  const input = el('input'); input.type = 'text'; input.maxLength = 120; input.placeholder = 'Say something (Enter sends, Esc cancels). HR is watching.'; input.hidden = true;
+  const input = el('input'); input.type = 'text'; input.maxLength = 120;
+  input.placeholder = 'Say something (Enter sends, Esc cancels). HR is watching.';
+  input.hidden = true;
   chatEl.append(chatLog, input);
   const chat = [];
-  function addChat(m, mine) {
-    if (!m || !m.text) return;
-    const who = m.kind === 'bot' ? `🤖 ${m.name || 'bot'}` : (m.name || '?');
-    const d = el('div', mine ? 'mine' : '', `${who}: ${String(m.text).slice(0, 140)}`);
-    d._born = clock(); chat.push(d); chatLog.appendChild(d);
+  function pushChatNode(node) {
+    node._born = clock();
+    chat.push(node);
+    chatLog.appendChild(node);
     while (chat.length > CHAT_MAX) chat.shift().remove();
   }
-  const openChat = () => { input.hidden = false; input.value = ''; input.focus(); };
+  function addChat(m, mine) {
+    if (!m || !m.text) return;
+    const d = el('div', mine ? 'mine' : '');
+    const specBadge = m.spectator === true
+      ? `<span class="chat-spec">${hudIconHtml('spectate', 12, '#38bdf8')}<span>SPEC</span></span> `
+      : '';
+    const whoHtml = m.kind === 'bot'
+      ? `<span class="chat-bot">${hudIconHtml('bot', 12, '#8ea3b0')}<span>${esc(m.name || 'bot')}</span></span>`
+      : `<span>${esc(m.name || '?')}</span>`;
+    d.innerHTML = `${specBadge}${whoHtml}: ${esc(String(m.text).slice(0, 140))}`;
+    pushChatNode(d);
+  }
+  function addPingLog(m) {
+    const kind = PING_META[m.kind] ? m.kind : 'default';
+    const meta = PING_META[kind];
+    const sender = esc(String(m.name || 'Teammate').slice(0, 18));
+    const dest = m.targetName ? esc(String(m.targetName).slice(0, 24)) : inferZoneName(m.x, m.y);
+    const teamCss = isSpec() && (m.team === 'blue' || m.team === 'red')
+      ? (m.team === 'blue' ? '#38bdf8' : '#f87171')
+      : '';
+    const senderHtml = teamCss ? `<b style="color:${teamCss}">${sender}</b>` : `<b>${sender}</b>`;
+    const d = el('div', 'chat-ping');
+    d.innerHTML = `${hudIconHtml(meta.icon, 13, meta.color)}`
+      + `<span class="chat-ping-tag" style="color:${meta.color};border-color:${meta.color}">[${meta.tag}]</span>`
+      + `<span>${senderHtml} -&gt; ${dest}</span>`;
+    pushChatNode(d);
+  }
+  const openChat = () => {
+    input.placeholder = isSpec()
+      ? 'Spectator chat only (Enter sends, Esc cancels).'
+      : 'Say something (Enter sends, Esc cancels). HR is watching.';
+    input.hidden = false; input.value = ''; input.focus();
+  };
   const closeChat = () => { input.hidden = true; input.blur(); };
   const onInputKey = (e) => {
     e.stopPropagation(); // typing must not trigger Q/W/E/R etc. in Input.js (window listeners)
     if (e.key === 'Enter') {
       const text = input.value.trim();
       if (text) {
-        if (/^\/(rollback|ff|surrender)$/i.test(text)) startVote();
-        else if (/^\/(yes|no)$/i.test(text)) castVote(/yes/i.test(text));
+        if (!isSpec() && /^\/(rollback|ff|surrender)$/i.test(text)) startVote();
+        else if (!isSpec() && /^\/(yes|no)$/i.test(text)) castVote(/yes/i.test(text));
         else source.send('chat', { text: text.slice(0, 120) });
       }
       closeChat();
     } else if (e.key === 'Escape') closeChat();
   };
-  input.addEventListener('keydown', onInputKey); input.addEventListener('keyup', (e) => e.stopPropagation());
-  const onGlobalKey = (e) => { if (dead || e.key !== 'Enter' || !input.hidden || e.repeat) return; const t = e.target; if (t && /^(INPUT|TEXTAREA)$/.test(t.tagName)) return; openChat(); };
+  input.addEventListener('keydown', onInputKey);
+  input.addEventListener('keyup', (e) => e.stopPropagation());
+  const onGlobalKey = (e) => {
+    if (dead || e.key !== 'Enter' || !input.hidden || e.repeat) return;
+    const t = e.target;
+    if (t && /^(INPUT|TEXTAREA)$/.test(t.tagName)) return;
+    openChat();
+  };
   addEventListener('keydown', onGlobalKey);
 
   // ---- announce banner (queued) ----
@@ -67,30 +209,84 @@ export function createFeed({ source, root, left, now: clock = () => Date.now() }
     if (!bcur) nextBanner();
   }
   function nextBanner() {
-    const b = bq.shift(); if (!b || dead) { bcur = false; bannerEl.hidden = true; return; }
+    const b = bq.shift();
+    if (!b || dead) { bcur = false; bannerEl.hidden = true; delete bannerEl.dataset.cue; return; }
     bcur = true; bannerEl.hidden = false;
+    const cue = inferBannerCue(b);
+    const col = b.color || '#ffd23f';
+    const cleanTitle = stripLeadingEmojis(b.title) || stripAllEmojis(b.title) || String(b.title);
     bannerEl.className = `bsh-banner bsh-stroke show${b.big ? ' big' : ''}`;
-    bannerEl.replaceChildren(); const t = el('div', 'bt', String(b.title)); t.style.color = b.color || '#ffd23f'; bannerEl.appendChild(t);
-    if (b.sub) bannerEl.appendChild(el('div', 'bs bsh-mono', String(b.sub)));
+    if (cue) bannerEl.dataset.cue = cue; else delete bannerEl.dataset.cue;
+    bannerEl.replaceChildren();
+    const t = el('div', 'bt');
+    t.style.color = col;
+    const iconKey = BANNER_CUE_ICON[cue] || '';
+    const iconSize = b.big ? 26 : 20;
+    t.innerHTML = iconKey
+      ? `<span class="bt-badge">${hudIconHtml(iconKey, iconSize, col)}</span><span>${esc(cleanTitle)}</span>`
+      : `<span>${esc(cleanTitle)}</span>`;
+    bannerEl.appendChild(t);
+    if (b.sub) {
+      const cleanSub = stripAllEmojis(b.sub);
+      if (cleanSub) bannerEl.appendChild(el('div', 'bs bsh-mono', cleanSub));
+    }
+    try { if (typeof onBannerShow === 'function') onBannerShow({ ...b, cue, title: cleanTitle }); } catch (_) { /* ignore */ }
     later(() => { bannerEl.classList.remove('show'); bannerEl.classList.add('out'); later(nextBanner, 280); }, b.big ? 2800 : 2000);
   }
 
   // ---- toasts (max 2 visible, queue 4, dupes dropped) ----
   const toastEl = el('div', 'bsh-toasts bsh-stroke'); root.appendChild(toastEl);
   const tq = [], tvis = []; let lastT = '', lastTAt = 0;
-  function toast(text, color = '#ffffff', ms = 1600) {
-    if (!text) return; const n = clock();
+  function toast(msgOrObj, color, iconOrMs, msArg) {
+    let text = '', icon = '', col = color, ms = 1600;
+    if (msgOrObj && typeof msgOrObj === 'object') {
+      text = String(msgOrObj.text || '');
+      icon = typeof msgOrObj.icon === 'string' ? msgOrObj.icon : '';
+      if (col == null && msgOrObj.color) col = msgOrObj.color;
+      if (typeof iconOrMs === 'number') ms = iconOrMs;
+      else if (typeof msArg === 'number') ms = msArg;
+      else if (typeof msgOrObj.ms === 'number') ms = msgOrObj.ms;
+    } else {
+      text = String(msgOrObj == null ? '' : msgOrObj);
+      if (typeof iconOrMs === 'string') {
+        icon = iconOrMs;
+        if (typeof msArg === 'number') ms = msArg;
+      } else if (typeof iconOrMs === 'number') {
+        ms = iconOrMs;
+      }
+    }
+    text = stripAllEmojis(text);
+    if (!text) return;
+    col = col || '#ffffff';
+    const n = clock();
     if (lastT === text && n - lastTAt < 700) return;
-    if (tvis.some((t) => t._text === text) || tq.some((q) => q.text === text)) return;
-    lastT = text; lastTAt = n; tq.push({ text: String(text), color, ms });
+    if (tvis.some((x) => x._text === text) || tq.some((q) => q.text === text)) return;
+    lastT = text; lastTAt = n;
+    tq.push({ text, color: col, icon, ms });
     while (tq.length > 4) tq.shift();
     pump();
   }
   function pump() {
     while (!dead && tvis.length < 2 && tq.length) {
-      const q = tq.shift(), d = el('div', '', q.text); d.style.color = q.color; d._text = q.text;
+      const q = tq.shift();
+      const d = el('div', 'bsh-toast-item');
+      d.style.color = q.color;
+      d._text = q.text;
+      if (q.icon) {
+        d.innerHTML = `${hudIconHtml(q.icon, 14, q.color)}<span>${esc(q.text)}</span>`;
+      } else {
+        d.textContent = q.text;
+      }
       tvis.push(d); toastEl.appendChild(d);
-      later(() => { d.style.opacity = '0'; later(() => { const i = tvis.indexOf(d); if (i >= 0) tvis.splice(i, 1); d.remove(); pump(); }, 220); }, tq.length ? Math.min(q.ms, 1100) : q.ms);
+      later(() => {
+        d.style.opacity = '0';
+        later(() => {
+          const i = tvis.indexOf(d);
+          if (i >= 0) tvis.splice(i, 1);
+          d.remove();
+          pump();
+        }, 220);
+      }, tq.length ? Math.min(q.ms, 1100) : q.ms);
     }
   }
 
@@ -99,42 +295,61 @@ export function createFeed({ source, root, left, now: clock = () => Date.now() }
   const tipEl = el('div', 'bsh-card bsh-tip'); tipEl.hidden = true; left.appendChild(tipEl);
   let tipTimer = 0;
   function tip(text, ms = 7000) {
-    if (!text) return; tipEl.textContent = String(text); tipEl.hidden = !!(vote && !voteEl.hidden);
+    if (!text) return;
+    tipEl.textContent = stripAllEmojis(text);
+    tipEl.hidden = !!(vote && !voteEl.hidden);
     tipEl._want = true; clearTimeout(tipTimer); timers.delete(tipTimer);
     tipTimer = later(() => { tipEl._want = false; tipEl.hidden = true; }, ms);
   }
-  function setStatus(text, color) { status.textContent = text || ''; if (color) status.style.color = color; }
+  function setStatus(text, color) { status.textContent = text ? stripAllEmojis(text) : ''; if (color) status.style.color = color; }
 
   // ---- vote prompt ----
   const voteEl = el('div', 'bsh-card bsh-vote'); voteEl.hidden = true;
-  voteEl.innerHTML = '<div class="vby"></div><div class="vcount bsh-mono"></div><div class="bsh-vbar"><i></i></div><div class="bsh-vbtns"><button class="bsh-btn yes">✔ YES (Y)</button><button class="bsh-btn no">✖ NO (N)</button></div><div class="bsh-vmine"></div>';
+  voteEl.innerHTML = `<div class="vby"></div><div class="vcount bsh-mono"></div><div class="bsh-vbar"><i></i></div>`
+    + `<div class="bsh-vbtns">`
+    + `<button class="bsh-btn yes">${hudIconHtml('check', 13, '#7ed957')}<span>YES (Y)</span></button>`
+    + `<button class="bsh-btn no">${hudIconHtml('close', 13, '#ff6b6b')}<span>NO (N)</span></button>`
+    + `</div><div class="bsh-vmine"></div>`;
   left.appendChild(voteEl);
   const vby = voteEl.querySelector('.vby'), vcount = voteEl.querySelector('.vcount'), vbar = voteEl.querySelector('.bsh-vbar > i'), vmine = voteEl.querySelector('.bsh-vmine');
   const btnYes = voteEl.querySelector('.yes'), btnNo = voteEl.querySelector('.no');
-  const rbBtn = el('button', 'bsh-btn bsh-rollback', '🏳 ROLLBACK'); rbBtn.title = 'Ask the team to roll back to last Friday\'s build'; rbBtn.hidden = true; left.appendChild(rbBtn);
+  const rbBtn = el('button', 'bsh-btn bsh-rollback');
+  rbBtn.innerHTML = `${hudIconHtml('flag', 13, '#ffb347')}<span>ROLLBACK</span>`;
+  rbBtn.title = "Ask the team to roll back to last Friday's build";
+  rbBtn.hidden = true; left.appendChild(rbBtn);
   let vote = null, mine = null, reqAt = 0;
   function castVote(yes) {
-    if (!vote || mine != null || source.kind === 'offline') return;
+    if (!vote || mine != null || source.kind === 'offline' || isSpec()) return;
     mine = !!yes; source.send('vote', { yes: !!yes }); renderVote();
   }
   function startVote() {
-    if (source.kind === 'offline') { toast('🏳 No rollbacks in practice. The bots never give up.', '#ffb347'); return; }
-    if (vote) { if (mine == null) castVote(true); else toast('🏳 You already voted', '#ffb347'); return; }
+    if (isSpec()) return;
+    if (source.kind === 'offline') { toast('No rollbacks in practice. The bots never give up.', '#ffb347', 'flag'); return; }
+    if (vote) { if (mine == null) castVote(true); else toast('You already voted', '#ffb347', 'flag'); return; }
     reqAt = Date.now(); mine = true; source.send('vote', { yes: true });
   }
   btnYes.onclick = () => castVote(true); btnNo.onclick = () => castVote(false); rbBtn.onclick = startVote;
   function renderVote() {
     const open = !!vote; voteEl.hidden = !open; if (open) tipEl.hidden = true;
     if (!open) { if (tipEl._want) tipEl.hidden = false; return; }
-    const can = mine == null; btnYes.hidden = btnNo.hidden = !can;
-    vby.textContent = `${String(vote.by || 'Someone').slice(0, 18)} wants last Friday's build back`;
-    vcount.textContent = `✔ ${vote.yes | 0} / ${vote.need | 0} needed   ✖ ${vote.no | 0}`;
+    const can = mine == null && !isSpec();
+    btnYes.hidden = btnNo.hidden = !can;
+    vby.innerHTML = `${hudIconHtml('flag', 13, '#ffb347')}<span>${esc(String(vote.by || 'Someone').slice(0, 18))} wants last Friday's build back</span>`;
+    vcount.innerHTML = `${hudIconHtml('check', 12, '#7ed957')}<span>${vote.yes | 0} / ${vote.need | 0} needed</span>`
+      + `<span class="vsep"></span>${hudIconHtml('close', 12, '#ff6b6b')}<span>${vote.no | 0}</span>`;
     const lm = Math.max(0, vote.endsAt - source.srvNow());
     vbar.style.width = `${Math.max(0, Math.min(1, lm / VOTE_MS)) * 100}%`;
-    vmine.textContent = mine == null ? '' : `you ${mine === 'voted' ? 'already voted' : mine ? 'voted ✔ yes' : 'voted ✖ no'} · ${Math.ceil(lm / 1000)}s left`;
+    if (isSpec() || mine == null) {
+      vmine.textContent = isSpec() ? `${Math.ceil(lm / 1000)}s left` : '';
+    } else if (mine === 'voted') {
+      vmine.textContent = `you already voted · ${Math.ceil(lm / 1000)}s left`;
+    } else {
+      const ic = mine ? hudIconHtml('check', 11, '#7ed957') : hudIconHtml('close', 11, '#ff6b6b');
+      vmine.innerHTML = `you voted ${ic} ${mine ? 'yes' : 'no'} · ${Math.ceil(lm / 1000)}s left`;
+    }
   }
   const onVoteKey = (e) => {
-    if (dead || !vote || (e.target && /^(INPUT|TEXTAREA)$/.test(e.target.tagName))) return;
+    if (dead || !vote || isSpec() || (e.target && /^(INPUT|TEXTAREA)$/.test(e.target.tagName))) return;
     if (e.code === 'KeyY' || e.code === 'KeyN') {
       e.stopPropagation();
       if (mine == null) castVote(e.code === 'KeyY');
@@ -145,27 +360,55 @@ export function createFeed({ source, root, left, now: clock = () => Date.now() }
   // ---- source subscriptions (every callback guarded) ----
   const sub = (type, fn) => { const off = source.on(type, (m) => { if (dead) return; fn(m); }); if (typeof off === 'function') offs.push(off); };
   sub('feed', addFeed);
-  sub('announce', (m) => banner({ title: m && m.title, sub: m && m.sub, color: m && m.color, big: !!(m && m.big) }));
+  sub('announce', (m) => banner({
+    title: m && m.title,
+    sub: m && m.sub,
+    color: m && m.color,
+    big: !!(m && m.big),
+    cue: m && m.cue,
+    team: m && m.team,
+  }));
   sub('chat', (m) => addChat(m, !!source.localId && m && m.sid === source.localId));
   sub('chatHistory', (m) => { if (Array.isArray(m)) for (const c of m.slice(-5)) addChat(c); });
+  sub('ping', (m) => {
+    if (!m) return;
+    if (m.denied === true) {
+      toast('Ping throttled -- wait 1.5s', '#f5b841', 'warn', 1700);
+      return;
+    }
+    if (Number.isFinite(m.x) && Number.isFinite(m.y)) addPingLog(m);
+  });
   sub('dummyDps', (m) => setStatus(`DUMMY · Hit: ${m.dmg} · 3s: ${m.total} · DPS: ${m.dps}`, '#7ed957'));
   sub('vote', (m) => {
     if (!m || !Number.isFinite(m.endsAt)) return;
     const fresh = !vote || vote.endsAt !== m.endsAt;
-    if (m.mine === true) mine = typeof mine === 'boolean' ? mine : 'voted'; else if (m.mine === false) mine = null; else if (fresh) mine = Date.now() - reqAt < 4000 ? true : null;
-    if (fresh && !(Date.now() - reqAt < 4000 || m.mine === true)) banner({ title: '🏳 ROLLBACK THE RELEASE?', sub: `${String(m.by || 'A teammate').slice(0, 18)} wants last Friday's build back (${m.yes | 0}/${m.need | 0})`, color: '#ffb347' });
-    vote = { yes: m.yes | 0, no: m.no | 0, need: m.need | 0 || 4, endsAt: m.endsAt, by: m.by }; renderVote();
+    if (m.mine === true) mine = typeof mine === 'boolean' ? mine : 'voted';
+    else if (m.mine === false) mine = null;
+    else if (fresh) mine = Date.now() - reqAt < 4000 ? true : null;
+    if (fresh && !(Date.now() - reqAt < 4000 || m.mine === true)) {
+      banner({
+        cue: 'rollback',
+        title: 'ROLLBACK THE RELEASE?',
+        sub: `${String(m.by || 'A teammate').slice(0, 18)} wants last Friday's build back (${m.yes | 0}/${m.need | 0})`,
+        color: '#ffb347',
+      });
+    }
+    vote = { yes: m.yes | 0, no: m.no | 0, need: m.need | 0 || 4, endsAt: m.endsAt, by: m.by };
+    renderVote();
   });
   sub('voteEnd', (m) => {
     const was = vote; vote = null; mine = null; renderVote();
-    if (m && m.passed) toast("🔙 Rollback approved. Shipping last Friday's build.", '#ffb347', 2400);
-    else if (was) toast('Rollback rejected. The sprint continues 😩', '#ffd23f', 2400);
+    if (m && m.passed) toast("Rollback approved. Shipping last Friday's build.", '#ffb347', 'swap', 2400);
+    else if (was) toast('Rollback rejected. The sprint continues.', '#ffd23f', 'flag', 2400);
   });
-  sub('voteDeny', (m) => { toast(VOTE_DENY[m && m.reason] || '🏳 Rollback not possible right now', '#ffb347', 2200); if (!vote) mine = null; });
+  sub('voteDeny', (m) => {
+    toast(VOTE_DENY[m && m.reason] || 'Rollback not possible right now', '#ffb347', 'flag', 2200);
+    if (!vote) mine = null;
+  });
 
   return {
     toast, tip, setStatus, banner, castVote, startVote,
-    /** per-update tick: expire feed/chat, refresh vote timer, show the ROLLBACK button (online, playing, no vote) */
+    /** per-update tick: expire feed/chat, refresh vote timer, show the ROLLBACK button (online, playing, no vote, non-spectator) */
     update(phase, srvNow) {
       const n = clock();
       while (feed.length && n - feed[0]._born > FEED_TTL) { const d = feed.shift(); d.classList.add('bsh-fade'); later(() => d.remove(), 300); }
@@ -173,7 +416,7 @@ export function createFeed({ source, root, left, now: clock = () => Date.now() }
       if (vote) { if (srvNow > vote.endsAt + 2500 || phase !== 'playing') { vote = null; mine = null; } renderVote(); }
       const st = source.state && source.state();
       const elapsed = st && st.startedAt ? (srvNow - st.startedAt) : 0;
-      rbBtn.hidden = !(phase === 'playing' && source.kind !== 'offline' && !vote && elapsed >= ROLLBACK_FROM_MS);
+      rbBtn.hidden = !(phase === 'playing' && source.kind !== 'offline' && !isSpec() && !vote && elapsed >= ROLLBACK_FROM_MS);
     },
     dispose() {
       dead = true; offs.forEach((o) => { try { o(); } catch (_) { /* ignore */ } }); offs.length = 0;

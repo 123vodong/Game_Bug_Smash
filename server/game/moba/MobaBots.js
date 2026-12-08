@@ -116,7 +116,7 @@ export class MobaBots {
     this.k = BOT_SKILL[this.skillLevel];
   }
 
-  _newPlan() { return { epic: null, epicSince: 0, epicCooldownUntil: 0, defend: null, group: null, groupUntil: 0 }; }
+  _newPlan() { return { epic: null, epicSince: 0, epicCooldownUntil: 0, defend: null, group: null, groupUntil: 0, pingCdUntil: 0 }; }
 
   get count() { return this.brains.size; }
   isBot(sid) { return this.brains.has(sid); }
@@ -297,6 +297,14 @@ export class MobaBots {
     if (this._shouldRetreat(b, ch, ctx)) { b.lastMode = 'retreat'; this._retreat(b, ch, ctx, now); return; }
     if (this._shouldRecallToShop(b, ch, ctx, now)) { b.lastMode = 'shop'; this._recall(b, ch, now); return; }
 
+    if (ch._pingDanger && now >= ch._pingDanger.until) ch._pingDanger = null;
+    if (ch._pingGoal && now >= ch._pingGoal.until) ch._pingGoal = null;
+    if (ch._pingDanger && Math.hypot(ch.x - ch._pingDanger.x, ch.y - ch._pingDanger.y) <= 1050) {
+      b.lastMode = 'ping_danger';
+      this._move(b, ch, ...this._awayFrom(ch, ch._pingDanger, 500));
+      return;
+    }
+
     this._snipe(b, ch, now);
     const foe = this._pickFight(b, ch, ctx, now);
     const danger = this._danger(ch, ctx);
@@ -307,6 +315,16 @@ export class MobaBots {
     }
     if (foe) { b.lastMode = 'fight'; this._engage(b, ch, foe, ctx, now); return; }
     if (cvWalk(this, b, ch, ctx)) { b.lastMode = 'cv'; return; } // batch 2: Recruiter walks over her CVs
+
+    if (ch._pingGoal) {
+      if (Math.hypot(ch.x - ch._pingGoal.x, ch.y - ch._pingGoal.y) <= 220) {
+        ch._pingGoal = null;
+      } else if (!this._enemyTowerAt(ch._pingGoal.x, ch._pingGoal.y, ch.team, 0)) {
+        b.lastMode = 'ping_assist';
+        this._move(b, ch, ch._pingGoal.x, ch._pingGoal.y);
+        return;
+      }
+    }
 
     b.lastMode = 'objective';
     if (this._objective(b, ch, ctx, now)) return;
@@ -1691,6 +1709,8 @@ export class MobaBots {
   }
 
   onChampDeath(victim, killer) {
+    victim._pingGoal = null;
+    victim._pingDanger = null;
     if (!victim.isBot) {
       const log = this._humanDeaths.get(victim.id) || [];
       log.push(Date.now());
@@ -1765,6 +1785,46 @@ export class MobaBots {
     if (!ch) return;
     const mate = this._randomBot((x) => !x.silent && this.room.champs.get(x.sid)?.team === ch.team);
     if (mate) this._say(mate.sid, fill(pick(BOT_TEAM_LINES.handback), { b: ch.name }), 0.6);
+  }
+
+  /** React to allied tactical pings on standard, advanced, and expert tiers (10 s per-team cooldown). */
+  onTeamPing(team, payload, now = Date.now()) {
+    if (this.skillLevel !== 'standard' && this.skillLevel !== 'advanced' && this.skillLevel !== 'expert') return;
+    const plan = this.plans[team];
+    if (!plan || !payload || now < (plan.pingCdUntil || 0)) return;
+    const { kind, x, y } = payload;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (kind === 'assist' || kind === 'omw') {
+      const limit = this.skillLevel === 'standard' ? 1 : 2;
+      const cands = [];
+      for (const b of this.brains.values()) {
+        const ch = this.room.champs.get(b.sid);
+        if (!ch || ch.dead || ch.team !== team || ch.recallUntil > 0 || hpPct(ch) <= 0.45) continue;
+        if (this._enemyTowerAt(ch.x, ch.y, team, 0)) continue;
+        const d = Math.hypot(ch.x - x, ch.y - y);
+        if (d <= 1800) cands.push({ ch, d });
+      }
+      if (!cands.length) return;
+      cands.sort((a, b) => a.d - b.d);
+      const count = Math.min(limit, cands.length);
+      for (let i = 0; i < count; i++) {
+        cands[i].ch._pingGoal = { kind, x, y, until: now + 6000 };
+        cands[i].ch._pingDanger = null;
+      }
+      plan.pingCdUntil = now + 10000;
+    } else if (kind === 'danger') {
+      let reacted = 0;
+      for (const b of this.brains.values()) {
+        const ch = this.room.champs.get(b.sid);
+        if (!ch || ch.dead || ch.team !== team) continue;
+        if (Math.hypot(ch.x - x, ch.y - y) <= 900) {
+          ch._pingDanger = { x, y, until: now + 4000 };
+          ch._pingGoal = null;
+          reacted++;
+        }
+      }
+      if (reacted > 0) plan.pingCdUntil = now + 10000;
+    }
   }
 
   /** A human said something — maybe a bot answers (same rules as the arena bots). */
