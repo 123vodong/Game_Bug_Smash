@@ -1,31 +1,152 @@
-// units/structures.js - towers = blinking server racks + team beacon; cores = Production Server cabinet with a glowing screen;
-// destroyed = smoking rubble. Drawn through instanced batches (geometry in bugs.js, LED blink/glow in geo.js patchFx).
-// Also draws pooled overlays per scene: enemy attack-range rings, live tower targeting laser beams, and invulnerable shield domes.
+// units/structures.js - Server-rack towers, Production Core Nexus, progressive damage states, rubble, and VFX-root overlays.
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
+//
+// Drawn through zero-allocation InstancedMesh batches (geometry in bugs.js, LED/glow animation in geo.js patchFx).
+// Pooled overlays (range rings, targeting laser beams, invulnerable hex-firewall domes) mount in vfxRootGroup.
 import * as THREE from 'three';
 import { TOWER, CORE } from '../../../shared/moba/rules.js';
 import { S, TEAM_COL } from '../world/ground.js';
 
 const _c = new THREE.Color();
-const _vA = new THREE.Vector3(), _vB = new THREE.Vector3(), _vDir = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
+const _bodyCol = new THREE.Color();
+const _charCol = new THREE.Color(0x3a404e);
+const _vA = new THREE.Vector3();
+const _vB = new THREE.Vector3();
+const _vDir = new THREE.Vector3();
+const _up = new THREE.Vector3(0, 1, 0);
+
 const RANGE_WARN_PAD = 320;
 const scenePools = new WeakMap();
 
-function getOverlayPool(scene) {
-  if (!scene) return null;
-  let p = scenePools.get(scene);
+const RING_VERT = `
+varying vec2 vUv;
+void main() {
+  vUv = uv * 2.0 - 1.0;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`;
+
+const RING_FRAG = `
+precision highp float;
+uniform vec3 uColor;
+uniform float uAlpha;
+uniform float uTime;
+uniform float uDanger;
+varying vec2 vUv;
+void main() {
+  float r = length(vUv);
+  if (r > 1.0) discard;
+  float ang = atan(vUv.y, vUv.x);
+  // Crisp outer perimeter ring + subtle inner warning hairline
+  float outer = smoothstep(0.955, 0.972, r) * (1.0 - smoothstep(0.988, 1.0, r));
+  float inner = smoothstep(0.915, 0.924, r) * (1.0 - smoothstep(0.930, 0.940, r)) * 0.45;
+  // 36 radial tactical ticks around the perimeter
+  float tick = step(0.62, fract((ang / 6.2831853 + 0.5) * 36.0));
+  float tickBand = smoothstep(0.932, 0.940, r) * (1.0 - smoothstep(0.956, 0.964, r)) * tick * 0.55;
+  // Subtle rotating radar sweep when local champion is targeted
+  float sweep = pow(max(0.0001, 0.5 + 0.5 * sin(ang - uTime * 4.5)), 4.0) * uDanger * 0.22;
+  float wash = smoothstep(0.60, 0.96, r) * (0.05 + 0.10 * uDanger) + sweep * smoothstep(0.35, 0.95, r);
+  float a = clamp((outer + inner + tickBand + wash) * uAlpha, 0.0, 0.95);
+  if (a < 0.005) discard;
+  vec3 col = uColor * (1.0 + outer * 0.25 * uDanger);
+  gl_FragColor = vec4(col, a);
+}`;
+
+const BEAM_VERT = `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`;
+
+const BEAM_FRAG = `
+precision highp float;
+uniform vec3 uColor;
+uniform float uTime;
+uniform float uIntensity;
+uniform float uSpeed;
+varying vec2 vUv;
+void main() {
+  // Cylinder radial fade across vUv.x + marching energy dashes streaming from emitter (vUv.y = 0) to target (vUv.y = 1)
+  float radial = sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265);
+  float core = pow(max(0.0001, radial), 2.4);
+  float sheath = pow(max(0.0001, radial), 0.7) * 0.35;
+  float dash = 0.55 + 0.45 * sin(vUv.y * 28.0 - uTime * uSpeed);
+  float endFade = smoothstep(0.0, 0.06, vUv.y) * (1.0 - smoothstep(0.94, 1.0, vUv.y));
+  vec3 col = mix(uColor * 0.65, vec3(1.0, 0.94, 0.90), core * 0.48) * uIntensity * dash;
+  float a = clamp((core * 0.92 + sheath) * endFade, 0.0, 1.0);
+  gl_FragColor = vec4(col * a, a);
+}`;
+
+const DOME_VERT = `
+varying vec3 vNorm;
+varying vec3 vView;
+varying vec3 vLocal;
+void main() {
+  vLocal = position;
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vNorm = normalize(normalMatrix * normal + vec3(1e-5));
+  vView = normalize(-mv.xyz + vec3(1e-5));
+  gl_Position = projectionMatrix * mv;
+}`;
+
+const DOME_FRAG = `
+precision highp float;
+uniform vec3 uColor;
+uniform float uTime;
+uniform float uOpacity;
+varying vec3 vNorm;
+varying vec3 vView;
+varying vec3 vLocal;
+void main() {
+  float ndv = abs(dot(normalize(vNorm + vec3(1e-5)), normalize(vView + vec3(1e-5))));
+  float fresnel = pow(max(0.0001, 1.0 - ndv), 2.1);
+  // Crisp architectural hex/diamond firewall lattice on hemisphere
+  float ang = atan(vLocal.z, vLocal.x);
+  vec2 p = vec2(ang * 3.1831, vLocal.y * 8.5);
+  float g1 = abs(fract(p.x + p.y * 0.5) - 0.5);
+  float g2 = abs(fract(p.x - p.y * 0.5) - 0.5);
+  float g3 = abs(fract(p.y) - 0.5);
+  float edge = 1.0 - smoothstep(0.41, 0.49, max(max(g1, g2), g3));
+  float scan = 0.85 + 0.15 * sin(vLocal.y * 14.0 - uTime * 3.2);
+  float alpha = clamp((fresnel * 0.68 + edge * 0.24 + 0.05) * uOpacity * scan, 0.0, 0.72);
+  // Keep luminance <= 0.85 so invulnerable shield frames cleanly without blinding bloom
+  vec3 col = uColor * min(0.85, 0.58 + fresnel * 0.27);
+  gl_FragColor = vec4(col, alpha);
+}`;
+
+function resolveOverlayRoot(b, overrideRoot) {
+  if (overrideRoot) return overrideRoot;
+  const host = b && b.tBody && b.tBody.inst && b.tBody.inst.parent;
+  if (!host) return null;
+  const root = host.parent || host;
+  if (root && typeof root.getObjectByName === 'function') {
+    const vfx = root.getObjectByName('vfx-root');
+    if (vfx) return vfx;
+  }
+  return host;
+}
+
+function getOverlayPool(overlayRoot) {
+  if (!overlayRoot) return null;
+  let p = scenePools.get(overlayRoot);
   if (!p) {
     const group = new THREE.Group();
     group.name = 'structure-overlays';
-    scene.add(group);
+    overlayRoot.add(group);
     p = {
       group,
-      ringGeo: new THREE.RingGeometry(0.955, 1.0, 56).rotateX(-Math.PI / 2),
-      beamGeo: new THREE.CylinderGeometry(0.036, 0.036, 1, 6),
-      domeGeo: new THREE.SphereGeometry(1, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.62),
-      rings: [], beams: [], domes: [],
-      ri: 0, bi: 0, di: 0,
+      ringGeo: new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2),
+      beamGeo: new THREE.CylinderGeometry(0.048, 0.048, 1, 8, 1, true),
+      domeGeo: new THREE.SphereGeometry(1, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.60),
+      rings: [],
+      beams: [],
+      domes: [],
+      turretYaw: new Map(),
+      ri: 0,
+      bi: 0,
+      di: 0,
     };
-    scenePools.set(scene, p);
+    scenePools.set(overlayRoot, p);
   }
   p.ri = p.bi = p.di = 0;
   return p;
@@ -34,11 +155,25 @@ function getOverlayPool(scene) {
 function nextRing(p) {
   let m = p.rings[p.ri++];
   if (!m) {
-    m = new THREE.Mesh(p.ringGeo, new THREE.MeshBasicMaterial({
-      color: 0xff4a4a, transparent: true, opacity: 0.25, side: THREE.DoubleSide, depthWrite: false, toneMapped: false,
-    }));
-    m.renderOrder = 10; m.frustumCulled = false;
-    p.group.add(m); p.rings.push(m);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(0xff4a4a) },
+        uAlpha: { value: 0.35 },
+        uTime: { value: 0 },
+        uDanger: { value: 0 },
+      },
+      vertexShader: RING_VERT,
+      fragmentShader: RING_FRAG,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    m = new THREE.Mesh(p.ringGeo, mat);
+    m.renderOrder = 10;
+    m.frustumCulled = false;
+    p.group.add(m);
+    p.rings.push(m);
   }
   m.visible = true;
   return m;
@@ -47,11 +182,26 @@ function nextRing(p) {
 function nextBeam(p) {
   let m = p.beams[p.bi++];
   if (!m) {
-    m = new THREE.Mesh(p.beamGeo, new THREE.MeshBasicMaterial({
-      color: 0xff3b3b, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
-    }));
-    m.renderOrder = 14; m.frustumCulled = false;
-    p.group.add(m); p.beams.push(m);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(0xff3040) },
+        uTime: { value: 0 },
+        uIntensity: { value: 1.45 },
+        uSpeed: { value: 18.0 },
+      },
+      vertexShader: BEAM_VERT,
+      fragmentShader: BEAM_FRAG,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    m = new THREE.Mesh(p.beamGeo, mat);
+    m.renderOrder = 14;
+    m.frustumCulled = false;
+    p.group.add(m);
+    p.beams.push(m);
   }
   m.visible = true;
   return m;
@@ -60,11 +210,25 @@ function nextBeam(p) {
 function nextDome(p) {
   let m = p.domes[p.di++];
   if (!m) {
-    m = new THREE.Mesh(p.domeGeo, new THREE.MeshBasicMaterial({
-      color: 0x39e8ff, transparent: true, opacity: 0.22, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
-    }));
-    m.renderOrder = 11; m.frustumCulled = false;
-    p.group.add(m); p.domes.push(m);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(0x39c8ff) },
+        uTime: { value: 0 },
+        uOpacity: { value: 0.65 },
+      },
+      vertexShader: DOME_VERT,
+      fragmentShader: DOME_FRAG,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: true,
+    });
+    m = new THREE.Mesh(p.domeGeo, mat);
+    m.renderOrder = 11;
+    m.frustumCulled = false;
+    p.group.add(m);
+    p.domes.push(m);
   }
   m.visible = true;
   return m;
@@ -77,49 +241,194 @@ function findTarget(st, tid) {
     || null;
 }
 
-function smoke(b, x, z, t, k, seed) {
-  for (let i = 0; i < 3; i++) {
-    const ph = (t * 0.35 + i / 3 + seed * 0.013) % 1, sc = (0.35 + ph * 0.9) * (1 - ph * 0.55) * k;
-    _c.setRGB(0.33, 0.34, 0.38).multiplyScalar(1 - ph * 0.45);
-    b.smoke.add(x + ph * 0.3 * k + Math.sin(t + i) * 0.05, (0.35 + ph * 1.7) * k, z + Math.cos(t * 0.7 + i) * 0.05, ph * 3, sc, sc, sc, _c);
+function emitSmokePlume(b, x, y0, z, t, scale, seed, count, warmEmber) {
+  for (let i = 0; i < count; i++) {
+    const ph = (t * 0.42 + i / count + seed * 0.017) % 1;
+    const sc = (0.28 + ph * 0.85) * (1 - ph * 0.52) * scale;
+    if (warmEmber && i === 0 && ph < 0.25) {
+      _c.setRGB(0.95, 0.46, 0.16);
+    } else {
+      const shade = 0.28 * (1 - ph * 0.42);
+      _c.setRGB(shade, shade * 1.03, shade * 1.12);
+    }
+    b.smoke.add(
+      x + ph * 0.28 * scale + Math.sin(t * 1.4 + i * 2.1 + seed) * 0.06,
+      y0 + ph * 1.55 * scale,
+      z + Math.cos(t * 1.1 + i * 1.7 + seed) * 0.06,
+      ph * 3.1 + seed,
+      sc,
+      sc,
+      sc,
+      _c,
+    );
   }
 }
 
-/** st: state with .structures; b: batches from makeBatches; hp: HpBars; flashes: Map id->secs left; myTeam: for bar colour */
-export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols) {
+function emitChassisSpark(b, x, y, z, t, seed) {
+  const pulse = Math.sin(t * 19.0 + seed * 5.3);
+  if (pulse < 0.72) return;
+  const sc = 0.22 + (pulse - 0.72) * 0.65;
+  const isCyan = Math.sin(t * 7.3 + seed) > 0;
+  _c.setHex(isCyan ? 0x72f6ff : 0xffc842);
+  b.smoke.add(x, y, z, t * 8.0, sc, sc, sc, _c);
+}
+
+/**
+ * Synchronize all towers, Production Cores, progressive damage states, rubble, and pooled overlays.
+ * st: state with .structures; b: batches from makeBatches; hp: HpBars; flashes: Map id->secs left; myTeam: team key.
+ */
+export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayRootArg = null) {
   if (!st.structures || !st.structures.forEach) return;
-  const scene = b && b.tBody && b.tBody.inst && b.tBody.inst.parent;
-  const pool = getOverlayPool(scene);
+  const overlayRoot = resolveOverlayRoot(b, overlayRootArg);
+  const pool = getOverlayPool(overlayRoot);
   const myId = (typeof window !== 'undefined' && window.__three && window.__three.source && window.__three.source.localId) || null;
   const me = myId && st.champions && st.champions.get ? st.champions.get(myId) : null;
 
   st.structures.forEach((s, key) => {
     const id = s.id || key;
-    const col = TEAM_COL[s.team] || TEAM_COL.neutral, dead = s.alive === false || s.hp <= 0;
-    const isCore = s.kind === 'core', x = s.x * S, z = s.y * S;
-    const pulse = 0.75 + 0.25 * Math.sin(t * 2.2 + s.x);
-    const f = Math.max(0, flashes.get(id) || 0); if (f > 0) flashes.set(id, f - dt);
+    const col = TEAM_COL[s.team] || TEAM_COL.neutral;
+    const dead = s.alive === false || s.hp <= 0;
+    const isCore = s.kind === 'core';
+    const x = s.x * S;
+    const z = s.y * S;
+    const seed = s.x * 0.031 + s.y * 0.017;
+    const hpRatio = Math.max(0, Math.min(1, s.maxHp > 0 ? s.hp / s.maxHp : 1));
+    const pulse = 0.75 + 0.25 * Math.sin(t * 2.2 + seed);
+
+    const f = Math.max(0, flashes.get(id) || 0);
+    if (f > 0) flashes.set(id, Math.max(0, f - dt));
     const fl = f / 0.14;
-    const bodyCol = s.team === 'blue' ? 0xa8c4ff : 0xffb4bc;
-    if (dead) {
-      const k = isCore ? 2.4 : 1.45;
-      b.rubble.add(x, 0, z, s.x * 0.37, k, k, k, 0xbfc3d0, fl);
-      smoke(b, x, z, t, isCore ? 1.45 : 0.95, s.x * 0.1 + s.y * 0.1);
-    } else if (isCore) {
-      b.cBody.add(x, 0, z, 0, 1.1, 1.1, 1.1, bodyCol, fl);
-      b.cCrystal.add(x, 0.1 * Math.sin(t * 1.5), z, t * 0.8, 1.1, 1.1, 1.1, _c.set(col).multiplyScalar(s.invulnerable ? 0.35 : 1.2 * pulse));
-    } else {
-      b.tBody.add(x, 0, z, 0, 1.0, 1.0, 1.0, bodyCol, fl);
-      _c.set(col).multiplyScalar(s.invulnerable ? 0.3 : 1.25 * pulse);
-      b.tCrystal.add(x, 0.05 * Math.sin(t * 2 + s.x), z, t * 1.2, 1.0, 1.0, 1.0, _c);
-      _c.multiplyScalar(0.8);
-      b.tRing.add(x, 0, z, t * 2.4, 1.0, 1.0, 1.0, _c);
+
+    const baseBodyHex = s.team === 'blue' ? 0xa4c6ff : 0xffaeb8;
+    _bodyCol.setHex(baseBodyHex);
+    if (!dead && hpRatio < 0.60) {
+      const charAmt = ((0.60 - hpRatio) / 0.60) * 0.34;
+      _bodyCol.lerp(_charCol, charAmt);
     }
-    if (!dead && s.hp < s.maxHp) hp.add(x, isCore ? 4.3 : 5.3, z, isCore ? 2.4 : 1.8, 0.13, s.hp / s.maxHp, s.team === myTeam ? cols.ally : cols.foe);
+
+    // Resolve live attack target (if any) once so both optical turret head and targeting laser share it
+    let tgt = null;
+    if (!dead && s.targetId) {
+      const cand = findTarget(st, s.targetId);
+      if (cand && Number.isFinite(cand.x) && Number.isFinite(cand.y) && !cand.dead && cand.alive !== false) {
+        tgt = cand;
+      }
+    }
+
+    if (dead) {
+      const k = isCore ? 2.25 : 1.38;
+      b.rubble.add(x, 0, z, seed * 3.7, k, k, k, 0xbec4d2, fl);
+      emitSmokePlume(b, x, 0.24, z, t, isCore ? 1.45 : 0.92, seed, 3, true);
+    } else if (isCore) {
+      const coreScale = 1.1;
+      b.cBody.add(x, 0, z, 0, coreScale, coreScale, coreScale, _bodyCol, fl);
+      const bobY = 0.08 * Math.sin(t * 1.6 + seed);
+      const crystalMult = s.invulnerable ? 0.42 : (1.28 + 0.24 * pulse);
+      _c.set(col).multiplyScalar(crystalMult);
+      b.cCrystal.add(x, bobY, z, t * 0.72, coreScale, coreScale, coreScale, _c);
+
+      // Counter-rotating tilted holographic uptime rings around Production Core reactor prism
+      if (b.cRings) {
+        const ringY = (2.72 + bobY) * coreScale;
+        const ringHex = !s.invulnerable && hpRatio < 0.35 ? 0xff4654 : col;
+        const ringMult = s.invulnerable ? 0.32 : (0.95 + 0.22 * pulse);
+        _c.set(ringHex).multiplyScalar(ringMult);
+        b.cRings.add(x, ringY, z - 0.02 * coreScale, t * 0.75 + seed, 1.14, 1.14, 1.14, _c, 0, 0.38, 0.06);
+        _c.multiplyScalar(0.85);
+        b.cRings.add(x, ringY, z - 0.02 * coreScale, -t * 1.15 - seed, 0.90, 0.90, 0.90, _c, 0, -0.38, -0.06);
+      }
+
+      // Progressive exhaust smoke on damaged Production Core
+      if (hpRatio < 0.45) {
+        emitSmokePlume(b, x + 0.95, 0.85, z, t, 0.85, seed + 1.1, 2, false);
+        if (hpRatio < 0.25) {
+          emitSmokePlume(b, x - 0.95, 0.85, z, t, 0.95, seed + 4.2, 2, true);
+          emitChassisSpark(b, x + 0.45, 1.45, z + 0.75, t, seed);
+        }
+      }
+    } else {
+      // Progressive structural tilt for critically damaged server-rack towers (< 30% HP)
+      let tiltPitch = 0;
+      let tiltRoll = 0;
+      if (hpRatio < 0.30) {
+        const dmg = (0.30 - hpRatio) / 0.30;
+        const lean = dmg * 0.075;
+        const dirA = Math.sin(seed * 9.1) * 3.14159;
+        tiltPitch = Math.cos(dirA) * lean;
+        tiltRoll = Math.sin(dirA) * lean;
+        if (hpRatio < 0.15) {
+          tiltRoll += Math.sin(t * 28.0 + seed) * 0.012;
+        }
+      }
+
+      b.tBody.add(x, 0, z, 0, 1.0, 1.0, 1.0, _bodyCol, fl, tiltPitch, tiltRoll);
+
+      // HP-reactive vertical status-LED bay: Green (>50%, <0.88 idle) -> Amber (25-50%) -> Crimson strobe (<25%)
+      if (b.tLedBay) {
+        if (s.invulnerable) {
+          _c.setHex(0x4ca8e8).multiplyScalar(0.62);
+        } else if (hpRatio > 0.50) {
+          _c.setHex(0x46e878).multiplyScalar(0.82);
+        } else if (hpRatio > 0.25) {
+          _c.setHex(0xffb833).multiplyScalar(0.92);
+        } else {
+          const strobe = 1.02 + 0.34 * (0.5 + 0.5 * Math.sin(t * 14.0 + seed));
+          _c.setHex(0xff3642).multiplyScalar(strobe);
+        }
+        b.tLedBay.add(x, 0, z, 0, 1.0, 1.0, 1.0, _c, fl * 0.5, tiltPitch, tiltRoll);
+      }
+
+      // Articulated top optical turret/dish head: smoothly yaws toward active target or patrols lane approach
+      let turretYaw = s.team === 'blue' ? 2.35 : -0.78;
+      if (pool) {
+        const prev = pool.turretYaw.has(id) ? pool.turretYaw.get(id) : turretYaw;
+        const want = tgt
+          ? Math.atan2(tgt.x - s.x, tgt.y - s.y)
+          : turretYaw + Math.sin(t * 0.55 + seed) * 0.72;
+        let diff = want - prev;
+        diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+        turretYaw = prev + diff * Math.min(1, Math.max(0.016, dt) * 8.5);
+        pool.turretYaw.set(id, turretYaw);
+      }
+
+      const emitterMult = s.invulnerable
+        ? 0.36
+        : tgt
+          ? (1.42 + 0.26 * pulse)
+          : (0.86 + 0.06 * pulse);
+      _c.set(col).multiplyScalar(emitterMult);
+      b.tCrystal.add(x, 0, z, turretYaw, 1.0, 1.0, 1.0, _c, fl * 0.4, tiltPitch, tiltRoll);
+
+      // Continuously rotating cooling-dish stabilizer ring
+      _c.set(col).multiplyScalar(s.invulnerable ? 0.30 : tgt ? (1.18 + 0.16 * pulse) : 0.74);
+      b.tRing.add(x, 0, z, t * 1.65 + seed, 1.0, 1.0, 1.0, _c, 0, tiltPitch, tiltRoll);
+
+      // Progressive exhaust smoke & chassis sparks at 50% and 25% HP thresholds
+      if (hpRatio < 0.50) {
+        emitSmokePlume(b, x + 0.50, 1.62, z, t, 0.72, seed + 1.3, 2, false);
+        if (hpRatio < 0.25) {
+          emitSmokePlume(b, x - 0.50, 1.62, z, t, 0.86, seed + 5.7, 2, true);
+          emitChassisSpark(b, x + 0.42, 2.05, z + 0.36, t, seed);
+        }
+      }
+    }
+
+    if (!dead && s.hp < s.maxHp) {
+      hp.add(
+        x,
+        isCore ? 4.3 : 5.3,
+        z,
+        isCore ? 2.4 : 1.8,
+        0.13,
+        hpRatio,
+        s.team === myTeam ? cols.ally : cols.foe,
+      );
+    }
 
     if (!dead && pool) {
       const atkRange = isCore ? (CORE.range || 650) : (TOWER.range || 600);
-      // 1. Enemy Tower/Core attack range ring when local champion approaches within atkRange + 320
+
+      // 1. Crisp tactical ground attack-range ring when local champion approaches enemy structure
       if (me && !me.dead && s.team && s.team !== myTeam) {
         const d = Math.hypot(me.x - s.x, me.y - s.y);
         if (d <= atkRange + RANGE_WARN_PAD) {
@@ -127,63 +436,74 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols) {
           const targetingMe = !!(myId && s.targetId === myId);
           const inside = d <= atkRange;
           const baseR = atkRange * S;
+          const u = ring.material.uniforms;
           ring.position.set(x, 0.045, z);
+          u.uTime.value = t;
           if (targetingMe) {
             const p = 0.5 + 0.5 * Math.sin(t * 14);
-            ring.scale.setScalar(baseR * (1 + 0.015 * p));
-            ring.material.color.setHex(0xff2438);
-            ring.material.opacity = 0.58 + 0.34 * p;
+            ring.scale.setScalar(baseR * (1 + 0.012 * p));
+            u.uColor.value.setHex(0xff2238);
+            u.uAlpha.value = 0.72 + 0.22 * p;
+            u.uDanger.value = 1.0;
           } else if (inside) {
             const p = 0.5 + 0.5 * Math.sin(t * 7.5);
-            ring.scale.setScalar(baseR * (1 + 0.008 * p));
-            ring.material.color.setHex(0xff4a4a);
-            ring.material.opacity = 0.36 + 0.22 * p;
+            ring.scale.setScalar(baseR * (1 + 0.006 * p));
+            u.uColor.value.setHex(0xff4a54);
+            u.uAlpha.value = 0.48 + 0.18 * p;
+            u.uDanger.value = 0.45;
           } else {
             const prox = Math.max(0, Math.min(1, 1 - (d - atkRange) / RANGE_WARN_PAD));
             ring.scale.setScalar(baseR);
-            ring.material.color.setHex(0xff4a4a);
-            ring.material.opacity = 0.06 + 0.24 * prox;
+            u.uColor.value.setHex(0xff5258);
+            u.uAlpha.value = 0.12 + 0.34 * prox;
+            u.uDanger.value = 0.0;
           }
         }
       }
-      // 2. Live tower/core targeting laser line (s.targetId)
-      if (s.targetId) {
-        const tgt = findTarget(st, s.targetId);
-        if (tgt && Number.isFinite(tgt.x) && Number.isFinite(tgt.y) && !tgt.dead && tgt.alive !== false) {
-          const beam = nextBeam(pool);
-          const topY = isCore ? 3.1 : 2.6;
-          _vA.set(x, topY, z);
-          _vB.set(tgt.x * S, 0.9, tgt.y * S);
-          _vDir.subVectors(_vB, _vA);
-          const len = _vDir.length();
-          if (len > 0.05) {
-            beam.position.addVectors(_vA, _vB).multiplyScalar(0.5);
-            beam.quaternion.setFromUnitVectors(_up, _vDir.normalize());
-            const targetingMe = !!(myId && s.targetId === myId);
-            if (targetingMe) {
-              const p = 0.5 + 0.5 * Math.sin(t * 16);
-              const th = 1.35 + 0.45 * p;
-              beam.scale.set(th, len, th);
-              beam.material.color.setHex(0xff2233);
-              beam.material.opacity = 0.72 + 0.28 * p;
-            } else {
-              const p = 0.5 + 0.5 * Math.sin(t * 8);
-              beam.scale.set(0.85, len, 0.85);
-              beam.material.color.setHex(s.team === 'blue' ? 0x39c2ff : 0xffaa33);
-              beam.material.opacity = 0.46 + 0.2 * p;
-            }
+
+      // 2. Upgraded aggro targeting laser beam (outer sheath + 1.75x HDR hot core + marching dashes)
+      if (tgt) {
+        const beam = nextBeam(pool);
+        const topY = isCore ? 2.98 : 3.22;
+        _vA.set(x, topY, z);
+        _vB.set(tgt.x * S, 0.88, tgt.y * S);
+        _vDir.subVectors(_vB, _vA);
+        const len = _vDir.length();
+        if (len > 0.05) {
+          beam.position.addVectors(_vA, _vB).multiplyScalar(0.5);
+          beam.quaternion.setFromUnitVectors(_up, _vDir.divideScalar(len));
+          const u = beam.material.uniforms;
+          u.uTime.value = t;
+          const targetingMe = !!(myId && s.targetId === myId);
+          if (targetingMe) {
+            const p = 0.5 + 0.5 * Math.sin(t * 16);
+            const th = 1.25 + 0.35 * p;
+            beam.scale.set(th, len, th);
+            u.uColor.value.setHex(0xff2236);
+            u.uIntensity.value = 1.65 + 0.25 * p;
+            u.uSpeed.value = 24.0;
           } else {
-            beam.visible = false;
+            const p = 0.5 + 0.5 * Math.sin(t * 8);
+            beam.scale.set(0.82, len, 0.82);
+            u.uColor.value.setHex(s.team === 'blue' ? 0x39b8ff : 0xff4c58);
+            u.uIntensity.value = 1.30 + 0.18 * p;
+            u.uSpeed.value = 16.0;
           }
+        } else {
+          beam.visible = false;
         }
       }
-      // 3. Invulnerable shield dome
+
+      // 3. Fresnel-rimmed hexagonal firewall dome for invulnerable structures (luminance <= 0.85)
       if (s.invulnerable) {
         const dome = nextDome(pool);
-        const rad = (isCore ? 2.15 : 1.45) * (1 + 0.025 * Math.sin(t * 3.4 + s.x));
+        const rad = (isCore ? 2.18 : 1.48) * (1 + 0.018 * Math.sin(t * 3.0 + seed));
+        const u = dome.material.uniforms;
         dome.position.set(x, 0.02, z);
-        dome.scale.set(rad, rad * 1.15, rad);
-        dome.material.opacity = 0.16 + 0.08 * (0.5 + 0.5 * Math.sin(t * 4.2 + s.x));
+        dome.scale.set(rad, rad * 1.18, rad);
+        u.uTime.value = t;
+        u.uColor.value.setHex(s.team === 'blue' ? 0x39b8ff : 0xff6270);
+        u.uOpacity.value = 0.55 + 0.14 * (0.5 + 0.5 * Math.sin(t * 3.8 + seed));
       }
     }
   });

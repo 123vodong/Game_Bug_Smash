@@ -1,139 +1,267 @@
-// Minimap (C6): static layer (walls, bushes, fountains) baked once per world, dynamic dots redrawn ~8 Hz.
-// Click / drag = move order via source.send('order', {type:'move', x, y}) (throttled).
+// hud/minimap.js - HiDPI Cyber-IDE tactical dev-campus blueprint minimap.
+// Static architectural blueprint baked once per world; dynamic vector overlay redrawn ~8 Hz:
+// Server Rack towers with live HP arc, Production Core diamond, CCTV ward vision rings,
+// epic boss emblems + <60s radial spawn countdowns, champion monogram pips, ping ripples,
+// and perspective camera frustum trapezoid. Zero raw emojis.
+// Author: Duke Nguyen <duc.nguyen@onethesis.com>
 import { TEAM_INFO } from '../../../shared/moba/rules.js';
 import { LANES, LANE_WIDTH, RIVER, RIVER_PATH, CAMPS, EPIC_SPOTS, BASE_RADIUS } from '../../../shared/moba/map.js';
 
 const hex = (n) => '#' + ((n >>> 0) & 0xffffff).toString(16).padStart(6, '0');
-const teamCol = (t) => (TEAM_INFO[t] ? hex(TEAM_INFO[t].color) : '#e0b84a');
-const MOVE_MIN_MS = 120; // client-side throttle (R.MOVE_ORDER_RATE_MS is not mirrored on purpose)
+const teamCol = (t) => (t === 'blue' ? '#39c2ff' : t === 'red' ? '#ff5e5e' : (TEAM_INFO[t] ? hex(TEAM_INFO[t].color) : '#e6b33c'));
+const MOVE_MIN_MS = 120;
+
+const CHAMP_MONOGRAMS = {
+  pixel: 'PI', stack: 'ST', ops: 'OP', tester: 'TE', zero: 'ZE', model: 'MD',
+  guard: 'BK', cleaner: 'MP', courier: 'RU', embedded: 'VO', dev: 'PT', appdev: 'SW',
+  sprint: 'SP', cache: 'CH', hr: 'HI', lint: 'LI', barista: 'BW', oncall: 'PG',
+  lex: 'LX', closer: 'CS', growth: 'GR', wire: 'WI', indie: 'IN', mod: 'MO',
+  ledger: 'LG', roadmap: 'RM', recruiter: 'RE', arch: 'AR', cloudy: 'CD', router: 'RT',
+  em: 'EM', cabler: 'CB', viral: 'VI', clip: 'CP', ticket: 'TI', aide: 'AI',
+};
+
+function drawDiamond(g, x, y, r) {
+  g.beginPath();
+  g.moveTo(x, y - r);
+  g.lineTo(x + r, y);
+  g.lineTo(x, y + r);
+  g.lineTo(x - r, y);
+  g.closePath();
+}
 
 export function createMinimap({ source, project, parent, hooks = null }) {
-  const root = document.createElement('div'); root.className = 'bsh-mm bsh-pop';
-  const bg = document.createElement('canvas'), dyn = document.createElement('canvas');
-  root.append(bg, dyn); parent.appendChild(root);
+  const root = document.createElement('div');
+  root.className = 'bsh-mm bsh-pop';
+  const bg = document.createElement('canvas');
+  const dyn = document.createElement('canvas');
+  root.append(bg, dyn);
+  parent.appendChild(root);
+
   const world = source.world || {};
-  const WW = world.w || 6000, WH = world.h || 6000; // fallback mirrors shared/moba/map.js MAP_W/H
-  let size = 0, k = 1, aim = null, lastSend = 0, drag = false;
+  const WW = world.w || 6000, WH = world.h || 6000;
+  let size = 0, dpr = 1, k = 1, aim = null, lastSend = 0, drag = false;
   const gpings = [];
+  const ripples = [];
+
   function addGping(m) {
     if (!m || ![m.x0, m.y0, m.x1, m.y1].every(Number.isFinite)) return;
     while (gpings.length >= 4) gpings.shift();
-    const now = performance.now(), ms = Math.max(600, Number.isFinite(m.ms) ? Math.min(2000, m.ms) : 600);
+    const now = performance.now();
+    const ms = Math.max(600, Number.isFinite(m.ms) ? Math.min(2000, m.ms) : 900);
     gpings.push({ x0: m.x0, y0: m.y0, x1: m.x1, y1: m.y1, born: now, until: now + ms });
+    addRipple(m.x1, m.y1, 'danger', ms);
   }
-  const offFx = source && source.on ? source.on('fx', (m) => { if (m && m.k === 'gping') addGping(m); }) : null;
+
+  function addRipple(x, y, kind = 'danger', ms = 1200) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    while (ripples.length >= 8) ripples.shift();
+    const now = performance.now();
+    ripples.push({ x, y, kind, born: now, until: now + ms });
+  }
+
+  const offFx = source && source.on ? source.on('fx', (m) => {
+    if (!m) return;
+    if (m.k === 'gping') addGping(m);
+    else if (m.k === 'ping' && Number.isFinite(m.x) && Number.isFinite(m.y)) {
+      addRipple(m.x, m.y, m.kind === 'omw' || m.type === 'omw' ? 'omw' : 'danger', 1300);
+    }
+  }) : null;
+  const offPing = source && source.on ? source.on('ping', (m) => {
+    if (m && Number.isFinite(m.x) && Number.isFinite(m.y)) {
+      addRipple(m.x, m.y, m.kind === 'omw' || m.type === 'omw' ? 'omw' : 'danger', 1300);
+    }
+  }) : null;
 
   function layout() {
-    const s = Math.round(root.clientWidth) || 200;
-    if (s === size) return;
-    size = s; k = size / Math.max(WW, WH);
-    bg.width = dyn.width = size; bg.height = dyn.height = size;
+    const s = Math.round(root.clientWidth) || 160;
+    const ndpr = Math.min(2, window.devicePixelRatio || 1);
+    if (s === size && ndpr === dpr) return;
+    size = s;
+    dpr = ndpr;
+    k = size / Math.max(WW, WH);
+    bg.width = dyn.width = Math.round(size * dpr);
+    bg.height = dyn.height = Math.round(size * dpr);
     bake();
   }
+
   function bake() {
-    const g = bg.getContext('2d'); g.clearRect(0, 0, size, size);
+    const g = bg.getContext('2d');
+    g.save();
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, size, size);
+
     const is5v5 = !world.id || world.id === '5v5';
-    g.fillStyle = is5v5 ? '#6d7a55' : '#0c1716'; g.fillRect(0, 0, WW * k, WH * k);
-    const shape = (o, w, strokeCol = null) => {
+    // Obsidian-teal architectural substrate
+    g.fillStyle = '#071119';
+    g.fillRect(0, 0, WW * k, WH * k);
+
+    // Subtle blueprint coordinate grid (every 600 world units)
+    g.strokeStyle = 'rgba(72, 114, 132, 0.12)';
+    g.lineWidth = 0.75;
+    g.beginPath();
+    for (let u = 600; u < WW; u += 600) {
+      const p = Math.round(u * k) + 0.5;
+      g.moveTo(p, 0); g.lineTo(p, WH * k);
+    }
+    for (let u = 600; u < WH; u += 600) {
+      const p = Math.round(u * k) + 0.5;
+      g.moveTo(0, p); g.lineTo(WW * k, p);
+    }
+    g.stroke();
+
+    const shape = (o, w, strokeCol = null, strokeW = 1.1) => {
       if (o.kind === 'poly') {
         if (!o.pts || o.pts.length < 3) return;
         g.beginPath();
         o.pts.forEach((p, i) => (i ? g.lineTo(p[0] * k, p[1] * k) : g.moveTo(p[0] * k, p[1] * k)));
         g.closePath();
         g.fill();
-        if (strokeCol) { g.strokeStyle = strokeCol; g.lineWidth = 1.2; g.stroke(); }
+        if (strokeCol) { g.strokeStyle = strokeCol; g.lineWidth = strokeW; g.stroke(); }
         return;
       }
-      if (o.kind === 'circle') { g.beginPath(); g.arc(o.x * k, o.y * k, Math.max(1, o.r * k), 0, 6.3); g.fill(); return; }
-      if (o.kind === 'rect') { g.fillRect(o.x * k, o.y * k, Math.max(1, o.w * k), Math.max(1, o.h * k)); return; }
-      g.lineWidth = Math.max(1, (o.w || w) * k); g.lineCap = 'round';
+      if (o.kind === 'circle') {
+        g.beginPath(); g.arc(o.x * k, o.y * k, Math.max(1, o.r * k), 0, Math.PI * 2); g.fill();
+        if (strokeCol) { g.strokeStyle = strokeCol; g.lineWidth = strokeW; g.stroke(); }
+        return;
+      }
+      if (o.kind === 'rect') {
+        g.fillRect(o.x * k, o.y * k, Math.max(1, o.w * k), Math.max(1, o.h * k));
+        if (strokeCol) { g.strokeStyle = strokeCol; g.lineWidth = strokeW; g.strokeRect(o.x * k, o.y * k, Math.max(1, o.w * k), Math.max(1, o.h * k)); }
+        return;
+      }
+      g.lineWidth = Math.max(1, (o.w || w) * k);
+      g.lineCap = 'round';
       g.beginPath(); g.moveTo(o.x1 * k, o.y1 * k); g.lineTo(o.x2 * k, o.y2 * k); g.stroke();
     };
+
     if (is5v5) {
-      g.lineCap = 'round'; g.lineJoin = 'round';
-      // Team base courtyards in muted Summoner's Rift slate/terracotta (centered toward corner gates)
-      const f = world.fountain || {};
+      g.lineCap = 'round';
+      g.lineJoin = 'round';
+
+      // Architectural team base courtyards
       for (const [t, ox, oy] of [['blue', 570, 5430], ['red', 5430, 570]]) {
-        g.fillStyle = t === 'blue' ? '#6e94a2' : '#85747c';
-        g.beginPath(); g.arc(ox * k, oy * k, BASE_RADIUS * k * 1.15, 0, 6.3); g.fill();
-        g.strokeStyle = t === 'blue' ? 'rgba(92, 180, 224, 0.55)' : 'rgba(224, 108, 108, 0.55)';
-        g.lineWidth = 1.4; g.stroke();
+        g.fillStyle = t === 'blue' ? 'rgba(57, 194, 255, 0.13)' : 'rgba(255, 94, 94, 0.13)';
+        g.beginPath(); g.arc(ox * k, oy * k, BASE_RADIUS * k * 1.15, 0, Math.PI * 2); g.fill();
+        g.strokeStyle = t === 'blue' ? 'rgba(57, 194, 255, 0.45)' : 'rgba(255, 94, 94, 0.45)';
+        g.lineWidth = 1.1; g.stroke();
       }
-      // Three lanes in warm sunlit sage-olive
+
+      // Three lane corridors: outer crisp rail + gunmetal-slate interior
+      const laneW = Math.max(4.5, LANE_WIDTH * k * 1.12);
       for (const pts of Object.values(LANES)) {
-        g.beginPath(); pts.forEach((p, i) => (i ? g.lineTo(p.x * k, p.y * k) : g.moveTo(p.x * k, p.y * k)));
-        g.strokeStyle = '#929b70';
-        g.lineWidth = Math.max(4, LANE_WIDTH * k * 1.15);
+        g.beginPath();
+        pts.forEach((p, i) => (i ? g.lineTo(p.x * k, p.y * k) : g.moveTo(p.x * k, p.y * k)));
+        g.strokeStyle = 'rgba(142, 178, 194, 0.30)';
+        g.lineWidth = laneW + 2;
+        g.stroke();
+        g.strokeStyle = '#182d38';
+        g.lineWidth = laneW;
         g.stroke();
       }
-      // Continuous curved river with smooth gradient feathering into NW/SE lane corners & Mid ford
+
+      // Luminous deep-cyan river channel with subtle flow highlight
       const rPts = RIVER_PATH && RIVER_PATH.length >= 2 ? RIVER_PATH : [RIVER.from, RIVER.to];
       const rGrad = g.createLinearGradient(rPts[0].x * k, rPts[0].y * k, rPts[rPts.length - 1].x * k, rPts[rPts.length - 1].y * k);
-      rGrad.addColorStop(0.0, 'rgba(22, 125, 168, 0)');
-      rGrad.addColorStop(0.14, 'rgba(22, 125, 168, 0.96)');
-      rGrad.addColorStop(0.45, 'rgba(22, 125, 168, 0.92)');
-      rGrad.addColorStop(0.50, 'rgba(22, 125, 168, 0.25)');
-      rGrad.addColorStop(0.55, 'rgba(22, 125, 168, 0.92)');
-      rGrad.addColorStop(0.86, 'rgba(22, 125, 168, 0.96)');
-      rGrad.addColorStop(1.0, 'rgba(22, 125, 168, 0)');
+      rGrad.addColorStop(0.0, 'rgba(10, 148, 178, 0)');
+      rGrad.addColorStop(0.14, 'rgba(10, 148, 178, 0.56)');
+      rGrad.addColorStop(0.45, 'rgba(10, 148, 178, 0.52)');
+      rGrad.addColorStop(0.50, 'rgba(10, 148, 178, 0.16)');
+      rGrad.addColorStop(0.55, 'rgba(10, 148, 178, 0.52)');
+      rGrad.addColorStop(0.86, 'rgba(10, 148, 178, 0.56)');
+      rGrad.addColorStop(1.0, 'rgba(10, 148, 178, 0)');
       g.strokeStyle = rGrad;
-      g.lineWidth = Math.max(5, RIVER.width * k * 1.12);
+      g.lineWidth = Math.max(5, RIVER.width * k * 1.1);
       g.beginPath();
       rPts.forEach((p, i) => (i ? g.lineTo(p.x * k, p.y * k) : g.moveTo(p.x * k, p.y * k)));
       g.stroke();
-      for (const e of Object.values(EPIC_SPOTS)) {
-        g.fillStyle = 'rgba(22, 134, 180, 0.9)';
-        g.beginPath(); g.arc(e.x * k, e.y * k, 250 * k, 0, 6.3); g.fill();
+
+      // River center current filament
+      g.strokeStyle = 'rgba(10, 200, 185, 0.32)';
+      g.lineWidth = 1.2;
+      g.beginPath();
+      rPts.forEach((p, i) => (i ? g.lineTo(p.x * k, p.y * k) : g.moveTo(p.x * k, p.y * k)));
+      g.stroke();
+
+      // Epic pit basins & tactical rings
+      for (const [ek, e] of Object.entries(EPIC_SPOTS)) {
+        g.fillStyle = 'rgba(10, 148, 178, 0.36)';
+        g.beginPath(); g.arc(e.x * k, e.y * k, 240 * k, 0, Math.PI * 2); g.fill();
+        g.strokeStyle = ek === 'golden' ? 'rgba(240, 213, 138, 0.48)' : 'rgba(255, 94, 94, 0.48)';
+        g.lineWidth = 1.1;
+        g.beginPath(); g.arc(e.x * k, e.y * k, Math.max(4.5, 160 * k), 0, Math.PI * 2); g.stroke();
       }
-      // Soft feathered Mid ford crossing
+
+      // Feathered Mid ford bridge
       const mGrad = g.createLinearGradient(2550 * k, 3450 * k, 3450 * k, 2550 * k);
-      mGrad.addColorStop(0.0, 'rgba(146, 155, 112, 0.0)');
-      mGrad.addColorStop(0.25, 'rgba(146, 155, 112, 0.85)');
-      mGrad.addColorStop(0.75, 'rgba(146, 155, 112, 0.85)');
-      mGrad.addColorStop(1.0, 'rgba(146, 155, 112, 0.0)');
+      mGrad.addColorStop(0.0, 'rgba(24, 45, 56, 0)');
+      mGrad.addColorStop(0.25, 'rgba(24, 45, 56, 0.92)');
+      mGrad.addColorStop(0.75, 'rgba(24, 45, 56, 0.92)');
+      mGrad.addColorStop(1.0, 'rgba(24, 45, 56, 0)');
       g.strokeStyle = mGrad;
-      g.lineWidth = Math.max(4, LANE_WIDTH * k * 1.05);
+      g.lineWidth = Math.max(4, LANE_WIDTH * k * 1.0);
       g.beginPath(); g.moveTo(2550 * k, 3450 * k); g.lineTo(3450 * k, 2550 * k); g.stroke();
-      // Jungle camp markers and epic pit rings
-      g.fillStyle = 'rgba(232, 188, 84, 0.72)';
+
+      // Subtle dim sockets for jungle camp pads
+      g.fillStyle = 'rgba(230, 179, 60, 0.22)';
       for (const c of CAMPS) {
-        g.beginPath(); g.arc(c.x * k, c.y * k, c.type === 'big' ? 3.2 : 2.1, 0, 6.3); g.fill();
-      }
-      for (const e of Object.values(EPIC_SPOTS)) {
-        g.strokeStyle = 'rgba(242, 118, 198, 0.78)';
-        g.lineWidth = 1.5;
-        g.beginPath(); g.arc(e.x * k, e.y * k, Math.max(4, 155 * k), 0, 6.3); g.stroke();
+        drawDiamond(g, c.x * k, c.y * k, c.type === 'big' ? 2.6 : 1.8);
+        g.fill();
       }
     }
-    g.fillStyle = g.strokeStyle = 'rgba(42, 128, 64, 0.78)';
-    for (const b of world.bushes || []) shape(b, 140);
-    // Solid cliff islands in deep ink-navy + curved base ramparts in stone slate
+
+    // Translucent emerald stealth bushes
+    for (const b of world.bushes || []) {
+      g.fillStyle = 'rgba(26, 118, 72, 0.62)';
+      g.strokeStyle = 'rgba(56, 168, 107, 0.55)';
+      shape(b, 140, 'rgba(56, 168, 107, 0.55)', 0.7);
+    }
+
+    // Solid obsidian cliff walls & curved base ramparts
     for (const w of world.walls || []) {
       const bw = !!w.baseWall;
-      g.fillStyle = is5v5 ? (bw ? '#2c3e48' : '#0a141b') : '#596660';
+      g.fillStyle = is5v5 ? (bw ? '#162733' : '#04080e') : '#1c2a30';
       g.strokeStyle = g.fillStyle;
-      shape(w, 60, is5v5 ? (bw ? '#6898b0' : '#283e46') : null);
+      shape(w, 60, is5v5 ? (bw ? '#487e94' : '#2b4e5e') : '#3c5560', bw ? 1.2 : 0.95);
     }
+
+    // Team fountain beacons
     const f = world.fountain || {};
     for (const t of ['blue', 'red']) {
-      const p = f[t]; if (!p || p.x < 0) continue;
-      g.fillStyle = teamCol(t); g.globalAlpha = 0.45; g.beginPath(); g.arc(p.x * k, p.y * k, 12, 0, 6.3); g.fill(); g.globalAlpha = 1;
+      const p = f[t];
+      if (!p || p.x < 0) continue;
+      const col = teamCol(t);
+      g.fillStyle = col;
+      g.globalAlpha = 0.26;
+      g.beginPath(); g.arc(p.x * k, p.y * k, 9, 0, Math.PI * 2); g.fill();
+      g.globalAlpha = 0.8;
+      g.strokeStyle = col;
+      g.lineWidth = 1;
+      g.beginPath(); g.arc(p.x * k, p.y * k, 5.5, 0, Math.PI * 2); g.stroke();
+      g.globalAlpha = 1;
     }
+
+    g.restore();
   }
 
   const toWorld = (e) => {
     const r = dyn.getBoundingClientRect();
-    return { x: Math.max(0, Math.min(WW, ((e.clientX - r.left) / r.width) * WW)), y: Math.max(0, Math.min(WH, ((e.clientY - r.top) / r.height) * WH)) };
+    return {
+      x: Math.max(0, Math.min(WW, ((e.clientX - r.left) / r.width) * WW)),
+      y: Math.max(0, Math.min(WH, ((e.clientY - r.top) / r.height) * WH)),
+    };
   };
   const send = (e, force) => {
-    const now = performance.now(); if (!force && now - lastSend < MOVE_MIN_MS) return;
-    lastSend = now; const w = toWorld(e);
+    const now = performance.now();
+    if (!force && now - lastSend < MOVE_MIN_MS) return;
+    lastSend = now;
+    const w = toWorld(e);
     try { source.send('order', { type: 'move', x: w.x, y: w.y }); } catch (_) { /* source closed */ }
   };
-  // With hooks (Input.js): right-click = move order, left-drag = camera peek, touch quick tap = move (as MobaHud).
+
   let pd = null;
   const down = (e) => {
-    e.preventDefault(); e.stopPropagation(); try { dyn.setPointerCapture(e.pointerId); } catch (_) { /* ok */ }
+    e.preventDefault(); e.stopPropagation();
+    try { dyn.setPointerCapture(e.pointerId); } catch (_) { /* ok */ }
     if (!hooks) { drag = true; send(e, true); return; }
     if (e.button === 2) { const w = toWorld(e); hooks.onTap(w.x, w.y); return; }
     const touch = e.pointerType === 'touch' || e.pointerType === 'pen';
@@ -148,16 +276,23 @@ export function createMinimap({ source, project, parent, hooks = null }) {
     const w = toWorld(e); hooks.onView(w.x, w.y, 'move');
   };
   const up = () => {
-    drag = false; if (!hooks || !pd) return;
+    drag = false;
+    if (!hooks || !pd) return;
     const d = pd; pd = null;
-    if (d.touch && !d.moved && performance.now() - d.at < 350) { const w = toWorld({ clientX: d.x, clientY: d.y }); hooks.onTap(w.x, w.y); return; }
+    if (d.touch && !d.moved && performance.now() - d.at < 350) {
+      const w = toWorld({ clientX: d.x, clientY: d.y });
+      hooks.onTap(w.x, w.y);
+      return;
+    }
     hooks.onView(0, 0, 'up');
   };
   const noCtx = (e) => e.preventDefault();
-  dyn.addEventListener('pointerdown', down); dyn.addEventListener('pointermove', move);
-  dyn.addEventListener('pointerup', up); dyn.addEventListener('pointercancel', up); dyn.addEventListener('contextmenu', noCtx);
+  dyn.addEventListener('pointerdown', down);
+  dyn.addEventListener('pointermove', move);
+  dyn.addEventListener('pointerup', up);
+  dyn.addEventListener('pointercancel', up);
+  dyn.addEventListener('contextmenu', noCtx);
 
-  /** Camera footprint in world px: ctx.view {x,y,width,height} if given, else estimated from project() scale around `me`. */
   function viewBox(view, me) {
     if (view && Number.isFinite(view.width)) return view;
     if (!me || !project) return null;
@@ -168,58 +303,329 @@ export function createMinimap({ source, project, parent, hooks = null }) {
     return { x: me.x - a.x / sx, y: me.y - a.y / sy, width: vw / sx, height: vh / Math.abs(sy) * Math.sign(sy) };
   }
 
-  /** st = state, myId, mePos = predicted {x,y}|null, view = optional camera rect */
+  function drawTower(g, x, y, col, alive, hpFrac) {
+    const r = 3.8;
+    if (!alive) {
+      g.strokeStyle = 'rgba(110, 130, 145, 0.35)';
+      g.lineWidth = 1;
+      g.strokeRect(x - r + 0.5, y - r + 0.5, (r - 0.5) * 2, (r - 0.5) * 2);
+      return;
+    }
+    g.fillStyle = '#060c14';
+    g.fillRect(x - r - 0.8, y - r - 0.8, (r + 0.8) * 2, (r + 0.8) * 2);
+    g.fillStyle = col;
+    g.fillRect(x - r, y - r, r * 2, r * 2);
+    // Server rack inner LED bar
+    g.fillStyle = '#e9f1f5';
+    g.fillRect(x - 1.4, y - 0.7, 2.8, 1.4);
+    // Live circular HP arc when damaged
+    if (hpFrac < 0.995) {
+      g.strokeStyle = 'rgba(6, 11, 18, 0.85)';
+      g.lineWidth = 2.4;
+      g.beginPath(); g.arc(x, y, r + 2.3, 0, Math.PI * 2); g.stroke();
+      g.strokeStyle = hpFrac < 0.35 ? '#f59e0b' : col;
+      g.lineWidth = 1.5;
+      g.beginPath();
+      g.arc(x, y, r + 2.3, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.03, hpFrac));
+      g.stroke();
+    }
+  }
+
+  function drawCore(g, x, y, col, alive, hpFrac, invuln, now) {
+    const r = 6.2;
+    if (!alive) {
+      g.strokeStyle = 'rgba(110, 130, 145, 0.35)';
+      g.lineWidth = 1.2;
+      drawDiamond(g, x, y, r);
+      g.stroke();
+      return;
+    }
+    if (invuln) {
+      const pulse = 0.55 + 0.45 * Math.sin(now * 0.005);
+      g.strokeStyle = `rgba(240, 213, 138, ${(0.45 + 0.45 * pulse).toFixed(2)})`;
+      g.lineWidth = 1.4;
+      g.beginPath(); g.arc(x, y, r + 2.6, 0, Math.PI * 2); g.stroke();
+    } else if (hpFrac < 0.995) {
+      g.strokeStyle = col;
+      g.lineWidth = 1.6;
+      g.beginPath();
+      g.arc(x, y, r + 2.4, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.03, hpFrac));
+      g.stroke();
+    }
+    drawDiamond(g, x, y, r + 0.8);
+    g.fillStyle = '#060c14';
+    g.fill();
+    drawDiamond(g, x, y, r - 0.4);
+    g.fillStyle = col;
+    g.fill();
+    drawDiamond(g, x, y, r * 0.42);
+    g.fillStyle = '#e9f1f5';
+    g.fill();
+  }
+
+  function drawEpicMarker(g, kind, x, y, alive, remMs) {
+    const col = kind === 'golden' ? '#f0d58a' : '#ff5e5e';
+    if (alive) {
+      g.save();
+      g.fillStyle = '#060c14';
+      g.beginPath(); g.arc(x, y, 5.8, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = col;
+      g.lineWidth = 1.4;
+      g.stroke();
+      g.fillStyle = col;
+      if (kind === 'golden') {
+        drawDiamond(g, x, y, 3.4);
+        g.fill();
+      } else {
+        // Deadline clock glyph
+        g.beginPath(); g.arc(x, y, 3.1, 0, Math.PI * 2); g.stroke();
+        g.beginPath(); g.moveTo(x, y); g.lineTo(x, y - 2.1); g.moveTo(x, y); g.lineTo(x + 1.8, y + 1); g.stroke();
+      }
+      g.restore();
+    } else if (remMs > 0 && remMs <= 60000) {
+      // < 60s clockwise radial countdown ring + compact seconds readout
+      const frac = Math.max(0, Math.min(1, 1 - remMs / 60000));
+      g.save();
+      g.fillStyle = 'rgba(6, 11, 18, 0.86)';
+      g.beginPath(); g.arc(x, y, 7.5, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = 'rgba(72, 114, 132, 0.35)';
+      g.lineWidth = 1.6;
+      g.beginPath(); g.arc(x, y, 7.5, 0, Math.PI * 2); g.stroke();
+      g.strokeStyle = col;
+      g.lineWidth = 1.8;
+      g.beginPath();
+      g.arc(x, y, 7.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+      g.stroke();
+      g.fillStyle = col;
+      g.font = '700 7.5px Consolas, monospace';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText(String(Math.ceil(remMs / 1000)), x, y + 0.4);
+      g.restore();
+    }
+  }
+
   function draw(st, myId, mePos, view) {
     layout();
-    const g = dyn.getContext('2d'); g.clearRect(0, 0, size, size);
-    if (!st) return;
-    st.structures && st.structures.forEach((t) => {
-      const r = t.kind === 'core' ? 6 : 4;
-      g.fillStyle = t.alive ? teamCol(t.team) : '#4a4f58'; g.fillRect(t.x * k - r, t.y * k - r, r * 2, r * 2);
-      g.strokeStyle = '#000'; g.lineWidth = 1; g.strokeRect(t.x * k - r, t.y * k - r, r * 2, r * 2);
-    });
-    st.units && st.units.forEach((u) => {
-      if (!u.alive || u.kind === 'pet') return;
-      const epic = u.kind === 'golden' || u.kind === 'deadline';
-      g.fillStyle = u.team === 'blue' || u.team === 'red' ? teamCol(u.team) : (epic ? (u.kind === 'golden' ? '#ffd700' : '#ff3b3b') : '#d8b65a');
-      const r = epic ? 4.5 : (u.campId ? 2 : 1.6);
-      g.fillRect(u.x * k - r, u.y * k - r, r * 2, r * 2);
-    });
+    const g = dyn.getContext('2d');
+    g.save();
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, size, size);
+    if (!st) { g.restore(); return; }
+
+    const now = performance.now();
+    const srvNow = source.srvNow ? source.srvNow() : Date.now();
+    const myChamp = st.champions && st.champions.get ? st.champions.get(myId) : null;
+    const myTeam = myChamp ? myChamp.team : 'blue';
+
+    // 1. Allied CCTV ward vision rings (drawn underneath structures & units)
+    if (st.units) {
+      st.units.forEach((u) => {
+        if (!u.alive || u.kind !== 'ward' || u.team !== myTeam) return;
+        const wx = u.x * k, wy = u.y * k;
+        const vr = Math.max(8, (u.vision || 750) * k);
+        g.save();
+        g.fillStyle = 'rgba(10, 200, 185, 0.10)';
+        g.beginPath(); g.arc(wx, wy, vr, 0, Math.PI * 2); g.fill();
+        g.setLineDash([2.5, 2.5]);
+        g.strokeStyle = 'rgba(10, 200, 185, 0.55)';
+        g.lineWidth = 0.9;
+        g.stroke();
+        g.setLineDash([]);
+        g.fillStyle = '#0ac8b9';
+        g.beginPath(); g.arc(wx, wy, 2.3, 0, Math.PI * 2); g.fill();
+        g.restore();
+      });
+    }
+
+    // 2. Structures (Server Rack towers & Production Core)
+    if (st.structures) {
+      st.structures.forEach((t) => {
+        const hpFrac = t.maxHp > 0 ? Math.max(0, Math.min(1, (t.hp || 0) / t.maxHp)) : 1;
+        const col = teamCol(t.team);
+        if (t.kind === 'core') drawCore(g, t.x * k, t.y * k, col, t.alive !== false, hpFrac, !!t.invulnerable, now);
+        else drawTower(g, t.x * k, t.y * k, col, t.alive !== false, hpFrac);
+      });
+    }
+
+    // 3. Units (lane minions, jungle camps, live epics)
+    let goldenAlive = false, deadlineAlive = false;
+    if (st.units) {
+      st.units.forEach((u) => {
+        if (!u.alive || u.kind === 'pet' || u.kind === 'ward') return;
+        const ux = u.x * k, uy = u.y * k;
+        if (u.kind === 'golden') { goldenAlive = true; drawEpicMarker(g, 'golden', ux, uy, true, 0); return; }
+        if (u.kind === 'deadline') { deadlineAlive = true; drawEpicMarker(g, 'deadline', ux, uy, true, 0); return; }
+        if (u.team === 'blue' || u.team === 'red') {
+          g.fillStyle = teamCol(u.team);
+          const r = u.kind === 'siege' ? 2.1 : 1.5;
+          g.beginPath(); g.arc(ux, uy, r, 0, Math.PI * 2); g.fill();
+        } else {
+          g.fillStyle = '#e6b33c';
+          drawDiamond(g, ux, uy, u.kind === 'big' ? 3.1 : 2.1);
+          g.fill();
+        }
+      });
+    }
+
+    // 4. Epic respawn countdown rings (<60s remaining)
+    if (!goldenAlive && EPIC_SPOTS.golden && st.epicGoldenAt > srvNow) {
+      drawEpicMarker(g, 'golden', EPIC_SPOTS.golden.x * k, EPIC_SPOTS.golden.y * k, false, st.epicGoldenAt - srvNow);
+    }
+    if (!deadlineAlive && EPIC_SPOTS.deadline && st.epicDeadlineAt > srvNow) {
+      drawEpicMarker(g, 'deadline', EPIC_SPOTS.deadline.x * k, EPIC_SPOTS.deadline.y * k, false, st.epicDeadlineAt - srvNow);
+    }
+
+    // 5. Champions (crisp circular role pips with team ring + 2-letter monogram + facing tick)
     let me = mePos || null;
-    st.champions && st.champions.forEach((c, id) => {
-      if (c.dead) return;
-      const mine = id === myId; if (mine && !me) me = c;
-      const x = (mine && mePos ? mePos.x : c.x) * k, y = (mine && mePos ? mePos.y : c.y) * k, r = mine ? 5.5 : 4.5;
-      g.fillStyle = mine ? '#ffffff' : '#000'; g.fillRect(x - r - 1.5, y - r - 1.5, r * 2 + 3, r * 2 + 3);
-      g.fillStyle = teamCol(c.team); g.fillRect(x - r, y - r, r * 2, r * 2);
-    });
+    const champList = [];
+    if (st.champions) {
+      st.champions.forEach((c, id) => {
+        if (c.dead) return;
+        const mine = id === myId;
+        if (mine && !me) me = c;
+        champList.push({ c, id, mine });
+      });
+    }
+    // Draw allies/enemies first, local champion on top
+    champList.sort((a, b) => (a.mine ? 1 : 0) - (b.mine ? 1 : 0));
+    for (const { c, id, mine } of champList) {
+      const x = (mine && mePos ? mePos.x : c.x) * k;
+      const y = (mine && mePos ? mePos.y : c.y) * k;
+      const r = mine ? 6.5 : 5.4;
+      const tc = teamCol(c.team);
+
+      // Subtle facing chevron tick
+      if (Number.isFinite(c.facing)) {
+        const fx = x + Math.cos(c.facing) * (r + 2.4);
+        const fy = y + Math.sin(c.facing) * (r + 2.4);
+        g.fillStyle = mine ? '#f0d58a' : tc;
+        g.beginPath(); g.arc(fx, fy, 1.4, 0, Math.PI * 2); g.fill();
+      }
+
+      // Outer gold-white halo for local player
+      if (mine) {
+        g.strokeStyle = '#f0d58a';
+        g.lineWidth = 1.6;
+        g.beginPath(); g.arc(x, y, r + 1.5, 0, Math.PI * 2); g.stroke();
+      }
+
+      g.fillStyle = '#060c14';
+      g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = mine ? '#ffffff' : tc;
+      g.lineWidth = mine ? 1.5 : 1.7;
+      g.stroke();
+
+      const mono = CHAMP_MONOGRAMS[c.champ] || String(c.champ || '?').slice(0, 2).toUpperCase();
+      g.fillStyle = mine ? '#f0d58a' : '#e9f1f5';
+      g.font = `800 ${mine ? 6.6 : 5.8}px "Segoe UI", system-ui, sans-serif`;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText(mono, x, y + 0.4);
+    }
+
+    // 6. Camera viewport frustum trapezoid (tapered perspective + corner brackets)
     const v = viewBox(view, me);
-    if (v) { g.strokeStyle = 'rgba(255,255,255,.85)'; g.lineWidth = 1; g.strokeRect(v.x * k, v.y * k, v.width * k, v.height * k); }
+    if (v) {
+      const vx = v.x * k, vy = v.y * k, vw = v.width * k, vh = v.height * k;
+      const taper = Math.min(vw * 0.08, 4.5);
+      const xTL = vx - taper, yTL = vy;
+      const xTR = vx + vw + taper, yTR = vy;
+      const xBR = vx + vw, yBR = vy + vh;
+      const xBL = vx, yBL = vy + vh;
+
+      g.save();
+      g.strokeStyle = 'rgba(233, 241, 245, 0.82)';
+      g.lineWidth = 1.15;
+      g.beginPath();
+      g.moveTo(xTL, yTL); g.lineTo(xTR, yTR); g.lineTo(xBR, yBR); g.lineTo(xBL, yBL);
+      g.closePath();
+      g.stroke();
+
+      // Corner accent ticks
+      g.strokeStyle = '#0ac8b9';
+      g.lineWidth = 1.6;
+      const cLen = Math.min(4.5, vw * 0.2, Math.abs(vh) * 0.2);
+      g.beginPath();
+      g.moveTo(xTL, yTL + cLen); g.lineTo(xTL, yTL); g.lineTo(xTL + cLen, yTL);
+      g.moveTo(xTR - cLen, yTR); g.lineTo(xTR, yTR); g.lineTo(xTR, yTR + cLen);
+      g.moveTo(xBL, yBL - cLen); g.lineTo(xBL, yBL); g.lineTo(xBL + cLen, yBL);
+      g.moveTo(xBR - cLen, yBR); g.lineTo(xBR, yBR); g.lineTo(xBR, yBR - cLen);
+      g.stroke();
+      g.restore();
+    }
+
+    // 7. Global lane danger beams (gpings)
     if (gpings.length) {
-      const now = performance.now();
       for (let i = gpings.length - 1; i >= 0; i--) {
         const gp = gpings[i];
         if (now >= gp.until) { gpings.splice(i, 1); continue; }
         const f = Math.max(0, Math.min(1, (gp.until - now) / (gp.until - gp.born)));
         g.save();
         g.globalAlpha = 0.35 + 0.65 * f;
-        g.strokeStyle = '#ff3b1f'; g.lineWidth = 3.5;
+        g.strokeStyle = '#ff3b1f'; g.lineWidth = 3;
         g.beginPath(); g.moveTo(gp.x0 * k, gp.y0 * k); g.lineTo(gp.x1 * k, gp.y1 * k); g.stroke();
-        g.strokeStyle = '#ffb347'; g.lineWidth = 1.5;
+        g.strokeStyle = '#f0d58a'; g.lineWidth = 1.2;
         g.beginPath(); g.moveTo(gp.x0 * k, gp.y0 * k); g.lineTo(gp.x1 * k, gp.y1 * k); g.stroke();
         g.restore();
       }
     }
-    if (aim) { g.strokeStyle = g.fillStyle = '#ff5e5e'; g.lineWidth = 2; g.beginPath(); g.arc(aim.x * k, aim.y * k, 6, 0, 6.3); g.stroke(); g.fillRect(aim.x * k - 1.5, aim.y * k - 1.5, 3, 3); }
+
+    // 8. Expanding concentric ping ripples
+    if (ripples.length) {
+      for (let i = ripples.length - 1; i >= 0; i--) {
+        const rp = ripples[i];
+        if (now >= rp.until) { ripples.splice(i, 1); continue; }
+        const prog = Math.max(0, Math.min(1, (now - rp.born) / (rp.until - rp.born)));
+        const col = rp.kind === 'omw' ? '#0ac8b9' : '#ff5e5e';
+        const px = rp.x * k, py = rp.y * k;
+        g.save();
+        for (let ringIdx = 0; ringIdx < 2; ringIdx++) {
+          const p2 = (prog + ringIdx * 0.38) % 1;
+          g.globalAlpha = (1 - p2) * 0.9;
+          g.strokeStyle = col;
+          g.lineWidth = 1.6;
+          g.beginPath(); g.arc(px, py, 3 + p2 * 14, 0, Math.PI * 2); g.stroke();
+        }
+        g.globalAlpha = 1 - prog;
+        g.fillStyle = col;
+        g.beginPath(); g.arc(px, py, 2.2, 0, Math.PI * 2); g.fill();
+        g.restore();
+      }
+    }
+
+    // 9. Global aim reticle
+    if (aim) {
+      const ax = aim.x * k, ay = aim.y * k;
+      g.strokeStyle = g.fillStyle = '#ff5e5e';
+      g.lineWidth = 1.6;
+      g.beginPath(); g.arc(ax, ay, 5.5, 0, Math.PI * 2); g.stroke();
+      g.beginPath();
+      g.moveTo(ax - 8, ay); g.lineTo(ax - 3.5, ay);
+      g.moveTo(ax + 3.5, ay); g.lineTo(ax + 8, ay);
+      g.moveTo(ax, ay - 8); g.lineTo(ax, ay - 3.5);
+      g.moveTo(ax, ay + 3.5); g.lineTo(ax, ay + 8);
+      g.stroke();
+    }
+
+    g.restore();
   }
 
   return {
-    el: root, draw, addGping, setAim(p) { aim = p ? { x: p.x, y: p.y } : null; },
+    el: root,
+    draw,
+    addGping,
+    setAim(p) { aim = p ? { x: p.x, y: p.y } : null; },
     dispose() {
       if (typeof offFx === 'function') offFx();
+      if (typeof offPing === 'function') offPing();
       gpings.length = 0;
-      dyn.removeEventListener('pointerdown', down); dyn.removeEventListener('pointermove', move);
-      dyn.removeEventListener('pointerup', up); dyn.removeEventListener('pointercancel', up); dyn.removeEventListener('contextmenu', noCtx);
+      ripples.length = 0;
+      dyn.removeEventListener('pointerdown', down);
+      dyn.removeEventListener('pointermove', move);
+      dyn.removeEventListener('pointerup', up);
+      dyn.removeEventListener('pointercancel', up);
+      dyn.removeEventListener('contextmenu', noCtx);
       root.remove();
     },
   };

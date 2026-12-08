@@ -1,7 +1,11 @@
-// units/index.js - champions, minions/monsters, towers/cores and HP bars from source.state() (already fog-filtered:
-// fog-hidden enemies are simply absent, their view is hidden). Contract (Renderer.js):
-//   createUnits({THREE,scene,source,mode}) -> {sync(state,dtSec,tSec), pick(wx,wy)->id|null, dispose()}
-// Extras: ready (Promise, champion GLBs loaded; minions/structures work immediately), flash(id), lunge(id), entity(id).
+// units/index.js - Champions (36 sculpted ProcRig profiles), minions/bestiary/camps, server-rack towers,
+// Production Core Nexus, segmented MOBA HP bars, and vector crest billboards from source.state().
+// Contract (Renderer.js):
+//   createUnits({THREE,scene,vfxRootGroup,source,mode,quality,camera,clock})
+//     -> {ready, sync(state,dtSec,tSec,pred,ctx), pick, pickAny, setHover, setQuality, setReducedMotion,
+//         attack, getSocketWorldPos, getSocketBasis, pulseRim, triggerCastRecoil, triggerCast,
+//         flash, lunge, entity, dispose}
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import * as THREE from 'three';
 import { S, TEAM_COL, disposeTree } from '../world/ground.js';
 import { makeBatches } from './instanced.js';
@@ -15,34 +19,233 @@ import { loadSkillModels } from '../assets/skill-assets.js';
 const COLS = { ally: 0x5fe36a, foe: 0xff4f5f, me: 0x39e8ff, neutral: 0xffd23f };
 const each = (m, fn) => { if (m && m.forEach) m.forEach(fn); };
 
-export function createUnits({ scene, vfxRootGroup, source, mode, models: initialModels, hideLocal = false, hideActor, showIcons = true } = {}) {
+const HOVER_COL = { enemy: 0xff4a4a, ally: 0x5fe36a, neutral: 0xffd23f };
+const HOVER_R = { champ: 0.62, core: 1.45, tower: 1.0, deadline: 1.3, golden: 0.9 };
+
+const CAMP_BATCH = Object.freeze({
+  small: 'drone',
+  medium: 'shredder',
+  big: 'mainframe',
+  golden: 'scarab',
+  deadline: 'clock',
+});
+const CAMP_SCALE = Object.freeze({
+  small: 1.2,
+  medium: 1.3,
+  big: 1.5,
+  golden: 1.8,
+  deadline: 2.6,
+});
+
+const BESTIARY_BATCH = Object.freeze({
+  bugNull: 'bugNull',
+  null: 'bugNull',
+  null_pointer: 'bugNull',
+  bugLeak: 'bugLeak',
+  leak: 'bugLeak',
+  memory_leak: 'bugLeak',
+  bugRace: 'bugRace',
+  race: 'bugRace',
+  race_condition: 'bugRace',
+  bugLegacy: 'bugLegacy',
+  legacy: 'bugLegacy',
+  bugHeisen: 'bugHeisen',
+  heisen: 'bugHeisen',
+  heisenbug: 'bugHeisen',
+  bugLady: 'bugLady',
+  lady: 'bugLady',
+  ladybug: 'bugLady',
+  bugCrit: 'bugCrit',
+  crit: 'bugCrit',
+  critical: 'bugCrit',
+  dead: 'bugCrit',
+});
+
+export function createUnits({
+  scene,
+  vfxRootGroup,
+  source,
+  mode,
+  quality,
+  camera,
+  clock,
+  models: initialModels,
+  hideLocal = false,
+  hideActor,
+  showIcons = true,
+} = {}) {
   const overlayRoot = vfxRootGroup || scene;
-  const root = new THREE.Group(); root.name = 'units'; scene.add(root);
-  const b = makeBatches(scene), hp = new HpBars(overlayRoot), icons = new ChampIcons(overlayRoot);
-  const batchList = Object.values(b), seen = new Set(), seenU = new Set(); // reused every frame
-  const champs = new Map(), minions = new Map(), flashes = new Map(), lunges = new Map();
-  let models = initialModels || null, disposed = false, hoverId = null, hoverRel = '', hoverScale = 0.62;
+  const root = new THREE.Group();
+  root.name = 'units';
+  scene.add(root);
+
+  const b = makeBatches(scene);
+  const hp = new HpBars(overlayRoot);
+  const icons = new ChampIcons(overlayRoot);
+  const batchList = Object.values(b);
+  const shadowBatches = batchList.filter((batch) => batch && batch.inst && batch.inst.castShadow);
+
+  const seen = new Set();
+  const seenU = new Set();
+  const champs = new Map();
+  const minions = new Map();
+  const flashes = new Map();
+  const lunges = new Map();
+  const hpLag = new Map();
+  const _hpOpts = { shield: 0, maxHp: 0, lag: 0 }; // Reused every frame (zero heap allocations).
+
+  let curLite = !!(quality && (quality.lite || quality.lodMode === 'low'));
+  let curShadows = !(quality && quality.shadow === 'off');
+  let curReducedMotion = !!(quality && quality.reducedMotion);
+  let disposed = false;
+  let hoverId = null;
+  let hoverRel = '';
+  let hoverScale = 0.62;
+
+  // Local player telemetry for optional trauma/hitstop kinesthetics on heavy hits, kills, and ultimates.
+  let localLastHp = -1;
+  let localLastDead = false;
+  let localLastKills = -1;
+  let localLastSeq = -1;
+
+  // All 36 procedural champions are ready immediately on frame 1; presentation poses attach when loaded.
+  let models = initialModels || {
+    base: {},
+    gray: {},
+    clips: [],
+    procedural: true,
+    lite: curLite,
+    reducedMotion: curReducedMotion,
+  };
+
   const hoverRing = new THREE.Mesh(
     new THREE.RingGeometry(0.82, 1.0, 32).rotateX(-Math.PI / 2),
-    new THREE.MeshBasicMaterial({ color: 0xff4a4a, transparent: true, opacity: 0.88, side: THREE.DoubleSide, depthWrite: false, toneMapped: false }),
+    new THREE.MeshBasicMaterial({
+      color: 0xff4a4a,
+      transparent: true,
+      opacity: 0.88,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
+    }),
   );
   hoverRing.position.y = 0.05;
   hoverRing.renderOrder = 12;
   hoverRing.visible = false;
   overlayRoot.add(hoverRing);
-  const bundle = initialModels ? Promise.resolve(initialModels) : Promise.all([
-    loadChampionModels(),
-    mode === 'team' ? loadSkillModels().catch(error => { console.warn('[units] skill art fallback', error); return null; }) : null
-  ]).then(([base, skillModels]) => skillModels ? { ...base, presentation: skillModels } : base);
+
+  const bundle = initialModels
+    ? Promise.resolve(initialModels)
+    : Promise.all([
+      loadChampionModels(),
+      mode === 'team'
+        ? loadSkillModels().catch((error) => { console.warn('[units] skill art fallback', error); return null; })
+        : null,
+    ]).then(([base, skillModels]) => ({
+      ...base,
+      ...(skillModels ? { presentation: skillModels } : {}),
+      lite: curLite,
+      reducedMotion: curReducedMotion,
+    }));
+
   const ready = bundle.then((m) => {
-    if (!disposed) models = m;
+    if (disposed) return;
+    models = m;
+    if (m && m.presentation && m.presentation.poses) {
+      for (const v of champs.values()) {
+        if (!v.skillPoses) v.skillPoses = m.presentation.poses[v.champ] || null;
+      }
+    }
   }).catch((e) => console.warn('[units] champion models failed', e));
 
-  const myTeam = (st) => { const me = st.champions && st.champions.get && st.champions.get(source.localId); return me ? me.team : 'blue'; };
-  const entity = (id) => { const st = source.state(); return st && ((st.champions && st.champions.get(id)) || (st.units && st.units.get(id)) || (st.structures && st.structures.get(id))); };
+  const myTeam = (st) => {
+    const me = st && st.champions && st.champions.get && st.champions.get(source.localId);
+    return me ? me.team : 'blue';
+  };
+
+  const entity = (id) => {
+    const st = source && source.state ? source.state() : null;
+    return st && (
+      (st.champions && st.champions.get(id)) ||
+      (st.units && st.units.get(id)) ||
+      (st.structures && st.structures.get(id))
+    );
+  };
+
   const lunge = (id) => { lunges.set(id, 0.18); };
-  const HOVER_COL = { enemy: 0xff4a4a, ally: 0x5fe36a, neutral: 0xffd23f };
-  const HOVER_R = { champ: 0.62, core: 1.45, tower: 1.0, deadline: 1.3, golden: 0.9 };
+
+  function resolveCameraCtrl(ctx) {
+    const raw = (ctx && ctx.camera) || camera || (typeof window !== 'undefined' && window.__three && window.__three.camera) || null;
+    if (!raw) return null;
+    if (typeof raw.addTrauma === 'function') return raw;
+    if (raw.userData && raw.userData.cam && typeof raw.userData.cam.addTrauma === 'function') {
+      return raw.userData.cam;
+    }
+    return null;
+  }
+
+  function resolveClockCtrl(ctx) {
+    const clk = (ctx && ctx.clock) || clock || (typeof window !== 'undefined' && window.__three && window.__three.clock) || null;
+    if (clk && typeof clk.triggerHitstop === 'function') return clk;
+    return null;
+  }
+
+  function triggerGameFeel(ctx, traumaAmt, hitstopMs) {
+    if (curReducedMotion) return;
+    const cam = resolveCameraCtrl(ctx);
+    if (cam && traumaAmt > 0 && typeof cam.addTrauma === 'function') {
+      cam.addTrauma(traumaAmt);
+    }
+    const clk = resolveClockCtrl(ctx);
+    if (clk && hitstopMs > 0 && typeof clk.triggerHitstop === 'function') {
+      clk.triggerHitstop(hitstopMs);
+    }
+  }
+
+  function stepHpLag(id, frac, dt) {
+    const prev = hpLag.has(id) ? hpLag.get(id) : frac;
+    const next = frac >= prev ? frac : Math.max(frac, prev - dt * 0.45);
+    hpLag.set(id, next);
+    return next;
+  }
+
+  function applyBatchQuality() {
+    b._lite = curLite;
+    for (let i = 0; i < shadowBatches.length; i++) {
+      const inst = shadowBatches[i].inst;
+      inst.castShadow = curShadows;
+      inst.receiveShadow = curShadows;
+    }
+  }
+
+  function setQuality(settings) {
+    if (!settings) return;
+    curLite = !!(settings.lite || settings.lodMode === 'low');
+    curShadows = settings.shadow !== 'off';
+    if (settings.reducedMotion !== undefined) {
+      curReducedMotion = !!settings.reducedMotion;
+    }
+    if (models && typeof models === 'object') {
+      models.lite = curLite;
+      models.reducedMotion = curReducedMotion;
+    }
+    for (const v of champs.values()) {
+      v.setQuality(settings);
+    }
+    applyBatchQuality();
+  }
+
+  function setReducedMotion(flag) {
+    curReducedMotion = !!flag;
+    if (models && typeof models === 'object') {
+      models.reducedMotion = curReducedMotion;
+    }
+    for (const v of champs.values()) {
+      v.setReducedMotion(curReducedMotion);
+    }
+  }
+
+  if (quality) setQuality(quality);
 
   function setHover(info) {
     if (hoverId && (!info || info.id !== hoverId)) {
@@ -66,73 +269,217 @@ export function createUnits({ scene, vfxRootGroup, source, mode, models: initial
     }
   }
 
-  function sync(st, dt = 0.016, t = 0, pred = null) {
+  function sync(st, dt = 0.016, t = 0, pred = null, ctx = null) {
     if (disposed || !st) return;
     dt = Math.min(Math.max(dt, 0), 0.1);
     FX.uT.value = t;
     for (let i = 0; i < batchList.length; i++) batchList[i].begin();
-    hp.begin(); icons.begin();
-    const team = myTeam(st), myId = source.localId;
-    // champions
+    hp.begin();
+    icons.begin();
+
+    const team = myTeam(st);
+    const myId = source ? source.localId : null;
+    const srvNow = (source && typeof source.srvNow === 'function') ? source.srvNow() : Date.now();
+    const hideChampBars = !!(typeof window !== 'undefined' && window.__three && window.__three.hud && window.__three.hud.hideChampBars);
+
+    // Champions
     seen.clear();
     each(st.champions, (c, key) => {
-      const id = c.id || key; seen.add(id);
+      const id = c.id || key;
+      seen.add(id);
       let v = champs.get(id);
-      if (v && v.champ !== c.champ) { v.dispose(); champs.delete(id); v = null; } // sandbox SWAP CHAMP
-      if (!v) { if (!models) return; v = new ChampView(root, c, id, models); champs.set(id, v); }
-      const pc = pred && id === myId && !c.dead ? Object.assign(Object.create(c), { x: pred.x, y: pred.y }) : c; // online prediction for the local champion
-      v.update(pc, dt);
+      if (v && v.champ !== c.champ) {
+        v.dispose();
+        champs.delete(id);
+        hpLag.delete(id);
+        v = null;
+      }
+      if (!v) {
+        if (!models) return;
+        v = new ChampView(root, c, id, models);
+        v.setLite(curLite);
+        v.setReducedMotion(curReducedMotion);
+        champs.set(id, v);
+      }
+
+      // Optional local game-feel impulses on ultimate casts, kills, deaths, and heavy hits.
+      if (id === myId) {
+        if (localLastSeq >= 0 && c.action_seq !== localLastSeq && c.action === 'r' && !c.dead) {
+          triggerGameFeel(ctx, 0.26, 35);
+        }
+        localLastSeq = c.action_seq || 0;
+
+        const kills = Number.isFinite(c.kills) ? c.kills : 0;
+        if (localLastKills >= 0 && kills > localLastKills) {
+          triggerGameFeel(ctx, 0.36, 48);
+        }
+        localLastKills = kills;
+
+        if (!localLastDead && c.dead) {
+          triggerGameFeel(ctx, 0.44, 52);
+        } else if (!c.dead && localLastHp > 0 && Number.isFinite(c.hp) && c.hp < localLastHp) {
+          const dropFrac = (localLastHp - c.hp) / Math.max(1, c.maxHp || 500);
+          if (dropFrac >= 0.16) triggerGameFeel(ctx, 0.22, 0);
+        }
+        localLastDead = !!c.dead;
+        localLastHp = Number.isFinite(c.hp) ? c.hp : -1;
+      }
+
+      const pc = pred && id === myId && !c.dead ? Object.assign(Object.create(c), { x: pred.x, y: pred.y }) : c;
+      v.update(pc, dt, srvNow);
       const visible = !(c.stealthed && c.team !== team);
       v.root.visible = visible && !(hideLocal && id === myId) && !hideActor?.(id);
+
       if (!c.dead && visible) {
-        if (!window.__three?.hud?.hideChampBars) hp.add(pc.x * S, 1.5, pc.y * S, 0.95, 0.11, c.maxHp > 0 ? c.hp / c.maxHp : 0, id === myId ? COLS.me : c.team === team ? COLS.ally : COLS.foe);
+        const hpFrac = c.maxHp > 0 ? c.hp / c.maxHp : 0;
+        const lagFrac = stepHpLag(id, hpFrac, dt);
+        if (!hideChampBars) {
+          _hpOpts.shield = c.shield || 0;
+          _hpOpts.maxHp = c.maxHp || 0;
+          _hpOpts.lag = lagFrac;
+          hp.add(
+            pc.x * S,
+            1.5,
+            pc.y * S,
+            0.95,
+            0.11,
+            hpFrac,
+            id === myId ? COLS.me : c.team === team ? COLS.ally : COLS.foe,
+            _hpOpts,
+          );
+        }
         if (showIcons) icons.add(c.champ, pc.x * S, 1.9, pc.y * S);
+      } else if (c.dead) {
+        hpLag.set(id, 0);
       }
     });
-    for (const [id, v] of champs) if (!seen.has(id)) v.root.visible = false; // fog-hidden / left
-    // minions, monsters, misc units
+    for (const [id, v] of champs) {
+      if (!seen.has(id)) v.root.visible = false;
+    }
+
+    // Minions, bestiary bugs, jungle camps, epics, pets, wards, dummies
     seenU.clear();
     each(st.units, (u, key) => {
       if (u.alive === false) return;
-      const id = u.id || key; seenU.add(id);
+      const id = u.id || key;
+      seenU.add(id);
       let ms = minions.get(id);
-      if (!ms) { ms = { x: u.x, y: u.y, yaw: u.team === 'blue' ? 2.4 : -0.7, ph: Math.random() * 6 }; minions.set(id, ms); }
-      const dx = u.x - ms.x, dy = u.y - ms.y, d = Math.hypot(dx, dy);
-      ms.x += dx * Math.min(1, dt * 18); ms.y += dy * Math.min(1, dt * 18);
-      if (d > 0.6) { const want = Math.atan2(dx, dy); let df = want - ms.yaw; df = Math.atan2(Math.sin(df), Math.cos(df)); ms.yaw += df * Math.min(1, dt * 10); }
-      const moving = d / Math.max(dt, 1e-3) > 30; ms.ph += dt * (moving ? 12 : 2);
-      let lg = lunges.get(id) || 0; if (lg > 0) { lg -= dt; lunges.set(id, lg); }
-      const bob = moving ? Math.abs(Math.sin(ms.ph)) * 0.06 : Math.sin(ms.ph) * 0.01;
-      const f = Math.max(0, flashes.get(id) || 0); if (f > 0) flashes.set(id, f - dt);
-      const fl = f / 0.14, lungeD = lg > 0 ? Math.sin((lg / 0.18) * Math.PI) * 0.2 : 0;
-      const px = ms.x * S + Math.sin(ms.yaw) * lungeD, pz = ms.y * S + Math.cos(ms.yaw) * lungeD;
-      const col = u.team === 'blue' ? TEAM_COL.blue : u.team === 'red' ? TEAM_COL.red : 0xb18cff;
-      let top = 1.2, w = 0.55;
-      if (u.kind === 'melee' || u.kind === 'ranged') b[u.kind].add(px, bob, pz, ms.yaw, 1.25, 1.25, 1.25, col, fl);
-      else if (u.kind === 'pet') {
-        const isDrone = !!(u.owner && st.champions && st.champions.get && st.champions.get(u.owner)?.champ === 'tester');
-        if (isDrone) { b.drone.add(px, 0.25 + Math.sin(ms.ph * 3) * 0.04, pz, ms.yaw, 1.2, 1.2, 1.2, 0xffd28a, fl); top = 1.0; w = 0.4; }
-        else { b.duck.add(px, bob * 1.5, pz, ms.yaw, 1.3, 1.3, 1.3, 0xffffff, fl); top = 0.7; w = 0.3; }
+      if (!ms) {
+        ms = { x: u.x, y: u.y, yaw: u.team === 'blue' ? 2.4 : -0.7, ph: Math.random() * 6 };
+        minions.set(id, ms);
       }
-      else if (u.kind === 'ward') { b.ward.add(px, 0, pz, ms.yaw, 1.2, 1.2, 1.2, col, fl); top = 0.9; w = 0.3; } // CCTV eye
-      else if (u.kind === 'dummy') { b.dummy.add(px, 0, pz, 0.4, 1.4, 1.4, 1.4, 0xffffff, fl); top = 1.8; w = 0.6; } // training dummy w/ bug sticker
-      else if (u.kind === 'siege') { b.siege.add(px, bob * 0.3, pz, ms.yaw, 1.2, 1.2, 1.2, col, fl); top = 0.9; w = 0.7; }
-      else if (u.kind === 'small' || u.kind === 'medium' || u.kind === 'big' || u.kind === 'golden' || u.kind === 'deadline') {
-        // dev-themed camps (Coffee Drone / Shredder Bot / Legacy Mainframe / golden scarab / THE DEADLINE bomb-clock), see instanced.js campGeos
-        const key = { small: 'drone', medium: 'shredder', big: 'mainframe', golden: 'scarab', deadline: 'clock' }[u.kind];
-        const k = { small: 1.2, medium: 1.3, big: 1.5, golden: 1.8, deadline: 2.6 }[u.kind];
+      const dx = u.x - ms.x;
+      const dy = u.y - ms.y;
+      const d = Math.hypot(dx, dy);
+      ms.x += dx * Math.min(1, dt * 18);
+      ms.y += dy * Math.min(1, dt * 18);
+      if (d > 0.6) {
+        const want = Math.atan2(dx, dy);
+        let df = want - ms.yaw;
+        df = Math.atan2(Math.sin(df), Math.cos(df));
+        ms.yaw += df * Math.min(1, dt * 10);
+      }
+      const moving = d / Math.max(dt, 1e-3) > 30;
+      ms.ph += dt * (moving ? 12 : 2);
+      let lg = lunges.get(id) || 0;
+      if (lg > 0) {
+        lg -= dt;
+        lunges.set(id, lg);
+      }
+      const bob = moving ? Math.abs(Math.sin(ms.ph)) * 0.06 : Math.sin(ms.ph) * 0.01;
+      const f = Math.max(0, flashes.get(id) || 0);
+      if (f > 0) flashes.set(id, f - dt);
+      const fl = f / 0.14;
+      const lungeD = lg > 0 ? Math.sin((lg / 0.18) * Math.PI) * 0.2 : 0;
+      const px = ms.x * S + Math.sin(ms.yaw) * lungeD;
+      const pz = ms.y * S + Math.cos(ms.yaw) * lungeD;
+      const col = u.team === 'blue' ? TEAM_COL.blue : u.team === 'red' ? TEAM_COL.red : 0xb18cff;
+      let top = 1.2;
+      let w = 0.55;
+
+      const bestiaryKey = BESTIARY_BATCH[u.bugType || u.kind];
+      if (bestiaryKey && b[bestiaryKey]) {
+        const k = Number.isFinite(u.scale) ? u.scale : 1.25;
+        b[bestiaryKey].add(px, bob, pz, ms.yaw, k, k, k, 0xffffff, fl);
+        top = 1.15 * k;
+        w = 0.55 * k;
+      } else if (u.kind === 'melee' || u.kind === 'ranged') {
+        b[u.kind].add(px, bob, pz, ms.yaw, 1.25, 1.25, 1.25, col, fl);
+      } else if (u.kind === 'pet') {
+        const isDrone = !!(u.owner && st.champions && st.champions.get && st.champions.get(u.owner)?.champ === 'tester');
+        if (isDrone) {
+          b.drone.add(px, 0.25 + Math.sin(ms.ph * 3) * 0.04, pz, ms.yaw, 1.2, 1.2, 1.2, 0xffd28a, fl);
+          top = 1.0;
+          w = 0.4;
+        } else {
+          b.duck.add(px, bob * 1.5, pz, ms.yaw, 1.3, 1.3, 1.3, 0xffffff, fl);
+          top = 0.7;
+          w = 0.3;
+        }
+      } else if (u.kind === 'ward') {
+        b.ward.add(px, 0, pz, ms.yaw, 1.2, 1.2, 1.2, col, fl);
+        top = 0.9;
+        w = 0.3;
+      } else if (u.kind === 'dummy') {
+        b.dummy.add(px, 0, pz, 0.4, 1.4, 1.4, 1.4, 0xffffff, fl);
+        top = 1.8;
+        w = 0.6;
+      } else if (u.kind === 'siege') {
+        b.siege.add(px, bob * 0.3, pz, ms.yaw, 1.2, 1.2, 1.2, col, fl);
+        top = 0.9;
+        w = 0.7;
+      } else if (CAMP_BATCH[u.kind]) {
+        const campKey = CAMP_BATCH[u.kind];
+        const k = CAMP_SCALE[u.kind];
         const wob = u.kind === 'small' ? 0.12 + Math.sin(ms.ph * 3) * 0.04 : bob * 0.6;
-        b[key].add(px, wob, pz, ms.yaw, k, k, k, 0xe6e6e6, fl); top = 1.1 * k; w = 0.5 * k + 0.2;
-      } else if (u.kind === 'obj') { top = 0.9; w = 0.4; // kit objects (turret, barricade...) are drawn by fx/objects.js; only the bar here
-      } else if (u.team === 'neutral' || u.kind === 'small' || u.kind === 'medium' || u.kind === 'big') {
-        const k = { small: 0.8, medium: 1.1, big: 1.5 }[u.kind] || (u.maxHp > 3000 ? 2.4 : 1.7);
-        const hue = { small: 0x7ed957, medium: 0xb18cff, big: 0xff9a4a }[u.kind] || 0xff5ad8;
-        b.monster.add(px, bob * 0.6, pz, ms.yaw, k, k, k, hue, fl); top = 0.95 * k + 0.1; w = 0.5 * k + 0.2;
-      } else { b.misc.add(px, bob * 0.3, pz, ms.yaw, 1, 1, 1, col, fl); top = 0.75; w = 0.4; }
-      if ((u.hp < u.maxHp || u.team === 'neutral') && !window.__three?.hud?.hideChampBars) hp.add(px, top, pz, w, 0.07, u.maxHp > 0 ? u.hp / u.maxHp : 0, u.team === team ? COLS.ally : u.team === 'neutral' ? COLS.neutral : COLS.foe);
+        b[campKey].add(px, wob, pz, ms.yaw, k, k, k, 0xe6e6e6, fl);
+        top = 1.1 * k;
+        w = 0.5 * k + 0.2;
+      } else if (u.kind === 'obj') {
+        top = 0.9;
+        w = 0.4; // Kit objects are rendered by fx/objects.js; HP bar only.
+      } else if (u.team === 'neutral') {
+        const k = u.maxHp > 3000 ? 2.4 : 1.7;
+        b.monster.add(px, bob * 0.6, pz, ms.yaw, k, k, k, 0xff5ad8, fl);
+        top = 0.95 * k + 0.1;
+        w = 0.5 * k + 0.2;
+      } else {
+        b.misc.add(px, bob * 0.3, pz, ms.yaw, 1, 1, 1, col, fl);
+        top = 0.75;
+        w = 0.4;
+      }
+
+      if ((u.hp < u.maxHp || u.team === 'neutral') && !hideChampBars) {
+        const uFrac = u.maxHp > 0 ? u.hp / u.maxHp : 0;
+        const isBoss = u.kind === 'deadline' || u.kind === 'golden' || u.kind === 'big';
+        if (isBoss) {
+          _hpOpts.shield = u.shield || 0;
+          _hpOpts.maxHp = u.maxHp || 0;
+          _hpOpts.lag = stepHpLag(id, uFrac, dt);
+        }
+        hp.add(
+          px,
+          top,
+          pz,
+          w,
+          0.07,
+          uFrac,
+          u.team === team ? COLS.ally : u.team === 'neutral' ? COLS.neutral : COLS.foe,
+          isBoss ? _hpOpts : null,
+        );
+      }
     });
-    for (const id of minions.keys()) if (!seenU.has(id)) { minions.delete(id); lunges.delete(id); }
-    syncStructures(st, b, hp, flashes, dt, t, team, COLS);
+    for (const id of minions.keys()) {
+      if (!seenU.has(id)) {
+        minions.delete(id);
+        lunges.delete(id);
+        hpLag.delete(id);
+      }
+    }
+
+    // Server-rack towers, Production Core Nexus, progressive damage states, and VFX-root overlays.
+    syncStructures(st, b, hp, flashes, dt, t, team, COLS, overlayRoot);
+
     if (hoverId) {
       const he = entity(hoverId);
       if (!he || he.dead || he.alive === false || (he.stealthed && he.team !== team)) {
@@ -147,25 +494,37 @@ export function createUnits({ scene, vfxRootGroup, source, mode, models: initial
         hoverRing.visible = true;
       }
     }
+
     for (let i = 0; i < batchList.length; i++) batchList[i].end();
-    hp.end(); icons.end();
+    hp.end();
+    icons.end();
   }
 
-  /** nearest attackable enemy champion / unit / structure around a sim-space point -> id | null */
+  /** Nearest attackable enemy champion / unit / structure around a sim-space point -> id | null. */
   function pick(x, y) {
-    const st = source.state(); if (!st) return null;
-    const team = myTeam(st); let best = null, bd = 1e9;
-    const test = (e, key, r, ok) => { if (!ok) return; const d = Math.hypot(e.x - x, e.y - y); if (d < r && d < bd) { bd = d; best = e.id || key; } };
-    each(st.champions, (c, k) => test(c, k, 90, c.team !== team && !c.dead && !(c.stealthed)));
+    const st = source.state();
+    if (!st) return null;
+    const team = myTeam(st);
+    let best = null;
+    let bd = 1e9;
+    const test = (e, key, r, ok) => {
+      if (!ok) return;
+      const d = Math.hypot(e.x - x, e.y - y);
+      if (d < r && d < bd) { bd = d; best = e.id || key; }
+    };
+    each(st.champions, (c, k) => test(c, k, 90, c.team !== team && !c.dead && !c.stealthed));
     each(st.units, (u, k) => test(u, k, 70, u.team !== team && u.alive !== false && u.kind !== 'pet' && !u.invulnerable));
     each(st.structures, (s, k) => test(s, k, s.kind === 'core' ? 150 : 110, s.team !== team && s.alive !== false));
     return best;
   }
 
-  /** nearest alive visible champion / unit / structure (any team) around a sim-space point -> {id, rel, kind, x, y, r} | null */
+  /** Nearest alive visible champion / unit / structure (any team) around a sim-space point -> {id, rel, kind, x, y, r} | null. */
   function pickAny(x, y) {
-    const st = source.state(); if (!st) return null;
-    const team = myTeam(st); let best = null, bd = 1e9;
+    const st = source.state();
+    if (!st) return null;
+    const team = myTeam(st);
+    let best = null;
+    let bd = 1e9;
     const relOf = (e) => (e.team === team ? 'ally' : e.team === 'neutral' ? 'neutral' : 'enemy');
     const test = (e, key, r, kind, ok) => {
       if (!ok) return;
@@ -259,23 +618,55 @@ export function createUnits({ scene, vfxRootGroup, source, mode, models: initial
   function triggerCastRecoil(entityId, slot, strength) {
     const v = champs.get(entityId);
     if (v) v.triggerCastRecoil(slot, strength);
+    if (source && entityId === source.localId && slot === 'r') {
+      triggerGameFeel(null, 0.24, 30);
+    }
+  }
+
+  function triggerCast(entityId, slot, kind, dur) {
+    const v = champs.get(entityId);
+    if (v) v.triggerCast(slot, kind, dur);
+    if (source && entityId === source.localId && slot === 'r') {
+      triggerGameFeel(null, 0.24, 30);
+    }
   }
 
   return {
-    ready, sync, pick, pickAny, setHover, attack,
-    getSocketWorldPos, getSocketBasis, pulseRim, triggerCastRecoil,
-    flash(id) { const v = champs.get(id); if (v) v.flash(); else flashes.set(id, 0.14); },
+    ready,
+    sync,
+    pick,
+    pickAny,
+    setHover,
+    setQuality,
+    setReducedMotion,
+    attack,
+    getSocketWorldPos,
+    getSocketBasis,
+    pulseRim,
+    triggerCastRecoil,
+    triggerCast,
+    flash(id) {
+      const v = champs.get(id);
+      if (v) v.flash();
+      else flashes.set(id, 0.14);
+    },
     lunge,
     entity,
     dispose() {
       disposed = true;
       for (const v of champs.values()) v.dispose();
-      champs.clear(); minions.clear();
-      hoverRing.geometry.dispose(); hoverRing.material.dispose();
+      champs.clear();
+      minions.clear();
+      hpLag.clear();
+      hoverRing.geometry.dispose();
+      hoverRing.material.dispose();
       if (hoverRing.parent) hoverRing.parent.remove(hoverRing);
-      for (const x of Object.values(b)) x.dispose();
-      hp.dispose(); icons.dispose(); disposeTree(root);
+      for (let i = 0; i < batchList.length; i++) batchList[i].dispose();
+      hp.dispose();
+      icons.dispose();
+      disposeTree(root);
     },
   };
 }
+
 export default createUnits;

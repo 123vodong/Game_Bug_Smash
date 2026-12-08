@@ -1,29 +1,56 @@
 // Camera (breakdown 3.3, task C5): perspective FOV 32, pitch 55 deg, follow + Y-lock, hold Space/Z = look at you,
-// screen-edge pan (free camera, mouse only), wheel zoom 9..30, shake. Ported from TeamModeScene _updateLocal/_edgePan.
+// smooth screen-edge pan (free camera, mouse only), spring-damped wheel zoom 9..30, deterministic trauma shake,
+// and critically damped FOV impact punch. Ported from TeamModeScene _updateLocal/_edgePan.
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
 //
 // createCamera({THREE, canvas, source, mode}) -> { camera, update(dtSec, shake), resize(w,h), dispose,
-//                                                   locked, setLock(b), toggleLock(), panTo(x,y), endPeek(), zoom }
+//   locked, setLock(b), toggleLock(), panTo(x,y), endPeek(), zoom,
+//   addTrauma(amount, dirX, dirZ), pulseFov(deltaDeg, dur), punchFov(deltaDeg, dur),
+//   setReducedMotion(flag), reducedMotion, trauma, fovOffset }
 // Scene units: sim px * 0.01, sim y -> scene z (same as Renderer). The follow target comes from camera.userData.pred
 // (set by Input.js each frame, sim px: the predicted own position) and falls back to the server position of
 // source.localId. The api is also reachable as camera.userData.cam (Input.js uses it for Y / minimap peek).
-// `shake`: amplitude in scene units (0 = none); a few hundredths..0.5 is sensible (clamped to 0.8).
+// `shake`: legacy amplitude in scene units (0 = none), clamped to safe bounds and evaluated deterministically.
 const S = 0.01;
 const WORLD_MAX = 60;           // 6000 sim px * S. MIRRORS server WORLD_W/H.
-const FOV = 32, PITCH = 55 * Math.PI / 180;
+const FOV = 32;
+const FOV_MAX_OFFSET = 3.0;     // keeps dynamic FOV strictly inside [32.0, 35.0] deg
+const PITCH = 55 * Math.PI / 180;
 const ZOOM_MIN = 9, ZOOM_MAX = 30, ZOOM_DEFAULT = 18; // camera distance to the look-at point, scene units
-const EDGE_PX = 20, EDGE_SPEED = 1500; // mirrors TeamModeScene EDGE_PAN_PX / EDGE_PAN_SPEED (screen px/s)
+const ZOOM_OMEGA = Math.sqrt(140); // critically damped zoom spring (stiffness 140, damping ~23.66)
+const EDGE_PX = 26, EDGE_SPEED = 1500, PAN_DECAY_TAU = 0.11;
 const FOLLOW_Y_PX = 40;         // Phaser follows slightly below the champion (HUD covers the bottom)
 const LOCK_KEY = 'bs.3d.camLock';
+const MAX_DT_SEC = 0.05;        // dt spike clamp so alt-tab never explodes springs
+const TRAUMA_DECAY = 2.4;       // trauma units per second
+const MAX_TRAUMA_POS = 0.42;    // max translational shake offset in scene units
+const MAX_TRAUMA_Y = 0.28;      // max vertical shake offset in scene units
+const MAX_TRAUMA_ROLL = 0.011;  // subtle rotational micro-roll ceiling (rad)
+
 const approach = (dt, k) => 1 - Math.exp(-dt * k);
+const smoothstep = (e0, e1, x) => {
+  const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+};
 
 export function createCamera({ THREE, canvas, source, mode = 'team' }) {
   const camera = new THREE.PerspectiveCamera(FOV, 16 / 9, 0.5, 220);
   camera.userData = camera.userData || {};
   const target = new THREE.Vector3(30, 0, 30);    // current smoothed look-at (ground)
   const free = new THREE.Vector3(30, 0, 30);      // free-camera desired look-at
-  let locked = true, peek = false, centerHeld = false, zoom = ZOOM_DEFAULT, zoomGoal = ZOOM_DEFAULT, inited = false;
-  let w = 1280, h = 720, px = -1, py = -1, pin = false, ptype = 'mouse', midDrag = null, disposed = false, shakeT = 0;
+  let locked = true, peek = false, centerHeld = false;
+  let zoom = ZOOM_DEFAULT, zoomGoal = ZOOM_DEFAULT, zoomVel = 0, inited = false;
+  let panVelX = 0, panVelZ = 0;
+  let w = 1280, h = 720, px = -1, py = -1, pin = false, ptype = 'mouse', midDrag = null, disposed = false;
+  let shakeT = 0, trauma = 0, traumaDirX = 0, traumaDirZ = 0;
+  let fovOffset = 0, fovVel = 0, fovOmega = 16;
+  let reducedMotion = false;
   try { locked = window.localStorage.getItem(LOCK_KEY) !== '0'; } catch (_) { /* session only */ }
+  try {
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      reducedMotion = !!window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    }
+  } catch (_) { /* ignore */ }
 
   const clampW = (v) => Math.max(0, Math.min(WORLD_MAX, v));
   const followPoint = (out) => {
@@ -37,18 +64,73 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
   };
   const unitsPerPx = () => (2 * zoom * Math.tan(FOV * Math.PI / 360)) / Math.max(1, h); // ground units per screen px (horizontal)
 
+  function addTrauma(amount = 0.25, dirX = 0, dirZ = 0) {
+    if (reducedMotion) return;
+    const a = Number(amount);
+    if (!Number.isFinite(a) || a <= 0) return;
+    trauma = Math.min(1, trauma + a);
+    const dx = Number(dirX) || 0;
+    const dz = Number(dirZ) || 0;
+    const len = Math.hypot(dx, dz);
+    if (len > 1e-4) {
+      const nx = dx / len;
+      const nz = dz / len;
+      const blend = Math.min(1, Math.max(0.35, a));
+      traumaDirX = traumaDirX * (1 - blend) + nx * blend;
+      traumaDirZ = traumaDirZ * (1 - blend) + nz * blend;
+      const dLen = Math.hypot(traumaDirX, traumaDirZ);
+      if (dLen > 1) {
+        traumaDirX /= dLen;
+        traumaDirZ /= dLen;
+      }
+    }
+  }
+
+  function pulseFov(deltaDeg = 1.6, dur = 0.24) {
+    if (reducedMotion) return;
+    const d = Math.max(0, Math.min(FOV_MAX_OFFSET, Number(deltaDeg) || 0));
+    if (d <= 0.001) return;
+    const durSec = Math.max(0.08, Math.min(1.0, Number(dur) || 0.24));
+    fovOmega = 3.84 / durSec; // dur = 0.24s -> omega = 16 rad/s
+    const targetVel = d * fovOmega * Math.E;
+    const maxVel = FOV_MAX_OFFSET * fovOmega * Math.E;
+    fovVel = Math.min(maxVel, Math.max(fovVel, targetVel));
+  }
+
+  function setReducedMotion(flag) {
+    reducedMotion = !!flag;
+    if (reducedMotion) {
+      trauma = 0;
+      traumaDirX = 0;
+      traumaDirZ = 0;
+      fovOffset = 0;
+      fovVel = 0;
+      if (camera.fov !== FOV) {
+        camera.fov = FOV;
+        camera.updateProjectionMatrix();
+      }
+    }
+  }
+
   const api = {
     get locked() { return locked; },
     get zoom() { return zoomGoal; },
+    get reducedMotion() { return reducedMotion; },
+    get trauma() { return trauma; },
+    get fovOffset() { return fovOffset; },
     setLock(b) {
-      locked = !!b; peek = false;
+      locked = !!b; peek = false; panVelX = 0; panVelZ = 0;
       if (!locked) free.copy(target);
       try { window.localStorage.setItem(LOCK_KEY, locked ? '1' : '0'); } catch (_) { /* session only */ }
     },
     toggleLock() { api.setLock(!locked); },
     /** minimap drag: look at sim point (x,y) without changing the lock preference */
-    panTo(x, y) { peek = true; free.set(clampW(x * S), 0, clampW(y * S)); },
-    endPeek() { peek = false; if (!locked) free.copy(target); },
+    panTo(x, y) { peek = true; panVelX = 0; panVelZ = 0; free.set(clampW(x * S), 0, clampW(y * S)); },
+    endPeek() { peek = false; panVelX = 0; panVelZ = 0; if (!locked) free.copy(target); },
+    addTrauma,
+    pulseFov,
+    punchFov: pulseFov,
+    setReducedMotion,
   };
   camera.userData.cam = api;
 
@@ -68,6 +150,7 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
     if (ev.button === 1 && ptype === 'mouse') { // middle-drag pans (and frees) the camera
       ev.preventDefault();
       if (locked) api.setLock(false);
+      panVelX = 0; panVelZ = 0;
       midDrag = { px, py, fx: target.x, fz: target.z }; free.copy(target);
     }
   };
@@ -82,7 +165,7 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
   const onKeyUp = (ev) => {
     if ((ev.code === 'Space' || ev.code === 'KeyZ') && centerHeld) { centerHeld = false; free.copy(target); } // a free camera stays on your champion
   };
-  const onBlur = () => { centerHeld = false; midDrag = null; };
+  const onBlur = () => { centerHeld = false; midDrag = null; panVelX = 0; panVelZ = 0; };
 
   canvas.addEventListener('pointerdown', onDown);
   addEventListener('pointermove', onMove);
@@ -96,36 +179,130 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
   const want = new THREE.Vector3();
   function update(dt, shake = 0) {
     if (disposed) return;
-    dt = Math.min(0.1, Math.max(0, dt || 0));
-    zoom += (zoomGoal - zoom) * approach(dt, 12);
+    dt = Math.min(MAX_DT_SEC, Math.max(0, Number(dt) || 0));
+
+    // Analytic critically damped zoom spring (zero per-frame allocations)
+    if (dt > 0) {
+      const zDx = zoom - zoomGoal;
+      if (Math.abs(zDx) > 1e-4 || Math.abs(zoomVel) > 1e-4) {
+        const zExp = Math.exp(-ZOOM_OMEGA * dt);
+        const zB = zoomVel + ZOOM_OMEGA * zDx;
+        zoom = zoomGoal + (zDx + zB * dt) * zExp;
+        zoomVel = (zoomVel - ZOOM_OMEGA * zB * dt) * zExp;
+        zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoom));
+      } else {
+        zoom = zoomGoal;
+        zoomVel = 0;
+      }
+    }
+
     const have = followPoint(want);
     if (have) {
       if (!inited) { inited = true; target.copy(want); free.copy(want); }
       const follow = centerHeld || (locked && !peek);
       if (follow) {
-        target.lerp(want, approach(dt, centerHeld ? 14 : 7)); free.copy(target);
+        panVelX = 0;
+        panVelZ = 0;
+        target.lerp(want, approach(dt, centerHeld ? 14 : 7));
+        free.copy(target);
       } else {
-        // edge pan: free camera, mouse only, not while peeking via the minimap
-        if (!peek && !midDrag && pin && ptype === 'mouse' && !(px === 0 && py === 0)) {
-          const vx = px < EDGE_PX ? -1 : (px > w - EDGE_PX ? 1 : 0), vy = py < EDGE_PX ? -1 : (py > h - EDGE_PX ? 1 : 0);
-          if (vx || vy) {
-            const step = EDGE_SPEED * dt * unitsPerPx();
-            free.x = clampW(free.x + vx * step); free.z = clampW(free.z + vy * step / Math.sin(PITCH));
+        // Smooth proportional edge pan with 110ms exponential inertia decay (free camera, mouse only)
+        if (peek || midDrag) {
+          panVelX = 0;
+          panVelZ = 0;
+        } else {
+          let edgeX = 0, edgeY = 0;
+          if (pin && ptype === 'mouse' && !(px === 0 && py === 0)) {
+            if (px < EDGE_PX) edgeX = -smoothstep(0, EDGE_PX, EDGE_PX - px);
+            else if (px > w - EDGE_PX) edgeX = smoothstep(0, EDGE_PX, EDGE_PX - (w - px));
+            if (py < EDGE_PX) edgeY = -smoothstep(0, EDGE_PX, EDGE_PX - py);
+            else if (py > h - EDGE_PX) edgeY = smoothstep(0, EDGE_PX, EDGE_PX - (h - py));
+          }
+          const u = unitsPerPx();
+          const wantVx = edgeX * EDGE_SPEED * u;
+          const wantVz = edgeY * EDGE_SPEED * u / Math.sin(PITCH);
+          const blend = approach(dt, 1 / PAN_DECAY_TAU);
+          panVelX += (wantVx - panVelX) * blend;
+          panVelZ += (wantVz - panVelZ) * blend;
+          if (Math.abs(panVelX) < 1e-4) panVelX = 0;
+          if (Math.abs(panVelZ) < 1e-4) panVelZ = 0;
+          if (panVelX !== 0 || panVelZ !== 0) {
+            free.x = clampW(free.x + panVelX * dt);
+            free.z = clampW(free.z + panVelZ * dt);
           }
         }
         target.lerp(free, approach(dt, 16));
       }
     }
-    const d = zoom;
-    let ox = 0, oy = 0, oz = 0;
-    if (shake > 0.0005) {
-      shakeT += dt * 60; const a = Math.min(0.8, shake);
-      ox = (Math.sin(shakeT * 2.3) + (Math.random() - 0.5)) * a * 0.5;
-      oy = (Math.cos(shakeT * 3.1) + (Math.random() - 0.5)) * a * 0.5;
-      oz = (Math.sin(shakeT * 1.7) + (Math.random() - 0.5)) * a * 0.3;
+
+    // Smooth critically damped FOV impact punch (updates projection matrix only while active)
+    if (reducedMotion) {
+      if (fovOffset !== 0 || fovVel !== 0 || camera.fov !== FOV) {
+        fovOffset = 0;
+        fovVel = 0;
+        camera.fov = FOV;
+        camera.updateProjectionMatrix();
+      }
+    } else if (dt > 0 && (fovOffset !== 0 || fovVel !== 0)) {
+      const fExp = Math.exp(-fovOmega * dt);
+      const fB = fovVel + fovOmega * fovOffset;
+      fovOffset = (fovOffset + fB * dt) * fExp;
+      fovVel = (fovVel - fovOmega * fB * dt) * fExp;
+      if (fovOffset > FOV_MAX_OFFSET) {
+        fovOffset = FOV_MAX_OFFSET;
+        if (fovVel > 0) fovVel = 0;
+      } else if (fovOffset < 0) {
+        fovOffset = 0;
+        if (fovVel < 0) fovVel = 0;
+      }
+      if (Math.abs(fovOffset) <= 0.005 && fovVel <= 0.02) {
+        fovOffset = 0;
+        fovVel = 0;
+      }
+      const nextFov = FOV + fovOffset;
+      if (Math.abs(camera.fov - nextFov) > 0.004 || (fovOffset === 0 && camera.fov !== FOV)) {
+        camera.fov = nextFov;
+        camera.updateProjectionMatrix();
+      }
     }
+
+    // Deterministic squared-trauma + legacy shake evaluation (zero Math.random)
+    if (reducedMotion) {
+      trauma = 0;
+      traumaDirX = 0;
+      traumaDirZ = 0;
+    } else if (trauma > 0 && dt > 0) {
+      trauma = Math.max(0, trauma - TRAUMA_DECAY * dt);
+      if (trauma === 0) {
+        traumaDirX = 0;
+        traumaDirZ = 0;
+      }
+    }
+
+    const legacyAmp = reducedMotion ? 0 : Math.min(MAX_TRAUMA_POS, Math.max(0, Number(shake) || 0));
+    const traumaSq = reducedMotion ? 0 : trauma * trauma;
+    const traumaAmp = traumaSq * MAX_TRAUMA_POS;
+    const amp = Math.min(MAX_TRAUMA_POS, Math.max(traumaAmp, legacyAmp));
+    const d = zoom;
+    let ox = 0, oy = 0, oz = 0, roll = 0;
+    if (amp > 0.0004) {
+      shakeT += dt;
+      const hx = Math.sin(shakeT * 31.7) * 0.62 + Math.cos(shakeT * 53.3 + 1.1) * 0.38;
+      const hy = Math.cos(shakeT * 41.9 + 0.4) * 0.64 + Math.sin(shakeT * 67.1 + 2.3) * 0.36;
+      const hz = Math.sin(shakeT * 27.3 + 2.1) * 0.62 + Math.cos(shakeT * 47.9 + 0.7) * 0.38;
+      const kick = traumaAmp * 0.45;
+      ox = Math.max(-MAX_TRAUMA_POS, Math.min(MAX_TRAUMA_POS, hx * amp + traumaDirX * kick));
+      oy = Math.max(-MAX_TRAUMA_Y, Math.min(MAX_TRAUMA_Y, hy * amp * 0.66));
+      oz = Math.max(-MAX_TRAUMA_POS, Math.min(MAX_TRAUMA_POS, hz * amp + traumaDirZ * kick));
+      if (traumaSq > 0.001) {
+        const hr = Math.sin(shakeT * 23.9 + 0.9) * 0.7 + Math.cos(shakeT * 37.1) * 0.3;
+        roll = Math.max(-MAX_TRAUMA_ROLL, Math.min(MAX_TRAUMA_ROLL, hr * traumaSq * MAX_TRAUMA_ROLL));
+      }
+    }
+
     camera.position.set(target.x + ox, target.y + Math.sin(PITCH) * d + oy, target.z + Math.cos(PITCH) * d + oz);
-    camera.lookAt(target.x + ox, target.y, target.z + oz);
+    camera.lookAt(target.x + ox * 0.65, target.y, target.z + oz * 0.65);
+    if (roll !== 0) camera.rotateZ(roll);
     camera.updateMatrixWorld();
   }
   function resize(nw, nh) {
@@ -146,7 +323,25 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
 
   resize(w, h);
   update(0, 0);
-  return { camera, update, resize, dispose, get locked() { return locked; }, setLock: api.setLock, toggleLock: api.toggleLock, panTo: api.panTo, endPeek: api.endPeek, get zoom() { return zoomGoal; } };
+  return {
+    camera,
+    update,
+    resize,
+    dispose,
+    get locked() { return locked; },
+    setLock: api.setLock,
+    toggleLock: api.toggleLock,
+    panTo: api.panTo,
+    endPeek: api.endPeek,
+    get zoom() { return zoomGoal; },
+    addTrauma: api.addTrauma,
+    pulseFov: api.pulseFov,
+    punchFov: api.punchFov,
+    setReducedMotion: api.setReducedMotion,
+    get reducedMotion() { return reducedMotion; },
+    get trauma() { return trauma; },
+    get fovOffset() { return fovOffset; },
+  };
 }
 
 export default createCamera;
