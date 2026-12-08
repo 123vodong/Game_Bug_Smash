@@ -15,6 +15,7 @@ const GLOW = {
   keycard_red: 0xff3b5c,
   keycard_gold: 0xffd23f,
   keycard_purple: 0xc084fc,
+  keycard_cyan: 0x00f5d4,
   note: 0xfff27a,
 };
 const SPARKLE_TINT = {
@@ -24,6 +25,7 @@ const SPARKLE_TINT = {
   keycard_red: 0xff6e89,
   keycard_gold: 0xffe680,
   keycard_purple: 0xe879f9,
+  keycard_cyan: 0x7efce8,
   note: 0xfff69e,
 };
 const MAGNET_RANGE_PX = 200;
@@ -36,6 +38,7 @@ function visualKey(kind, keyName) {
   if (keyName === 'red') return 'keycard_red';
   if (keyName === 'gold') return 'keycard_gold';
   if (keyName === 'purple') return 'keycard_purple';
+  if (keyName === 'cyan') return 'keycard_cyan';
   return 'keycard';
 }
 
@@ -76,6 +79,7 @@ function kindGeos() {
     keycard_red: mkKeycard(0xd82848, 0xff5270, 0x3a0b16),
     keycard_gold: mkKeycard(0xd89f1c, 0xffe066, 0x382608),
     keycard_purple: mkKeycard(0x7c3aed, 0xe879f9, 0x260c42),
+    keycard_cyan: mkKeycard(0x0b7a75, 0x00f5d4, 0x04282c),
     note: merge([
       bx(0.42, 0.03, 0.42, 0, 0.05, 0, 0xfff27a, 0.35),
       bx(0.3, 0.032, 0.02, 0, 0.055, -0.08, 0x8a7a1a),

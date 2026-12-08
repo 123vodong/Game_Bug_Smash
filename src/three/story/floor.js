@@ -10,8 +10,8 @@ import { S } from '../world/ground.js';
 import { FOUNTAIN_RADIUS } from '../../../shared/moba/rules.js';
 
 const TINT = { nest: 0xb04bff, infested: 0xff6a3a, keycard: 0x39c2ff, break: 0x7ed957 };
-const KEY_COLOR = { blue: 0x39c2ff, red: 0xff3b5c, gold: 0xffd23f, purple: 0xc084fc };
-const KEY_SLAB_EMISSIVE = { blue: 0x0a1c3a, red: 0x3a0c18, gold: 0x382808, purple: 0x2a1040 };
+const KEY_COLOR = { blue: 0x39c2ff, red: 0xff3b5c, gold: 0xffd23f, purple: 0xc084fc, cyan: 0x00f5d4 };
+const KEY_SLAB_EMISSIVE = { blue: 0x0a1c3a, red: 0x3a0c18, gold: 0x382808, purple: 0x2a1040, cyan: 0x063830 };
 const SIGN = {
   server: ['/dev/server_room', '[ NEST DETECTED ]', '#d9a8ff'],
   office: ['open_office.exe', '(infested)', '#ffb08a'],
@@ -41,6 +41,13 @@ const SIGN = {
   fuzzing: ['fuzzing_chamber/', '(0xDEADBEEF)', '#ffb08a'],
   quarantine: ['/sec/quarantine', '[ LOCK-IN NEST ]', '#d9a8ff'],
   auditvault: ['audit_vault/', 'needs: purple keycard', '#c084fc'],
+  helipad: ['rooftop_helipad/', '11:59 PM - CUTOVER', '#00f5d4'],
+  upsbay: ['ups_backup_bay/', 'heal + shop (P)', '#a8f08a'],
+  cooling: ['liquid_cooling/', 'temp: 99C CRITICAL', '#00f5d4'],
+  backbone: ['fiber_backbone/', '--release=v1.0', '#9fb4d8'],
+  loadbal: ['load_balancer/', '(overloaded)', '#ffb08a'],
+  cluster: ['/root/cluster_core', '[ LOCK-IN NEST ]', '#d9a8ff'],
+  prodcore: ['prod_mainframe/', 'needs: cyan root key', '#00f5d4'],
 };
 
 function textTex(l1, l2, color, w = 512, h = 128) {
@@ -127,27 +134,32 @@ export function createFloor({ scene, floor } = {}) {
     const tMesh = new THREE.Mesh(tg, tm); tMesh.renderOrder = 2; tMesh.frustumCulled = false; root.add(tMesh);
   }
 
-  // ---- Server-room / CI-CD Pipeline / SecOps telemetry rack LED strips (1 InstancedMesh draw call) ----
+  // ---- Server-room / CI-CD / SecOps / Rooftop Data Center telemetry rack LED strips (1 InstancedMesh draw call) ----
   const rackLedMeta = [];
   const LED_PALETTE = [0x39e8ff, 0x5fe36a, 0xffb347, 0xff4d5e];
   const CI_LED_PALETTE = [0xff5252, 0xffd23f, 0x39e8ff, 0x5fe36a];
   const SEC_LED_PALETTE = [0xc084fc, 0x39e8ff, 0xe879f9, 0x5fe36a];
+  const ROOF_LED_PALETTE = [0x00f5d4, 0xff2942, 0xff9800, 0x39e8ff];
   const isPipelineFloor = floor.id === 'f3';
   const isSecOpsFloor = floor.id === 'f4';
+  const isRooftopFloor = !!(floor.finale || floor.id === 'f5');
   for (const r of (floor.rooms || [])) {
     if (
       r.id !== 'server' && r.id !== 'records' && r.id !== 'office' && r.id !== 'warroom' && r.id !== 'qalab'
       && r.id !== 'pipeline' && r.id !== 'staging' && r.id !== 'codereview' && r.id !== 'meetings'
       && r.id !== 'secops' && r.id !== 'fuzzing' && r.id !== 'quarantine' && r.id !== 'auditvault' && r.id !== 'telemetry'
+      && r.id !== 'cooling' && r.id !== 'loadbal' && r.id !== 'cluster' && r.id !== 'prodcore' && r.id !== 'upsbay'
       && r.kind !== 'nest' && r.kind !== 'keycard' && r.kind !== 'infested'
     ) continue;
     const [rx, ry, rw] = r.rect;
     const x0 = rx * S + 0.55, x1 = (rx + rw) * S - 0.55;
     const z0 = ry * S + 0.36;
     const cols = Math.max(2, Math.min(8, Math.floor((x1 - x0) / 1.55)));
-    const pal = (isSecOpsFloor || r.id === 'auditvault' || r.id === 'secops' || r.id === 'quarantine')
-      ? SEC_LED_PALETTE
-      : ((isPipelineFloor || r.id === 'pipeline' || r.id === 'staging') ? CI_LED_PALETTE : LED_PALETTE);
+    const pal = (isRooftopFloor || r.id === 'prodcore' || r.id === 'cluster' || r.id === 'cooling')
+      ? ROOF_LED_PALETTE
+      : ((isSecOpsFloor || r.id === 'auditvault' || r.id === 'secops' || r.id === 'quarantine')
+        ? SEC_LED_PALETTE
+        : ((isPipelineFloor || r.id === 'pipeline' || r.id === 'staging') ? CI_LED_PALETTE : LED_PALETTE));
     for (let i = 0; i < cols; i++) {
       const lx = x0 + ((i + 0.5) / cols) * (x1 - x0);
       for (let row = 0; row < 2; row++) {
@@ -155,9 +167,9 @@ export function createFloor({ scene, floor } = {}) {
           x: lx,
           y: 0.92 + row * 0.28,
           z: z0,
-          col: pal[(i + row + (r.id === 'server' || r.id === 'pipeline' || r.id === 'auditvault' ? 0 : 1)) % pal.length],
+          col: pal[(i + row + (r.id === 'server' || r.id === 'pipeline' || r.id === 'auditvault' || r.id === 'prodcore' ? 0 : 1)) % pal.length],
           ph: i * 1.37 + row * 2.41,
-          rate: r.kind === 'nest' || r.id === 'pipeline' || r.id === 'auditvault' ? 5.2 : 2.6,
+          rate: r.kind === 'nest' || r.id === 'pipeline' || r.id === 'auditvault' || r.id === 'prodcore' ? 5.6 : 2.6,
         });
       }
     }
@@ -337,8 +349,8 @@ export function createFloor({ scene, floor } = {}) {
         const headerBar = new THREE.Mesh(keep(new THREE.BoxGeometry(len * 0.86, 0.08, 0.14)), kpMat);
         headerBar.position.set(0, 1.82, 0.18);
         g.add(headerBar);
-        const hiKey = d.key === 'gold' || d.key === 'purple';
-        e.glow = keep(new THREE.MeshBasicMaterial({ color: keyColor, transparent: true, opacity: hiKey ? 0.38 : 0.3, depthWrite: false, toneMapped: false }));
+        const hiKey = d.key === 'gold' || d.key === 'purple' || d.key === 'cyan';
+        e.glow = keep(new THREE.MeshBasicMaterial({ color: keyColor, transparent: true, opacity: d.key === 'cyan' ? 0.42 : (hiKey ? 0.38 : 0.3), depthWrite: false, toneMapped: false }));
         e.padMesh = new THREE.Mesh(pad, e.glow);
         e.padMesh.scale.set(hiKey ? 1.5 : 1.3, 1, hiKey ? 1.5 : 1.3);
         e.padMesh.position.set(0, 0.04, 1.4);
@@ -362,15 +374,17 @@ export function createFloor({ scene, floor } = {}) {
     const st = new THREE.Mesh(keep(new THREE.BoxGeometry(2.6, 0.012, 0.06)), stripeM);
     st.position.set(0, h + 0.006, 0.9 - i * 0.42 + 0.18); stairs.add(st);
   }
-  const ringM = keep(new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.8, toneMapped: false, depthWrite: false }));
+  const exitCol = isRooftopFloor ? 0x00f5d4 : 0xffd23f;
+  const exitColCss = isRooftopFloor ? '#00f5d4' : '#ffd23f';
+  const ringM = keep(new THREE.MeshBasicMaterial({ color: exitCol, transparent: true, opacity: 0.82, toneMapped: false, depthWrite: false }));
   const ring = new THREE.Mesh(keep(new THREE.RingGeometry(ex.r * S - 0.07, ex.r * S, 40).rotateX(-Math.PI / 2)), ringM);
   ring.position.y = 0.05;
   stairs.add(ring);
-  const beamM = keep(new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+  const beamM = keep(new THREE.MeshBasicMaterial({ color: exitCol, transparent: true, opacity: isRooftopFloor ? 0.22 : 0.16, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
   const beam = new THREE.Mesh(keep(new THREE.CylinderGeometry(1.1, 1.3, 4.5, 16, 1, true)), beamM);
   beam.position.y = 2.25;
   stairs.add(beam);
-  const sign = new THREE.Sprite(keep(new THREE.SpriteMaterial({ map: keep(textTex(ex.label || 'STAIRS UP', 'exit(0);', '#ffd23f', 512, 128)), transparent: true, toneMapped: false })));
+  const sign = new THREE.Sprite(keep(new THREE.SpriteMaterial({ map: keep(textTex(ex.label || 'STAIRS UP', isRooftopFloor ? 'deploy --prod' : 'exit(0);', exitColCss, 512, 128)), transparent: true, toneMapped: false })));
   sign.scale.set(3.4, 0.85, 1);
   sign.position.y = 3.6;
   stairs.add(sign);

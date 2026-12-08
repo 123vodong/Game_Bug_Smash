@@ -288,12 +288,14 @@ export class StorySim extends OfflineSim {
     }
   }
 
-  /** Multi-phase boss controller: Phase 2 shift, telegraph detonation, and pattern rotation. */
+  /** Multi-phase boss controller: Phase 2/3 shifts, telegraph detonation, and pattern rotation. */
   _bossTick(u, dt, target) {
     const sp = u._spec;
     if (u._phase === 1 && u.hp <= u.maxHp * (sp.phase2Pct || 0.5)) {
       u._phase = 2;
-      const mul = u.kind === 'boss_deadline' || u.kind === 'boss_zero_day' ? 1.25 : (u.kind === 'boss_ci' ? 1.24 : (u.kind === 'boss_architect' ? 1.22 : 1.18));
+      const mul = u.kind === 'boss_deadline' || u.kind === 'boss_zero_day'
+        ? 1.25
+        : (u.kind === 'boss_ci' ? 1.24 : (u.kind === 'boss_architect' ? 1.22 : 1.18));
       sp.speed = Math.round((sp.speed || 170) * mul);
       u.slowUntil = 0;
       u.slowPct = 0;
@@ -308,6 +310,26 @@ export class StorySim extends OfflineSim {
         phase: 2,
         label: sp.phase2Label || 'PHASE SHIFT',
         color: sp.phase2Color || sp.color || 0xff9800,
+        x: Math.round(u.x),
+        y: Math.round(u.y),
+      });
+    }
+    if (sp.phase3Pct && u._phase === 2 && u.hp <= u.maxHp * sp.phase3Pct) {
+      u._phase = 3;
+      sp.speed = Math.round((sp.speed || 200) * 1.16);
+      u.slowUntil = 0;
+      u.slowPct = 0;
+      u._phaseWindupUntil = this.t + 450;
+      u._patternIdx = 0;
+      u._castAt = this.t + 650;
+      this.emit('story', {
+        k: 'bossPhase',
+        id: u.id,
+        kind: u.kind,
+        name: sp.name,
+        phase: 3,
+        label: sp.phase3Label || 'OVERDRIVE',
+        color: sp.phase3Color || sp.phase2Color || 0x00f5d4,
         x: Math.round(u.x),
         y: Math.round(u.y),
       });
@@ -748,6 +770,130 @@ export class StorySim extends OfflineSim {
       return;
     }
 
+    if (u.kind === 'boss_deadline_prime') {
+      const p3 = u._phase >= 3;
+      const col = p3 ? 0x00f5d4 : (p2 ? 0xff9800 : 0xff2942);
+      const baseAng = Math.atan2(target.y - u.y, target.x - u.x);
+      if (idx === 0) {
+        if (!p2) {
+          // Phase 1: MIDNIGHT COUNTDOWN — twin clock-hand beams + targeted countdown circle
+          for (const off of [-0.36, 0.36]) {
+            const ang = baseAng + off;
+            this._queueBossTelegraph(u, {
+              ability: 'MIDNIGHT COUNTDOWN', shape: 'line', x: u.x, y: u.y,
+              tx: u.x + Math.cos(ang) * 700, ty: u.y + Math.sin(ang) * 700,
+              len: 700, w: 105, delayMs: 850, dmg: 135, slowPct: 0.4, slowMs: 1300, color: col,
+            });
+          }
+          this._queueBossTelegraph(u, {
+            ability: 'MIDNIGHT COUNTDOWN', shape: 'circle', x: target.x, y: target.y, tx: target.x, ty: target.y,
+            r: 195, delayMs: 920, dmg: 130, slowPct: 0.35, slowMs: 1200, color: col,
+          });
+          u._castAt = this.t + 4400;
+          return;
+        }
+        if (!p3) {
+          // Phase 2: ZERO-HOUR MERGE — 4-way sweeping cross beams + converging slam circle
+          const offsets = [0, Math.PI * 0.5, Math.PI, -Math.PI * 0.5];
+          for (const off of offsets) {
+            const ang = baseAng + off;
+            this._queueBossTelegraph(u, {
+              ability: 'ZERO-HOUR MERGE', shape: 'line', x: u.x, y: u.y,
+              tx: u.x + Math.cos(ang) * 720, ty: u.y + Math.sin(ang) * 720,
+              len: 720, w: 108, delayMs: 820, dmg: 145, slowPct: 0.45, slowMs: 1400, color: col,
+            });
+          }
+          const cx = target.x, cy = target.y;
+          this._timers.push([this.t + 260, () => {
+            if (!u.alive) return;
+            this._queueBossTelegraph(u, {
+              ability: 'ZERO-HOUR MERGE', shape: 'circle', x: cx, y: cy, tx: cx, ty: cy,
+              r: 210, delayMs: 800, dmg: 145, stunMs: 450, color: col,
+            });
+          }]);
+          u._castAt = this.t + 3600;
+          return;
+        }
+        // Phase 3: PROD MELTDOWN — 3-way cyan fan beams + inner circle + outer meltdown donut
+        for (const off of [-0.52, 0, 0.52]) {
+          const ang = baseAng + off;
+          this._queueBossTelegraph(u, {
+            ability: 'PROD MELTDOWN', shape: 'line', x: u.x, y: u.y,
+            tx: u.x + Math.cos(ang) * 760, ty: u.y + Math.sin(ang) * 760,
+            len: 760, w: 114, delayMs: 760, dmg: 155, slowPct: 0.45, slowMs: 1400, stunMs: 450, color: col,
+          });
+        }
+        const cx = target.x, cy = target.y;
+        this._queueBossTelegraph(u, {
+          ability: 'PROD MELTDOWN', shape: 'circle', x: cx, y: cy, tx: cx, ty: cy,
+          r: 185, delayMs: 780, dmg: 150, slowPct: 0.4, slowMs: 1200, color: 0xff2942,
+        });
+        this._timers.push([this.t + 300, () => {
+          if (!u.alive) return;
+          this._queueBossTelegraph(u, {
+            ability: 'PROD MELTDOWN', shape: 'donut', x: cx, y: cy, tx: cx, ty: cy,
+            rInner: 195, r: 390, delayMs: 780, dmg: 160, stunMs: 500, color: col,
+          });
+        }]);
+        u._castAt = this.t + 3000;
+        return;
+      }
+
+      // Pattern 1: Chrono pulse rings + escalating adds
+      const close = dist(u, target) <= 260;
+      const cx = close ? u.x : target.x, cy = close ? u.y : target.y;
+      const label = p3 ? 'PROD MELTDOWN' : (p2 ? 'ZERO-HOUR MERGE' : 'MIDNIGHT COUNTDOWN');
+      if (p3) {
+        this._queueBossTelegraph(u, {
+          ability: label, shape: 'circle', x: cx, y: cy, tx: cx, ty: cy,
+          r: 175, delayMs: 780, dmg: 145, slowPct: 0.45, slowMs: 1400, color: 0xff2942,
+        });
+        this._timers.push([this.t + 260, () => {
+          if (!u.alive) return;
+          this._queueBossTelegraph(u, {
+            ability: label, shape: 'donut', x: cx, y: cy, tx: cx, ty: cy,
+            rInner: 165, r: 300, delayMs: 780, dmg: 155, slowPct: 0.45, slowMs: 1400, color: 0xff9800,
+          });
+        }]);
+        this._timers.push([this.t + 520, () => {
+          if (!u.alive) return;
+          this._queueBossTelegraph(u, {
+            ability: label, shape: 'donut', x: cx, y: cy, tx: cx, ty: cy,
+            rInner: 280, r: 430, delayMs: 780, dmg: 165, stunMs: 500, color: col,
+          });
+        }]);
+      } else {
+        this._queueBossTelegraph(u, {
+          ability: label, shape: 'donut', x: cx, y: cy, tx: cx, ty: cy,
+          rInner: 155, r: 310, delayMs: 850, dmg: p2 ? 150 : 135, slowPct: 0.45, slowMs: 1400, color: col,
+        });
+        if (p2) {
+          this._timers.push([this.t + 320, () => {
+            if (!u.alive) return;
+            this._queueBossTelegraph(u, {
+              ability: label, shape: 'donut', x: cx, y: cy, tx: cx, ty: cy,
+              rInner: 270, r: 410, delayMs: 800, dmg: 155, stunMs: 450, color: col,
+            });
+          }]);
+        }
+      }
+      let aliveAdds = 0;
+      this.state.units.forEach((o) => { if (o.alive && o._from === u.id) aliveAdds++; });
+      const wantAdds = p2 ? 2 : 1;
+      const spawnN = Math.min(wantAdds, BOSS_ADD_CAP - aliveAdds);
+      const addKinds = ['bug_heisen', 'bug_memory'];
+      for (let i = 0; i < spawnN; i++) {
+        const a = (Math.PI * 0.4) + i * Math.PI + (Math.random() - 0.5) * 0.5;
+        const q = this.nav.nearestFree(u.x + Math.cos(a) * 155, u.y + Math.sin(a) * 155, 22);
+        const id = this._addStoryUnit(addKinds[i % addKinds.length], q.x, q.y, u._room, null);
+        const add = this.state.units.get(id);
+        add._from = u.id; add._aggro = target.id;
+        this.emit('fx', { k: 'circle', x: Math.round(q.x), y: Math.round(q.y), r: 65, delay: 0, color: col });
+      }
+      u._castAt = this.t + (p3 ? 3200 : (p2 ? 3900 : 4700));
+      return;
+    }
+
     // boss_deadline
     if (idx === 0) {
       const close = dist(u, target) <= 240;
@@ -1092,9 +1238,10 @@ export class StorySim extends OfflineSim {
       this.emit('gold', { n: p.amount || 50, x: Math.round(p.x), y: Math.round(p.y) });
     } else if (p.kind === 'keycard') {
       const key = String(p.key || 'blue');
-      const keyCol = key === 'red' ? '#ff5e5e' : (key === 'gold' ? '#ffd23f' : (key === 'purple' ? '#c084fc' : '#39c2ff'));
+      const keyCol = key === 'red' ? '#ff5e5e' : (key === 'gold' ? '#ffd23f' : (key === 'purple' ? '#c084fc' : (key === 'cyan' ? '#00f5d4' : '#39c2ff')));
+      const keyTitle = key === 'cyan' ? 'CYAN ROOT KEY' : `${key.toUpperCase()} KEYCARD`;
       this.story.keys.add(key);
-      this.emit('announce', { title: `${key.toUpperCase()} KEYCARD`, sub: 'Opens the matching door', color: keyCol });
+      this.emit('announce', { title: keyTitle, sub: 'Opens the matching door', color: keyCol });
       this._say(this.floor.script?.keycard);
     } else if (p.kind === 'note' && p.text) {
       this._say([{ who: 'note', line: p.text }]);
@@ -1125,6 +1272,7 @@ export class StorySim extends OfflineSim {
     this.emit('story', {
       k: 'cleared',
       floorId: this.floor.id,
+      finale: !!this.floor.finale,
       smashed: s.smashed,
       ms: this.t - s.startedAt,
       allies: s.allies.length,
@@ -1136,7 +1284,7 @@ export class StorySim extends OfflineSim {
   /** Recompute the tracker line (main objective + optional one); emits on change. */
   _objective() {
     const s = this.story, st = this.state;
-    let text = 'Take the stairs up';
+    let text = this.floor.finale ? 'Step onto the launch pad to SHIP AURORA v1.0' : 'Take the stairs up';
     let keyDoorLocked = false;
     for (const d of s.doors) {
       if (d.kind !== 'keycard' || d.state === 'open') continue;

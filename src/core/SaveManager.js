@@ -176,7 +176,7 @@ function write(data) {
 
 function clampStars(s) { return Math.max(0, Math.min(3, Math.floor(Number(s) || 0))); }
 
-/** Best stars per level, with the legacy fallback: a level with a saved best score was cleared → ≥1★. */
+/** Best stars per level, with the legacy fallback: a level with a saved best score was cleared -> >=1 star. */
 function starsMap(d) {
   const out = {};
   for (const [id, s] of Object.entries(d.levelBests ?? {})) if (s > 0) out[id] = 1;
@@ -263,7 +263,7 @@ export const SaveManager = {
   },
 
   // -------- Per-level best stars (0..3) — computed by HuntScene's win screen --------
-  /** Best stars for a level (0 = never cleared). Old saves: a cleared level counts as 1★. */
+  /** Best stars for a level (0 = never cleared). Old saves: a cleared level counts as 1 star. */
   getLevelStars(id) { return starsMap(read())[id] || 0; },
   /** { [levelId]: stars } for every cleared level (level select). */
   getAllLevelStars() { return starsMap(read()); },
@@ -553,14 +553,16 @@ export const SaveManager = {
   },
 
   // -------- Story Mode 2.0 (2026-11-25): last pick + best clear per floor --------
-  /** { champ, spells: [d, f] | null, floors: { [floorId]: { clears, bestMs, smashed, champ } } } */
+  /** { champ, spells: [d, f] | null, floors: { [floorId]: { clears, bestMs, smashed, champ } }, campaignComplete: boolean } */
   getStory2() {
     const s = read().story2;
     const o = (s && typeof s === 'object') ? s : {};
+    const floors = (o.floors && typeof o.floors === 'object') ? o.floors : {};
     return {
       champ: typeof o.champ === 'string' ? o.champ : '',
       spells: Array.isArray(o.spells) && o.spells.length === 2 ? o.spells.slice(0, 2) : null,
-      floors: (o.floors && typeof o.floors === 'object') ? o.floors : {},
+      floors,
+      campaignComplete: !!(o.campaignComplete || (floors.f5 && (floors.f5.clears | 0) > 0)),
     };
   },
   /** Remember the champion (and summoner spells) picked for Story Mode. */
@@ -572,7 +574,7 @@ export const SaveManager = {
     d.story2 = s;
     write(d);
   },
-  /** A floor was cleared: count it and keep the best time. Returns the floor record plus `best` (a new best time). */
+  /** A floor was cleared: count it and keep the best time. Returns the floor record plus `best` and `campaignComplete`. */
   recordStory2Clear(floorId, { ms = 0, smashed = 0, champ = '' } = {}) {
     const d = read();
     const s = (d.story2 && typeof d.story2 === 'object') ? d.story2 : {};
@@ -584,9 +586,12 @@ export const SaveManager = {
     f.clears = (f.clears | 0) + 1;
     if (best) { f.bestMs = t; f.champ = String(champ || '').slice(0, 32); }
     f.smashed = Math.max(f.smashed | 0, smashed | 0);
-    floors[id] = f; s.floors = floors; d.story2 = s;
+    floors[id] = f;
+    s.floors = floors;
+    if (id === 'f5') s.campaignComplete = true;
+    d.story2 = s;
     write(d);
-    return { ...f, best };
+    return { ...f, best, campaignComplete: !!(s.campaignComplete || (floors.f5 && (floors.f5.clears | 0) > 0)) };
   },
 
   // -------- Daily missions (progress resets each local day) --------

@@ -20,7 +20,7 @@ const STEEL = 0x8b98ae;
 const COPPER = 0xb87344;
 const TINT = 0xdddddd;
 
-const BOSS_LOOKS = new Set(['boss_pm', 'boss_legacy', 'boss_deadline', 'boss_architect', 'boss_ci', 'boss_zero_day']);
+const BOSS_LOOKS = new Set(['boss_pm', 'boss_legacy', 'boss_deadline', 'boss_architect', 'boss_ci', 'boss_zero_day', 'boss_deadline_prime']);
 const BOSS_ACCENT = {
   boss_pm: 0xb084ff,
   boss_legacy: 0xff9800,
@@ -28,6 +28,7 @@ const BOSS_ACCENT = {
   boss_architect: 0x00d9ff,
   boss_ci: 0xff5252,
   boss_zero_day: 0xc084fc,
+  boss_deadline_prime: 0xff2942,
 };
 const BOSS_P2_TINT = {
   boss_pm: 0xe6d4ff,
@@ -36,6 +37,10 @@ const BOSS_P2_TINT = {
   boss_architect: 0xaef6ff,
   boss_ci: 0xffe69c,
   boss_zero_day: 0xf5c2ff,
+  boss_deadline_prime: 0xffcf99,
+};
+const BOSS_P3_TINT = {
+  boss_deadline_prime: 0xaefcf0,
 };
 const PICKUP_COLOR = {
   coffee: 0xe6a45c,
@@ -44,6 +49,7 @@ const PICKUP_COLOR = {
   keycard_red: 0xff3b5c,
   keycard_gold: 0xffd23f,
   keycard_purple: 0xc084fc,
+  keycard_cyan: 0x00f5d4,
   note: 0xfff27a,
 };
 
@@ -531,6 +537,113 @@ function geos() {
     ...zdP2Nodes,
   ]);
 
+  // ---------------------------------------------------------------------------
+  // Boss 7 (FINALE): boss_deadline_prime — THE DEADLINE PRIME (Production Cutover, Floor 5)
+  // Quantum Clock Mainframe chassis, 3 ticking crimson/amber/cyan clock hands,
+  // twin liquid-coolant chrono reactors, dual counter-spinning orbital rings,
+  // and dedicated Phase II (amber) + Phase III (electric cyan) overdrive cages.
+  // ---------------------------------------------------------------------------
+  const primeTicks = [];
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const major = i % 3 === 0;
+    primeTicks.push(paint(
+      new THREE.BoxGeometry(major ? 0.044 : 0.024, major ? 0.10 : 0.055, 0.032)
+        .translate(0, 0.39 - (major ? 0.02 : 0), 0)
+        .rotateZ(-a)
+        .translate(0, CLOCK_Y, 0.21),
+      major ? 0x00f5d4 : 0xff2942,
+      0,
+      major ? 1.55 : 0.85,
+    ));
+  }
+  const primeShards = [];
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2;
+    const ox = Math.cos(a) * 0.82, oz = Math.sin(a) * 0.82;
+    const ix = Math.cos(a + Math.PI / 4) * 0.66, iz = Math.sin(a + Math.PI / 4) * 0.66;
+    primeShards.push(
+      oct(0.085, 0.9, 1.55, 0.9, ox, 1.24, oz, i % 2 === 0 ? 0xff2942 : 0xff9800, 0, 1.8, -2.0),
+      oct(0.072, 0.9, 1.45, 0.9, ix, 0.82, iz, 0x00f5d4, 0, 1.85, -3.2),
+    );
+  }
+  const boss_deadline_prime = bakeAO(merge([
+    // Heavy octagonal quantum mainframe hover plinth + crimson/cyan bus rings
+    cyl(0.56, 0.66, 0.16, 0, 0.08, 0, 0x10131e, 8),
+    torus(0.60, 0.028, 0, 0.17, 0, 0xff2942, 6, 24, Math.PI / 2, 0, 0, 0, 1.5),
+    torus(0.48, 0.020, 0, 0.19, 0, 0x00f5d4, 6, 22, Math.PI / 2, 0, 0, 0, 1.4),
+    // Towering obsidian-titanium Quantum Clock Mainframe torso
+    chamferBox(0.96, 1.08, 0.42, 0, 0.68, -0.02, 0x141724, 0.07),
+    chamferBox(1.06, 0.18, 0.48, 0, 1.24, -0.02, 0x261428, 0.05),
+    bx(0.98, 0.04, 0.50, 0, 1.33, -0.02, 0x00f5d4, 0, 1.5),
+    // Flanking Twin Liquid-Coolant Chrono Reactors
+    ...[-0.64, 0.64].map((hx) => merge([
+      chamferBox(0.26, 0.10, 0.28, hx, 0.22, 0, 0x1f2536, 0.03),
+      chamferBox(0.26, 0.10, 0.28, hx, 1.08, 0, 0x1f2536, 0.03),
+      cyl(0.022, 0.022, 0.84, hx - 0.09, 0.65, 0.09, STEEL, 5),
+      cyl(0.022, 0.022, 0.84, hx + 0.09, 0.65, 0.09, STEEL, 5),
+      cone(0.11, 0.34, hx, 0.84, 0, 0x00f5d4, 8, Math.PI, 0, 0, 0, 1.65),
+      cone(0.11, 0.34, hx, 0.46, 0, 0xff9800, 8, 0, 0, 0, 0, 1.55),
+      cyl(0.020, 0.020, 0.36, hx, 0.65, 0, 0xffffff, 6, 0, 0, 0, 0, 1.85),
+    ])),
+    // Giant Quantum Clock Face at y = CLOCK_Y (0.62) + triple luminous bezel
+    cyl(0.46, 0.46, 0.08, 0, CLOCK_Y, 0.16, 0x0b0e18, 24, Math.PI / 2, 0, 0),
+    torus(0.47, 0.055, 0, CLOCK_Y, 0.19, 0xff2942, 8, 26, 0, 0, 0, 0, 1.3),
+    torus(0.41, 0.020, 0, CLOCK_Y, 0.21, 0xff9800, 6, 22, 0, 0, 0, 0, 1.35),
+    torus(0.35, 0.014, 0, CLOCK_Y, 0.22, 0x00f5d4, 6, 20, 0, 0, 0, 0, 1.45),
+    ...primeTicks,
+    // 3 Rotating Clock Hands (crimson hour, amber minute, electric-cyan second sweep)
+    bx(0.052, 0.23, 0.036, 0, CLOCK_Y + 0.10, 0.235, 0xff2942, 0, 1.6, 0.25),
+    bx(0.040, 0.33, 0.032, 0, CLOCK_Y + 0.145, 0.25, 0xff9800, 0, 1.75, 1.35),
+    bx(0.024, 0.37, 0.026, 0, CLOCK_Y + 0.165, 0.265, 0x00f5d4, 0, 1.95, 2.8),
+    sp(0.062, 0, CLOCK_Y, 0.275, 0xffffff, 0, 1.8),
+    // Blinking 11:59:59 countdown LED strip on lower front plinth
+    bx(0.56, 0.12, 0.06, 0, 0.19, 0.20, INK),
+    bx(0.46, 0.06, 0.05, 0, 0.19, 0.23, 0xff2942, 0, -1.85, 0, 2.4),
+    // Twin angled rooftop cooling fins + Quantum Cutover Apex Spire
+    chamferBox(0.24, 0.34, 0.18, -0.34, 1.48, -0.02, 0x1e2438, 0.03),
+    chamferBox(0.24, 0.34, 0.18, 0.34, 1.48, -0.02, 0x1e2438, 0.03),
+    cone(0.20, 0.36, 0, 1.54, 0, 0x1a2034, 4, 0, Math.PI / 4, 0),
+    oct(0.11, 0.9, 1.6, 0.9, 0, 1.82, 0, 0x00f5d4, 0, 1.95, -3.0),
+    // Dual counter-spinning orbital chrono rings + shards
+    torus(0.82, 0.024, 0, 1.24, 0, 0xff2942, 6, 26, Math.PI / 2, 0, 0, 0, 1.45, -2.0),
+    torus(0.66, 0.018, 0, 0.82, 0, 0x00f5d4, 6, 22, Math.PI / 2, 0, 0, 0, 1.4, -3.2),
+    ...primeShards,
+  ]), 0, 1.96, 0.52);
+
+  // Phase II Overdrive Cage for boss_deadline_prime (amber ZERO-HOUR MERGE)
+  const p2PrimeNodes = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const cx = Math.cos(a) * 0.98, cz = Math.sin(a) * 0.98;
+    p2PrimeNodes.push(
+      chamferBox(0.16, 0.16, 0.16, cx, 1.04 + (i % 2 ? 0.16 : -0.14), cz, 0xff9800, 0.02, 0, 1.9),
+      oct(0.095, 1.0, 1.45, 1.0, cx, 1.04 + (i % 2 ? 0.32 : -0.30), cz, 0xffe082, 0, 2.0),
+    );
+  }
+  const prime_p2 = merge([
+    torus(0.98, 0.028, 0, 1.04, 0, 0xff9800, 6, 28, Math.PI / 2, 0.15, 0, 0, 1.85),
+    torus(0.88, 0.020, 0, 0.56, 0, 0xffd23f, 6, 24, Math.PI / 2, -0.14, 0, 0, 1.75),
+    ...p2PrimeNodes,
+  ]);
+
+  // Phase III Overdrive Cage for boss_deadline_prime (electric-cyan PROD MELTDOWN)
+  const p3PrimeNodes = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const cx = Math.cos(a) * 1.12, cz = Math.sin(a) * 1.12;
+    p3PrimeNodes.push(
+      chamferBox(0.15, 0.28, 0.15, cx, 1.24, cz, 0x00f5d4, 0.02, 0, 1.95),
+      oct(0.11, 0.95, 1.65, 0.95, cx, 1.48, cz, 0xffffff, 0, 2.0),
+    );
+  }
+  const prime_p3 = merge([
+    torus(1.12, 0.032, 0, 1.24, 0, 0x00f5d4, 6, 28, Math.PI / 2, -0.18, 0, 0, 1.95),
+    torus(1.02, 0.024, 0, 0.66, 0, 0x7efce8, 6, 26, Math.PI / 2, 0.18, 0, 0, 1.85),
+    torus(0.58, 0.022, 0, 1.76, 0, 0x00f5d4, 6, 22, Math.PI / 2, 0, 0, 0, 1.9),
+    ...p3PrimeNodes,
+  ]);
+
   // Squash splat left behind: flat green goo + black X (cleaned up after ~1.4 s)
   const splat = merge([
     ell(0.3, 1, 0.1, 1, 0, 0.02, 0, 0x3b8f2b), ell(0.14, 1, 0.1, 1, 0.26, 0.02, 0.1, 0x3b8f2b), ell(0.1, 1, 0.1, 1, -0.24, 0.02, -0.14, 0x3b8f2b),
@@ -539,7 +652,8 @@ function geos() {
 
   return {
     nul, lady, beetle, legacy, race, leak, memory, heis, nest, splat,
-    boss_pm, boss_legacy, boss_deadline, boss_architect, architect_p2, boss_ci, ci_p2, boss_zero_day, zeroday_p2,
+    boss_pm, boss_legacy, boss_deadline, boss_architect, architect_p2, boss_ci, ci_p2,
+    boss_zero_day, zeroday_p2, boss_deadline_prime, prime_p2, prime_p3,
   };
 }
 
@@ -549,6 +663,7 @@ function lookOf(kind) {
   if (k === 'boss_pm') return 'boss_pm';
   if (k === 'boss_legacy') return 'boss_legacy';
   if (k === 'boss_deadline') return 'boss_deadline';
+  if (k === 'boss_deadline_prime') return 'boss_deadline_prime';
   if (k === 'boss_architect') return 'boss_architect';
   if (k === 'boss_ci') return 'boss_ci';
   if (k === 'boss_zero_day') return 'boss_zero_day';
@@ -565,7 +680,8 @@ function lookOf(kind) {
 
 const SCALE = {
   nul: 1.25, lady: 1.2, beetle: 1.55, legacy: 1.8, race: 1.3, leak: 1.25, memory: 1.38, heis: 1.3, nest: 1.25,
-  boss_pm: 1.75, boss_legacy: 1.95, boss_deadline: 1.85, boss_architect: 1.92, boss_ci: 1.92, boss_zero_day: 1.94,
+  boss_pm: 1.75, boss_legacy: 1.95, boss_deadline: 1.85, boss_architect: 1.92, boss_ci: 1.92,
+  boss_zero_day: 1.94, boss_deadline_prime: 2.02,
 };
 
 // =============================================================================
@@ -1011,15 +1127,28 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
     }
   }
 
-  function syncBossPhase2(bossId, look, wx, wz, active) {
+  function syncBossPhase2(bossId, look, wx, wz, phaseOrActive) {
     if (disposed) return;
-    if (!active) { clearBossAura(bossId); return; }
-    const col = look === 'boss_ci' ? 0xffd23f : (look === 'boss_zero_day' ? 0xe879f9 : (BOSS_ACCENT[look] || 0xff9800));
-    const rad = (look === 'boss_legacy' || look === 'boss_architect' || look === 'boss_ci' || look === 'boss_zero_day')
-      ? 1.88
-      : (look === 'boss_deadline' ? 1.75 : 1.55);
+    const phase = typeof phaseOrActive === 'number' ? phaseOrActive : (phaseOrActive ? 2 : 1);
+    if (phase < 2) { clearBossAura(bossId); return; }
+    let col = BOSS_ACCENT[look] || 0xff9800;
+    if (look === 'boss_ci') col = 0xffd23f;
+    else if (look === 'boss_zero_day') col = 0xe879f9;
+    else if (look === 'boss_deadline_prime') col = phase >= 3 ? 0x00f5d4 : 0xff9800;
+    const rad = look === 'boss_deadline_prime'
+      ? (phase >= 3 ? 2.18 : 1.96)
+      : ((look === 'boss_legacy' || look === 'boss_architect' || look === 'boss_ci' || look === 'boss_zero_day')
+        ? 1.88
+        : (look === 'boss_deadline' ? 1.75 : 1.55));
     const a = acquireBossAura(bossId, col, rad);
     if (a) {
+      if (a.color !== col) {
+        a.color = col;
+        a.segMat.color.set(col);
+        a.torMat.color.set(col).lerp(_col2.set(0xffffff), 0.35);
+        a.rimMat.color.set(col);
+      }
+      a.radius = rad;
       a.group.position.set(wx, 0, wz);
       a.lastSeenAt = performance.now();
     }
@@ -1430,7 +1559,7 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
             }
           }
         }
-        const pkVis = m.kind === 'keycard' && (pkKey === 'red' || pkKey === 'gold' || pkKey === 'purple') ? `keycard_${pkKey}` : m.kind;
+        const pkVis = m.kind === 'keycard' && (pkKey === 'red' || pkKey === 'gold' || pkKey === 'purple' || pkKey === 'cyan') ? `keycard_${pkKey}` : m.kind;
         if (Number.isFinite(px) && Number.isFinite(py)) spawnPickupBurst(px, py, pkVis);
         break;
       }
@@ -1634,6 +1763,9 @@ export function createBugs({ scene, source, vfx = null } = {}) {
     ci_p2: new Batch(scene, g.ci_p2, std({ roughness: 0.22, metalness: 0.55, emissive: 0xb8860b }), 4, { shadow: false }),
     boss_zero_day: new Batch(scene, g.boss_zero_day, std({ roughness: 0.34, metalness: 0.52, emissive: 0x1e0836 }), 4),
     zeroday_p2: new Batch(scene, g.zeroday_p2, std({ roughness: 0.20, metalness: 0.55, emissive: 0x9c1cb8 }), 4, { shadow: false }),
+    boss_deadline_prime: new Batch(scene, g.boss_deadline_prime, std({ roughness: 0.32, metalness: 0.54, emissive: 0x260612 }), 4),
+    prime_p2: new Batch(scene, g.prime_p2, std({ roughness: 0.22, metalness: 0.55, emissive: 0xb85800 }), 4, { shadow: false }),
+    prime_p3: new Batch(scene, g.prime_p3, std({ roughness: 0.18, metalness: 0.58, emissive: 0x00a896 }), 4, { shadow: false }),
     splat: new Batch(scene, g.splat, std(), 32, { shadow: false }),
     ghost: new Batch(scene, g.race, ghostMat, 80, { shadow: false }),
     ghostH: new Batch(scene, g.heis, ghostMat, 40, { shadow: false }),
@@ -1681,7 +1813,7 @@ export function createBugs({ scene, source, vfx = null } = {}) {
       if (!e) {
         e = {
           x: u.x, y: u.y, yaw: -0.7, ph: Math.random() * 6.28,
-          hp: u.hp, lagHp: u.hp, fl: 0, look: lookOf(u.kind), age: 0, p2Mix: 0,
+          hp: u.hp, lagHp: u.hp, fl: 0, look: lookOf(u.kind), age: 0, p2Mix: 0, p3Mix: 0,
         };
         bugs.set(id, e);
       }
@@ -1738,16 +1870,25 @@ export function createBugs({ scene, source, vfx = null } = {}) {
       }
 
       if (isBoss) {
-        const isPhase2 = u._phase === 2;
-        const targetP2 = isPhase2 ? 1 : 0;
-        e.p2Mix += (targetP2 - e.p2Mix) * Math.min(1, dt * 6);
-        sc *= 1 + 0.12 * e.p2Mix; // Phase 2: 1.12x scale surge
-        const p2Pulse = e.p2Mix > 0.02 ? e.p2Mix * (0.14 + 0.16 * (0.5 + 0.5 * Math.sin(t * 11 + e.ph))) : 0;
+        const phase = Number(u._phase) || 1;
+        const isPhase2 = phase >= 2;
+        const isPhase3 = phase >= 3;
+        e.p2Mix += ((isPhase2 ? 1 : 0) - e.p2Mix) * Math.min(1, dt * 6);
+        e.p3Mix = (e.p3Mix || 0) + ((isPhase3 ? 1 : 0) - (e.p3Mix || 0)) * Math.min(1, dt * 6);
+        sc *= 1 + 0.10 * e.p2Mix + 0.08 * e.p3Mix; // Phase 2/3 escalating scale surge
+        const p2Pulse = e.p2Mix > 0.02
+          ? e.p2Mix * (0.14 + (isPhase3 ? 0.20 : 0.16) * (0.5 + 0.5 * Math.sin(t * (isPhase3 ? 15 : 11) + e.ph)))
+          : 0;
         const bossFlash = Math.min(1, fl + p2Pulse);
-        const bossTint = isPhase2 ? (BOSS_P2_TINT[look] || TINT) : TINT;
+        const bossTint = isPhase3
+          ? (BOSS_P3_TINT[look] || BOSS_P2_TINT[look] || TINT)
+          : (isPhase2 ? (BOSS_P2_TINT[look] || TINT) : TINT);
         if (look === 'boss_deadline') {
           py = 0.06 + Math.sin(t * 3.0 + e.ph) * 0.055; // ominous monolith hover
           top = 1.55 * sc + 0.32;
+        } else if (look === 'boss_deadline_prime') {
+          py = 0.10 + Math.sin(t * (isPhase3 ? 6.0 : isPhase2 ? 4.4 : 2.8) + e.ph) * 0.07; // Quantum Clock Mainframe levitation
+          top = 1.82 * sc + 0.36;
         } else if (look === 'boss_architect') {
           py = 0.08 + Math.sin(t * (isPhase2 ? 4.4 : 2.6) + e.ph) * 0.065; // levitating server-core obelisk
           top = 1.66 * sc + 0.34;
@@ -1774,15 +1915,26 @@ export function createBugs({ scene, source, vfx = null } = {}) {
         } else if (look === 'boss_zero_day' && e.p2Mix > 0.05) {
           const p2Sc = sc * (0.94 + 0.14 * e.p2Mix);
           B.zeroday_p2.add(px, py, pz, e.yaw + t * 5.2, p2Sc, p2Sc, p2Sc, 0xf8c8ff, Math.min(1, fl + 0.38 * e.p2Mix));
+        } else if (look === 'boss_deadline_prime') {
+          if (e.p2Mix > 0.05) {
+            const p2Sc = sc * (0.95 + 0.12 * e.p2Mix);
+            B.prime_p2.add(px, py, pz, e.yaw + t * 4.8, p2Sc, p2Sc, p2Sc, 0xffd27a, Math.min(1, fl + 0.36 * e.p2Mix));
+          }
+          if (e.p3Mix > 0.05) {
+            const p3Sc = sc * (0.96 + 0.16 * e.p3Mix);
+            B.prime_p3.add(px, py, pz, e.yaw - t * 6.4, p3Sc, p3Sc, p3Sc, 0x9efcf0, Math.min(1, fl + 0.44 * e.p3Mix));
+          }
         }
-        if (vfxRef) vfxRef.syncBossPhase2(id, look, px, pz, isPhase2);
+        if (vfxRef) vfxRef.syncBossPhase2(id, look, px, pz, phase);
         if (!window.__three?.hud?.hideChampBars) {
           _hpOpts.maxHp = u.maxHp;
           _hpOpts.lag = u.maxHp > 0 ? e.lagHp / u.maxHp : 0;
-          const hpCol = look === 'boss_ci' && isPhase2
-            ? 0xffd23f
-            : (look === 'boss_zero_day' && isPhase2 ? 0xe879f9 : (BOSS_ACCENT[look] || 0xff4f5f));
-          hp.add(px, top, pz, 1.35, 0.12, u.maxHp > 0 ? u.hp / u.maxHp : 0, hpCol, _hpOpts);
+          const hpCol = look === 'boss_deadline_prime'
+            ? (isPhase3 ? 0x00f5d4 : isPhase2 ? 0xff9800 : 0xff2942)
+            : (look === 'boss_ci' && isPhase2
+              ? 0xffd23f
+              : (look === 'boss_zero_day' && isPhase2 ? 0xe879f9 : (BOSS_ACCENT[look] || 0xff4f5f)));
+          hp.add(px, top, pz, look === 'boss_deadline_prime' ? 1.55 : 1.35, 0.12, u.maxHp > 0 ? u.hp / u.maxHp : 0, hpCol, _hpOpts);
         }
         return;
       }

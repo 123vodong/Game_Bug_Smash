@@ -14,7 +14,7 @@ const ROOM_FILL = { calm: 0x1c2333, infested: 0x2a1e26, nest: 0x2e1a20, break: 0
 const ROOM_EDGE = { calm: 0x33405c, infested: 0x5a3040, nest: 0x6a2c3a, break: 0x2f6a45, keycard: 0x2f4f8a, arena: 0x6a3a7a };
 const ROOM_ICON = { nest: '[NEST]', break: '[CAF]', keycard: '[KEY]', infested: '[BUG]', arena: '[BOSS]', calm: '' };
 const DOOR_COL = { lockin: 0xff5e5e, keycard: 0x39c2ff, boss: 0xffd23f, auto: 0x9fdcff };
-const KEY_COL = { blue: 0x39c2ff, red: 0xff5e5e, gold: 0xffd23f, purple: 0xc084fc };
+const KEY_COL = { blue: 0x39c2ff, red: 0xff5e5e, gold: 0xffd23f, purple: 0xc084fc, cyan: 0x00f5d4 };
 const PROPS = ['PRN', 'DB', 'BOX', 'DSK', 'CRT', 'DOC', 'LOG', 'SRV'];
 
 function rng(seed) {

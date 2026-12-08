@@ -24,13 +24,14 @@ import F1 from './floors/f1.js';
 import F2 from './floors/f2.js';
 import F3 from './floors/f3.js';
 import F4 from './floors/f4.js';
+import F5 from './floors/f5.js';
 
-export const FLOORS = { f1: F1, f2: F2, f3: F3, f4: F4 };
+export const FLOORS = { f1: F1, f2: F2, f3: F3, f4: F4, f5: F5 };
 const UI_DEPTH = 57;
 const TYPE_MS = 22, HOLD_MS = 2300;
 const PICKUP_TAG = { coffee: 'CAF', gold: '+G', keycard: 'KEY', note: 'DOC' };
 const PICKUP_GLOW = { coffee: 0xc8864a, gold: 0xffd23f, keycard: 0x39c2ff, note: 0xffffff };
-const KEY_GLOW = { blue: 0x39c2ff, red: 0xff5e5e, gold: 0xffd23f, purple: 0xc084fc };
+const KEY_GLOW = { blue: 0x39c2ff, red: 0xff5e5e, gold: 0xffd23f, purple: 0xc084fc, cyan: 0x00f5d4 };
 const SPEAKER = { duck: { icon: 'DUCK', name: 'RUBBER DUCK' }, note: { icon: 'NOTE', name: 'NOTE' } };
 
 export default class StoryWorldScene extends TeamModeScene {
@@ -284,27 +285,42 @@ export default class StoryWorldScene extends TeamModeScene {
       gold: Math.round(me.gold || 0),
       items: Array.from(me.items || []),
     } : null);
-    const panelW = nextId ? 620 : 560;
+    const isFinale = !!(this._floorDef.finale || this._floorDef.id === 'f5');
+    const panelW = nextId ? 620 : (isFinale ? 620 : 560);
+    const panelH = isFinale ? 372 : 336;
     const c = this.add.container(W / 2, H / 2).setScrollFactor(0).setDepth(UI_DEPTH + 5);
-    const dim = this.add.rectangle(0, 0, W, H, 0x000000, 0.55).setInteractive();
-    const bg = this.add.rectangle(0, 0, panelW, 336, 0x070b16, 0.97).setStrokeStyle(4, 0xffd23f, 1);
-    const title = this.add.text(0, -124, 'FLOOR CLEARED', { fontFamily: 'Arial Black, sans-serif', fontSize: 34, color: '#ffd23f', stroke: '#000', strokeThickness: 6 }).setOrigin(0.5);
-    const sub = this.add.text(0, -82, `${this._floorDef.name} \u00b7 ${this._floorDef.clock}`, { fontFamily: 'Arial Black, sans-serif', fontSize: 16, color: '#c9d6ee' }).setOrigin(0.5);
+    const dim = this.add.rectangle(0, 0, W, H, 0x000000, isFinale ? 0.68 : 0.55).setInteractive();
+    const bg = this.add.rectangle(0, 0, panelW, panelH, 0x070b16, 0.97).setStrokeStyle(4, isFinale ? 0x00f5d4 : 0xffd23f, 1);
+    const title = this.add.text(0, isFinale ? -142 : -124, isFinale ? 'PRODUCTION SHIPPED' : 'FLOOR CLEARED', {
+      fontFamily: 'Arial Black, sans-serif', fontSize: 34, color: isFinale ? '#00f5d4' : '#ffd23f', stroke: '#000', strokeThickness: 6,
+    }).setOrigin(0.5);
+    const subText = isFinale
+      ? 'CAMPAIGN COMPLETE \u00b7 ALL 5 FLOORS CLEARED'
+      : `${this._floorDef.name} \u00b7 ${this._floorDef.clock}`;
+    const sub = this.add.text(0, isFinale ? -100 : -82, subText, { fontFamily: 'Arial Black, sans-serif', fontSize: 16, color: isFinale ? '#ffd23f' : '#c9d6ee' }).setOrigin(0.5);
     const rec = this._clearRecord;
     const best = !rec ? '' : (rec.best ? (rec.clears > 1 ? '  [NEW BEST]' : '') : `  (best ${fmtRunTime(rec.bestMs)})`);
-    const nextLine = nextMeta
-      ? `Next: Floor ${nextMeta.n} \u00b7 ${nextMeta.name} (${nextMeta.sub})`
-      : 'Next: Rooftop \u00b7 Data Center (coming soon)';
+    let nextLine;
+    if (nextMeta) {
+      nextLine = `Next: Floor ${nextMeta.n} \u00b7 ${nextMeta.name} (${nextMeta.sub})`;
+    } else if (isFinale) {
+      const saveFloors = SaveManager.getStory2?.()?.floors || {};
+      const clearedFloors = STORY_FLOORS.filter((fl) => (saveFloors[fl.id]?.clears || 0) > 0 || fl.id === this._floorDef.id).length;
+      nextLine = `Campaign floors cleared: ${clearedFloors}/${STORY_FLOORS.length} \u00b7 AURORA v1.0 LIVE!`;
+    } else {
+      nextLine = 'All floors cleared!';
+    }
     const lines = [
       `Bugs smashed: ${st.smashed ?? s.smashed ?? 0}`,
       `Time: ${fmtRunTime(st.ms)}${best}`,
       `Coworkers in your party: ${st.allies ?? s.allies?.length ?? 0}`,
       nextLine,
     ];
-    const body = this.add.text(0, -20, lines.join('\n'), { fontFamily: 'Consolas, monospace', fontSize: 17, color: '#eef3ff', align: 'center', lineSpacing: 8 }).setOrigin(0.5, 0.3);
+    const body = this.add.text(0, isFinale ? -28 : -20, lines.join('\n'), { fontFamily: 'Consolas, monospace', fontSize: 17, color: '#eef3ff', align: 'center', lineSpacing: 8 }).setOrigin(0.5, 0.3);
+    const btnY = isFinale ? 132 : 118;
     const btn = (x, label, col, fn, bw = 170) => {
-      const r = this.add.rectangle(x, 118, bw, 50, 0x0b1322, 1).setStrokeStyle(3, col, 1).setInteractive({ useHandCursor: true });
-      const t = this.add.text(x, 118, label, { fontFamily: 'Arial Black, sans-serif', fontSize: bw < 150 ? 13 : 15, color: '#ffffff' }).setOrigin(0.5);
+      const r = this.add.rectangle(x, btnY, bw, 50, 0x0b1322, 1).setStrokeStyle(3, col, 1).setInteractive({ useHandCursor: true });
+      const t = this.add.text(x, btnY, label, { fontFamily: 'Arial Black, sans-serif', fontSize: bw < 150 ? 13 : 15, color: '#ffffff' }).setOrigin(0.5);
       r.on('pointerover', () => r.setFillStyle(0x17243b, 1)); r.on('pointerout', () => r.setFillStyle(0x0b1322, 1));
       r.on('pointerdown', (p, lx, ly, ev) => { ev?.stopPropagation?.(); AudioManager.uiClick?.(); fn(); });
       return [r, t];

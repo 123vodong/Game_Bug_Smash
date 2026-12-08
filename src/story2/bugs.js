@@ -52,6 +52,14 @@ export const STORY_BUGS = {
     gold: 540, xp: 860, size: 100, boss: true, phase2Pct: 0.5,
     phase2Label: 'KERNEL PANIC', phase2Color: 0xe879f9, color: 0xc084fc, external: true,
   },
+  boss_deadline_prime: {
+    sprite: 'story-boss-deadline-prime', name: 'THE DEADLINE PRIME', title: 'Production Cutover',
+    hp: 5600, dmg: 64, atkMs: 1050, range: 310, speed: 205, aggro: 760, leash: 1550,
+    gold: 800, xp: 1200, size: 108, boss: true,
+    phase2Pct: 0.65, phase3Pct: 0.30,
+    phase2Label: 'ZERO-HOUR MERGE', phase3Label: 'PROD MELTDOWN',
+    color: 0xff2942, phase2Color: 0xff9800, phase3Color: 0x00f5d4, external: true,
+  },
 };
 
 registerUnitKinds(STORY_BUGS);
@@ -357,5 +365,39 @@ export function ensureStoryTextures(scene) {
     ctx.strokeStyle = '#e879f9'; ctx.lineWidth = 1.8; ctx.strokeRect(cx - 17, 40, 34, 18);
     ctx.fillStyle = '#f0abfc'; ctx.font = 'bold 9px Consolas, monospace'; ctx.textAlign = 'center';
     ctx.fillText('0-DAY', cx, 52);
+  });
+
+  // THE DEADLINE PRIME: quantum clock mainframe with dual chrono rings & 11:59 overdrive core.
+  makeCanvas(scene, 'story-boss-deadline-prime', 96, 128, (ctx, W, H) => {
+    const cx = W / 2, base = H - 12;
+    ctx.fillStyle = 'rgba(0,245,212,0.24)';
+    ctx.beginPath(); ctx.ellipse(cx, base - 4, 44, 13, 0, 0, Math.PI * 2); ctx.fill();
+    // Outer electric-cyan chrono ring
+    ctx.strokeStyle = '#00f5d4'; ctx.lineWidth = 2.2; ctx.setLineDash([7, 4]);
+    ctx.beginPath(); ctx.arc(cx, 54, 38, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
+    // Quantum mainframe obsidian-crimson monolith
+    const grd = ctx.createLinearGradient(cx, 10, cx, base - 8);
+    grd.addColorStop(0, '#5a0e1b'); grd.addColorStop(0.6, '#1e0814'); grd.addColorStop(1, '#091420');
+    ctx.fillStyle = grd;
+    ctx.beginPath();
+    ctx.moveTo(cx, 8); ctx.lineTo(W - 14, 28); ctx.lineTo(W - 16, base - 10);
+    ctx.lineTo(16, base - 10); ctx.lineTo(14, 28); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#ff2942'; ctx.lineWidth = 2.8; ctx.stroke();
+    // Amber inner clock dial
+    const cy = 54, r = 24;
+    ctx.fillStyle = '#090710';
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#ff9800'; ctx.lineWidth = 2.6; ctx.stroke();
+    // Clock hands locked at 11:59 (crimson + cyan)
+    ctx.strokeStyle = '#ff2942'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx, cy - 18); ctx.stroke();
+    ctx.strokeStyle = '#00f5d4'; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx - 7, cy - 15); ctx.stroke();
+    // 00:00 Prod Cutover readout bar
+    ctx.fillStyle = '#071822'; ctx.fillRect(22, 86, W - 44, 16);
+    ctx.strokeStyle = '#00f5d4'; ctx.lineWidth = 1.6; ctx.strokeRect(22, 86, W - 44, 16);
+    ctx.fillStyle = '#00f5d4'; ctx.font = 'bold 9px Consolas, monospace'; ctx.textAlign = 'center';
+    ctx.fillText('11:59', cx, 97);
   });
 }

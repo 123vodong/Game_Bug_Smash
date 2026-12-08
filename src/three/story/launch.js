@@ -1,4 +1,4 @@
-// story/launch.js - Story Mode 2.0 3D launcher (Floors 1-4, replaces story2/launch.js under ?renderer=3d).
+// story/launch.js - Story Mode 2.0 3D launcher (Floors 1-5, replaces story2/launch.js under ?renderer=3d).
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 //
 //   launchStory({ champ, name, floor, spells, carryOver }, { Renderer }, onStop?, ctl?) -> { renderer, source, canvas, stop() }
@@ -18,12 +18,13 @@ import F1 from '../../story2/floors/f1.js';
 import F2 from '../../story2/floors/f2.js';
 import F3 from '../../story2/floors/f3.js';
 import F4 from '../../story2/floors/f4.js';
+import F5 from '../../story2/floors/f5.js';
 import { createFloor } from './floor.js';
 import { createBugs, createStoryVfx } from './bugs.js';
 import { createPickups } from './pickups.js';
 import { createStoryUi } from './ui.js';
 
-export const FLOORS = { f1: F1, f2: F2, f3: F3, f4: F4 }; // mirrors StoryWorldScene.FLOORS
+export const FLOORS = { f1: F1, f2: F2, f3: F3, f4: F4, f5: F5 }; // mirrors StoryWorldScene.FLOORS
 const getHat = () => { try { return SaveManager.getHat?.() || ''; } catch (_) { return ''; } };
 
 function resolveFloorId(reqFloor) {
@@ -80,34 +81,45 @@ function openStoryChampPicker(currentChamp, currentFloorId, onPick) {
   if (prev) prev.remove();
   let selectedFloor = FLOORS[currentFloorId] ? currentFloorId : 'f1';
   let saveFloors = {};
-  try { saveFloors = SaveManager.getStory2?.()?.floors || {}; } catch (_) { saveFloors = {}; }
+  let campaignDone = false;
+  try {
+    const s2 = SaveManager.getStory2?.();
+    saveFloors = s2?.floors || {};
+    campaignDone = !!(s2?.campaignComplete || saveFloors.f5?.clears > 0);
+  } catch (_) { saveFloors = {}; }
 
   const wrap = document.createElement('div');
   wrap.id = 'bs3d-story-pick';
   wrap.style.cssText = 'position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;background:rgba(4,7,14,.86);backdrop-filter:blur(5px);padding:16px;font:14px Consolas,"Courier New",monospace;color:#eef3ff';
   const box = document.createElement('div');
-  box.style.cssText = 'width:min(840px,96vw);max-height:90vh;overflow-y:auto;overflow-x:hidden;scrollbar-width:none;overscroll-behavior:contain;background:rgba(8,15,25,.97);border:2px solid #ffd23f;border-radius:8px;padding:18px 16px;text-align:center;box-sizing:border-box;box-shadow:0 18px 48px rgba(0,0,0,.72)';
+  box.style.cssText = 'width:min(880px,96vw);max-height:90vh;overflow-y:auto;overflow-x:hidden;scrollbar-width:none;overscroll-behavior:contain;background:rgba(8,15,25,.97);border:2px solid #ffd23f;border-radius:8px;padding:18px 16px;text-align:center;box-sizing:border-box;box-shadow:0 18px 48px rgba(0,0,0,.72)';
   const h = document.createElement('h2');
   h.innerHTML = `${hudIconHtml('clipboard', 20, '#ffd23f')}<span>STORY MODE &middot; FLOOR &amp; CHAMPION</span>`;
   h.style.cssText = 'margin:0 0 6px;display:inline-flex;align-items:center;justify-content:center;gap:8px;font:900 20px "Segoe UI",Arial,sans-serif;letter-spacing:.08em;color:#ffd23f';
   const sub = document.createElement('div');
-  sub.textContent = `Select a floor and any of the ${CHAMPION_IDS.length} office heroes to run in 3D`;
-  sub.style.cssText = 'font-size:12px;color:#9fb0d0;margin-bottom:12px;letter-spacing:.03em';
+  sub.textContent = campaignDone
+    ? `CAMPAIGN COMPLETE (5/5 FLOORS) - Replay any floor with any of the ${CHAMPION_IDS.length} office heroes`
+    : `Select any of the ${STORY_FLOORS.length} office floors and ${CHAMPION_IDS.length} heroes to run in 3D`;
+  sub.style.cssText = `font-size:12px;color:${campaignDone ? '#00f5d4' : '#9fb0d0'};margin-bottom:12px;letter-spacing:.03em`;
 
-  // Floor selector cards (F1 Basement, F2 1F Open Office, and upcoming floors)
+  // Floor selector cards (All 5 floors: Basement -> 1F -> 2F -> 3F -> Rooftop Finale)
   const floorRow = document.createElement('div');
   floorRow.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:8px;margin-bottom:14px';
   const floorBtns = [];
   const paintFloorBtns = () => {
     for (const item of floorBtns) {
       const active = item.id === selectedFloor;
-      item.btn.style.borderColor = active ? '#00d9ff' : (item.ready ? '#334866' : '#1f293b');
-      item.btn.style.background = active ? 'rgba(0, 217, 255, 0.14)' : (item.ready ? '#0c1526' : '#080e1a');
-      item.btn.style.boxShadow = active ? '0 0 0 1px rgba(0,217,255,.45)' : 'none';
+      const fin = item.finale;
+      item.btn.style.borderColor = active ? (fin ? '#00f5d4' : '#00d9ff') : (item.ready ? (fin ? '#2d7a78' : '#334866') : '#1f293b');
+      item.btn.style.background = active
+        ? (fin ? 'rgba(0, 245, 212, 0.16)' : 'rgba(0, 217, 255, 0.14)')
+        : (item.ready ? (fin ? '#091b22' : '#0c1526') : '#080e1a');
+      item.btn.style.boxShadow = active ? `0 0 0 1px ${fin ? 'rgba(0,245,212,.55)' : 'rgba(0,217,255,.45)'}` : 'none';
     }
   };
   for (const fl of STORY_FLOORS) {
     const ready = !!(fl.ready && FLOORS[fl.id]);
+    const isFin = !!(fl.finale || fl.id === 'f5');
     const rec = saveFloors[fl.id];
     const fb = document.createElement('button');
     fb.type = 'button';
@@ -115,20 +127,20 @@ function openStoryChampPicker(currentChamp, currentFloorId, onPick) {
     fb.style.cssText = `display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:8px 10px;border-radius:5px;border:1.5px solid #334866;color:${ready ? '#eef3ff' : '#64748b'};text-align:left;cursor:${ready ? 'pointer' : 'not-allowed'};opacity:${ready ? '1' : '0.58'};font:inherit;transition:border-color .12s,background .12s`;
     const topL = document.createElement('div');
     topL.style.cssText = 'display:flex;align-items:center;justify-content:space-between;width:100%;font-size:11px;font-weight:800;letter-spacing:.06em';
-    topL.innerHTML = `<span style="color:${ready ? '#ffd23f' : '#64748b'}">FLOOR ${fl.n} &middot; ${fl.name}</span><span style="color:#94a3b8">${fl.clock}</span>`;
+    topL.innerHTML = `<span style="color:${ready ? (isFin ? '#00f5d4' : '#ffd23f') : '#64748b'}">FLOOR ${fl.n} &middot; ${fl.name}</span><span style="color:#94a3b8">${fl.clock}</span>`;
     const midL = document.createElement('div');
-    midL.textContent = fl.sub || '';
+    midL.textContent = isFin ? `${fl.sub || ''} [FINALE]` : (fl.sub || '');
     midL.style.cssText = 'font:700 12px "Segoe UI",Arial,sans-serif;color:#ffffff';
     const footL = document.createElement('div');
     footL.style.cssText = 'font-size:10.5px;color:#7ed957';
     if (!ready) { footL.textContent = 'Coming soon'; footL.style.color = '#64748b'; }
     else if (rec?.clears > 0) footL.textContent = `Cleared ${rec.clears}x | Best ${fmtRunTime(rec.bestMs)}`;
-    else { footL.textContent = 'Ready to deploy'; footL.style.color = '#39c2ff'; }
+    else { footL.textContent = isFin ? 'Final Cutover Ready' : 'Ready to deploy'; footL.style.color = isFin ? '#00f5d4' : '#39c2ff'; }
     fb.append(topL, midL, footL);
     if (ready) {
       fb.onclick = () => { selectedFloor = fl.id; paintFloorBtns(); };
     }
-    floorBtns.push({ id: fl.id, ready, btn: fb });
+    floorBtns.push({ id: fl.id, ready, finale: isFin, btn: fb });
     floorRow.appendChild(fb);
   }
   paintFloorBtns();

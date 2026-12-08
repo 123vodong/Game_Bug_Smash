@@ -10,7 +10,8 @@ export const STORY_FLOORS = [
     pitch: 'Survive the Meeting Room Maze, smash the Staging Sandbox nest for the gold keycard, and defeat THE BROKEN PIPELINE.' },
   { id: 'f4', n: 4, name: '3F', sub: 'QA Lab', clock: '11:00 PM', ready: true,
     pitch: 'Breach the Fuzzing Chamber, clear Quarantine Vault for the purple keycard, and defeat ZERO-DAY AUDITOR.' },
-  { id: 'f5', n: 5, name: 'Rooftop', sub: 'Data Center', clock: '11:59 PM', ready: false },
+  { id: 'f5', n: 5, name: 'Rooftop', sub: 'Data Center', clock: '11:59 PM', ready: true, finale: true,
+    pitch: 'Purge Cluster Core for the cyan root key, survive THE DEADLINE PRIME across three phases, and ship AURORA v1.0.' },
 ];
 
 export const STORY_DEFAULT_CHAMP = 'dev';

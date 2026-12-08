@@ -21,6 +21,7 @@ import f1 from '../../src/story2/floors/f1.js';
 import f2 from '../../src/story2/floors/f2.js';
 import f3 from '../../src/story2/floors/f3.js';
 import f4 from '../../src/story2/floors/f4.js';
+import f5 from '../../src/story2/floors/f5.js';
 
 function ptSegDist2(px, py, x1, y1, x2, y2) {
   const vx = x2 - x1, vy = y2 - y1, l2 = vx * vx + vy * vy;
@@ -571,4 +572,51 @@ for (const cid of corridorWalks) {
   assert.ok(Math.hypot(vaultOpen[vaultOpen.length - 1].x - f4.exit.x, vaultOpen[vaultOpen.length - 1].y - f4.exit.y) < 5, 'Unlocked d_auditvault must restore route to Floor 4 exit');
 }
 
-console.log(`nav_passability_smoke: OK (minGap=${minGap.toFixed(1)}px, 50/50 gaps, ${aroundCornerChecks} around-corner checks, concaveSnags=${concaveSnags}/${concaveTotal}, Mover+OfflineSim+Attach+Barrier+Story2(F1+F2+F3+F4) verified)`);
+// ── Test 13: Story Mode 2.0 f5.js (Rooftop Data Center — GRAND FINALE) reachability & doors ──
+{
+  assert.equal(f5.id, 'f5', 'f5.id must be f5');
+  assert.equal(f5.finale, true, 'f5.finale must be true');
+  assert.equal(f5.rooms.length, 7, 'f5 must declare 7 rooms');
+  assert.equal(f5.exit?.guardRoom, 'prodcore', 'f5.exit.guardRoom must be prodcore');
+  for (const rm of f5.rooms) {
+    assert.ok(Array.isArray(rm.sign) && rm.sign.length === 3, `f5 room ${rm.id} must define sign:[l1,l2,col]`);
+  }
+  const f5Nav = createNav({ walls: f5.walls, w: f5.w, h: f5.h });
+  const centers = f5.rooms.map((rm) => ({ id: rm.id, x: rm.rect[0] + rm.rect[2] * 0.5, y: rm.rect[1] + rm.rect[3] * 0.5 }));
+  const corridor = centers.find((c) => c.id === 'backbone');
+  const cluster = centers.find((c) => c.id === 'cluster');
+  const prodcore = centers.find((c) => c.id === 'prodcore');
+  assert.ok(corridor && cluster && prodcore, 'f5 must have backbone, cluster, and prodcore');
+
+  assert.equal(f5Nav.isBlocked(f5.spawn.x, f5.spawn.y, CHAMP_RADIUS), false, 'f5 spawn must be walkable');
+  assert.equal(f5Nav.isBlocked(f5.breakRoom.x, f5.breakRoom.y, CHAMP_RADIUS), false, 'f5 breakRoom must be walkable');
+  assert.equal(f5Nav.isBlocked(f5.exit.x, f5.exit.y, CHAMP_RADIUS), false, 'f5 exit must be walkable');
+
+  for (const rm of centers) {
+    const p = f5Nav.findPath(corridor.x, corridor.y, rm.x, rm.y, CHAMP_RADIUS);
+    const end = p[p.length - 1];
+    assert.ok(Math.hypot(end.x - rm.x, end.y - rm.y) < 5, `f5 room ${rm.id} unreachable from backbone`);
+  }
+  const pExit = f5Nav.findPath(f5.spawn.x, f5.spawn.y, f5.exit.x, f5.exit.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(pExit[pExit.length - 1].x - f5.exit.x, pExit[pExit.length - 1].y - f5.exit.y) < 5, 'f5 exit must be reachable from spawn when doors open');
+
+  const dCluster = f5.doors.find((d) => d.id === 'd_cluster' && d.kind === 'lockin');
+  const dProd = f5.doors.find((d) => d.id === 'd_prodcore' && d.kind === 'keycard' && d.key === 'cyan');
+  assert.ok(dCluster && dProd, 'f5 must define lockin d_cluster and cyan keycard d_prodcore');
+
+  f5Nav.setDynamic(dCluster.id, { kind: 'seg', x1: dCluster.x1, y1: dCluster.y1, x2: dCluster.x2, y2: dCluster.y2, w: 60 });
+  const clClosed = f5Nav.findPath(corridor.x, corridor.y, cluster.x, cluster.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(clClosed[clClosed.length - 1].x - cluster.x, clClosed[clClosed.length - 1].y - cluster.y) > 200, 'Closed d_cluster must block route into Cluster Core');
+  f5Nav.setDynamic(dCluster.id, null);
+  const clOpen = f5Nav.findPath(corridor.x, corridor.y, cluster.x, cluster.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(clOpen[clOpen.length - 1].x - cluster.x, clOpen[clOpen.length - 1].y - cluster.y) < 5, 'Reopened d_cluster must restore route into Cluster Core');
+
+  f5Nav.setDynamic(dProd.id, { kind: 'seg', x1: dProd.x1, y1: dProd.y1, x2: dProd.x2, y2: dProd.y2, w: 60 });
+  const prodClosed = f5Nav.findPath(corridor.x, corridor.y, prodcore.x, prodcore.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(prodClosed[prodClosed.length - 1].x - prodcore.x, prodClosed[prodClosed.length - 1].y - prodcore.y) > 200, 'Locked d_prodcore must block route into Production Mainframe');
+  f5Nav.setDynamic(dProd.id, null);
+  const prodOpen = f5Nav.findPath(corridor.x, corridor.y, f5.exit.x, f5.exit.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(prodOpen[prodOpen.length - 1].x - f5.exit.x, prodOpen[prodOpen.length - 1].y - f5.exit.y) < 5, 'Unlocked d_prodcore must restore route to Floor 5 finale exit');
+}
+
+console.log(`nav_passability_smoke: OK (minGap=${minGap.toFixed(1)}px, 50/50 gaps, ${aroundCornerChecks} around-corner checks, concaveSnags=${concaveSnags}/${concaveTotal}, Mover+OfflineSim+Attach+Barrier+Story2(F1+F2+F3+F4+F5) verified)`);

@@ -56,6 +56,7 @@ import F1 from '../../src/story2/floors/f1.js';
 import F2 from '../../src/story2/floors/f2.js';
 import F3 from '../../src/story2/floors/f3.js';
 import F4 from '../../src/story2/floors/f4.js';
+import F5 from '../../src/story2/floors/f5.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
@@ -440,24 +441,32 @@ try {
   // 4. 3D Story Mode 2.0 Multi-Phase Bosses & Zero-Emoji Hygiene
   // =========================================================================
   {
-    // Verify 6 boss definitions + Floor 2/3/4 bestiary in STORY_BUGS
+    // Verify 7 boss definitions (6 two-phase + finale 3-phase boss_deadline_prime) & 5/5 ready Story floors
     for (const kind of ['boss_pm', 'boss_legacy', 'boss_deadline', 'boss_architect', 'boss_ci', 'boss_zero_day']) {
       const def = STORY_BUGS[kind];
       assert.ok(def && def.boss === true, `STORY_BUGS.${kind} has boss: true`);
       assert.equal(def.phase2Pct, 0.5, `STORY_BUGS.${kind}.phase2Pct === 0.5`);
       assert.ok(def.phase2Label && def.phase2Color, `STORY_BUGS.${kind} defines phase2Label and phase2Color`);
     }
+    const dpDef = STORY_BUGS.boss_deadline_prime;
+    assert.ok(dpDef && dpDef.boss === true, 'STORY_BUGS.boss_deadline_prime has boss: true');
+    assert.equal(dpDef.phase2Pct, 0.65, 'boss_deadline_prime phase2Pct === 0.65');
+    assert.equal(dpDef.phase3Pct, 0.30, 'boss_deadline_prime phase3Pct === 0.30');
+    assert.equal(dpDef.phase2Label, 'ZERO-HOUR MERGE');
+    assert.equal(dpDef.phase3Label, 'PROD MELTDOWN');
     assert.ok(STORY_BUGS.bug_memory && STORY_BUGS.bug_heisen, 'STORY_BUGS defines bug_memory and bug_heisen');
-    assert.equal(STORY_FLOORS.find((f) => f.id === 'f2')?.ready, true, 'catalog marks f2 as ready');
-    assert.equal(STORY_FLOORS.find((f) => f.id === 'f3')?.ready, true, 'catalog marks f3 as ready');
-    assert.equal(STORY_FLOORS.find((f) => f.id === 'f4')?.ready, true, 'catalog marks f4 as ready');
+    assert.equal(STORY_FLOORS.length, 5, 'STORY_FLOORS contains all 5 campaign floors');
+    assert.ok(STORY_FLOORS.every((f) => f.ready === true), 'All 5/5 Story floors are ready (zero Coming soon left)');
+    assert.equal(STORY_FLOORS.find((f) => f.id === 'f5')?.finale, true, 'catalog marks f5 as finale');
     assert.equal(nextStoryFloorAfter('f1'), 'f2', 'nextStoryFloorAfter(f1) === f2');
     assert.equal(nextStoryFloorAfter('f2'), 'f3', 'nextStoryFloorAfter(f2) === f3');
     assert.equal(nextStoryFloorAfter('f3'), 'f4', 'nextStoryFloorAfter(f3) === f4');
-    assert.equal(nextStoryFloorAfter('f4'), null, 'nextStoryFloorAfter(f4) === null');
+    assert.equal(nextStoryFloorAfter('f4'), 'f5', 'nextStoryFloorAfter(f4) === f5');
+    assert.equal(nextStoryFloorAfter('f5'), null, 'nextStoryFloorAfter(f5) === null');
     assert.equal(nextStoryFloor({ f1: { clears: 1 } }).id, 'f2', 'nextStoryFloor advances to f2 after clearing f1');
     assert.equal(nextStoryFloor({ f1: { clears: 1 }, f2: { clears: 1 } }).id, 'f3', 'nextStoryFloor advances to f3 after clearing f2');
     assert.equal(nextStoryFloor({ f1: { clears: 1 }, f2: { clears: 1 }, f3: { clears: 1 } }).id, 'f4', 'nextStoryFloor advances to f4 after clearing f3');
+    assert.equal(nextStoryFloor({ f1: { clears: 1 }, f2: { clears: 1 }, f3: { clears: 1 }, f4: { clears: 1 } }).id, 'f5', 'nextStoryFloor advances to f5 after clearing f4');
     assert.equal(F1.nests?.[0]?.spawnsBoss?.kind, 'boss_legacy', 'F1 server nest spawns boss_legacy');
     assert.equal(F1.nests?.[0]?.spawnsBoss?.drops?.key, 'blue', 'F1 boss_legacy drops blue keycard');
     assert.ok(F1.bosses?.some((b) => b.kind === 'boss_pm' && b.room === 'office'), 'F1 defines boss_pm in office');
@@ -789,17 +798,125 @@ try {
     const f4Cleared = f4Events.find((e) => e.type === 'story' && e.m?.k === 'cleared');
     assert.ok(f4Cleared && f4Cleared.m.floorId === 'f4' && f4Cleared.m.carryOver?.level === 10, 'F4 cleared event emits floorId and carryOver');
 
-    // Zero raw Unicode emojis across all Spec D + Story Floor 2/3/4 files
+    // Instantiate headless StorySim on Floor 5 (GRAND FINALE) with f4 -> f5 carryOver
+    const f5Events = [];
+    const f5World = makeWorld({
+      id: F5.id, w: F5.w, h: F5.h, bushes: F5.bushes, doors: F5.doors || [],
+      fountain: { blue: F5.breakRoom },
+      walls: F5.walls.map((w, i) => ({ ...w, id: w.id || `${F5.id}_w${i}` })),
+    });
+    const f5Carry = { level: 12, gold: 3600, items: ['rgb_keyboard', 'standing_desk', 'vpn_hoodie'] };
+    const f5Sim = new StorySim({
+      floor: F5,
+      world: f5World,
+      champ: 'dev',
+      name: 'Intern',
+      carryOver: f5Carry,
+      emit: (type, m) => f5Events.push({ type, m }),
+    });
+    f5Sim.receive('hello');
+    f5Sim.update(50);
+
+    const me5 = f5Sim.state.champions.get(f5Sim.localId);
+    assert.equal(me5.level, 12, 'F5 carries over level from F4');
+    assert.equal(me5.gold, 3600, 'F5 carries over gold from F4');
+    assert.equal(me5.items[0], 'rgb_keyboard', 'F5 carries over items from F4');
+    assert.equal(me5.items[2], 'vpn_hoodie', 'F5 carries over slot 2 item from F4');
+
+    const clusterNest = [...f5Sim.state.units.values()].find((u) => u.alive && u.kind === 'nest');
+    const primeBoss = [...f5Sim.state.units.values()].find((u) => u.alive && u.kind === 'boss_deadline_prime');
+    assert.ok(clusterNest && primeBoss, 'F5 spawns Cluster Core nest and boss_deadline_prime');
+
+    // Destroying Cluster Core nest drops Cyan Root Key -> pickup emits #00f5d4 -> opens d_prodcore
+    f5Sim._kill(clusterNest, me5);
+    const cyanKey = f5Sim.story.pickups.find((p) => !p.taken && p.kind === 'keycard' && p.key === 'cyan');
+    assert.ok(cyanKey, 'Cluster Core nest drops cyan root key');
+    me5.x = cyanKey.x; me5.y = cyanKey.y;
+    advance(50); f5Sim.update(50);
+    assert.equal(f5Sim.story.keys.has('cyan'), true, 'player picks up cyan root key');
+    assert.ok(
+      f5Events.some((e) => e.type === 'announce' && e.m?.color === '#00f5d4' && e.m?.title === 'CYAN ROOT KEY'),
+      'cyan root key emits #00f5d4 CYAN ROOT KEY announce',
+    );
+    const dProd = f5Sim.story.doors.find((d) => d.id === 'd_prodcore');
+    me5.x = (dProd.x1 + dProd.x2) * 0.5; me5.y = dProd.y1 + 40;
+    advance(50); f5Sim.update(50);
+    assert.equal(dProd.state, 'open', 'cyan root key opens Production Mainframe door');
+
+    // Exit is guarded by boss_deadline_prime in prodcore
+    me5.x = F5.exit.x; me5.y = F5.exit.y;
+    advance(50); f5Sim.update(50);
+    assert.equal(f5Sim.story.cleared, false, 'F5 exit stays locked while boss_deadline_prime lives in prodcore');
+
+    // Engage boss_deadline_prime across ALL 3 PHASES (MIDNIGHT COUNTDOWN -> ZERO-HOUR MERGE -> PROD MELTDOWN)
+    me5.x = primeBoss.x; me5.y = primeBoss.y + 190;
+    me5.hp = 9999; me5.maxHp = 9999;
+    let sawMidnight = false;
+    for (let i = 0; i < 120; i++) {
+      advance(50); f5Sim.update(50);
+      if (f5Events.some((e) => e.type === 'story' && e.m?.k === 'bossTelegraph' && e.m?.kind === 'boss_deadline_prime' && e.m?.ability === 'MIDNIGHT COUNTDOWN')) {
+        sawMidnight = true; break;
+      }
+    }
+    assert.equal(sawMidnight, true, 'boss_deadline_prime casts Phase 1 MIDNIGHT COUNTDOWN telegraph');
+
+    // Drop HP below 65% -> Phase 2 (ZERO-HOUR MERGE)
+    primeBoss.hp = Math.floor(primeBoss.maxHp * 0.60);
+    advance(50); f5Sim.update(50);
+    const dpP2 = f5Events.find((e) => e.type === 'story' && e.m?.k === 'bossPhase' && e.m?.kind === 'boss_deadline_prime' && e.m?.phase === 2);
+    assert.ok(dpP2 && dpP2.m.label === 'ZERO-HOUR MERGE', 'boss_deadline_prime shifts to Phase 2 ZERO-HOUR MERGE below 65% HP');
+
+    let sawZeroHour = false;
+    for (let i = 0; i < 120; i++) {
+      advance(50); f5Sim.update(50);
+      if (f5Events.some((e) => e.type === 'story' && e.m?.k === 'bossTelegraph' && e.m?.kind === 'boss_deadline_prime' && e.m?.ability === 'ZERO-HOUR MERGE')) {
+        sawZeroHour = true; break;
+      }
+    }
+    assert.equal(sawZeroHour, true, 'boss_deadline_prime casts Phase 2 ZERO-HOUR MERGE telegraph');
+
+    // Drop HP below 30% -> Phase 3 (PROD MELTDOWN)
+    primeBoss.hp = Math.floor(primeBoss.maxHp * 0.25);
+    advance(50); f5Sim.update(50);
+    const dpP3 = f5Events.find((e) => e.type === 'story' && e.m?.k === 'bossPhase' && e.m?.kind === 'boss_deadline_prime' && e.m?.phase === 3);
+    assert.ok(dpP3 && dpP3.m.label === 'PROD MELTDOWN' && dpP3.m.color === 0x00f5d4, 'boss_deadline_prime shifts to Phase 3 PROD MELTDOWN below 30% HP');
+
+    let sawMeltdown = false;
+    for (let i = 0; i < 160; i++) {
+      advance(50); f5Sim.update(50);
+      if (f5Events.some((e) => e.type === 'story' && e.m?.k === 'bossTelegraph' && e.m?.kind === 'boss_deadline_prime' && e.m?.ability === 'PROD MELTDOWN')) {
+        sawMeltdown = true;
+      }
+      if (sawMeltdown && [...f5Sim.state.units.values()].some((u) => u.alive && (u.kind === 'bug_heisen' || u.kind === 'bug_memory') && u._from === primeBoss.id)) break;
+    }
+    assert.equal(sawMeltdown, true, 'boss_deadline_prime casts Phase 3 PROD MELTDOWN telegraph');
+
+    // Kill boss_deadline_prime -> step onto SHIP AURORA v1.0 launch pad -> Finale clear & SaveManager campaignComplete
+    f5Sim._kill(primeBoss, me5);
+    assert.ok(f5Events.some((e) => e.type === 'story' && e.m?.k === 'bossDown' && e.m?.kind === 'boss_deadline_prime'), 'killing boss_deadline_prime emits bossDown');
+    me5.x = F5.exit.x; me5.y = F5.exit.y;
+    advance(50); f5Sim.update(50);
+    assert.equal(f5Sim.story.cleared, true, 'F5 clears once boss_deadline_prime is defeated and player reaches launch pad');
+    const f5Cleared = f5Events.find((e) => e.type === 'story' && e.m?.k === 'cleared');
+    assert.ok(f5Cleared && f5Cleared.m.floorId === 'f5' && f5Cleared.m.finale === true, 'F5 cleared event marks floorId=f5 and finale=true');
+
+    const saveRec = SaveManager.recordStory2Clear('f5', { ms: 185000, smashed: 48, champ: 'dev' });
+    assert.equal(saveRec.campaignComplete, true, 'SaveManager.recordStory2Clear(f5) returns campaignComplete: true');
+    assert.equal(SaveManager.getStory2().campaignComplete, true, 'SaveManager.getStory2() persists campaignComplete: true');
+
+    // Zero raw Unicode emojis across all Spec D + Story Floor 2/3/4/5 files
     const cleanFiles = [
       'src/story2/floors/f2.js',
       'src/story2/floors/f3.js',
       'src/story2/floors/f4.js',
+      'src/story2/floors/f5.js',
       'src/story2/FloorMap.js',
       'src/story2/catalog.js',
       'src/story2/bugs.js',
       'src/story2/StorySim.js',
       'src/story2/StoryWorldScene.js',
       'src/story2/StoryPickScene.js',
+      'src/core/SaveManager.js',
       'src/three/story/ui.js',
       'src/three/story/launch.js',
       'src/three/story/bugs.js',

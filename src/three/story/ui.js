@@ -8,7 +8,7 @@
 import { CHAMPIONS } from '../../../shared/moba/champions.js';
 import { AudioManager } from '../../core/AudioManager.js';
 import { SaveManager } from '../../core/SaveManager.js';
-import { fmtRunTime } from '../../story2/catalog.js';
+import { STORY_FLOORS, fmtRunTime } from '../../story2/catalog.js';
 import { hudIconHtml, statIconHtml } from '../hud/shop.js';
 import { champCrestSvg } from '../hud/select-icons.js';
 
@@ -128,12 +128,31 @@ const GUARD_SVG = `<svg viewBox="0 0 36 36" width="52" height="52" fill="none" a
   <path d="M12.2 13.4H23.8" stroke="#39e8ff" stroke-width="0.9" stroke-opacity="0.55" stroke-linecap="round"/>
 </svg>`;
 
+const CLOUDY_SVG = `<svg viewBox="0 0 36 36" width="52" height="52" fill="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="bsst-cld-bg" x1="3" y1="3" x2="33" y2="33" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b2832"/><stop offset="100%" stop-color="#06121b"/>
+    </linearGradient>
+    <linearGradient id="bsst-cld-body" x1="8" y1="10" x2="28" y2="23" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e4d60"/><stop offset="100%" stop-color="#0d2433"/>
+    </linearGradient>
+  </defs>
+  <polygon points="18,2 32,9.5 32,26.5 18,34 4,26.5 4,9.5" fill="url(#bsst-cld-bg)" stroke="#00f5d4" stroke-width="1.6"/>
+  <path d="M12.2 21.8H24.4C26.5 21.8 28.2 20.1 28.2 18C28.2 16 26.7 14.4 24.8 14.2C24.1 11.4 21.6 9.4 18.6 9.4C15.4 9.4 12.8 11.7 12.3 14.7C10.3 15 8.8 16.7 8.8 18.8C8.8 20.5 10.3 21.8 12.2 21.8Z" fill="url(#bsst-cld-body)" stroke="#00f5d4" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M13 21.8V26.4M18 21.8V27.6M23 21.8V26.4" stroke="#39e8ff" stroke-width="1.4" stroke-linecap="round"/>
+  <circle cx="13" cy="27.2" r="1.5" fill="#00f5d4"/>
+  <circle cx="18" cy="28.4" r="1.7" fill="#ffd23f"/>
+  <circle cx="23" cy="27.2" r="1.5" fill="#00f5d4"/>
+  <path d="M14.5 16.6H22.2" stroke="#7efce8" stroke-width="1.4" stroke-linecap="round"/>
+</svg>`;
+
 const SPEAKER = {
   duck: { svg: RUBBER_DUCK_SVG, name: 'RUBBER DUCK', border: '#ffd23f' },
   note: { svg: STICKY_NOTE_SVG, name: 'STICKY NOTE', border: '#ffe759' },
   barista: { svg: BARISTA_SVG, name: 'BARISTA', border: '#ffb347' },
   tester: { svg: TESTER_SVG, name: 'QA TESTER', border: '#5ef2e6' },
   guard: { svg: GUARD_SVG, name: 'SECOPS GUARD', border: '#c084fc' },
+  cloudy: { svg: CLOUDY_SVG, name: 'CLOUDY', border: '#00f5d4' },
 };
 
 const BOSS_META = {
@@ -179,6 +198,16 @@ const BOSS_META = {
     phase2Label: 'KERNEL PANIC',
     phase2Color: '#e879f9',
   },
+  boss_deadline_prime: {
+    name: 'THE DEADLINE PRIME',
+    title: 'Production Cutover',
+    color: '#ff2942',
+    phase2Label: 'ZERO-HOUR MERGE',
+    phase2Color: '#ff9800',
+    phase3Label: 'PROD MELTDOWN',
+    phase3Color: '#00f5d4',
+    phases: 3,
+  },
 };
 
 const CSS = `
@@ -203,6 +232,7 @@ const CSS = `
 #bs3d-story .sty-boss-tt{font:600 11px Consolas,"Courier New",monospace;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #bs3d-story .sty-boss-ph{padding:2px 7px;border-radius:2px;font:800 10px Consolas,"Courier New",monospace;letter-spacing:.09em;color:#ffd23f;background:rgba(255,210,63,.12);border:1px solid rgba(255,210,63,.45);white-space:nowrap;flex-shrink:0}
 #bs3d-story .sty-boss-ph.is-p2{color:#ffffff;background:var(--bc);border-color:#ffffff;box-shadow:0 0 10px var(--bc);animation:stypulse 1s ease-in-out infinite}
+#bs3d-story .sty-boss-ph.is-p3{color:#051418;background:#00f5d4;border-color:#ffffff;box-shadow:0 0 14px rgba(0,245,212,.85);animation:stypulse .7s ease-in-out infinite}
 #bs3d-story .sty-boss-track{position:relative;height:16px;background:rgba(4,8,15,.95);border:1px solid rgba(148,163,184,.35);overflow:hidden;border-radius:2px}
 #bs3d-story .sty-boss-lag{position:absolute;inset:0 auto 0 0;background:linear-gradient(90deg,#f59e0b,#fffbeb);width:100%;transition:none}
 #bs3d-story .sty-boss-fill{position:absolute;inset:0 auto 0 0;background:linear-gradient(180deg,rgba(255,255,255,.28),rgba(0,0,0,.18)),var(--bc);width:100%}
@@ -229,7 +259,16 @@ const CSS = `
 /* Floor Cleared Overlay */
 .bsx-end{display:none!important}
 #bs3d-story .clr{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(4,8,16,.68);backdrop-filter:blur(4px);pointer-events:auto;animation:stypop .25s ease-out}
-#bs3d-story .box{width:min(540px,92vw);padding:24px 22px;background:rgba(8,15,25,.97);border:2px solid #ffd23f;clip-path:polygon(14px 0,100% 0,100% calc(100% - 14px),calc(100% - 14px) 100%,0 100%,0 14px);text-align:center;box-shadow:0 18px 48px rgba(0,0,0,.72)}
+#bs3d-story .box{width:min(540px,92vw);max-height:90vh;overflow-y:auto;padding:24px 22px;background:rgba(8,15,25,.97);border:2px solid #ffd23f;clip-path:polygon(14px 0,100% 0,100% calc(100% - 14px),calc(100% - 14px) 100%,0 100%,0 14px);text-align:center;box-shadow:0 18px 48px rgba(0,0,0,.72)}
+#bs3d-story .box.is-finale{width:min(620px,94vw);border-color:#00f5d4;background:linear-gradient(160deg,rgba(8,26,34,.97),rgba(8,14,24,.98) 55%,rgba(22,18,8,.97));box-shadow:0 22px 60px rgba(0,0,0,.82),0 0 36px rgba(0,245,212,.32)}
+#bs3d-story .box.is-finale h2{color:#00f5d4;font-size:24px}
+#bs3d-story .box .epi-tag{display:inline-flex;align-items:center;gap:6px;margin-bottom:8px;padding:3px 10px;border-radius:3px;background:rgba(0,245,212,.14);border:1px solid rgba(0,245,212,.68);color:#7efce8;font:800 11px Consolas,"Courier New",monospace;letter-spacing:.12em}
+#bs3d-story .box .epi-floors{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;margin-top:12px}
+#bs3d-story .box .epi-fl{display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 4px;border-radius:4px;background:rgba(12,24,36,.86);border:1px solid rgba(57,194,255,.32);font-size:10.5px}
+#bs3d-story .box .epi-fl.ok{border-color:rgba(0,245,212,.68);background:rgba(8,38,42,.72)}
+#bs3d-story .box .epi-fl b{color:#eef6ff;font-size:11px;white-space:nowrap}
+#bs3d-story .box .epi-fl span{color:#00f5d4;font-weight:800;font-variant-numeric:tabular-nums}
+#bs3d-story .box .epi-fl.miss span{color:#64748b}
 #bs3d-story .box h2{margin:0 0 6px;display:inline-flex;align-items:center;justify-content:center;gap:10px;font:900 28px "Segoe UI",Arial,sans-serif;letter-spacing:.08em;color:#ffd23f}
 #bs3d-story .box .sub{font:700 13px Consolas,"Courier New",monospace;letter-spacing:.06em;color:#9fb4d8;margin-bottom:16px}
 #bs3d-story .box .stats{display:flex;flex-direction:column;gap:8px;padding:12px 14px;background:rgba(15,24,42,.75);border:1px solid rgba(57,194,255,.28);border-radius:4px;text-align:left}
@@ -264,6 +303,10 @@ const CSS = `
   #bs3d-story .talk{bottom:176px;padding:6px 14px;font-size:12px;gap:6px}
   #bs3d-story .box{padding:16px 14px}
   #bs3d-story .box h2{font-size:21px}
+  #bs3d-story .box.is-finale h2{font-size:17px}
+  #bs3d-story .box .epi-floors{grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin-top:8px}
+  #bs3d-story .box .epi-fl{padding:4px 2px;font-size:9.5px}
+  #bs3d-story .box .epi-fl b{font-size:9.5px}
   #bs3d-story .box .sub{font-size:11px;margin-bottom:10px}
   #bs3d-story .box .stat-row{font-size:13px}
   #bs3d-story .btns{gap:7px;margin-top:12px}
@@ -376,6 +419,9 @@ export function createStoryUi({ source, floor, project, nextFloor = null, onNext
         color: fallback.color,
         phase2Color: fallback.phase2Color,
         phase2Label: fallback.phase2Label,
+        phase3Color: fallback.phase3Color || toHexCss(u && u._spec && u._spec.phase3Color, '#00f5d4'),
+        phase3Label: fallback.phase3Label || (u && u._spec && u._spec.phase3Label) || 'PROD MELTDOWN',
+        phases: fallback.phases || ((u && u._spec && u._spec.phase3Pct) ? 3 : 2),
       };
       bossMeta.set(id, info);
     }
@@ -383,10 +429,11 @@ export function createStoryUi({ source, floor, project, nextFloor = null, onNext
     return info;
   }
 
-  function showPhaseBanner(label, colorHex) {
+  function showPhaseBanner(label, colorHex, phase = 2) {
     const col = toHexCss(colorHex, '#ff9800');
+    const roman = phase >= 3 ? 'PHASE III' : 'PHASE II';
     el.phaseBanner.style.setProperty('--pc', col);
-    el.phaseBanner.innerHTML = `${hudIconHtml('warn', 16, col)}<span>PHASE II &middot; ${esc(String(label || 'ENRAGE').toUpperCase())}</span>`;
+    el.phaseBanner.innerHTML = `${hudIconHtml('warn', 16, col)}<span>${roman} &middot; ${esc(String(label || 'ENRAGE').toUpperCase())}</span>`;
     el.phaseBanner.hidden = false;
     el.phaseBanner.style.animation = 'none';
     void el.phaseBanner.offsetWidth;
@@ -432,6 +479,10 @@ export function createStoryUi({ source, floor, project, nextFloor = null, onNext
       el.por.innerHTML = GUARD_SVG;
       el.por.style.borderColor = '#c084fc';
       setText('nm', d ? `${d.name.toUpperCase()} - ${d.title || 'SecOps Lead'}` : 'SECOPS GUARD');
+    } else if (n.who === 'cloudy') {
+      el.por.innerHTML = CLOUDY_SVG;
+      el.por.style.borderColor = '#00f5d4';
+      setText('nm', d ? `${d.name.toUpperCase()} - ${d.title || 'Cloud SRE'}` : 'CLOUDY - Cloud SRE');
     } else if (d) {
       el.por.innerHTML = champCrestSvg(n.who, 56);
       el.por.style.borderColor = d.color ? '#' + Number(d.color).toString(16).padStart(6, '0') : '#39c2ff';
@@ -516,6 +567,9 @@ export function createStoryUi({ source, floor, project, nextFloor = null, onNext
           color: fb.color || toHexCss(m.color, '#ff9800'),
           phase2Color: fb.phase2Color || toHexCss(m.color, '#ff3b3b'),
           phase2Label: fb.phase2Label || 'PHASE SHIFT',
+          phase3Color: fb.phase3Color || '#00f5d4',
+          phase3Label: fb.phase3Label || 'PROD MELTDOWN',
+          phases: fb.phases || 2,
         });
         break;
       }
@@ -527,14 +581,26 @@ export function createStoryUi({ source, floor, project, nextFloor = null, onNext
           name: String(m.name || fb.name || 'BOSS').toUpperCase(),
           title: fb.title || '',
           color: fb.color || '#ff9800',
+          phase2Color: fb.phase2Color || '#ff9800',
+          phase2Label: fb.phase2Label || 'PHASE SHIFT',
+          phase3Color: fb.phase3Color || '#00f5d4',
+          phase3Label: fb.phase3Label || 'PROD MELTDOWN',
+          phases: fb.phases || 2,
         };
-        const p2Col = toHexCss(m.color, fb.phase2Color || prev.color || '#ff3b3b');
-        const label = m.label || fb.phase2Label || 'PHASE SHIFT';
-        prev.phase = m.phase || 2;
-        prev.phase2Color = p2Col;
-        prev.phase2Label = label;
+        const ph = Number(m.phase) || 2;
+        const phCol = toHexCss(m.color, ph >= 3 ? (fb.phase3Color || prev.phase3Color || '#00f5d4') : (fb.phase2Color || prev.color || '#ff3b3b'));
+        const label = m.label || (ph >= 3 ? (fb.phase3Label || 'PROD MELTDOWN') : (fb.phase2Label || 'PHASE SHIFT'));
+        prev.phase = ph;
+        if (ph >= 3) {
+          prev.phase3Color = phCol;
+          prev.phase3Label = label;
+          prev.phases = 3;
+        } else {
+          prev.phase2Color = phCol;
+          prev.phase2Label = label;
+        }
         bossMeta.set(m.id, prev);
-        showPhaseBanner(label, p2Col);
+        showPhaseBanner(label, phCol, ph);
         sfx('skillPickup', 'buff');
         break;
       }
@@ -587,6 +653,7 @@ export function createStoryUi({ source, floor, project, nextFloor = null, onNext
     const st = clearedStats || {};
     const s = (source.sim && source.sim.story) || {};
     const rec = clearRecord;
+    const isFinale = !!(floor.finale || floor.id === 'f5');
     const bestHtml = !rec
       ? ''
       : (rec.best
@@ -595,24 +662,41 @@ export function createStoryUi({ source, floor, project, nextFloor = null, onNext
     const smashed = st.smashed ?? s.smashed ?? 0;
     const allies = st.allies ?? (s.allies && s.allies.length) ?? 0;
     const canAdvance = !!(nextFloor && nextFloor.ready && typeof onNextFloor === 'function');
-    const nextLine = canAdvance
-      ? `Next: ${esc(nextFloor.name)} &middot; ${esc(nextFloor.sub || '')} (${esc(nextFloor.clock || '')})`
-      : (nextFloor
-        ? `Next: ${esc(nextFloor.name)} &middot; ${esc(nextFloor.sub || '')} (coming soon)`
-        : 'All playable floors cleared. More floors on the way.');
+    const nextLine = isFinale
+      ? 'AURORA v1.0 deployed at 00:00 AM. Zero P0s left in production.'
+      : (canAdvance
+        ? `Next: ${esc(nextFloor.name)} &middot; ${esc(nextFloor.sub || '')} (${esc(nextFloor.clock || '')})`
+        : (nextFloor
+          ? `Next: ${esc(nextFloor.name)} &middot; ${esc(nextFloor.sub || '')} (coming soon)`
+          : 'All playable floors cleared. More floors on the way.'));
     const nextBtnHtml = canAdvance
       ? `<button type="button" style="--c:#00d9ff" data-b="next">${hudIconHtml('play', 14, '#00d9ff')}<span>NEXT FLOOR (${esc(nextFloor.name)})</span></button>`
       : '';
+    let epilogueFloorsHtml = '';
+    if (isFinale) {
+      let saveFloors = {};
+      try { saveFloors = SaveManager.getStory2?.()?.floors || {}; } catch (_) { saveFloors = {}; }
+      epilogueFloorsHtml = `<div class="epi-floors">${STORY_FLOORS.map((fl) => {
+        const fr = saveFloors[fl.id];
+        const ok = fl.id === floor.id || !!(fr && fr.clears > 0);
+        const tm = fl.id === floor.id
+          ? fmtRunTime(fr?.bestMs || st.ms)
+          : (fr && fr.bestMs ? fmtRunTime(fr.bestMs) : (ok ? 'OK' : '--'));
+        return `<div class="epi-fl ${ok ? 'ok' : 'miss'}"><b>F${fl.n} ${esc(fl.name)}</b><span>${ok ? `${hudIconHtml('check', 10, '#00f5d4')} ${esc(tm)}` : 'OPEN'}</span></div>`;
+      }).join('')}</div>`;
+    }
     const d = document.createElement('div');
     d.className = 'clr';
-    d.innerHTML = `<div class="box">
-      <h2>${hudIconHtml('trophy', 26, '#ffd23f')}<span>FLOOR CLEARED</span></h2>
+    d.innerHTML = `<div class="box${isFinale ? ' is-finale' : ''}">
+      ${isFinale ? `<div class="epi-tag">${hudIconHtml('medal', 12, '#00f5d4')}<span>STORY MODE 2.0 &middot; 5/5 FLOORS</span></div>` : ''}
+      <h2>${hudIconHtml('trophy', 26, isFinale ? '#00f5d4' : '#ffd23f')}<span>${isFinale ? 'PRODUCTION SHIPPED &middot; CAMPAIGN COMPLETE' : 'FLOOR CLEARED'}</span></h2>
       <div class="sub">${esc(floor.name)} &middot; ${esc(floor.clock)}</div>
       <div class="stats">
         <div class="stat-row"><span class="stat-lbl">${hudIconHtml('bug', 16, '#ff6b6b')}<span>Bugs smashed</span></span><span class="stat-val">${esc(smashed)}</span></div>
         <div class="stat-row"><span class="stat-lbl">${statIconHtml('haste', 16, '#39c2ff')}<span>Run time</span></span><span class="stat-val">${esc(fmtRunTime(st.ms))}${bestHtml}</span></div>
         <div class="stat-row"><span class="stat-lbl">${hudIconHtml('shield', 16, '#7ed957')}<span>Coworkers in party</span></span><span class="stat-val">${esc(allies)}</span></div>
       </div>
+      ${epilogueFloorsHtml}
       <div class="next-ln">${nextLine}</div>
       <div class="btns">
         ${nextBtnHtml}
@@ -674,18 +758,24 @@ export function createStoryUi({ source, floor, project, nextFloor = null, onNext
       bossLagPct = hpPct;
     }
 
-    const isP2 = info.phase >= 2;
-    const barCol = isP2 ? (info.phase2Color || info.color) : info.color;
+    const isP3 = info.phase >= 3;
+    const isP2 = info.phase === 2;
+    const barCol = isP3 ? (info.phase3Color || '#00f5d4') : (isP2 ? (info.phase2Color || info.color) : info.color);
     el.boss.style.setProperty('--bc', barCol);
     show('boss', true);
 
     setHtml('bossIc', hudIconHtml('skull', 15, barCol));
     setText('bossNm', info.name);
     setText('bossTt', info.title ? `// ${info.title}` : '');
-    const phTxt = isP2 ? 'PHASE II' : 'PHASE I';
+    const phTxt = isP3 ? 'PHASE III' : (isP2 ? 'PHASE II' : 'PHASE I');
     setText('bossPh', phTxt);
     el.bossPh.classList.toggle('is-p2', isP2);
-    el.bossNotch.hidden = isP2;
+    el.bossPh.classList.toggle('is-p3', isP3);
+    const hasNextPhase = info.phases === 3 ? !isP3 : !isP2;
+    el.bossNotch.hidden = !hasNextPhase;
+    if (hasNextPhase) {
+      el.bossNotch.style.left = info.phases === 3 ? (isP2 ? '30%' : '65%') : '50%';
+    }
 
     const fillW = `${(hpPct * 100).toFixed(2)}%`;
     const lagW = `${(bossLagPct * 100).toFixed(2)}%`;
@@ -722,15 +812,19 @@ export function createStoryUi({ source, floor, project, nextFloor = null, onNext
     if (s.keys && s.keys.size) {
       const keyList = [...s.keys];
       const keyNames = keyList.map((k) => String(k).toUpperCase()).join(', ');
+      const isCyan = keyList.includes('cyan');
       const isPurple = keyList.includes('purple');
       const isGold = keyList.includes('gold');
       const isRed = keyList.includes('red');
-      const kCol = isPurple ? '#c084fc' : (isGold ? '#ffd23f' : (isRed ? '#ff4d6d' : '#39c2ff'));
-      setHtml('keys', `${hudIconHtml('unlock', 14, kCol)}<span style="color:${kCol}">${esc(keyNames)} KEY</span>`);
+      const kCol = isCyan ? '#00f5d4' : (isPurple ? '#c084fc' : (isGold ? '#ffd23f' : (isRed ? '#ff4d6d' : '#39c2ff')));
+      const keyLabel = (isCyan && keyList.length === 1) ? 'ROOT KEY' : `${keyNames} KEY`;
+      setHtml('keys', `${hudIconHtml('unlock', 14, kCol)}<span style="color:${kCol}">${esc(keyLabel)}</span>`);
       el.keys.style.borderColor = kCol;
-      el.keys.style.boxShadow = isPurple
-        ? '0 0 14px rgba(192,132,252,0.46)'
-        : (isGold ? '0 0 14px rgba(255,210,63,0.42)' : (isRed ? '0 0 12px rgba(255,77,109,0.35)' : ''));
+      el.keys.style.boxShadow = isCyan
+        ? '0 0 15px rgba(0,245,212,0.52)'
+        : (isPurple
+          ? '0 0 14px rgba(192,132,252,0.46)'
+          : (isGold ? '0 0 14px rgba(255,210,63,0.42)' : (isRed ? '0 0 12px rgba(255,77,109,0.35)' : '')));
     } else {
       setHtml('keys', `${hudIconHtml('lock', 14, '#7f8db0')}<span>NO KEY</span>`);
       el.keys.style.borderColor = '';
