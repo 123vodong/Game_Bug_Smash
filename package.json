@@ -1,6 +1,6 @@
 {
   "name": "bug-smash-deadline-hunter",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Bug Smash multiplayer arena (Colyseus + Phaser). Hosts the static client AND the WebSocket server from a single Node process — deployable to Render/Fly free tier.",
   "private": true,
   "type": "module",
