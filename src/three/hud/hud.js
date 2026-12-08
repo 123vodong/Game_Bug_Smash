@@ -1,8 +1,7 @@
-// Three.js HUD (C6): DOM overlay, parity with MobaHud.update(ctx). createHud({source,project,mode,opts}) -> {update(ctx), dispose, toast, tip, setStatus, setTarget}
-// ctx (from Renderer, ~20 Hz): {st, myId, srvNow, now, phase, mode}. Optional extras, used when the caller provides them:
-//   me (else st.champions.get(myId)), mePos {x,y} predicted, view {x,y,width,height} camera rect in world px (else estimated via project()),
-//   selectedId (target frame; else me.targetId), canShop (bool), held {slot,mode,since,spec} (hold-charge ring).
-// Shop / augments / scoreboard / end screen belong to C8.
+// hud/hud.js - Cyber-IDE Three.js HUD (C6/C8): DOM overlay, parity with MobaHud.update(ctx).
+// createHud({source,project,mode,opts}) -> {update(ctx), dispose, toast, tip, setStatus, setTarget, ...}
+// Zero raw emoji characters anywhere. Preserves exact desktop vs touch separation & spatial contracts.
+// Author: Duke Nguyen <duc.nguyen@onethesis.com>
 import { CHAMPIONS, resolveSkill, nextStance, parseKitTags, parseCcTags, CC_TYPES } from '../../../shared/moba/champions.js';
 import { ITEMS } from '../../../shared/moba/items.js';
 import { TEAM_INFO, XP_TABLE, MAX_LEVEL, ULT_UNLOCK_LEVEL, RECALL_MS, EPICS } from '../../../shared/moba/rules.js';
@@ -11,32 +10,55 @@ import { createMinimap } from './minimap.js';
 import { createFeed } from './feed.js';
 import { createTarget } from './target.js';
 import { createExtras } from './extras.js';
-import { createTooltip, skillCardHtml, skillIconUrl, spellCardHtml, champCardHtml, itemCardHtml, esc } from './tooltip.js';
+import { createTooltip, skillCardHtml, skillIconUrl, spellCardHtml, champCardHtml, esc } from './tooltip.js';
 import { AudioManager } from '../../core/AudioManager.js';
 import { clearMatch } from '../../core/Identity.js';
 import { t, onLangChange } from '../../core/I18n.js';
-import { createShop } from './shop.js';
+import { createShop, statIconHtml, hudIconHtml, itemIconHtml, skillFallbackSvg, teamIconHtml, shopItemCardHtml, iconHtml } from './shop.js';
+import { champCrestSvg, spellIconHtml } from './select-icons.js';
 import { createChampSelect } from './champselect.js';
 import { createScoreboard } from './scoreboard.js';
 import { createAugments } from './augments.js';
 import { createEndScreen } from './endscreen.js';
 import { createNameplates } from './nameplates.js';
 
-const SLOTS = ['q', 'w', 'e', 'r'], SPELL_SLOTS = ['d', 'f'];
+const SLOTS = ['q', 'w', 'e', 'r'];
+const SPELL_SLOTS = ['d', 'f'];
 const hex = (n) => '#' + ((n >>> 0) & 0xffffff).toString(16).padStart(6, '0');
 const fmtTime = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const toArr = (a) => (!a ? [] : Array.isArray(a) ? a : Array.from(a));
-const CSS_URL = new URL('./hud.css', import.meta.url).href, CSS2_URL = new URL('./hud-lol.css', import.meta.url).href;
+const CSS_URL = new URL('./hud.css', import.meta.url).href;
+const CSS2_URL = new URL('./hud-lol.css', import.meta.url).href;
 const CC_ICONS_MAX = 4;
 
+// Vector CC glyphs for the bottom status tray (zero raw emojis)
+const CC_TRAY_SVG = {
+  stun: '<svg viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true"><path d="M9 1.8L10.9 7.1L16.2 9L10.9 10.9L9 16.2L7.1 10.9L1.8 9L7.1 7.1L9 1.8Z" fill="currentColor"/></svg>',
+  root: '<svg viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true"><rect x="3" y="5.5" width="5" height="7" rx="2.2" stroke="currentColor" stroke-width="1.7"/><rect x="10" y="5.5" width="5" height="7" rx="2.2" stroke="currentColor" stroke-width="1.7"/><line x1="7" y1="9" x2="11" y2="9" stroke="currentColor" stroke-width="1.7"/></svg>',
+  slow: '<svg viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true"><path d="M9 2.6V15.4M4.5 10.8L9 15.4L13.5 10.8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  silence: '<svg viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true"><path d="M3.2 6.8H6.2L10 3.6V14.4L6.2 11.2H3.2V6.8Z" stroke="currentColor" stroke-width="1.5"/><path d="M12.2 6.4L15.6 11.6M15.6 6.4L12.2 11.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  charm: '<svg viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true"><path d="M9 15.2C9 15.2 2.8 11 2.8 6.8C2.8 4.8 4.4 3.4 6.2 3.4C7.4 3.4 8.4 4.1 9 5C9.6 4.1 10.6 3.4 11.8 3.4C13.6 3.4 15.2 4.8 15.2 6.8C15.2 11 9 15.2 9 15.2Z" fill="currentColor"/></svg>',
+  fear: '<svg viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true"><path d="M9 2.4L15.8 14.8H2.2L9 2.4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><line x1="9" y1="7" x2="9" y2="10.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="9" cy="12.8" r="1" fill="currentColor"/></svg>',
+  taunt: '<svg viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="6" stroke="currentColor" stroke-width="1.7"/><circle cx="9" cy="9" r="2.2" fill="currentColor"/></svg>',
+  blind: '<svg viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true"><path d="M2.2 9C4 5.8 6.4 4.2 9 4.2C11.6 4.2 14 5.8 15.8 9C14 12.2 11.6 13.8 9 13.8C6.4 13.8 4 12.2 2.2 9Z" stroke="currentColor" stroke-width="1.5"/><line x1="3.2" y1="14.8" x2="14.8" y2="3.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  disarm: '<svg viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="6.2" stroke="currentColor" stroke-width="1.7"/><line x1="4.8" y1="13.2" x2="13.2" y2="4.8" stroke="currentColor" stroke-width="1.8"/></svg>',
+  suppress: '<svg viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true"><rect x="3.2" y="3.2" width="11.6" height="11.6" rx="1.8" stroke="currentColor" stroke-width="1.7"/><path d="M6.2 6.2L11.8 11.8M11.8 6.2L6.2 11.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  airborne: '<svg viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true"><path d="M9 15.2V2.8M4.5 7.2L9 2.8L13.5 7.2" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  untarget: '<svg viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="6" stroke="currentColor" stroke-width="1.6" stroke-dasharray="3 2.2"/></svg>',
+  stasis: '<svg viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true"><rect x="5" y="3.4" width="2.8" height="11.2" rx="0.7" fill="currentColor"/><rect x="10.2" y="3.4" width="2.8" height="11.2" rx="0.7" fill="currentColor"/></svg>',
+};
+
 function el(parent, tag, cls, html) { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; if (parent) parent.appendChild(e); return e; }
-/** Dirty-checked textContent. */
 const setText = (e, v) => { if (e._v !== v) { e._v = v; e.textContent = v; } };
+const setHtml = (e, v) => { if (e._h !== v) { e._h = v; e.innerHTML = v; } };
 const setStyle = (e, k, v) => { const key = `_s${k}`; if (e[key] !== v) { e[key] = v; e.style.setProperty(k, v); } };
 const setHidden = (e, h) => { if (e.hidden !== h) e.hidden = h; };
 
 export function createHud({ source, project, mode, opts = {} }) {
-  if (!document.getElementById('bsh-css')) { const l = document.createElement('link'); l.id = 'bsh-css'; l.rel = 'stylesheet'; l.href = CSS_URL; document.head.appendChild(l); const l2 = document.createElement('link'); l2.id = 'bsh-css2'; l2.rel = 'stylesheet'; l2.href = CSS2_URL; document.head.appendChild(l2); }
+  if (!document.getElementById('bsh-css')) {
+    const l = document.createElement('link'); l.id = 'bsh-css'; l.rel = 'stylesheet'; l.href = CSS_URL; document.head.appendChild(l);
+    const l2 = document.createElement('link'); l2.id = 'bsh-css2'; l2.rel = 'stylesheet'; l2.href = CSS2_URL; document.head.appendChild(l2);
+  }
   const old = document.getElementById('bsh-root'); if (old) old.remove();
   const root = document.createElement('div'); root.id = 'bsh-root';
   root.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -52,30 +74,51 @@ export function createHud({ source, project, mode, opts = {} }) {
   const kb = el(topRow, 'span', 'bsh-kb'), clockEl = el(topRow, 'span', 'bsh-clock'), kr = el(topRow, 'span', 'bsh-kr');
   const epicEl = el(top, 'div', 'bsh-epic bsh-mono'), buffEl = el(top, 'div', 'bsh-buff');
 
-  // ---- left column: minimap, status, tip, vote, rollback ----
+  // ---- left column + minimap + feed + target ----
   const left = el(root, 'div', 'bsh-left');
   const mmBox = el(root, 'div', 'bsh-mmbox');
   const mm = createMinimap({ source, project, parent: mmBox, hooks: opts.input ? { onTap: (x, y) => opts.input.minimapTap(x, y), onView: (x, y, ph) => opts.input.minimapView(x, y, ph) } : null });
   const feeds = createFeed({ source, root, left });
   const target = createTarget({ parent: root });
 
-  // ---- bottom panel ----
+  // ---- bottom overlays ----
   const kit = el(root, 'div', 'bsh-kit bsh-stroke'), ccRow = el(root, 'div', 'bsh-ccrow bsh-stroke');
   const hidePill = el(root, 'div', 'bsh-hidepill bsh-stroke'); hidePill.hidden = true;
-  const recallBox = el(root, 'div', 'bsh-recall bsh-stroke', '<span></span><i></i>'); recallBox.hidden = true;
+  const recallBox = el(root, 'div', 'bsh-recall bsh-stroke', '<span class="rc-txt"></span><i></i>'); recallBox.hidden = true;
   const recallTxt = recallBox.firstChild, recallFill = recallBox.lastChild;
-  const death = el(root, 'div', 'bsh-death bsh-stroke', '<div class="dt">💀 YOU WERE PUSHED TO PRODUCTION</div><div class="dc"></div><div class="dh bsh-mono">🛒 The shop is open while you are dead. Spend while you wait.</div>'); death.hidden = true;
+  const death = el(
+    root, 'div', 'bsh-death bsh-stroke',
+    `<div class="dt">${hudIconHtml('skull', 24, '#ff5e5e')}<span>YOU WERE PUSHED TO PRODUCTION</span></div>`
+    + `<div class="dc"></div>`
+    + `<div class="dh bsh-mono">${hudIconHtml('shop', 15, '#f0d58a')}<span>The shop is open while you are dead. Spend while you wait.</span></div>`,
+  );
+  death.hidden = true;
   const deathC = death.querySelector('.dc');
 
+  // ---- bottom 3-column tactical action deck ----
   const panel = el(root, 'div', 'bsh-panel bsh-pop');
   const lcol = el(panel, 'div', 'bsh-lcol');
   const who = el(lcol, 'div', 'bsh-who'), ring = el(who, 'div', 'bsh-ring'), face = el(who, 'div', 'bsh-face bsh-stroke'), lvEl = el(who, 'div', 'bsh-lv');
   const statsEl = el(lcol, 'div', 'bsh-stats'), statCells = {};
-  for (const [k, ic, tt] of [['ad', '⚔', 'Attack Damage'], ['ap', '✦', 'Ability Power'], ['ar', '🛡', 'Armor'], ['as', '⚡', 'Attack Speed'], ['rg', '🎯', 'Attack Range'], ['ms', '👟', 'Move Speed']]) { const c = el(statsEl, 'div', 'st', `<span class="i">${ic}</span><b class="bsh-mono">0</b>`); c.title = tt; statCells[k] = c.lastChild; }
+  for (const [k, col, tt] of [
+    ['ad', '#f0d58a', 'Attack Damage'],
+    ['ap', '#a78bfa', 'Ability Power'],
+    ['ar', '#fbbf24', 'Armor'],
+    ['as', '#fde047', 'Attack Speed'],
+    ['rg', '#0ac8b9', 'Attack Range'],
+    ['ms', '#50e88a', 'Move Speed'],
+  ]) {
+    const c = el(statsEl, 'div', 'st', `<span class="i">${statIconHtml(k, 13, col)}</span><b class="bsh-mono">0</b>`);
+    c.title = tt;
+    statCells[k] = c.lastChild;
+  }
+
   const mid = el(panel, 'div', 'bsh-mid');
   const slotsRow = el(mid, 'div', 'bsh-slots');
-  const hpBar = el(mid, 'div', 'bsh-bar', '<i></i><i class="sh"></i><u></u><b></b>'), hpFill = hpBar.children[0], shFill = hpBar.children[1], hpTicks = hpBar.children[2], hpTxt = hpBar.children[3];
+  const hpBar = el(mid, 'div', 'bsh-bar', '<i class="lag"></i><i class="hp"></i><i class="sh"></i><u></u><b></b>');
+  const hpLagFill = hpBar.children[0], hpFill = hpBar.children[1], shFill = hpBar.children[2], hpTicks = hpBar.children[3], hpTxt = hpBar.children[4];
   const mpBar = el(mid, 'div', 'bsh-bar mp', '<i></i><b></b>'), mpFill = mpBar.children[0], mpTxt = mpBar.children[1];
+
   const slots = {};
   const mkSlot = (k, sp) => {
     const s = el(slotsRow, 'div', `bsh-slot${sp ? ' sp' : ''}`);
@@ -84,30 +127,45 @@ export function createHud({ source, project, mode, opts = {} }) {
     box.addEventListener('pointerdown', (e) => {
       e.preventDefault(); e.stopPropagation();
       if (e.button === 2) return;
-      const inp = opts.input; if (!inp) return; if (sp) inp.spell(k, true); else inp.cast(k, true);
+      const inp = opts.input; if (!inp) return;
+      if (sp) inp.spell(k, true); else inp.cast(k, true);
     });
     if (!sp) {
       const rel = (e) => { const inp = opts.input; if (inp && typeof inp.release === 'function') { e.stopPropagation(); inp.release(k); } };
       box.addEventListener('pointerup', rel);
       box.addEventListener('pointercancel', rel);
     }
-    const o = { s, box, id: null, spec: null, cdTotal: 300, prev: undefined, ready: false };
+    const o = { s, box, id: null, spec: null, cdTotal: 300, prev: undefined, prevLeft: 0, ready: false };
     for (const c of ['ic', 'dim', 'nm', 'lock', 'cd', 'hold', 'key', 'mana', 'chg']) o[c] = box.querySelector(`.${c}`);
-    o.key.textContent = k.toUpperCase(); o.nm.hidden = o.lock.hidden = o.hold.hidden = o.chg.hidden = true;
+    o.key.textContent = k.toUpperCase();
+    o.nm.hidden = o.lock.hidden = o.hold.hidden = o.chg.hidden = true;
     if (!sp) {
-      o.pips = el(s, 'div', 'bsh-pips'); o.sub = el(s, 'div', 'bsh-sub bsh-mono');
-      o.up = el(s, 'button', 'bsh-up', '+'); o.up.hidden = true; o.up.title = `Level up ${k.toUpperCase()}`;
+      o.pips = el(s, 'div', 'bsh-pips');
+      o.sub = el(s, 'div', 'bsh-sub bsh-mono');
+      o.up = el(s, 'button', 'bsh-up', hudIconHtml('upArrow', 13, '#0a1016'));
+      o.up.hidden = true;
+      o.up.title = `Level up ${k.toUpperCase()}`;
       o.up.onclick = () => { if (opts.input) opts.input.upgrade(k); else { try { source.send('upgrade', { slot: k }); } catch (_) { /* closed */ } } };
     }
-    slots[k] = o; return o;
+    slots[k] = o;
+    return o;
   };
   for (const k of SLOTS) mkSlot(k, false);
   el(slotsRow, 'div', 'gap');
   for (const k of SPELL_SLOTS) mkSlot(k, true);
+
   const right = el(panel, 'div', 'bsh-right');
   const goldEl = el(right, 'div', 'bsh-gold-t bsh-stroke');
   const itemsEl = el(right, 'div', 'bsh-items'), items = [];
-  for (let i = 0; i < 6; i++) { const d = el(itemsEl, 'div', 'bsh-item', ''); d._id = ''; d.dataset.k = String(i + 1); items.push(d); }
+  for (let i = 0; i < 6; i++) {
+    const d = el(itemsEl, 'div', 'bsh-item', '<span class="it-ic"></span><div class="dim" hidden></div><span class="it-cd" hidden></span>');
+    d._id = '';
+    d._ic = d.children[0];
+    d._dim = d.children[1];
+    d._cd = d.children[2];
+    d.dataset.k = String(i + 1);
+    items.push(d);
+  }
   const kdaEl = el(right, 'div', 'bsh-kda bsh-stroke');
 
   const nameplates = createNameplates({ source, project, root });
@@ -117,6 +175,8 @@ export function createHud({ source, project, mode, opts = {} }) {
   // medium-size CSS token and deliberately does not use this scale.
   let userScale = 0.7;
   try { const sv = parseFloat(localStorage.getItem(SCALE_KEY)); if (Number.isFinite(sv)) userScale = Math.max(0.7, Math.min(1.25, sv)); } catch (_) { /* ignore */ }
+
+  // CRITICAL: Preserve exact desktop vs touch separation (touchscreen desktop PCs stay desktop!).
   const fit = () => {
     const w = innerWidth, h = innerHeight;
     const fineMouse = !!(window.matchMedia && matchMedia('(hover: hover) and (pointer: fine)').matches);
@@ -127,14 +187,15 @@ export function createHud({ source, project, mode, opts = {} }) {
     const hs = Math.max(0.5, Math.min(1.6, base * userScale));
     rootEl.style.setProperty('--hs', hs.toFixed(3));
   };
+
   const scaleBox = el(panel, 'div', 'bsh-scale');
   const bScaleUp = el(scaleBox, 'button', 'bsh-scb', '+'); bScaleUp.title = 'Increase HUD size';
-  const bScaleDn = el(scaleBox, 'button', 'bsh-scb', '−'); bScaleDn.title = 'Decrease HUD size';
+  const bScaleDn = el(scaleBox, 'button', 'bsh-scb', '-'); bScaleDn.title = 'Decrease HUD size';
   const setUserScale = (delta) => {
     userScale = Math.round(Math.max(0.7, Math.min(1.25, userScale + delta)) * 100) / 100;
     try { localStorage.setItem(SCALE_KEY, String(userScale)); } catch (_) { /* ignore */ }
     fit(); AudioManager.uiClick?.();
-    feeds.toast(`HUD size: ${Math.round(userScale * 100)}%`, '#ffd23f', 1200);
+    feeds.toast(`HUD size: ${Math.round(userScale * 100)}%`, '#f0d58a', 1200);
   };
   bScaleUp.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); setUserScale(0.1); });
   bScaleDn.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); setUserScale(-0.1); });
@@ -148,11 +209,20 @@ export function createHud({ source, project, mode, opts = {} }) {
   const sbd = createScoreboard({ root, source });
   const augs = createAugments({ root, source, toast: (m, c, ms) => feeds.toast(m, c, ms) });
   const endScr = createEndScreen({ root, source, hooks: hooksOut, toast: (m, c, ms) => feeds.toast(m, c, ms) });
-  const extras = createExtras({ root, source, opts, hudApi: { toast: (m, c) => feeds.toast(m, c), setScoreboard: (on) => sbd.set(on), scoreboardOpen: () => sbd.isOpen(), shop, onExit: () => (hooksOut.onExit ? hooksOut.onExit() : (location.href = location.pathname + '?scene=menu&renderer=3d')) } });
+  const extras = createExtras({
+    root, source, opts,
+    hudApi: {
+      toast: (m, c) => feeds.toast(m, c),
+      setScoreboard: (on) => sbd.set(on),
+      scoreboardOpen: () => sbd.isOpen(),
+      shop,
+      onExit: () => (hooksOut.onExit ? hooksOut.onExit() : (location.href = location.pathname + '?scene=menu&renderer=3d')),
+    },
+  });
   fit();
   const modalOpen = () => augs.isOpen() || endScr.isOpen() || extras.pauseOpen();
 
-  // ---- Waiting / Lobby phase overlay (online lobby / select / loading) ----
+  // ---- Waiting / Lobby phase overlay ----
   const lobbyEl = el(root, 'div', 'bsx-lobby bsh-pop'); lobbyEl.hidden = true;
   let lobbySig = '', cs = null, csCtx = null;
   const leaveMatch = () => {
@@ -160,7 +230,7 @@ export function createHud({ source, project, mode, opts = {} }) {
     if (typeof hooksOut.onExit === 'function') hooksOut.onExit();
     else location.href = location.pathname + '?scene=menu&renderer=3d';
   };
-  // Champion select + loading screen (same draft rules as the 2D TeamSelectScene). Returns true while it owns the screen.
+
   function updateSelect(st, phase, srvNow) {
     const on = !!st && (phase === 'select' || phase === 'loading');
     if (!on) { if (cs) { cs.destroy(); cs = null; } return false; }
@@ -184,12 +254,14 @@ export function createHud({ source, project, mode, opts = {} }) {
     cs.update();
     return true;
   }
+
   lobbyEl.addEventListener('click', (e) => {
-    const t = e.target.closest('[data-la]'); if (!t) return;
+    const tgt = e.target.closest('[data-la]'); if (!tgt) return;
     AudioManager.uiClick?.();
-    if (t.dataset.la === 'start') { try { source.send('startNow', {}); } catch (_) { /* closed */ } }
-    else if (t.dataset.la === 'leave') leaveMatch();
+    if (tgt.dataset.la === 'start') { try { source.send('startNow', {}); } catch (_) { /* closed */ } }
+    else if (tgt.dataset.la === 'leave') leaveMatch();
   });
+
   function updateLobby(st, phase, srvNow) {
     if (updateSelect(st, phase, srvNow)) { setHidden(lobbyEl, true); lobbySig = ''; return; }
     const show = phase === 'lobby';
@@ -200,33 +272,38 @@ export function createHud({ source, project, mode, opts = {} }) {
     const leftMs = st.lobbyEndsAt ? Math.max(0, st.lobbyEndsAt - srvNow) : 0;
     const sec = Math.ceil(leftMs / 1000);
     const sig = `${phase}|${sec}|${rows.map((r) => `${r.id}:${r.c.champ}:${r.c.team}:${r.c.ready ? 1 : 0}`).join(',')}`;
-    if (sig === lobbySig) return; lobbySig = sig;
-    const title = phase === 'loading' ? '⏳ LOADING INTO THE OFFICE…' : phase === 'select' ? '🎯 CHAMPION SELECT IN PROGRESS' : '☕ WAITING IN LOBBY';
+    if (sig === lobbySig) return;
+    lobbySig = sig;
+    const headIcon = phase === 'loading' ? hudIconHtml('hourglass', 17, '#0ac8b9') : hudIconHtml('coffee', 17, '#f0d58a');
+    const title = phase === 'loading' ? 'LOADING INTO THE OFFICE...' : phase === 'select' ? 'CHAMPION SELECT IN PROGRESS' : 'WAITING IN LOBBY';
     const listHtml = rows.map(({ id, c }) => {
       const d = CHAMPIONS[c.champ];
       const tc = c.team === 'red' ? '#ff5e5e' : '#39c2ff';
-      return `<div class="lob-r" style="--tc:${tc}"><span>${d ? d.emoji : '🐞'} <b>${esc(c.name || id)}</b> <small>${d ? esc(d.name) : ''}</small></span><span>${c.isBot ? '🤖 bot' : (c.ready ? '✅ ready' : '…')}</span></div>`;
-    }).join('') || '<div class="lob-empty">Connecting coworkers…</div>';
-    lobbyEl.innerHTML = `<div class="lob-box"><div class="lob-t">${title}</div>`
+      const statusHtml = c.isBot
+        ? `${hudIconHtml('bot', 13, '#8ea3b0')}<span>BOT</span>`
+        : (c.ready ? `${hudIconHtml('check', 13, '#52e07a')}<span>READY</span>` : '<span>...</span>');
+      return `<div class="lob-r" style="--tc:${tc}"><span class="lob-who">${champCrestSvg(c.champ, 24)}<b>${esc(c.name || id)}</b><small>${d ? esc(d.name) : ''}</small></span><span class="lob-st">${statusHtml}</span></div>`;
+    }).join('') || '<div class="lob-empty">Connecting coworkers...</div>';
+    lobbyEl.innerHTML = `<div class="lob-box"><div class="lob-t">${headIcon}<span>${title}</span></div>`
       + (sec > 0 ? `<div class="lob-cd">Starting in ${sec}s</div>` : '')
       + `<div class="lob-list">${listHtml}</div>`
       + `<div class="lob-acts">${phase === 'lobby' ? `<button class="bsh-btn yes" data-la="start">${esc(t('ui.startNow'))}</button>` : ''}<button class="bsh-btn no" data-la="leave">${esc(t('ui.leave'))}</button></div></div>`;
   }
 
-  // ---- First-session coach tips ----
+  // ---- First-session coach tips (zero emojis) ----
   const coachSeen = new Set();
   let coachAt = 0;
   function tickCoach(me, st, srvNow, now, canShop, phase) {
     if (!me || phase !== 'playing' || now < coachAt) return;
     coachAt = now + 1500;
     const say = (id, msg, ms = 5500) => { if (coachSeen.has(id)) return false; coachSeen.add(id); feeds.tip(msg, ms); return true; };
-    if (me.dead) { say('dead_shop', '💡 Tip: Shop (P) is open while dead — spend your gold before respawning!'); return; }
-    if ((me.maxHp || 0) > 0 && me.hp / me.maxHp < 0.28 && !canShop) { if (say('low_hp', '💡 Low HP! Press B to Recall to your break room and heal up.')) return; }
-    if ((me.level || 1) >= ULT_UNLOCK_LEVEL) { if (say('ult', '💡 Level 6 reached! Your Ultimate (R) is now unlocked.')) return; }
-    if (canShop && (me.gold | 0) >= 350) { if (say('fountain_gold', '💡 You have gold in the break room — press P to open the Office Supply Store!')) return; }
+    if (me.dead) { say('dead_shop', '[TIP] Shop (P) is open while dead - spend your gold before respawning.'); return; }
+    if ((me.maxHp || 0) > 0 && me.hp / me.maxHp < 0.28 && !canShop) { if (say('low_hp', '[TIP] Low HP. Press B to Recall to your break room and heal up.')) return; }
+    if ((me.level || 1) >= ULT_UNLOCK_LEVEL) { if (say('ult', '[TIP] Level 6 reached. Your Ultimate (R) is now unlocked.')) return; }
+    if (canShop && (me.gold | 0) >= 350) { if (say('fountain_gold', '[TIP] You have gold in the break room - press P to open the Office Supply Store.')) return; }
     const epSoon = (at) => at > srvNow && at - srvNow <= 30000;
-    if (st && (epSoon(st.epicGoldenAt || 0) || epSoon(st.epicDeadlineAt || 0))) { if (say('epic_soon', '💡 An Epic objective spawns in the river in <30s! Group with your team.')) return; }
-    if (st && st.startedAt && srvNow - st.startedAt > 18000) { say('space_atk', '💡 Tip: Hold SPACE to attack the nearest enemy or tower, TAB for Standup Board.'); }
+    if (st && (epSoon(st.epicGoldenAt || 0) || epSoon(st.epicDeadlineAt || 0))) { if (say('epic_soon', '[TIP] An Epic objective spawns in the river in <30s. Group with your team.')) return; }
+    if (st && st.startedAt && srvNow - st.startedAt > 18000) { say('space_atk', '[TIP] Hold SPACE to attack the nearest enemy or tower, TAB for Standup Board.'); }
   }
 
   // ---- Rich hover tooltips & bottom HUD interactions ----
@@ -241,7 +318,7 @@ export function createHud({ source, project, mode, opts = {} }) {
     sl.box.addEventListener('pointerenter', () => {
       const me = meRef, def = me && CHAMPIONS[me.champ]; if (!def) return;
       const stance = kitTags && kitTags.stance, sk = resolveSkill(def, k, stance); if (!sk) return;
-      tooltip.show(skillCardHtml(def, k, stance, me), sl.box, { above: true, color: hex(sk.color == null ? 0x39c2ff : sk.color) });
+      tooltip.show(skillCardHtml(def, k, stance, me), sl.box, { above: true, color: hex(sk.color == null ? 0x0ac8b9 : sk.color) });
       setHoverSlot(k);
     });
     sl.box.addEventListener('pointerleave', () => { tooltip.hide(); setHoverSlot(null); });
@@ -250,7 +327,7 @@ export function createHud({ source, project, mode, opts = {} }) {
     const sl = slots[k];
     sl.box.addEventListener('pointerenter', () => {
       const me = meRef, sp = sl.id && SPELLS[sl.id]; if (!sp) return;
-      tooltip.show(spellCardHtml(sp, k, (me && me.level) || 1), sl.box, { above: true, color: hex(sp.color == null ? 0x39c2ff : sp.color) });
+      tooltip.show(spellCardHtml(sp, k, (me && me.level) || 1), sl.box, { above: true, color: hex(sp.color == null ? 0x0ac8b9 : sp.color) });
       setHoverSlot(k);
     });
     sl.box.addEventListener('pointerleave', () => { tooltip.hide(); setHoverSlot(null); });
@@ -261,11 +338,11 @@ export function createHud({ source, project, mode, opts = {} }) {
     tooltip.show(champCardHtml(def, me), who, { above: true });
   });
   who.addEventListener('pointerleave', () => { tooltip.hide(); });
-  items.forEach((d, i) => {
+  items.forEach((d) => {
     d.style.pointerEvents = 'auto';
     d.addEventListener('pointerenter', () => {
       if (!d._id || !meRef) return;
-      tooltip.show(itemCardHtml(d._id, toArr(meRef.items), meRef.gold | 0, (meRef._boughtAt && meRef._boughtAt[i]) || 0, Date.now()), d, { above: true });
+      tooltip.show(shopItemCardHtml(d._id, toArr(meRef.items), meRef.gold | 0), d, { above: true });
     });
     d.addEventListener('pointerleave', () => { tooltip.hide(); });
     d.addEventListener('pointerdown', (e) => {
@@ -283,31 +360,34 @@ export function createHud({ source, project, mode, opts = {} }) {
   goldEl.style.pointerEvents = 'auto'; goldEl.style.cursor = 'pointer'; goldEl.title = 'Open Shop (P)';
   goldEl.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); AudioManager.uiClick?.(); extras.toggleShop(); });
 
-  // gold pop pool (world-anchored at spawn)
+  // Gold pop pool (world-anchored at spawn, clean monospace gold text)
   const goldPool = []; let goldI = 0;
-  for (let i = 0; i < 8; i++) goldPool.push(el(root, 'div', 'bsh-gold bsh-stroke'));
+  for (let i = 0; i < 8; i++) goldPool.push(el(root, 'div', 'bsh-gold bsh-stroke bsh-mono'));
   const offs = [onLangChange(() => { lobbySig = ''; tooltip.hide(); })];
   const sub = (type, fn) => { const o = source.on(type, (m) => { if (disposed) return; fn(m); }); if (typeof o === 'function') offs.push(o); };
   sub('gold', (m) => {
     if (!m || !Number.isFinite(m.n) || !Number.isFinite(m.x) || !Number.isFinite(m.y)) return;
     const p = project ? project(m.x, m.y) : null; if (!p || !p.visible) return;
     const d = goldPool[goldI++ % goldPool.length];
-    d.textContent = `+${Math.round(m.n)}🪙`; d.style.left = `${p.x}px`; d.style.top = `${p.y}px`;
+    d.textContent = `+${Math.round(m.n)}g`;
+    d.style.left = `${p.x}px`; d.style.top = `${p.y}px`;
     d.classList.remove('go'); void d.offsetWidth; d.classList.add('go');
   });
 
   // ---- per-update state ----
-  let slowAt = 0, mmAt = 0, endClock = null, kitBuffs = null, kitTags = {}, kitSince = {}, ccBuffs = null, ccList = [], ccSince = {}, ccIcons = [], kitNodes = [];
-  const cdPrev = {};
+  let slowAt = 0, mmAt = 0, endClock = null, hpLag = 1, activeCdTotal = 60000, prevActiveReadyAt = 0;
+  let kitBuffs = null, kitTags = {}, kitSince = {}, ccBuffs = null, ccList = [], ccSince = {}, ccIcons = [], kitNodes = [];
   const ccFx = {};
-  sub('fx', (m) => { // v6.1: cc / ccBreak about the local champion set / clear the ring length
+  sub('fx', (m) => {
     if (!m || !m.type || (m.k !== 'cc' && m.k !== 'ccBreak')) return;
     if (m.id && m.id !== source.localId && m.target !== source.localId) { if (m.id || m.target) return; }
-    if (m.k === 'cc') ccFx[m.type] = { at: Date.now(), ms: Math.max(1, Number(m.ms) || (CC_TYPES[m.type] && CC_TYPES[m.type].typMs) || 1000) }; else delete ccFx[m.type];
+    if (m.k === 'cc') ccFx[m.type] = { at: Date.now(), ms: Math.max(1, Number(m.ms) || (CC_TYPES[m.type] && CC_TYPES[m.type].typMs) || 1000) };
+    else delete ccFx[m.type];
   });
 
   function applySpec(slot, sk) {
-    const sl = slots[slot]; sl.spec = sk;
+    const sl = slots[slot];
+    sl.spec = sk;
     const url = skillIconUrl(sk.iconKey);
     if (url) {
       let img = sl.ic.querySelector('img');
@@ -315,14 +395,18 @@ export function createHud({ source, project, mode, opts = {} }) {
       img.src = url;
       img.onerror = () => {
         if (sl.ic.dataset.iconKey !== sk.iconKey) return;
-        sl.ic.replaceChildren(); sl.ic._v = null; setText(sl.ic, sk.icon || '✨');
+        sl.ic.replaceChildren();
+        sl.ic._h = null;
+        setHtml(sl.ic, skillFallbackSvg(sk, 34));
       };
       sl.ic.dataset.iconKey = sk.iconKey;
     } else {
       delete sl.ic.dataset.iconKey;
-      sl.ic.replaceChildren(); sl.ic._v = null; setText(sl.ic, sk.icon || '✨');
+      sl.ic._h = null;
+      setHtml(sl.ic, skillFallbackSvg(sk, 34));
     }
-    setText(sl.mana, String(sk.mana)); setStyle(sl.box, '--c', hex(sk.color == null ? 0x3a4a66 : sk.color));
+    setText(sl.mana, String(sk.mana));
+    setStyle(sl.box, '--c', hex(sk.color == null ? 0x0ac8b9 : sk.color));
     sl.box.title = '';
   }
 
@@ -333,45 +417,105 @@ export function createHud({ source, project, mode, opts = {} }) {
       for (const k of Object.keys(kitSince)) if (!(k in kitTags)) delete kitSince[k];
       for (const k of Object.keys(kitTags)) if (!(k in kitSince)) kitSince[k] = now;
     }
-    const chips = []; // {str,color,bar?,win?}
-    const kt = kitTags, dur = (get) => { for (const s of Object.values((def && def.skills) || {})) { const v = get(s); if (v) return v; } return 0; };
+    const chips = [];
+    const kt = kitTags;
+    const dur = (get) => { for (const s of Object.values((def && def.skills) || {})) { const v = get(s); if (v) return v; } return 0; };
     const timed = (tag, get) => { const d = dur(get); return d > 0 ? 1 - (now - (kitSince[tag] || now)) / d : undefined; };
     if (def) {
-      if (kt.stance !== undefined) chips.push({ str: `Stance: ${kt.stance}`, color: 0xbfe6ff });
+      if (kt.stance !== undefined) chips.push({ kind: 'badge', label: 'STANCE', val: String(kt.stance).toUpperCase(), color: 0x0ac8b9 });
       const rs = def.kit && def.kit.res;
-      if (rs && kt[rs.key] !== undefined) { const v = Math.max(0, Math.min(rs.max, Number(kt[rs.key]) || 0)); chips.push({ str: `${rs.key} ${'●'.repeat(v)}${'○'.repeat(rs.max - v)}`, color: rs.key === 'orbs' ? 0x6cffd6 : 0xff8ac8 }); }
-      if (def.kit && def.kit.mix) { const L = kt.mix || '', a = []; for (let i = 0; i < def.kit.mix.max; i++) a.push(L[i] || '_'); chips.push({ str: `mix ${a.join(' ')}`, color: 0xc8864a }); }
-      if (kt.pkg !== undefined) { const p = Number(kt.pkg) || 0; chips.push({ str: `tip ${p}%`, color: 0xffc04d, bar: p / 100 }); }
-      if (kt.turrets) chips.push({ str: `turrets ${kt.turrets}`, color: 0x00e5ff });
-      if (kt.pins) chips.push({ str: `pins ${kt.pins}`, color: 0xff7675 });
-      if (kt.shadow) chips.push({ str: 'shadow', color: 0xb084ff, bar: timed('shadow', (s) => s.shadow && s.shadow.mode === 'place' && s.shadow.ms) });
-      if (kt.echo) chips.push({ str: 'echo armed', color: 0x91a7ff, bar: timed('echo', (s) => s.echo && s.echo.armMs) });
-      if (kt.tbox) chips.push({ str: 'timebox', color: 0xffe066, bar: timed('tbox', (s) => s.timebox && s.timebox.ms) });
-      if (kt.tether) chips.push({ str: 'tether', color: 0x7ed957, bar: timed('tether', (s) => s.tether && s.tether.durationMs) });
-      if (kt.link) { const c = source.state() && source.state().champions && source.state().champions.get(kt.link); chips.push({ str: `link: ${(c && c.name) || '?'}`, color: 0x7ed957, bar: timed('link', (s) => s.link && s.link.ms) }); }
+      if (rs && kt[rs.key] !== undefined) {
+        const v = Math.max(0, Math.min(rs.max, Number(kt[rs.key]) || 0));
+        chips.push({ kind: 'pips', label: rs.key.toUpperCase(), cur: v, max: rs.max, color: rs.key === 'orbs' ? 0x6cffd6 : 0xff8ac8 });
+      }
+      if (def.kit && def.kit.mix) {
+        const L = kt.mix || '';
+        const arr = [];
+        for (let i = 0; i < def.kit.mix.max; i++) arr.push(L[i] || '');
+        chips.push({ kind: 'mix', label: 'MIX', slots: arr, color: 0xf0d58a });
+      }
+      if (kt.pkg !== undefined) { const p = Number(kt.pkg) || 0; chips.push({ kind: 'gauge', label: 'TIP', val: `${p}%`, color: 0xf0d58a, bar: p / 100 }); }
+      if (kt.turrets) chips.push({ kind: 'badge', label: 'TURRETS', val: String(kt.turrets), color: 0x0ac8b9 });
+      if (kt.pins) chips.push({ kind: 'badge', label: 'PINS', val: String(kt.pins), color: 0xff7675 });
+      if (kt.shadow) chips.push({ kind: 'gauge', label: 'SHADOW', color: 0xb084ff, bar: timed('shadow', (s) => s.shadow && s.shadow.mode === 'place' && s.shadow.ms) });
+      if (kt.echo) chips.push({ kind: 'gauge', label: 'ECHO ARMED', color: 0x91a7ff, bar: timed('echo', (s) => s.echo && s.echo.armMs) });
+      if (kt.tbox) chips.push({ kind: 'gauge', label: 'TIMEBOX', color: 0xf0d58a, bar: timed('tbox', (s) => s.timebox && s.timebox.ms) });
+      if (kt.tether) chips.push({ kind: 'gauge', label: 'TETHER', color: 0x52e07a, bar: timed('tether', (s) => s.tether && s.tether.durationMs) });
+      if (kt.link) {
+        const c = source.state() && source.state().champions && source.state().champions.get(kt.link);
+        chips.push({ kind: 'gauge', label: `LINK: ${(c && c.name) || '?'}`, color: 0x52e07a, bar: timed('link', (s) => s.link && s.link.ms) });
+      }
       if (kt.reload) {
-        const sp = Object.values(def.skills).find((s) => s.reload); const rl = sp && sp.reload;
-        chips.push({ str: 'Reloading', color: 0xffffff, bar: rl ? Math.min(1, (now - (kitSince.reload || now)) / rl.ms) : 0, win: rl && rl.perfect });
+        const sp = Object.values(def.skills).find((s) => s.reload);
+        const rl = sp && sp.reload;
+        chips.push({ kind: 'reload', label: 'RELOAD', color: 0x0ac8b9, bar: rl ? Math.min(1, (now - (kitSince.reload || now)) / rl.ms) : 0, win: rl && rl.perfect });
       }
     }
-    while (kitNodes.length < chips.length) { const s = el(kit, 'span', '', '<em></em><span class="kb"><i></i><u></u></span>'); kitNodes.push(s); }
+
+    while (kitNodes.length < chips.length) {
+      const s = el(kit, 'div', 'kit-mod', '<span class="km-lab"></span><span class="km-body"></span><span class="kb"><i></i><u></u></span>');
+      kitNodes.push(s);
+    }
     kitNodes.forEach((n, i) => {
-      const c = chips[i]; setHidden(n, !c); if (!c) return;
-      const lab = n.firstChild, kbar = n.lastChild; setText(lab, c.str); setStyle(n, 'color', hex(c.color));
-      setHidden(kbar, c.bar === undefined);
-      if (c.bar !== undefined) { setStyle(kbar.firstChild, 'width', `${Math.max(0, Math.min(1, c.bar)) * 100}%`); const w = c.win; setHidden(kbar.lastChild, !w); if (w) { setStyle(kbar.lastChild, 'left', `${w[0] * 100}%`); setStyle(kbar.lastChild, 'width', `${(w[1] - w[0]) * 100}%`); } }
+      const c = chips[i];
+      setHidden(n, !c);
+      if (!c) return;
+      if (n.dataset.kind !== c.kind) n.dataset.kind = c.kind;
+      const lab = n.children[0], body = n.children[1], kbar = n.children[2];
+      setStyle(n, '--kc', hex(c.color));
+      setText(lab, c.label);
+      if (c.kind === 'pips') {
+        let ph = '';
+        for (let j = 0; j < c.max; j++) ph += `<i class="kit-led${j < c.cur ? ' on' : ''}"></i>`;
+        setHtml(body, ph);
+        setHidden(body, false);
+        setHidden(kbar, true);
+      } else if (c.kind === 'mix') {
+        const mh = c.slots.map((ch) => {
+          const cls = ch === 'S' ? 'shot' : ch === 'M' ? 'milk' : ch === 'G' ? 'syrup' : 'empty';
+          return `<i class="kit-mix ${cls}">${ch || '-'}</i>`;
+        }).join('');
+        setHtml(body, mh);
+        setHidden(body, false);
+        setHidden(kbar, true);
+      } else if (c.kind === 'reload') {
+        setHidden(body, true);
+        setHidden(kbar, false);
+        setStyle(kbar.firstChild, 'width', `${Math.max(0, Math.min(1, c.bar)) * 100}%`);
+        const w = c.win;
+        setHidden(kbar.lastChild, !w);
+        if (w) { setStyle(kbar.lastChild, 'left', `${w[0] * 100}%`); setStyle(kbar.lastChild, 'width', `${(w[1] - w[0]) * 100}%`); }
+      } else {
+        setText(body, c.val || '');
+        setHidden(body, !c.val);
+        setHidden(kbar, c.bar === undefined);
+        if (c.bar !== undefined) {
+          setStyle(kbar.firstChild, 'width', `${Math.max(0, Math.min(1, c.bar)) * 100}%`);
+          setHidden(kbar.lastChild, true);
+        }
+      }
     });
   }
 
   function updateCc(me, now) {
     const buffs = me.buffs || '';
     if (buffs !== ccBuffs) {
-      ccBuffs = buffs; const list = parseCcTags(buffs).slice(0, CC_ICONS_MAX);
+      ccBuffs = buffs;
+      const list = parseCcTags(buffs).slice(0, CC_ICONS_MAX);
       for (const k of Object.keys(ccSince)) if (!list.includes(k)) { delete ccSince[k]; delete ccFx[k]; }
       for (const k of list) if (!(k in ccSince)) ccSince[k] = now;
       ccList = list;
       while (ccIcons.length < CC_ICONS_MAX) ccIcons.push(el(ccRow, 'div', 'bsh-cc', '<div class="ci"></div><div class="cl"></div>'));
-      ccIcons.forEach((n, i) => { const k = list[i]; setHidden(n, !k); if (!k) return; const ty = CC_TYPES[k]; setStyle(n, '--c', hex(ty.color)); setText(n.firstChild, ty.icon); setText(n.lastChild, ty.label); });
+      ccIcons.forEach((n, i) => {
+        const k = list[i];
+        setHidden(n, !k);
+        if (!k) return;
+        const ty = CC_TYPES[k];
+        const col = hex(ty.color);
+        setStyle(n, '--c', col);
+        setHtml(n.firstChild, iconHtml(CC_TRAY_SVG[k] || CC_TRAY_SVG.stun, 16, 'cc-ic', col));
+        setText(n.lastChild, ty.label);
+      });
     }
     ccList.forEach((k, i) => {
       const ty = CC_TYPES[k], fx = ccFx[k], since = ccSince[k] == null ? now : ccSince[k], useFx = fx && fx.at >= since - 600;
@@ -380,41 +524,91 @@ export function createHud({ source, project, mode, opts = {} }) {
     });
   }
 
+  function triggerReadyFlash(box) {
+    box.classList.remove('bsh-ready-flash');
+    void box.offsetWidth;
+    box.classList.add('bsh-ready-flash');
+  }
+
   function updateSlots(me, def, srvNow, ctx) {
     const lv = me.level || 1, stance = kitTags && kitTags.stance;
     const hasRanks = !!me.ranks || Number.isFinite(me.rankQ);
     for (const slot of SLOTS) {
-      const sl = slots[slot], sk = resolveSkill(def, slot, stance); if (!sk) continue;
+      const sl = slots[slot], sk = resolveSkill(def, slot, stance);
+      if (!sk) continue;
       if (sl.spec !== sk) applySpec(slot, sk);
       const nxt = sk.type === 'stance' && stance ? nextStance(sk, stance) : '';
-      setHidden(sl.sub, !nxt); if (nxt) setText(sl.sub, `> ${String(nxt).slice(0, 6)}`);
-      const readyAt = me['cd' + slot.toUpperCase()] || 0, left = readyAt > srvNow ? readyAt - srvNow : 0;
+      setHidden(sl.sub, !nxt);
+      if (nxt) setText(sl.sub, `> ${String(nxt).slice(0, 6)}`);
+
+      const readyAt = me['cd' + slot.toUpperCase()] || 0;
+      const left = readyAt > srvNow ? readyAt - srvNow : 0;
       if (readyAt !== sl.prev) { sl.prev = readyAt; if (left > 0) sl.cdTotal = Math.max(left, 300); }
+      if (sl.prevLeft > 0 && left === 0 && !me.dead) triggerReadyFlash(sl.box);
+      sl.prevLeft = left;
+
       const locked = slot === 'r' && lv < ULT_UNLOCK_LEVEL;
       const rank = me.ranks ? (me.ranks[slot] || 0) : (Number.isFinite(me.rankQ) ? (me[`rank${slot.toUpperCase()}`] || 0) : (locked ? 0 : 1));
-      const maxR = slot === 'r' ? 3 : 5, canUp = (me.skillPoints || 0) > 0 && !locked && rank < maxR && !me.dead;
+      const maxR = slot === 'r' ? 3 : 5;
+      const canUp = (me.skillPoints || 0) > 0 && !locked && rank < maxR && !me.dead;
       setHidden(sl.up, !canUp);
-      setText(sl.pips, hasRanks ? '●'.repeat(rank) + '○'.repeat(Math.max(0, maxR - rank)) : '');
-      const unlearned = hasRanks && rank <= 0 && !locked, noMana = !locked && !unlearned && left <= 0 && (me.mana || 0) < sk.mana;
-      setHidden(sl.lock, !(locked || unlearned)); setText(sl.lock, locked ? `🔒\nLv ${ULT_UNLOCK_LEVEL}` : (unlearned ? 'Lv 0' : ''));
-      setHidden(sl.nm, !noMana); sl.ic.style.opacity = locked || unlearned ? '0.3' : '1';
+
+      if (hasRanks) {
+        let ph = '';
+        for (let r = 0; r < maxR; r++) ph += `<i class="pip${r < rank ? ' on' : ''}"></i>`;
+        setHtml(sl.pips, ph);
+      } else {
+        setHtml(sl.pips, '');
+      }
+
+      const unlearned = hasRanks && rank <= 0 && !locked;
+      const noMana = !locked && !unlearned && left <= 0 && (me.mana || 0) < sk.mana;
+      setHidden(sl.lock, !(locked || unlearned));
+      if (locked) setHtml(sl.lock, `${hudIconHtml('lock', 13, '#8ea3b0')}<span>Lv ${ULT_UNLOCK_LEVEL}</span>`);
+      else if (unlearned) setHtml(sl.lock, '<span>Lv 0</span>');
+      else setHtml(sl.lock, '');
+
+      setHidden(sl.nm, !noMana);
+      sl.box.classList.toggle('oom', noMana);
+      sl.ic.style.opacity = locked || unlearned ? '0.28' : '1';
       const dimSolid = locked || unlearned || !!me.dead;
-      setHidden(sl.dim, !(dimSolid || left > 0)); sl.dim.classList.toggle('solid', dimSolid && !(left > 0));
+      setHidden(sl.dim, !(dimSolid || left > 0));
+      sl.dim.classList.toggle('solid', dimSolid && !(left > 0));
       setStyle(sl.dim, '--f', String(left > 0 ? Math.round(Math.min(1, left / sl.cdTotal) * 100) : 0));
       setText(sl.cd, left > 0 && !locked && !unlearned ? (left >= 1000 ? String(Math.ceil(left / 1000)) : (left / 1000).toFixed(1)) : '');
-      const h = ctx.held && ctx.held.slot === slot && ctx.held.mode === 'hold' ? ctx.held : null; // charge ring
+
+      const h = ctx.held && ctx.held.slot === slot && ctx.held.mode === 'hold' ? ctx.held : null;
       setHidden(sl.hold, !h);
-      if (h) { const hd = h.spec.hold, el2 = ctx.now - h.since, f = Math.max(0, Math.min(1, el2 / hd.maxMs)); setStyle(sl.hold, '--hf', String(Math.round(f * 100))); setStyle(sl.hold, '--hc', el2 < hd.minMs ? '#9fb0c8' : f >= 1 ? '#ff5e5e' : '#ffd23f'); }
+      if (h) {
+        const hd = h.spec.hold, el2 = ctx.now - h.since, f = Math.max(0, Math.min(1, el2 / hd.maxMs));
+        setStyle(sl.hold, '--hf', String(Math.round(f * 100)));
+        setStyle(sl.hold, '--hc', el2 < hd.minMs ? '#8ea3b0' : f >= 1 ? '#ff5e5e' : '#f0d58a');
+      }
     }
+
     for (const slot of SPELL_SLOTS) {
       const sl = slots[slot], K = slot.toUpperCase(), id = me['spell' + K] || '', sp = SPELLS[id] || null;
-      if (sl.id !== id) { sl.id = id; setText(sl.ic, (sp && sp.icon) || '·'); setStyle(sl.box, '--c', hex(sp ? sp.color : 0x3a4a66)); sl.box.title = ''; }
+      if (sl.id !== id) {
+        sl.id = id;
+        setHtml(sl.ic, sp ? spellIconHtml(id, 26) : '');
+        setStyle(sl.box, '--c', hex(sp ? sp.color : 0x3a4a66));
+        sl.box.title = '';
+      }
       const readyAt = me['cd' + K] || 0, left = readyAt > srvNow ? readyAt - srvNow : 0;
-      const hasCh = !!(sp && sp.maxCharges > 1), chg = hasCh ? (me['charges' + K] == null ? sp.maxCharges : me['charges' + K]) : 0;
-      setHidden(sl.chg, !hasCh); if (hasCh) { setText(sl.chg, String(chg)); setStyle(sl.chg, 'color', chg > 0 ? '#ffd23f' : '#ff6b6b'); }
-      if (readyAt !== sl.prev) { sl.prev = readyAt; if (left > 0) sl.cdTotal = Math.max(left, sp ? (hasCh && chg > 0 ? (sp.castCd || 10) * 1000 : spellCooldownMs(sp, lv)) : 300); }
+      const hasCh = !!(sp && sp.maxCharges > 1);
+      const chg = hasCh ? (me['charges' + K] == null ? sp.maxCharges : me['charges' + K]) : 0;
+      setHidden(sl.chg, !hasCh);
+      if (hasCh) { setText(sl.chg, String(chg)); setStyle(sl.chg, 'color', chg > 0 ? '#f0d58a' : '#ff5e5e'); }
+      if (readyAt !== sl.prev) {
+        sl.prev = readyAt;
+        if (left > 0) sl.cdTotal = Math.max(left, sp ? (hasCh && chg > 0 ? (sp.castCd || 10) * 1000 : spellCooldownMs(sp, lv)) : 300);
+      }
+      if (sl.prevLeft > 0 && left === 0 && !me.dead) triggerReadyFlash(sl.box);
+      sl.prevLeft = left;
+
       const dimSolid = !!me.dead || !sp;
-      setHidden(sl.dim, !(dimSolid || left > 0)); sl.dim.classList.toggle('solid', dimSolid && !(left > 0));
+      setHidden(sl.dim, !(dimSolid || left > 0));
+      sl.dim.classList.toggle('solid', dimSolid && !(left > 0));
       setStyle(sl.dim, '--f', String(left > 0 ? Math.round(Math.min(1, left / sl.cdTotal) * 100) : 0));
       setText(sl.cd, left > 0 ? (left >= 1000 ? String(Math.ceil(left / 1000)) : (left / 1000).toFixed(1)) : '');
     }
@@ -422,56 +616,177 @@ export function createHud({ source, project, mode, opts = {} }) {
 
   function updatePanel(me, srvNow, ctx) {
     const def = CHAMPIONS[me.champ] || null;
-    if (face._champ !== me.champ) { face._champ = me.champ; setText(face, (def && def.emoji) || '🐞'); }
-    updateKit(me, def, ctx.now); updateCc(me, ctx.now);
-    const maxHp = Math.max(1, me.maxHp || 1), hp = Math.max(0, me.hp || 0), sh = me.shield || 0, p = Math.min(1, hp / maxHp);
-    setStyle(hpFill, 'width', `${p * 100}%`); setStyle(shFill, 'left', `${p * 100}%`); setStyle(shFill, 'width', `${Math.max(0, Math.min(1 - p, sh / maxHp)) * 100}%`);
-    setText(hpTxt, `${Math.round(hp)} / ${Math.round(maxHp)}${sh > 0 ? `  (+${Math.round(sh)})` : ''}`);
+    if (face._champ !== me.champ) {
+      face._champ = me.champ;
+      setHtml(face, champCrestSvg(me.champ, 68));
+    }
+    updateKit(me, def, ctx.now);
+    updateCc(me, ctx.now);
+
+    // Segmented HP bar + damage-trail lag + overflow-safe shield
+    const maxHp = Math.max(1, me.maxHp || 1), hp = Math.max(0, me.hp || 0), sh = Math.max(0, me.shield || 0), p = Math.min(1, hp / maxHp);
+    if (p >= hpLag) hpLag = p;
+    else hpLag = Math.max(p, hpLag - Math.max(0.015, (hpLag - p) * 0.22));
+    setStyle(hpFill, 'width', `${(p * 100).toFixed(2)}%`);
+    setStyle(hpLagFill, 'width', `${(hpLag * 100).toFixed(2)}%`);
+    if (sh > 0) {
+      const shFrac = Math.min(1, sh / maxHp);
+      const ovf = p + shFrac > 1;
+      shFill.classList.toggle('ovf', ovf);
+      if (ovf) {
+        setStyle(shFill, 'left', 'auto');
+        setStyle(shFill, 'right', '0px');
+        setStyle(shFill, 'width', `${(shFrac * 100).toFixed(2)}%`);
+      } else {
+        setStyle(shFill, 'right', 'auto');
+        setStyle(shFill, 'left', `${(p * 100).toFixed(2)}%`);
+        setStyle(shFill, 'width', `${(shFrac * 100).toFixed(2)}%`);
+      }
+    } else {
+      setStyle(shFill, 'width', '0%');
+    }
+    setText(hpTxt, `${Math.round(hp)} / ${Math.round(maxHp)}${sh > 0 ? ` (+${Math.round(sh)})` : ''}`);
+
+    const bw = hpBar.clientWidth || 420;
+    const minorUnit = maxHp > 3500 ? 500 : maxHp > 1600 ? 250 : 100;
+    const majorUnit = maxHp > 3500 ? 1000 : 500;
+    const tk = Math.max(4, (bw * minorUnit) / maxHp);
+    const tkMaj = Math.max(tk * 2, (bw * majorUnit) / maxHp);
+    setStyle(hpTicks, '--tk', `${tk.toFixed(2)}px`);
+    setStyle(hpTicks, '--tk-maj', `${tkMaj.toFixed(2)}px`);
+
     const maxMp = Math.max(1, me.maxMana || 1), mp = Math.max(0, me.mana || 0);
-    setStyle(mpFill, 'width', `${Math.min(1, mp / maxMp) * 100}%`); setText(mpTxt, `${Math.round(mp)} / ${Math.round(maxMp)}`);
+    setStyle(mpFill, 'width', `${(Math.min(1, mp / maxMp) * 100).toFixed(2)}%`);
+    setText(mpTxt, `${Math.round(mp)} / ${Math.round(maxMp)}`);
+
     const lv = me.level || 1, xp = me.xp || 0, lo = XP_TABLE[lv - 1] || 0, hi = XP_TABLE[lv] == null ? lo : XP_TABLE[lv];
-    setText(lvEl, String(lv)); setStyle(ring, '--p', String(lv >= MAX_LEVEL || hi <= lo ? 100 : Math.round(Math.max(0, Math.min(1, (xp - lo) / (hi - lo))) * 100)));
+    setText(lvEl, String(lv));
+    setStyle(ring, '--p', String(lv >= MAX_LEVEL || hi <= lo ? 100 : Math.round(Math.max(0, Math.min(1, (xp - lo) / (hi - lo))) * 100)));
+
     if (def) updateSlots(me, def, srvNow, ctx);
+
+    // 6-slot inventory tray with vector icons + active-item radial CD sweep
     const its = toArr(me.items);
-    items.forEach((d, i) => { const id = its[i] || ''; if (d._id !== id) { d._id = id; d.textContent = (ITEMS[id] && ITEMS[id].emoji) || ''; d.title = ''; d.classList.toggle('on', !!id); } });
-    setText(goldEl, `🪙 ${me.gold | 0}`); goldEl.classList.toggle('shop', !!ctx.canShop);
-    setText(kdaEl, `⚔ ${me.kills | 0} / ${me.deaths | 0} / ${me.assists | 0}   🐛 ${me.cs | 0}`);
-    setText(statCells.ad, String(me.ad | 0)); setText(statCells.ap, String(me.ap | 0)); setText(statCells.ar, String(me.armor | 0)); setText(statCells.as, Number(me.as || 0).toFixed(2)); setText(statCells.rg, String(me.range | 0)); setText(statCells.ms, String(me.ms | 0));
-    setStyle(hpTicks, '--tk', `${Math.max(3, 100 * (maxHp > 3000 ? 500 : maxHp > 1400 ? 250 : 100) / maxHp * (hpBar.clientWidth || 400) / 100).toFixed(2)}px`);
-    const rec = (me.recallUntil || 0) > srvNow && !me.dead; setHidden(recallBox, !rec);
-    if (rec) { const l = me.recallUntil - srvNow; setStyle(recallFill, 'width', `${Math.max(0, 1 - l / RECALL_MS) * 100}%`); setText(recallTxt, `🏠 Recalling to the break room… ${(l / 1000).toFixed(1)}s`); }
-    const dead = !!me.dead && ctx.phase === 'playing'; setHidden(death, !dead);
-    if (dead) { const l = Math.max(0, (me.respawnAt || 0) - srvNow); setText(deathC, l > 0 ? `Respawning in ${Math.ceil(l / 1000)} s` : 'Respawning…'); }
+    const actReadyAt = Number(me.activeCdUntil || me.cdActive || 0);
+    const actLeft = actReadyAt > srvNow ? actReadyAt - srvNow : 0;
+    if (actReadyAt !== prevActiveReadyAt) {
+      prevActiveReadyAt = actReadyAt;
+      if (actLeft > 0) activeCdTotal = Math.max(actLeft, 5000);
+    }
+    items.forEach((d, i) => {
+      const id = its[i] || '';
+      const it = id ? ITEMS[id] : null;
+      if (d._id !== id) {
+        d._id = id;
+        setHtml(d._ic, id ? itemIconHtml(id, 24) : '');
+        d.title = '';
+        d.classList.toggle('on', !!id);
+        d.classList.toggle('active-item', !!(it && it.active));
+      }
+      const hasActCd = !!(it && it.active && actLeft > 0);
+      setHidden(d._dim, !hasActCd);
+      setHidden(d._cd, !hasActCd);
+      if (hasActCd) {
+        const tot = (it.active.cd || 60) * 1000;
+        setStyle(d._dim, '--f', String(Math.round(Math.min(1, actLeft / Math.max(tot, activeCdTotal)) * 100)));
+        setText(d._cd, actLeft >= 1000 ? String(Math.ceil(actLeft / 1000)) : (actLeft / 1000).toFixed(1));
+      }
+      d.classList.toggle('active-ready', !!(it && it.active && actLeft <= 0 && !me.dead));
+    });
+
+    setHtml(goldEl, `${statIconHtml('gold', 16, '#f0d58a')}<span class="bsh-mono">${me.gold | 0}</span>`);
+    goldEl.classList.toggle('shop', !!ctx.canShop);
+    setHtml(
+      kdaEl,
+      `${statIconHtml('kda', 13, '#8ea3b0')}<span class="bsh-mono">${me.kills | 0}/${me.deaths | 0}/${me.assists | 0}</span>`
+      + `<span class="kda-gap"></span>`
+      + `${statIconHtml('cs', 13, '#f0d58a')}<span class="bsh-mono">${me.cs | 0}</span>`,
+    );
+
+    setText(statCells.ad, String(me.ad | 0));
+    setText(statCells.ap, String(me.ap | 0));
+    setText(statCells.ar, String(me.armor | 0));
+    setText(statCells.as, Number(me.as || 0).toFixed(2));
+    setText(statCells.rg, String(me.range | 0));
+    setText(statCells.ms, String(me.ms | 0));
+
+    const rec = (me.recallUntil || 0) > srvNow && !me.dead;
+    setHidden(recallBox, !rec);
+    if (rec) {
+      const l = me.recallUntil - srvNow;
+      setStyle(recallFill, 'width', `${(Math.max(0, 1 - l / RECALL_MS) * 100).toFixed(1)}%`);
+      setHtml(recallTxt, `${hudIconHtml('recall', 14, '#0ac8b9')}<span>Recalling to break room... ${(l / 1000).toFixed(1)}s</span>`);
+    }
+
+    const dead = !!me.dead && ctx.phase === 'playing';
+    setHidden(death, !dead);
+    if (dead) {
+      const l = Math.max(0, (me.respawnAt || 0) - srvNow);
+      setText(deathC, l > 0 ? `Respawning in ${Math.ceil(l / 1000)} s` : 'Respawning...');
+    }
+
     const hid = me.inBush && !me.dead && ctx.phase === 'playing' ? (ctx.hidden || 'hidden') : (ctx.hidden && !me.dead && ctx.phase === 'playing' ? ctx.hidden : null);
     setHidden(hidePill, !hid);
-    if (hid) { setText(hidePill, hid === 'hidden' ? "🌿 HIDDEN: enemies can't see you" : hid === 'enemy' ? '👀 An enemy is in your bush: you are visible' : '🌿 Revealed: you attacked (hidden again in 1.5s)'); hidePill.classList.toggle('warn', hid !== 'hidden'); }
+    if (hid) {
+      const hHtml = hid === 'hidden'
+        ? `${hudIconHtml('bush', 14, '#52e07a')}<span>HIDDEN: enemies cannot see you</span>`
+        : hid === 'enemy'
+          ? `${hudIconHtml('eye', 14, '#f59e0b')}<span>SPOTTED: enemy inside your bush</span>`
+          : `${hudIconHtml('bush', 14, '#f59e0b')}<span>REVEALED: re-stealthing in 1.5s</span>`;
+      setHtml(hidePill, hHtml);
+      hidePill.classList.toggle('warn', hid !== 'hidden');
+    }
   }
 
   function update(ctx = {}) {
     if (disposed) return;
-    const st = ctx.st || source.state(), srvNow = ctx.srvNow == null ? source.srvNow() : ctx.srvNow, now = ctx.now || Date.now(), myId = ctx.myId || source.localId;
+    const st = ctx.st || source.state();
+    const srvNow = ctx.srvNow == null ? source.srvNow() : ctx.srvNow;
+    const now = ctx.now || Date.now();
+    const myId = ctx.myId || source.localId;
     const phase = ctx.phase || (st && st.phase);
     const c2 = { ...ctx, st, srvNow, now, myId, phase };
-    nameplates.setMePos(ctx.mePos || null); if (!fitted) { fitted = true; fit(); }
+    nameplates.setMePos(ctx.mePos || null);
+    if (!fitted) { fitted = true; fit(); }
     feeds.update(phase, srvNow);
     if (!st) return;
-    const me = ctx.me || (st.champions && st.champions.get && st.champions.get(myId)) || null, myTeam = me && me.team;
+
+    const me = ctx.me || (st.champions && st.champions.get && st.champions.get(myId)) || null;
+    const myTeam = me && me.team;
     meRef = me;
-    setText(kb, `${TEAM_INFO.blue.emoji} ${st.blueKills | 0}`); setText(kr, `${st.redKills | 0} ${TEAM_INFO.red.emoji}`);
-    const t = phase === 'playing' && st.startedAt ? srvNow - st.startedAt : (phase === 'ended' && st.startedAt ? (endClock == null ? (endClock = srvNow - st.startedAt) : endClock) : 0);
-    setText(clockEl, fmtTime(t));
+
+    setHtml(kb, `${teamIconHtml('blue', 16)}<span class="bsh-mono">${st.blueKills | 0}</span>`);
+    setHtml(kr, `<span class="bsh-mono">${st.redKills | 0}</span>${teamIconHtml('red', 16)}`);
+    const tMs = phase === 'playing' && st.startedAt ? srvNow - st.startedAt : (phase === 'ended' && st.startedAt ? (endClock == null ? (endClock = srvNow - st.startedAt) : endClock) : 0);
+    setText(clockEl, fmtTime(tMs));
+
     if (now >= slowAt) {
       slowAt = now + 250;
-      const ep = (at, icon) => (at > srvNow ? `${icon} ${fmtTime(at - srvNow)}` : (phase === 'playing' ? `${icon} UP` : `${icon} -`));
-      let tb = 0, tr = 0; if (st.structures && st.structures.forEach) st.structures.forEach((s) => { if (s.kind === 'tower' && s.alive !== false) { if (s.team === 'blue') tb++; else tr++; } });
-      setText(epicEl, `${ep(st.epicGoldenAt || 0, '✨')}  ${ep(st.epicDeadlineAt || 0, '⏰')}  🗼 ${tb}:${tr}`);
+      const ep = (at, icon) => `<span class="ep-seg">${icon}<span>${at > srvNow ? fmtTime(at - srvNow) : (phase === 'playing' ? 'UP' : '-')}</span></span>`;
+      let tb = 0, tr = 0;
+      if (st.structures && st.structures.forEach) {
+        st.structures.forEach((s) => { if (s.kind === 'tower' && s.alive !== false) { if (s.team === 'blue') tb++; else tr++; } });
+      }
+      setHtml(
+        epicEl,
+        `${ep(st.epicGoldenAt || 0, hudIconHtml('goldenBug', 13, '#f0d58a'))}`
+        + `${ep(st.epicDeadlineAt || 0, hudIconHtml('deadlineClock', 13, '#ff5e5e'))}`
+        + `<span class="ep-seg">${statIconHtml('tower', 13, '#8ea3b0')}<span>${tb}:${tr}</span></span>`,
+      );
+
       const buffs = [];
       for (const team of ['blue', 'red']) {
-        const id = team === 'blue' ? st.buffBlue : st.buffRed, until = team === 'blue' ? st.buffBlueUntil : st.buffRedUntil;
-        if (id && until > srvNow) buffs.push({ team, str: `${TEAM_INFO[team].emoji} ${id === 'deadline' ? `${EPICS.deadline.title} buff` : id} ${fmtTime(until - srvNow)}` });
+        const id = team === 'blue' ? st.buffBlue : st.buffRed;
+        const until = team === 'blue' ? st.buffBlueUntil : st.buffRedUntil;
+        if (id && until > srvNow) {
+          const label = id === 'deadline' ? `${EPICS.deadline.title} buff` : id;
+          buffs.push({ team, html: `<span class="bf-seg">${teamIconHtml(team, 13)}<span>${esc(label)} ${fmtTime(until - srvNow)}</span></span>` });
+        }
       }
-      setText(buffEl, buffs.map((b) => b.str).join('   ')); if (buffs.length) setStyle(buffEl, 'color', TEAM_INFO[buffs[0].team].css);
+      setHtml(buffEl, buffs.map((b) => b.html).join(''));
+      if (buffs.length) setStyle(buffEl, 'color', TEAM_INFO[buffs[0].team].css);
     }
+
     if (now >= mmAt) { mmAt = now + 120; mm.draw(st, myId, ctx.mePos || null, ctx.view || null); }
     const selId = ctx.selectedId || (me && me.targetId) || null;
     target.update(st, selId, myTeam);
@@ -479,23 +794,54 @@ export function createHud({ source, project, mode, opts = {} }) {
     if (!me && !panel.hidden) tooltip.hide();
     panel.hidden = !me;
     extras.update(me, c2);
-    shop.update(me, c2); augs.update(me, c2); sbd.update(now); endScr.update(st, phase, srvNow);
+    shop.update(me, c2);
+    augs.update(me, c2);
+    sbd.update(now);
+    endScr.update(st, phase, srvNow);
     nameplates.setHidden(modalOpen() || extras.panelOpen() || shop.isOpen() || sbd.isOpen());
     updateLobby(st, phase, srvNow);
     tickCoach(me, st, srvNow, now, !!ctx.canShop, phase);
   }
 
   return {
-    setScoreboard(on) { sbd.set(on); }, scoreboardOpen: () => modalOpen(), // holding TAB is non-blocking like 2D Scoreboard
-    blocked: modalOpen, onPlayAgain: (f) => { hooksOut.onPlayAgain = f; }, onExit: (f) => { hooksOut.onExit = f; },
-    toggleShop: extras.toggleShop, openShop: shop.open, toggleInfo: extras.toggleInfo, togglePause: extras.togglePause,
-    pauseOpen: extras.pauseOpen, isPauseOpen: extras.pauseOpen,
-    closePanels: extras.closePanels, panelOpen: extras.panelOpen,
-    update, toast: feeds.toast, tip: feeds.tip, setStatus: feeds.setStatus, setTarget: target.set, setMinimapAim: mm.setAim,
+    setScoreboard(on) { sbd.set(on); },
+    scoreboardOpen: () => modalOpen(),
+    blocked: modalOpen,
+    onPlayAgain: (f) => { hooksOut.onPlayAgain = f; },
+    onExit: (f) => { hooksOut.onExit = f; },
+    toggleShop: extras.toggleShop,
+    openShop: shop.open,
+    toggleInfo: extras.toggleInfo,
+    togglePause: extras.togglePause,
+    pauseOpen: extras.pauseOpen,
+    isPauseOpen: extras.pauseOpen,
+    closePanels: extras.closePanels,
+    panelOpen: extras.panelOpen,
+    update,
+    toast: feeds.toast,
+    tip: feeds.tip,
+    setStatus: feeds.setStatus,
+    setTarget: target.set,
+    setMinimapAim: mm.setAim,
     dispose() {
-      if (disposed) return; disposed = true; offs.forEach((o) => { try { o(); } catch (_) { /* ignore */ } });
-      tooltip.hide(); lobbyEl.remove(); if (cs) { cs.destroy(); cs = null; }
-      nameplates.dispose(); removeEventListener('resize', fit); extras.dispose(); shop.dispose(); sbd.dispose(); augs.dispose(); endScr.dispose(); tooltip.dispose(); feeds.dispose(); mm.dispose(); target.dispose(); root.remove();
+      if (disposed) return;
+      disposed = true;
+      offs.forEach((o) => { try { o(); } catch (_) { /* ignore */ } });
+      tooltip.hide();
+      lobbyEl.remove();
+      if (cs) { cs.destroy(); cs = null; }
+      nameplates.dispose();
+      removeEventListener('resize', fit);
+      extras.dispose();
+      shop.dispose();
+      sbd.dispose();
+      augs.dispose();
+      endScr.dispose();
+      tooltip.dispose();
+      feeds.dispose();
+      mm.dispose();
+      target.dispose();
+      root.remove();
     },
   };
 }

@@ -1,20 +1,40 @@
-// units/champions.js - rigged GLB champions (4 base models x per-champion hand items + palette tint), team ring,
-// animation state machine (idle / run / cast one-shots / death). Ported from three/units3d.js.
+// units/champions.js - All 36 bespoke non-boxy procedural 3D champions (ProcRig + 3-role PBR materials),
+// Fresnel rim shader patch (bs-champ-rim-v1), unified 6-socket API, live stance/CC/recall/hit-flinch
+// animation state machine, team ring, and grounded contact shadow.
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { CHAMPIONS, parseKitTags } from '../../../shared/moba/champions.js';
 import { HATS } from '../../data/cosmetics.js';
-import { S, TEAM_COL, asset } from '../world/ground.js';
-import { gearGeometry, gearMaterial } from './gear.js';
-import { ProcRig } from './proc.js';
-const EXT = (n) => new URL('../assets/ext/' + n + '.glb', import.meta.url).href; // extra CC0 KayKit Skeletons (src/three/assets/LICENSE.txt)
-const SKEL = new Set(['Skeleton_Warrior', 'Skeleton_Mage', 'Skeleton_Rogue', 'Skeleton_Minion']);
+import { S, TEAM_COL } from '../world/ground.js';
+import { gearGeometryPBR, gearMaterials } from './gear.js';
+import { ProcRig, getChampionProfile, disposeProc } from './proc.js';
+
+// Register all 36 bespoke sculpted champion profiles across Batches 1-6.
+import './champions-b1.js';
+import './champions-b2.js';
+import './champions-b3.js';
+import './champions-b4.js';
+import './champions-b5.js';
+import './champions-b6.js';
+
+export { disposeProc };
 
 const CHAMP_SCALE = 0.72;
-const TELEPORT_PX = 500; // a one-frame jump bigger than this (respawn, recall, blink) is not "running"
-const STANCE_TINT = { hotfix: 0xffb0d0, feature: 0xb8f5a0, bucket: 0xb0dcff };
+const TELEPORT_PX = 500; // One-frame jumps above this threshold (respawn, recall, blink) are not locomotion.
+const RECALL_MS = 4000;
+const STANCE_TINT = Object.freeze({
+  hotfix: 0xffb0d0,
+  feature: 0xb8f5a0,
+  bucket: 0xb0dcff,
+  allies: 0x98f5d8,
+  core: 0xa6c8ff,
+  overdraft: 0xff705c,
+  flight: 0xc2b0ff,
+  charge: 0xff7878,
+});
+
 const _tmpCol = new THREE.Color();
+const _tmpCol2 = new THREE.Color();
 const _tmpBox = new THREE.Box3();
 const _tmpBox2 = new THREE.Box3();
 const _tmpMat = new THREE.Matrix4();
@@ -28,6 +48,7 @@ export const SOCKET_HEIGHT = {
   hand_l: 0.82,
   weapon_tip: 0.92,
 };
+
 export const SOCKET_FWD = {
   feet: 0,
   chest: 0.08,
@@ -36,6 +57,7 @@ export const SOCKET_FWD = {
   hand_l: 0.24,
   weapon_tip: 0.52,
 };
+
 export const SOCKET_RIGHT = {
   feet: 0,
   chest: 0,
@@ -45,17 +67,228 @@ export const SOCKET_RIGHT = {
   weapon_tip: 0.26,
 };
 
-function captureBone(bones, o) {
-  const n = o.name;
-  if (!n) return;
-  if (n === 'head' || n === 'chest' || n === 'handslot.r' || n === 'handslot.l') {
-    bones[n] = o;
-  } else {
-    const ln = n.toLowerCase();
-    if ((ln === 'head' || ln === 'chest' || ln === 'handslot.r' || ln === 'handslot.l') && !bones[ln]) {
-      bones[ln] = o;
-    }
+// Procedural archetype registry table (kept for backward compatibility with external LOOK inspectors).
+export const LOOK = {
+  pixel: ['P:A4_COAT_MAGE', null, null],
+  stack: ['P:A1_BULWARK', null, null],
+  ops: ['P:A7_CHASSIS_MECH', null, null],
+  tester: ['P:A5_MARKSMAN', null, null],
+  zero: ['P:A3_PHANTOM', null, null],
+  model: ['P:A4_COAT_MAGE', null, null],
+  guard: ['P:A1_BULWARK', null, null],
+  cleaner: ['P:A2_STRIKER', null, null],
+  courier: ['P:A8_MOBILITY_RIDER', null, null],
+  embedded: ['P:A7_CHASSIS_MECH', null, null],
+  dev: ['P:A2_STRIKER', null, null],
+  appdev: ['P:A5_MARKSMAN', null, null],
+  sprint: ['P:A8_MOBILITY_RIDER', null, null],
+  cache: ['P:A7_CHASSIS_MECH', null, null],
+  hr: ['P:A6_PACK_SUPPORT', null, null],
+  lint: ['P:A3_PHANTOM', null, null],
+  barista: ['P:A6_PACK_SUPPORT', null, null],
+  oncall: ['P:A6_PACK_SUPPORT', null, null],
+  lex: ['P:A1_BULWARK', null, null],
+  closer: ['P:A2_STRIKER', null, null],
+  growth: ['P:A2_STRIKER', null, null],
+  wire: ['P:A4_COAT_MAGE', null, null],
+  indie: ['P:A5_MARKSMAN', null, null],
+  mod: ['P:A6_PACK_SUPPORT', null, null],
+  ledger: ['P:A1_BULWARK', null, null],
+  roadmap: ['P:A1_BULWARK', null, null],
+  recruiter: ['P:A3_PHANTOM', null, null],
+  arch: ['P:A4_COAT_MAGE', null, null],
+  cloudy: ['P:A5_MARKSMAN', null, null],
+  router: ['P:A7_CHASSIS_MECH', null, null],
+  em: ['P:A1_BULWARK', null, null],
+  cabler: ['P:A2_STRIKER', null, null],
+  viral: ['P:A4_COAT_MAGE', null, null],
+  clip: ['P:A5_MARKSMAN', null, null],
+  ticket: ['P:A6_PACK_SUPPORT', null, null],
+  aide: ['P:A6_PACK_SUPPORT', null, null],
+};
+
+// Fallback size multipliers [height, width] when a champion profile omits explicit scale.
+const SIZE_K = {
+  stack: [1.08, 1.12], guard: [1.12, 1.15], ops: [1.18, 1.15], embedded: [0.92, 0.96],
+  barista: [0.95, 1.0], cleaner: [1.08, 0.88], lint: [1.12, 0.95], oncall: [0.98, 1.0],
+  sprint: [1.20, 1.0], tester: [1.0, 1.0], appdev: [1.1, 0.95], cache: [0.92, 1.1],
+  hr: [1.1, 0.92], pixel: [1.0, 0.95], model: [1.1, 0.95], zero: [0.95, 0.88],
+  courier: [0.95, 0.95], dev: [1.0, 1.1], lex: [1.1, 1.1], closer: [1.0, 0.95],
+  growth: [1.0, 0.95], wire: [1.0, 0.92], indie: [0.95, 0.95], mod: [1.05, 1.0],
+  ledger: [1.1, 1.15], roadmap: [1.12, 1.12], recruiter: [1.0, 0.9], arch: [1.1, 0.95],
+  cloudy: [0.95, 0.95], router: [0.95, 1.0], em: [1.1, 1.0], cabler: [1.0, 1.0],
+  viral: [0.98, 0.95], clip: [0.95, 0.92], ticket: [1.0, 0.95], aide: [1.05, 0.9],
+};
+
+// Silhouette scale by role: [height scale, width multiplier].
+const ROLE_SIZE = {
+  Tank: [0.84, 1.14],
+  Vanguard: [0.84, 1.14],
+  Juggernaut: [0.82, 1.12],
+  Fighter: [0.77, 1.05],
+  Bruiser: [0.78, 1.06],
+  Diver: [0.76, 1.03],
+  Skirmisher: [0.74, 1.0],
+  Controller: [0.72, 0.98],
+  Specialist: [0.72, 0.98],
+  Mage: [0.72, 0.98],
+  Marksman: [0.70, 0.93],
+  Assassin: [0.66, 0.90],
+  Jungler: [0.71, 1.00],
+  Support: [0.68, 0.98],
+  Enchanter: [0.68, 0.98],
+};
+
+const WEAPON_STYLE = {
+  stack: 'chop', dev: 'chop', lex: 'chop',
+  zero: 'thrust', courier: 'thrust', tester: 'thrust', lint: 'thrust',
+  closer: 'thrust', growth: 'thrust', recruiter: 'thrust', cabler: 'thrust',
+  guard: 'slam', barista: 'slam', mod: 'slam', ledger: 'slam', roadmap: 'slam', em: 'slam',
+  cleaner: 'sweep',
+  pixel: 'channel', model: 'channel', hr: 'channel', appdev: 'channel',
+  wire: 'channel', indie: 'channel', arch: 'channel', viral: 'channel',
+  clip: 'channel', ticket: 'channel', aide: 'channel',
+  ops: 'pulse', embedded: 'pulse', cache: 'pulse', sprint: 'pulse',
+  oncall: 'pulse', cloudy: 'pulse', router: 'pulse',
+};
+
+const PROC_KIND_MAP = {
+  chop: 'cast_sweep',
+  thrust: 'cast_thrust',
+  slam: 'cast_slam',
+  sweep: 'cast_sweep',
+  channel: 'cast_channel',
+  pulse: 'cast_channel',
+  raise: 'cast_channel',
+  spin: 'spin',
+};
+
+// Cosmetic store hats lookup (zero raw emojis: rendered as crisp procedural vector crests).
+const HAT_INFO = Object.fromEntries(HATS.filter((h) => h && h.id).map((h) => [h.id, h]));
+const HAT_BADGE_COLORS = Object.freeze({
+  cap: '#39c2ff',
+  headset: '#7c6cff',
+  coffee: '#d99b4e',
+  gradcap: '#4f8cff',
+  duck: '#ffd23f',
+  fire: '#ff5e3a',
+  skull: '#ff3b52',
+  golden: '#f6d365',
+  pizza: '#ff9642',
+  tophat: '#c8d4e3',
+  brain: '#ff66b2',
+  rocket: '#56e8c8',
+  badge: '#35d0ff',
+  captain: '#ffd23f',
+  standup: '#ff6464',
+  unicorn: '#d47cff',
+  broom: '#66e699',
+});
+
+const _hatTex = new Map();
+let _shadowGeo = null;
+let _shadowTex = null;
+let _ringGeo = null;
+
+function getSharedRingGeo() {
+  if (!_ringGeo) {
+    _ringGeo = new THREE.RingGeometry(0.34, 0.42, 32).rotateX(-Math.PI / 2);
   }
+  return _ringGeo;
+}
+
+function getSharedShadowGeo() {
+  if (!_shadowGeo) {
+    _shadowGeo = new THREE.PlaneGeometry(0.96, 0.96).rotateX(-Math.PI / 2);
+  }
+  return _shadowGeo;
+}
+
+function getSharedShadowTex() {
+  if (_shadowTex) return _shadowTex;
+  if (typeof document === 'undefined') return null;
+  const cv = document.createElement('canvas');
+  cv.width = 64;
+  cv.height = 64;
+  const g = cv.getContext('2d');
+  if (g) {
+    const grad = g.createRadialGradient(32, 32, 4, 32, 32, 30);
+    grad.addColorStop(0.0, 'rgba(6, 10, 18, 0.56)');
+    grad.addColorStop(0.55, 'rgba(6, 10, 18, 0.28)');
+    grad.addColorStop(1.0, 'rgba(6, 10, 18, 0.0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 64, 64);
+  }
+  _shadowTex = new THREE.CanvasTexture(cv);
+  _shadowTex.colorSpace = THREE.SRGBColorSpace;
+  return _shadowTex;
+}
+
+function hatBadgeTexture(hatId) {
+  let tex = _hatTex.get(hatId);
+  if (tex) return tex;
+  if (typeof document === 'undefined') return null;
+
+  const info = HAT_INFO[hatId];
+  const col = HAT_BADGE_COLORS[hatId] || '#39c2ff';
+  const label = String((info && info.name) || hatId)
+    .replace(/[^a-zA-Z0-9 ]/g, '')
+    .trim()
+    .split(/\s+/)
+    .map((w) => w[0] || '')
+    .join('')
+    .slice(0, 2)
+    .toUpperCase() || 'HT';
+
+  const cv = document.createElement('canvas');
+  cv.width = 96;
+  cv.height = 96;
+  const g = cv.getContext('2d');
+  if (g) {
+    const cx = 48;
+    const cy = 48;
+    const r = 36;
+    g.save();
+    // Crisp hexagonal cosmetic crest
+    g.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = -Math.PI / 2 + (i * Math.PI) / 3;
+      const px = cx + Math.cos(a) * r;
+      const py = cy + Math.sin(a) * r;
+      if (i === 0) g.moveTo(px, py);
+      else g.lineTo(px, py);
+    }
+    g.closePath();
+    g.fillStyle = 'rgba(8, 14, 24, 0.90)';
+    g.fill();
+    g.lineWidth = 4;
+    g.strokeStyle = col;
+    g.stroke();
+
+    // Inner specular top crown arc
+    g.beginPath();
+    g.moveTo(cx - 18, cy - 18);
+    g.lineTo(cx, cy - 27);
+    g.lineTo(cx + 18, cy - 18);
+    g.lineWidth = 3;
+    g.strokeStyle = '#ffffff';
+    g.globalAlpha = 0.72;
+    g.stroke();
+    g.globalAlpha = 1;
+
+    // Monogram text
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.font = '800 28px "Segoe UI", system-ui, sans-serif';
+    g.fillStyle = '#f4f8fc';
+    g.fillText(label, cx, cy + 3);
+    g.restore();
+  }
+
+  tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  _hatTex.set(hatId, tex);
+  return tex;
 }
 
 function computeLocalTip(obj, out, fallbackX = 0, fallbackY = 0, fallbackZ = 0.55) {
@@ -99,6 +332,10 @@ function computeLocalTip(obj, out, fallbackX = 0, fallbackY = 0, fallbackZ = 0.5
   return out;
 }
 
+/**
+ * Patch a MeshStandardMaterial with Fresnel rim lighting driven by per-champion rim uniforms.
+ * Shares program cache key 'bs-champ-rim-v1' across all 3 PBR roles (matte, metal, accent).
+ */
 function patchChampRim(mat, rimUniforms) {
   if (!mat || !mat.isMeshStandardMaterial) return;
   mat.customProgramCacheKey = () => 'bs-champ-rim-v1';
@@ -122,304 +359,301 @@ if (uRimIntensity > 0.001) {
       );
   };
 }
-const HAT_EMOJI = Object.fromEntries(HATS.filter((h) => h.id && h.emoji).map((h) => [h.id, h.emoji]));
-const _hatTex = new Map();
-function hatTexture(emoji) {
-  let t = _hatTex.get(emoji);
-  if (!t) {
-    const cv = document.createElement('canvas'); cv.width = 96; cv.height = 96;
-    const g = cv.getContext('2d');
-    g.font = '64px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif';
-    g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.shadowColor = 'rgba(0,0,0,0.75)'; g.shadowBlur = 8;
-    g.fillText(emoji, 48, 52);
-    t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
-    _hatTex.set(emoji, t);
-  }
-  return t;
-}
 
-// champion id -> [base model, right-hand item, left-hand item]
-export const LOOK = {
-  // KayKit Adventurers (CC0)
-  stack: ['Knight', '1H_Sword', 'Rectangle_Shield'], dev: ['Barbarian', '2H_Axe', null], pixel: ['Mage', '1H_Wand', 'Spellbook'], courier: ['Rogue', 'Knife', null],
-  hr: ['Mage', '2H_Staff', null],
-  // KayKit Skeletons (CC0): undead / ghost-in-the-machine silhouettes with their own hood / hat / helmet / cloak
-  guard: ['Skeleton_Warrior', null, null], model: ['Skeleton_Mage', null, null], zero: ['Skeleton_Rogue', null, null], sprint: ['Skeleton_Minion', null, null],
-  // procedural rigs (proc.js)
-  ops: ['P:robot', null, null], embedded: ['P:robot:dome', null, null], barista: ['P:round', null, null], cleaner: ['P:round', null, null],
-  lint: ['P:tall', null, null], oncall: ['P:tall:hood', null, null], tester: ['P:block', null, null], appdev: ['P:block', null, null], cache: ['P:block', null, null],
-  lex: ['P:block', null, null],
-  closer: ['Rogue', 'Knife', null],
-  growth: ['P:tall:hood', null, null],
-  wire: ['Mage', '1H_Wand', null],
-  indie: ['P:round', null, null],
-  mod: ['P:robot', null, null],
-  ledger: ['Knight', '1H_Sword', 'Badge_Shield'],
-  roadmap: ['Knight', '2H_Sword', null],
-  recruiter: ['Skeleton_Rogue', null, null],
-  arch: ['Mage', '2H_Staff', null],
-  cloudy: ['P:robot:dome', null, null],
-  router: ['P:block', null, null],
-  em: ['P:tall', null, null],
-  cabler: ['Rogue', '1H_Crossbow', null],
-  viral: ['P:round', null, null],
-  clip: ['P:block', null, null],
-  ticket: ['P:robot:dome', null, null],
-  aide: ['P:tall', null, null],
-};
-// per-champion size multiplier [height, width] on top of ROLE_SIZE - widens the silhouette gaps between champions sharing a body
-const SIZE_K = { stack: [1.08, 1.12], guard: [1.12, 1.15], ops: [1.18, 1.15], embedded: [0.86, 0.92], barista: [0.95, 1.0], cleaner: [1.08, 0.88], lint: [1.12, 0.95], oncall: [0.98, 1.0], sprint: [1.25, 1.0],
-  tester: [1.0, 1.0], appdev: [1.1, 0.95], cache: [0.9, 1.1], hr: [1.1, 0.92], pixel: [1.0, 0.95], model: [1.1, 0.95], zero: [0.95, 0.88], courier: [0.95, 0.95], dev: [1.0, 1.1],
-  lex: [1.1, 1.1],
-  closer: [1.0, 0.95],
-  growth: [1.0, 0.95],
-  wire: [1.0, 0.92],
-  indie: [0.95, 0.95],
-  mod: [1.05, 1.0],
-  ledger: [1.1, 1.15],
-  roadmap: [1.12, 1.12],
-  recruiter: [1.0, 0.9],
-  arch: [1.1, 0.95],
-  cloudy: [0.95, 0.95],
-  router: [0.95, 1.0],
-  em: [1.1, 1.0],
-  cabler: [1.0, 1.0],
-  viral: [0.98, 0.95],
-  clip: [0.95, 0.92],
-  ticket: [1.0, 0.95],
-  aide: [1.05, 0.9],
-};
-const ITEM_NAMES = new Set(['1H_Sword_Offhand', 'Badge_Shield', 'Rectangle_Shield', 'Round_Shield', 'Spike_Shield', '1H_Sword', '2H_Sword', 'Spellbook', 'Spellbook_open', '1H_Wand', '2H_Staff',
-  'Knife_Offhand', '1H_Crossbow', '2H_Crossbow', 'Knife', 'Throwable', '1H_Axe_Offhand', 'Barbarian_Round_Shield', '1H_Axe', '2H_Axe', 'Mug']);
-const SLOT_ANIM = { melee: { q: '2H_Melee_Attack_Slice', w: 'Block_Attack', e: 'Dodge_Forward', r: '2H_Melee_Attack_Spin' }, ranged: { q: 'Spellcast_Shoot', w: 'Spellcast_Raise', e: 'Dodge_Forward', r: 'Spellcast_Long' } };
-const WEAPON_STYLE = {
-  stack: 'chop', dev: 'chop',
-  zero: 'thrust', courier: 'thrust', tester: 'thrust', lint: 'thrust',
-  guard: 'slam', barista: 'slam',
-  cleaner: 'sweep',
-  pixel: 'channel', model: 'channel', hr: 'channel', appdev: 'channel',
-  ops: 'pulse', embedded: 'pulse', cache: 'pulse', sprint: 'pulse', oncall: 'pulse',
-  lex: 'chop',
-  closer: 'thrust',
-  growth: 'thrust',
-  wire: 'channel',
-  indie: 'channel',
-  mod: 'slam',
-  ledger: 'slam',
-  roadmap: 'slam',
-  recruiter: 'thrust',
-  arch: 'channel',
-  cloudy: 'pulse',
-  router: 'pulse',
-  em: 'slam',
-  cabler: 'thrust',
-  viral: 'channel',
-  clip: 'channel',
-  ticket: 'channel',
-  aide: 'channel',
-};
-const PROC_KIND_MAP = {
-  chop: 'swing', thrust: 'thrust', slam: 'slam', sweep: 'swing',
-  channel: 'cast', pulse: 'cast', raise: 'raise', spin: 'spin',
-};
-
-/** -> {base:{Knight,...gltf}, clips} (all four models share the Rig_Medium clip set) */
+/**
+ * Resolve champion model bundle immediately: all 36 champions use sculpted procedural ProcRig
+ * profiles registered in champions-b1..b6.js with zero external KayKit GLB downloads.
+ */
 export async function loadChampionModels() {
-  const gl = new GLTFLoader();
-  const names = ['Knight', 'Barbarian', 'Mage', 'Rogue', ...SKEL];
-  const res = await Promise.all(names.map((n) => gl.loadAsync(SKEL.has(n) ? EXT(n) : asset(`models/${n}.glb`)).catch((e) => { console.warn('[units] model', n, e); return null; })));
-  names.forEach((n, i) => { if (!res[i]) res[i] = res[0]; }); // missing extra model -> Knight
-  const base = {}, gray = {}; names.forEach((n, i) => { base[n] = res[i]; gray[n] = SKEL.has(n) ? null : desaturatedMap(res[i].scene); });
-  return { base, gray, clips: res[0].animations };
+  return { base: {}, gray: {}, clips: [], procedural: true };
 }
-/** Palette atlas -> 35% saturated copy (built once per base model) so a champion palette tint reads as a real hue instead of a dark multiply. */
-function desaturatedMap(scene) {
-  try {
-    let src = null; scene.traverse((o) => { if (!src && o.isMesh && o.material && o.material.map) src = o.material.map; });
-    const im = src && src.image; if (!im || !im.width) return null;
-    const cv = document.createElement('canvas'); cv.width = im.width; cv.height = im.height; const g = cv.getContext('2d'); g.drawImage(im, 0, 0);
-    const d = g.getImageData(0, 0, cv.width, cv.height), p = d.data;
-    for (let i = 0; i < p.length; i += 4) { const l = (p[i] * 0.3 + p[i + 1] * 0.59 + p[i + 2] * 0.11) * 1.08; p[i] = p[i] * 0.35 + l * 0.65; p[i + 1] = p[i + 1] * 0.35 + l * 0.65; p[i + 2] = p[i + 2] * 0.35 + l * 0.65; }
-    g.putImageData(d, 0, 0);
-    const t = new THREE.CanvasTexture(cv); t.flipY = src.flipY; t.colorSpace = src.colorSpace; t.wrapS = src.wrapS; t.wrapT = src.wrapT; t.magFilter = src.magFilter; t.minFilter = src.minFilter; t.generateMipmaps = src.generateMipmaps; return t;
-  } catch (e) { return null; }
+
+function resolveDesiredStance(champId, explicitStance, kitTags) {
+  if (explicitStance) return explicitStance;
+  if (kitTags && kitTags.stance) return kitTags.stance;
+  if (kitTags && (kitTags.charge === '1' || kitTags.charge === 'true')) return 'charge';
+  if (champId === 'ledger' && kitTags && (kitTags.overdraft === '1' || kitTags.overdraft === 'true')) {
+    return 'overdraft';
+  }
+  return 'default';
 }
-// silhouette by role: [height scale, width multiplier]
-const ROLE_SIZE = { Tank: [0.84, 1.14], Fighter: [0.77, 1.05], Controller: [0.72, 0.98], Mage: [0.72, 0.98], Marksman: [0.7, 0.93], Assassin: [0.66, 0.9], Jungler: [0.71, 1.0], Support: [0.68, 0.98] };
+
+function resolveCcState(c, tags, now) {
+  if (tags) {
+    if (tags.includes('cc:knockup') || tags.includes('cc:airborne')) return 'knockup';
+  }
+  if ((c.stunnedUntil || 0) > now || (tags && (tags.includes('cc:stun') || tags.includes('cc:suppress')))) {
+    return 'stun';
+  }
+  if (tags) {
+    if (tags.includes('cc:fear')) return 'fear';
+    if (tags.includes('cc:charm')) return 'charm';
+  }
+  if ((c.rootedUntil || 0) > now || (tags && tags.includes('cc:root'))) {
+    return 'root';
+  }
+  return '';
+}
 
 export class ChampView {
   constructor(parent, c, id, models) {
     const def = CHAMPIONS[c.champ] || CHAMPIONS.stack || Object.values(CHAMPIONS)[0];
-    this.id = id; this.def = def; this.ranged = !!def.ranged;
-    this.root = new THREE.Group(); parent.add(this.root);
+    this.id = id;
+    this.def = def;
+    this.ranged = !!def.ranged;
+    this.root = new THREE.Group();
+    parent.add(this.root);
     this.champ = c.champ;
-    const [model, , left] = LOOK[c.champ] || ['Knight', '1H_Sword', null];
-    const [hs, ws] = ROLE_SIZE[def.role] || [CHAMP_SCALE, 1], look = def.look || {}, [kh, kw] = SIZE_K[c.champ] || [1, 1];
-    const presentation = models.presentation || models.lab;
-    const mop = c.champ === 'cleaner' ? models.presentation?.mop : null;
-    const proc = !mop && model.startsWith('P:'), skel = SKEL.has(model), pal = look.palette || [0xffffff, 0xffffff];
-    this.mats = []; this.own = []; this.rig = null; let bones = {};
-    if (mop) {
-      this.model = SkeletonUtils.clone(mop.scene);
-      this.model.traverse(object => {
-        captureBone(bones, object);
-        if (!object.isMesh) return;
-        object.material = object.material.clone();
-        this.mats.push(object.material);
-      });
-      this.mopTool = this.model.getObjectByName('Tool_Mop');
-      this.bucketTool = this.model.getObjectByName('Tool_Bucket');
-      this.model.scale.setScalar(.82);
-    } else if (proc) {
-      const [, kind, variant] = model.split(':'); this.rig = new ProcRig(c.champ, kind, pal, variant); this.model = this.rig.model; this.mats.push(this.rig.mat); bones = this.rig.bones;
-    } else this.model = SkeletonUtils.clone((models.base[model] || models.base.Knight).scene);
-    const CK = 0.8; if (!mop) this.model.scale.set(CK * hs * ws * kw, CK * hs * kh, CK * hs * ws * kw);
-    this.root.add(this.model);
-    let hasHead = false;
-    if (!proc && !mop) {
-      const gmap = models.gray && models.gray[model];
-      const tint = new THREE.Color(1, 1, 1).lerp(new THREE.Color(pal[0]), skel ? 0.42 : gmap ? 0.8 : 0.5), capeTint = new THREE.Color(1, 1, 1).lerp(new THREE.Color(pal[1]), skel ? 0.5 : gmap ? 0.85 : 0.5);
-      this.model.traverse((o) => {
-        if (ITEM_NAMES.has(o.name)) o.visible = o.name === left; // the right-hand weapon is replaced by the champion's own prop (gear.js)
-        if (!skel && /_Hat$|Helmet$/.test(o.name)) o.visible = false; // base-model headwear is replaced by the champion's own hat
-        if (skel && /_Hat$|_Helmet$|_Hood$/.test(o.name)) hasHead = true; // skeleton keeps its own headwear: no gear hat on top
-        captureBone(bones, o);
-        if (o.isMesh) {
-          o.castShadow = true; o.receiveShadow = false; o.frustumCulled = false;
-          const eyes = /Eyes$/.test(o.name);
-          o.material = new THREE.MeshStandardMaterial({ map: (gmap && !ITEM_NAMES.has(o.name) ? gmap : o.material.map), color: eyes ? 0xffffff : /Cape$|Cloak$|Hood$/.test(o.name) ? capeTint : tint, roughness: 0.72, metalness: 0.0, envMapIntensity: 0.45, emissive: new THREE.Color(0) }); this.mats.push(o.material);
-        }
-      });
+
+    const look = def.look || {};
+    const pal = look.palette || [0xffffff, 0xffffff];
+    const profile = getChampionProfile(c.champ);
+    this._hasCustomProfile = !!profile;
+    const [hs, ws] = ROLE_SIZE[def.role] || [CHAMP_SCALE, 1];
+    const [kh, kw] = (profile && Array.isArray(profile.scale)) ? profile.scale : (SIZE_K[c.champ] || [1, 1]);
+    const archHint = (profile && profile.archetype) || (LOOK[c.champ] && LOOK[c.champ][0]) || 'A2_STRIKER';
+    const initLite = !!(models && models.lite);
+    const initRM = !!(models && models.reducedMotion);
+
+    this.mats = [];
+    this.own = [];
+    this._lite = initLite;
+    this._reducedMotion = initRM;
+
+    // Route all champions through the sculpted non-boxy ProcRig (3 PBR role materials).
+    this.rig = new ProcRig(c.champ, archHint, pal, '', { lite: initLite, reducedMotion: initRM });
+    this.model = this.rig.model;
+    for (let i = 0; i < this.rig.mats.length; i++) {
+      this.mats.push(this.rig.mats[i]);
     }
+    const bones = this.rig.bones;
+
+    const CK = 0.8;
+    this.model.scale.set(CK * hs * ws * kw, CK * hs * kh, CK * hs * ws * kw);
+    this.model.position.set(0, 0, 0); // Ground-pinned at y = 0.
+    this.root.add(this.model);
+
+    // Patch ALL 3 PBR role materials (matte, metal, accent) with Fresnel rim shader.
     this._rimUniforms = {
       uRimColor: { value: new THREE.Color(0xffffff) },
       uRimIntensity: { value: 0.0 },
     };
-    this.rimT = 0; this.rimDur = 0; this.rimPeak = 0;
-    for (const m of this.mats) patchChampRim(m, this._rimUniforms);
+    this.rimT = 0;
+    this.rimDur = 0;
+    this.rimPeak = 0;
+    for (let i = 0; i < this.mats.length; i++) {
+      patchChampRim(this.mats[i], this._rimUniforms);
+    }
+
+    // Unified 6-socket API contract.
     this.sockets = {
       head: bones.head || null,
       chest: bones.chest || null,
       hand_r: bones['handslot.r'] || null,
       hand_l: bones['handslot.l'] || null,
-      feet: this.root,
-      weapon_tip: null,
+      feet: bones.feet || this.root,
+      weapon_tip: bones.weapon_tip || null,
     };
-    this._weaponTipMop = null;
-    this._weaponTipBucket = null;
-    this.propMesh = null; this._propBasePos = null; this._propBaseRot = null; this._propAnim = { kind: '', t: 0, dur: 0 };
-    for (const [slot, bone] of [['hat', 'head'], ['prop', 'handslot.r'], ['outfit', 'chest']]) {
-      if (slot === 'hat' && hasHead) continue;
-      const geo = bones[bone] && gearGeometry(c.champ, look, slot); if (!geo) continue;
-      const mesh = new THREE.Mesh(geo, gearMaterial()); mesh.castShadow = true; mesh.frustumCulled = false; bones[bone].add(mesh); this.own.push(mesh);
-      if (slot === 'prop') { this.propMesh = mesh; this._propBasePos = mesh.position.clone(); this._propBaseRot = mesh.rotation.clone(); }
-    }
-    if (this.mopTool || this.bucketTool) {
-      if (this.mopTool) {
-        const tipMop = new THREE.Object3D();
-        tipMop.name = 'weapon_tip_mop';
-        computeLocalTip(this.mopTool, _tmpTip, 0, 0.65, 0.25);
-        tipMop.position.copy(_tmpTip);
-        this.mopTool.add(tipMop);
-        this._weaponTipMop = tipMop;
+
+    // Only attach fallback gear.js meshes for unregistered custom champions (never double-attach on bespoke profiles).
+    this.propMesh = null;
+    this._propBasePos = null;
+    this._propBaseRot = null;
+    this._propAnim = { kind: '', t: 0, dur: 0 };
+    if (!this._hasCustomProfile) {
+      const gMats = gearMaterials();
+      for (const [slot, boneKey] of [['hat', 'head'], ['prop', 'handslot.r'], ['outfit', 'chest']]) {
+        const bone = bones[boneKey];
+        if (!bone) continue;
+        const geo = gearGeometryPBR(c.champ, look, slot);
+        if (!geo) continue;
+        const mesh = new THREE.Mesh(geo, gMats);
+        mesh.castShadow = !initLite;
+        mesh.frustumCulled = false;
+        bone.add(mesh);
+        this.own.push(mesh);
+        if (slot === 'prop') {
+          this.propMesh = mesh;
+          this._propBasePos = mesh.position.clone();
+          this._propBaseRot = mesh.rotation.clone();
+          const tip = new THREE.Object3D();
+          tip.name = 'weapon_tip';
+          computeLocalTip(mesh, _tmpTip, 0, 0, 0.55);
+          tip.position.copy(_tmpTip);
+          mesh.add(tip);
+          this.sockets.weapon_tip = tip;
+        }
       }
-      if (this.bucketTool) {
-        const tipBucket = new THREE.Object3D();
-        tipBucket.name = 'weapon_tip_bucket';
-        computeLocalTip(this.bucketTool, _tmpTip, 0, 0.35, 0.2);
-        tipBucket.position.copy(_tmpTip);
-        this.bucketTool.add(tipBucket);
-        this._weaponTipBucket = tipBucket;
-      }
-      this.sockets.weapon_tip = this._weaponTipMop || this._weaponTipBucket || null;
-    } else if (this.propMesh) {
-      const tip = new THREE.Object3D();
-      tip.name = 'weapon_tip';
-      computeLocalTip(this.propMesh, _tmpTip, 0, 0, 0.55);
-      tip.position.copy(_tmpTip);
-      this.propMesh.add(tip);
-      this.sockets.weapon_tip = tip;
-    } else if (bones.weapon_tip) {
-      this.sockets.weapon_tip = bones.weapon_tip;
-    } else if (this.sockets.hand_r) {
-      const tip = new THREE.Object3D();
-      tip.name = 'weapon_tip';
-      tip.position.set(0, 0, 0.55);
-      this.sockets.hand_r.add(tip);
-      this.sockets.weapon_tip = tip;
-    }
-    if (look.vehicle) { // courier scooter under the feet, attached to this.model so it rotates with yaw
-      const geo = gearGeometry(c.champ, look, 'vehicle');
-      if (geo) {
-        const v = new THREE.Mesh(geo, gearMaterial());
-        const sx = this.model.scale.x || 1, sy = this.model.scale.y || 1, sz = this.model.scale.z || 1;
-        this.model.position.y = 0.16;
-        v.position.y = (0.1 - 0.16) / sy;
-        v.scale.set(0.8 / sx, 0.8 / sy, 0.8 / sz);
-        v.frustumCulled = false;
-        this.model.add(v);
-        this.own.push(v);
+      if (look.vehicle) {
+        const vGeo = gearGeometryPBR(c.champ, look, 'vehicle');
+        if (vGeo) {
+          const v = new THREE.Mesh(vGeo, gMats);
+          v.frustumCulled = false;
+          this.rig.vehicle.add(v);
+          this.own.push(v);
+        }
       }
     }
-    this.ring = new THREE.Mesh(new THREE.RingGeometry(0.34, 0.42, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: TEAM_COL[c.team] || TEAM_COL.neutral, transparent: true, opacity: 0.9, depthWrite: false, toneMapped: false }));
-    this.ring.position.y = 0.03; this.root.add(this.ring);
-    this.mixer = this.rig ? null : new THREE.AnimationMixer(this.model);
-    this.clips = mop ? mop.animations : models.clips;
-    this.act = {}; this.cur = null; this.busy = 0; this.dead = false; this.flashT = 0; this.atkRecoil = 0;
-    this._recoilDur = 0.16; this._recoilStr = 0; this._recoilMode = 0;
-    this.skillPoses = presentation?.poses[c.champ];
-    this.skillClips = mop ? null : presentation?.clips;
-    this._alpha = 1; this._buffs = ''; this._stanceCol = 0; this._hoverCol = 0;
-    this._hatId = ''; this.hatSprite = null; this._hatY = THREE.MathUtils.clamp(1.38 * (hs / CHAMP_SCALE) * kh, 1.24, 1.56);
-    this.px = c.x; this.py = c.y; this.yaw = c.team === 'blue' ? -0.7 : 2.4; this.faceYaw = undefined; this.speed = 0; this.moving = false; this.seq = c.action_seq || 0;
+
+    // Grounded soft contact shadow disc at y = 0.012 + team identification ring at y = 0.03.
+    const shTex = getSharedShadowTex();
+    this.shadowDisc = new THREE.Mesh(
+      getSharedShadowGeo(),
+      new THREE.MeshBasicMaterial({
+        map: shTex,
+        color: 0x060a12,
+        transparent: true,
+        opacity: shTex ? 0.72 : 0.32,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    this.shadowDisc.position.y = 0.012;
+    this.shadowDisc.renderOrder = 1;
+    this.root.add(this.shadowDisc);
+
+    this.ring = new THREE.Mesh(
+      getSharedRingGeo(),
+      new THREE.MeshBasicMaterial({
+        color: TEAM_COL[c.team] || TEAM_COL.neutral,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    this.ring.position.y = 0.03;
+    this.root.add(this.ring);
+
+    this.mixer = null;
+    this.clips = null;
+    this.act = {};
+    this.cur = null;
+    this.busy = 0;
+    this.dead = false;
+    this.flashT = 0;
+    this.atkRecoil = 0;
+    this._recoilDur = 0.16;
+    this._recoilStr = 0;
+    this._recoilMode = 0;
+    this.skillPoses = models && models.presentation && models.presentation.poses ? models.presentation.poses[c.champ] : null;
+    this.skillClips = null;
+
+    this._alpha = 1;
+    this._buffs = null; // null forces initial tag/stance sync on first update
+    this._kitTags = {};
+    this._explicitStance = undefined;
+    this._stanceKey = 'default';
+    this._stanceInited = false;
+    this._stanceCol = 0;
+    this._hoverCol = 0;
+    this._lastHp = Number.isFinite(c.hp) ? c.hp : -1;
+
+    // Pre-allocated animation context passed to rig.update (zero per-frame heap allocations).
+    this._animCtx = {
+      buffs: '',
+      cc: '',
+      recall: false,
+      recallP: 0,
+      yawVel: 0,
+      reducedMotion: initRM,
+      paused: false,
+    };
+
+    // Player-equipped store cosmetic hat override (floating vector badge; never doubles default hat geometry).
+    this._hatId = '';
+    this.hatSprite = null;
+    this._hatY = THREE.MathUtils.clamp(1.44 * (hs / CHAMP_SCALE) * kh, 1.28, 1.66);
+
+    this.px = Number.isFinite(c.x) ? c.x : 0;
+    this.py = Number.isFinite(c.y) ? c.y : 0;
+    this.yaw = c.team === 'blue' ? -0.7 : 2.4;
+    this.faceYaw = undefined;
+    this.speed = 0;
+    this.moving = false;
+    this.seq = c.action_seq || 0;
     this.team = c.team;
-    if (this.bucketTool) this.bucketTool.visible = false;
-    this.play(mop ? 'Mop_Idle' : 'Idle', 0);
+
+    this.play('Idle', 0);
   }
-  action(name) {
-    if (!this.mixer) return null;
-    let a = this.act[name];
-    if (!a) { const clip = this.clips.find((k) => k.name === name); if (!clip) return null; a = this.act[name] = this.mixer.clipAction(clip); }
-    return a;
+
+  action() {
+    return null;
   }
-  presentationAction(name) {
-    if (!this.mixer || !this.skillClips) return null;
-    if (!Object.hasOwn(this.act, name)) {
-      const source = this.skillClips.get(name);
-      const tracks = source?.tracks.filter(track =>
-        this.model.getObjectByName(THREE.PropertyBinding.parseTrackName(track.name).nodeName));
-      this.act[name] = tracks?.length ? this.mixer.clipAction(new THREE.AnimationClip(name, source.duration, tracks)) : null;
+
+  presentationAction() {
+    return null;
+  }
+
+  play(name, _fade = 0.15, { once = false } = {}) {
+    if (this.rig && !once) {
+      this.rig.mode = name;
     }
-    return this.act[name];
   }
-  play(name, fade = 0.15, { once = false, ts = 1 } = {}) {
-    if (this.rig) { if (!once) this.rig.mode = name; return; }
-    const a = this.action(name); if (!a) return;
-    if (this.cur === a && !once) { a.timeScale = ts; return; }
-    a.reset(); a.timeScale = ts; a.enabled = true;
-    if (once) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; } else a.setLoop(THREE.LoopRepeat, Infinity);
-    if (this.cur && this.cur !== a) a.crossFadeFrom(this.cur, fade, false);
-    a.play(); this.cur = a;
+
+  oneShot(name, _ts = 1.4, procKind = '') {
+    if (!this.rig || this.dead) return;
+    const k = procKind || (/Spell|Ranged/.test(name) ? 'cast_channel' : /Dodge/.test(name) ? 'cast_dash' : 'cast_sweep');
+    const dur = k === 'cast_dash' || k === 'dash' ? 0.36 : 0.44;
+    this.rig.once(k, dur);
+    this.busy = dur;
   }
-  oneShot(name, ts = 1.4, procKind = '') {
-    if (this.rig) {
-      if (this.dead) return;
-      const k = procKind || (/Spell|Ranged/.test(name) ? 'cast' : /Dodge/.test(name) ? 'dash' : 'swing');
-      this.rig.once(k, k === 'dash' ? 0.35 : 0.42);
-      this.busy = 0.4;
-      return;
+
+  triggerCast(slot, kind = '', dur) {
+    if (!this.rig || this.dead) return;
+    const s = typeof slot === 'string' ? slot.toLowerCase() : '';
+    const d = Number.isFinite(dur) ? Math.max(0.22, dur) : (s === 'r' ? 0.54 : 0.42);
+    if (kind) {
+      this.rig.triggerCast(kind, d, '');
+    } else if (s && 'qwer'.includes(s)) {
+      this.rig.triggerCast(s.toUpperCase(), d, s);
+    } else {
+      const wStyle = WEAPON_STYLE[this.champ] || (this.ranged ? 'channel' : 'chop');
+      this.rig.triggerCast(PROC_KIND_MAP[wStyle] || 'cast_channel', d, '');
     }
-    const a = this.action(name); if (!a || this.dead) return;
-    this.play(name, 0.06, { once: true, ts });
-    this.busy = Math.min(a.getClip().duration / ts, 0.9);
+    this.busy = d;
   }
+
+  setStance(stanceKey, opts = null) {
+    if (!this.rig) return;
+    this.rig.setStance(stanceKey, opts);
+    this._stanceKey = stanceKey || 'default';
+  }
+
+  setLite(bool) {
+    const next = !!bool;
+    if (next === this._lite) return;
+    this._lite = next;
+    if (this.rig) this.rig.setLite(next);
+    for (let i = 0; i < this.own.length; i++) {
+      this.own[i].castShadow = !next;
+    }
+  }
+
+  setReducedMotion(bool) {
+    const next = !!bool;
+    if (next === this._reducedMotion) return;
+    this._reducedMotion = next;
+    this._animCtx.reducedMotion = next;
+    if (this.rig) this.rig.setReducedMotion(next);
+  }
+
+  setQuality(settings) {
+    if (!settings) return;
+    const wantLite = !!(settings.lite || settings.lodMode === 'low');
+    this.setLite(wantLite);
+    if (settings.reducedMotion !== undefined) {
+      this.setReducedMotion(!!settings.reducedMotion);
+    }
+  }
+
   _triggerPropAnim(kind, dur = 0.36) {
     if (!this.propMesh || this.dead) return;
     this._propAnim.kind = kind || 'chop';
     this._propAnim.t = 0;
     this._propAnim.dur = dur;
   }
+
   _stepPropAnim(dt) {
     if (!this.propMesh || !this._propBasePos || !this._propBaseRot) return;
     const a = this._propAnim;
@@ -435,9 +669,12 @@ export class ChampView {
       this.propMesh.rotation.copy(this._propBaseRot);
       return;
     }
-    const p = a.t / a.dur, s = Math.sin(p * Math.PI);
-    const bp = this._propBasePos, br = this._propBaseRot;
-    let px = bp.x, py = bp.y, pz = bp.z, rx = br.x, ry = br.y, rz = br.z;
+    const p = a.t / a.dur;
+    const s = Math.sin(p * Math.PI);
+    const bp = this._propBasePos;
+    const br = this._propBaseRot;
+    let px = bp.x, py = bp.y, pz = bp.z;
+    let rx = br.x, ry = br.y, rz = br.z;
     switch (a.kind) {
       case 'thrust': pz += s * 0.26; rx += s * 0.55; break;
       case 'slam': py -= s * 0.08; rx += s * 0.95; break;
@@ -450,7 +687,14 @@ export class ChampView {
     this.propMesh.position.set(px, py, pz);
     this.propMesh.rotation.set(rx, ry, rz);
   }
-  flash() { this.flashT = 0.14; }
+
+  flash() {
+    this.flashT = 0.14;
+    if (this.rig && !this.dead) {
+      this.rig.triggerFlinch(0.65);
+    }
+  }
+
   pulseRim(colorHex, intensity = 1.4, durationSec = 0.35) {
     if (this.dead) return;
     if (colorHex && colorHex.isColor) this._rimUniforms.uRimColor.value.copy(colorHex);
@@ -464,6 +708,7 @@ export class ChampView {
     this.rimT = dur;
     this._rimUniforms.uRimIntensity.value = peak;
   }
+
   triggerCastRecoil(slot, strength = 0.45) {
     if (this.dead) return;
     const s = Number.isFinite(strength) ? THREE.MathUtils.clamp(strength, 0.05, 1.5) : 0.45;
@@ -473,15 +718,12 @@ export class ChampView {
     this._recoilStr = s;
     this._recoilMode = 1;
   }
+
   _resolveSocketNode(socketName) {
     const key = socketName || 'chest';
-    if (key === 'weapon_tip' && (this._weaponTipMop || this._weaponTipBucket)) {
-      if (this.bucketTool && this.bucketTool.visible && this._weaponTipBucket) return this._weaponTipBucket;
-      if (this._weaponTipMop) return this._weaponTipMop;
-      return this._weaponTipBucket;
-    }
     return this.sockets ? this.sockets[key] || null : null;
   }
+
   getSocketWorldPos(socketName, outVec3) {
     if (!outVec3) return false;
     const key = socketName || 'chest';
@@ -510,6 +752,7 @@ export class ChampView {
     );
     return true;
   }
+
   getSocketBasis(socketName, outPos, outDir) {
     const ok = outPos ? this.getSocketWorldPos(socketName, outPos) : true;
     if (outDir) {
@@ -522,42 +765,113 @@ export class ChampView {
     }
     return ok;
   }
+
   attack(tx, ty) {
     if (this.dead) return;
-    if (Number.isFinite(tx) && Number.isFinite(ty)) this.faceYaw = Math.atan2(tx - this.px, ty - this.py);
+    if (Number.isFinite(tx) && Number.isFinite(ty)) {
+      this.faceYaw = Math.atan2(tx - this.px, ty - this.py);
+    }
     const wStyle = WEAPON_STYLE[this.champ] || (this.ranged ? 'channel' : 'chop');
-    const pKind = PROC_KIND_MAP[wStyle] || (this.ranged ? 'cast' : 'swing');
-    const clip = this.mopTool ? (this.bucketTool?.visible ? 'Mop_Toss' : 'Mop_Sweep') :
-      this.ranged ? (this.def.role === 'Marksman' ? '1H_Ranged_Shoot' : 'Spellcast_Shoot') : '1H_Melee_Attack_Slice_Horizontal';
-    this.oneShot(clip, 2.0, pKind);
+    if (this.rig) {
+      this.rig.triggerAttack(null, 0.34);
+      this.busy = 0.34;
+    }
     this._triggerPropAnim(wStyle, 0.32);
     this.atkRecoil = 0.16;
     this._recoilDur = 0.16;
     this._recoilStr = 0;
     this._recoilMode = 0;
   }
+
   _applyBaseEmissive() {
-    if (this._hoverCol) { _tmpCol.setHex(this._hoverCol).multiplyScalar(0.38); for (const m of this.mats) m.emissive.copy(_tmpCol); }
-    else if (this._stanceCol) { _tmpCol.setHex(this._stanceCol).multiplyScalar(0.28); for (const m of this.mats) m.emissive.copy(_tmpCol); }
-    else { for (const m of this.mats) m.emissive.setRGB(0, 0, 0); }
+    const accentBase = this.rig ? this.rig._accentCol : null;
+    for (let i = 0; i < this.mats.length; i++) {
+      const m = this.mats[i];
+      if (m.userData && m.userData.isAccentRole && accentBase) {
+        if (this._hoverCol) {
+          _tmpCol.copy(accentBase).lerp(_tmpCol2.setHex(this._hoverCol), 0.42);
+          m.emissive.copy(_tmpCol);
+        } else {
+          m.emissive.copy(accentBase);
+        }
+      } else if (this._hoverCol) {
+        _tmpCol.setHex(this._hoverCol).multiplyScalar(0.36);
+        m.emissive.copy(_tmpCol);
+      } else if (this._stanceCol) {
+        _tmpCol.setHex(this._stanceCol).multiplyScalar(0.16);
+        m.emissive.copy(_tmpCol);
+      } else {
+        m.emissive.setRGB(0, 0, 0);
+      }
+    }
   }
+
   setHover(rel) {
     const col = rel === 'enemy' ? 0xff4a4a : rel === 'ally' ? 0x5fe36a : rel === 'neutral' ? 0xffd23f : 0;
     if (col === this._hoverCol) return;
     this._hoverCol = col;
     if (this.flashT <= 0) this._applyBaseEmissive();
   }
-  update(c, dt) {
-    const dx = c.x - this.px, dy = c.y - this.py, d = Math.hypot(dx, dy);
+
+  update(c, dt, srvNowArg) {
+    const dx = c.x - this.px;
+    const dy = c.y - this.py;
+    const d = Math.hypot(dx, dy);
     const tele = d > TELEPORT_PX;
     const v = dt > 0 && !tele ? d / dt : 0;
     this.speed += (v - this.speed) * Math.min(1, dt * 12);
-    this.px = c.x; this.py = c.y;
+    this.px = c.x;
+    this.py = c.y;
+
     if (d > 1.5 && !tele) this.faceYaw = Math.atan2(dx, dy);
-    if (this.faceYaw !== undefined) { let df = this.faceYaw - this.yaw; df = Math.atan2(Math.sin(df), Math.cos(df)); this.yaw += df * Math.min(1, dt * 14); }
-    this.root.position.set(c.x * S, 0, c.y * S); this.model.rotation.y = this.yaw;
-    if (c.dead && !this.dead) { this.dead = true; this.atkRecoil = 0; this._recoilMode = 0; this.rimT = 0; this.rimDur = 0; this.rimPeak = 0; this._rimUniforms.uRimIntensity.value = 0; this.play('Death_A', 0.1, { once: true }); }
-    else if (!c.dead && this.dead) { this.dead = false; this.cur = null; this.busy = 0; this.atkRecoil = 0; this._recoilMode = 0; this.play('Idle', 0.2); }
+    const prevYaw = this.yaw;
+    if (this.faceYaw !== undefined) {
+      let df = this.faceYaw - this.yaw;
+      df = Math.atan2(Math.sin(df), Math.cos(df));
+      this.yaw += df * Math.min(1, dt * 14);
+    }
+    let yawDelta = this.yaw - prevYaw;
+    yawDelta = Math.atan2(Math.sin(yawDelta), Math.cos(yawDelta));
+    const yawVel = dt > 1e-4 ? THREE.MathUtils.clamp(yawDelta / dt, -12, 12) : 0;
+
+    // Ground-pinned root at y = 0.
+    this.root.position.set(c.x * S, 0, c.y * S);
+    this.model.rotation.y = this.yaw;
+
+    // Death / Respawn transitions.
+    if (c.dead && !this.dead) {
+      this.dead = true;
+      this.atkRecoil = 0;
+      this._recoilMode = 0;
+      this.rimT = 0;
+      this.rimDur = 0;
+      this.rimPeak = 0;
+      this._rimUniforms.uRimIntensity.value = 0;
+      this._lastHp = 0;
+      this.play('Death_A', 0.1, { once: true });
+    } else if (!c.dead && this.dead) {
+      this.dead = false;
+      this.cur = null;
+      this.busy = 0;
+      this.atkRecoil = 0;
+      this._recoilMode = 0;
+      this._lastHp = Number.isFinite(c.hp) ? c.hp : -1;
+      this.play('Idle', 0.2);
+    }
+
+    // HP drop hit-flinch detection (zero allocations).
+    if (!this.dead && Number.isFinite(c.hp)) {
+      if (this._lastHp > 0 && c.hp < this._lastHp) {
+        const maxHp = c.maxHp > 0 ? c.maxHp : 500;
+        const dropFrac = (this._lastHp - c.hp) / maxHp;
+        if (dropFrac >= 0.015 && this.rig) {
+          this.rig.triggerFlinch(THREE.MathUtils.clamp(0.45 + dropFrac * 4.5, 0.45, 1.6));
+        }
+      }
+      this._lastHp = c.hp;
+    }
+
+    // Cast / attack lunge recoil offset.
     if (this.atkRecoil > 0 && !this.dead) {
       this.atkRecoil = Math.max(0, this.atkRecoil - dt);
       const dur = this._recoilDur > 0 ? this._recoilDur : 0.16;
@@ -579,93 +893,150 @@ export class ChampView {
       this.model.position.x = 0;
       this.model.position.z = 0;
     }
+
     this.ring.visible = !c.dead;
-    const bucket = this.mopTool && (c._stance || parseKitTags(c.buffs).stance) === 'bucket';
-    if (this.mopTool) this.mopTool.visible = !bucket;
-    if (this.bucketTool) this.bucketTool.visible = bucket;
-    if (this._weaponTipMop || this._weaponTipBucket) {
-      this.sockets.weapon_tip = (bucket && this._weaponTipBucket) ? this._weaponTipBucket : (this._weaponTipMop || this._weaponTipBucket);
-    }
-    if (!this.dead) {
-      if (c.action_seq !== this.seq) {
-        this.seq = c.action_seq; const slot = c.action;
-        if (slot && slot.length === 1 && 'qwer'.includes(slot)) {
-          const authored = this.skillPoses?.['qwer'.indexOf(slot)];
-          const wStyle = WEAPON_STYLE[this.champ] || (this.ranged ? 'channel' : 'chop');
-          const propKind = authored?.prop || (slot === 'q' ? wStyle : slot === 'w' ? 'raise' : slot === 'e' ? 'thrust' : (this.ranged ? 'channel' : 'spin'));
-          const pKind = authored?.proc || (slot === 'e' ? 'dash' : slot === 'w' ? 'raise' : slot === 'r' ? (this.ranged ? 'cast' : 'spin') : (PROC_KIND_MAP[wStyle] || 'swing'));
-          const mopClip = this.mopTool && ({
-            q: bucket ? 'Mop_Toss' : 'Mop_Sweep',
-            w: 'Mop_Switch',
-            e: bucket ? 'Mop_Bubble' : 'Mop_Slide',
-            r: bucket ? 'Mop_Flood' : 'Mop_Spin'
-          })[slot];
-          const clip = mopClip || (authored && this.presentationAction(authored.clip) ? authored.clip : SLOT_ANIM[this.ranged ? 'ranged' : 'melee'][slot]);
-          this.oneShot(clip, 1.5, pKind);
-          this._triggerPropAnim(propKind, slot === 'r' ? 0.52 : 0.38);
-        }
-      }
-      if (this.busy > 0) this.busy -= dt;
-      else {
-        const moving = this.moving ? this.speed > 25 : this.speed > 70; this.moving = moving;
-        if (moving) {
-          const walk = this.mopTool ? 'Mop_Walk' : this.presentationAction('Walking_B') ? 'Walking_B' : 'Running_A';
-          this.play(walk, 0.12, { ts: THREE.MathUtils.clamp(this.speed / 300, 0.7, 1.7) });
-        } else this.play(this.mopTool ? 'Mop_Idle' : this.presentationAction('Idle_B') ? 'Idle_B' : 'Idle', 0.2);
-      }
-    }
-    if (this.rig) this.rig.update(dt, this.speed, this.dead); else this.mixer.update(dt);
-    this._stepPropAnim(dt);
+    this.shadowDisc.visible = !c.dead;
+
     const tags = c.buffs || '';
-    const src = typeof window !== 'undefined' && window.__three && window.__three.source;
-    const st = src && src.state && src.state();
-    const me = st && st.champions && st.champions.get && st.champions.get(src.localId);
-    const isOwnTeam = !me || c.team === me.team;
-    const ghosted = !!c.stealthed || tags.includes('cc:untarget') || tags.includes('cc:ghost');
-    const bushHidden = !this.dead && !!c.inBush && isOwnTeam;
-    const wantA = ghosted ? 0.38 : bushHidden ? 0.48 : 1;
-    if (wantA !== this._alpha) {
-      this._alpha = wantA;
-      for (const m of this.mats) { m.transparent = wantA < 1; m.opacity = wantA; m.depthWrite = wantA >= 1; m.needsUpdate = true; }
-    }
-    const hatId = c.hat || '';
-    if (hatId !== this._hatId) {
-      this._hatId = hatId;
-      const emoji = HAT_EMOJI[hatId] || '';
-      if (emoji) {
-        if (!this.hatSprite) {
-          this.hatSprite = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: true, toneMapped: false }));
-          this.hatSprite.scale.set(0.42, 0.42, 1);
-          this.hatSprite.position.set(0, this._hatY, 0);
-          this.hatSprite.renderOrder = 15;
-          this.root.add(this.hatSprite);
-        }
-        this.hatSprite.material.map = hatTexture(emoji);
-        this.hatSprite.material.needsUpdate = true;
-      }
-    }
-    if (this.hatSprite) {
-      this.hatSprite.visible = !this.dead && !!HAT_EMOJI[this._hatId];
-      this.hatSprite.material.opacity = this._alpha;
-    }
-    if (tags !== this._buffs) {
+    const src = typeof window !== 'undefined' && window.__three ? window.__three.source : null;
+    const now = Number.isFinite(srvNowArg)
+      ? srvNowArg
+      : (src && typeof src.srvNow === 'function' ? src.srvNow() : Date.now());
+
+    // Live kit tags & stance synchronization (only re-parsed when buffs or explicit stance change).
+    if (tags !== this._buffs || c._stance !== this._explicitStance) {
       this._buffs = tags;
-      const st = parseKitTags(tags).stance || '';
-      const wantCol = STANCE_TINT[st] || 0;
+      this._explicitStance = c._stance;
+      this._kitTags = tags ? parseKitTags(tags) : {};
+      const wantStance = resolveDesiredStance(this.champ, c._stance, this._kitTags);
+      const changed = wantStance !== this._stanceKey;
+      if (changed || !this._stanceInited) {
+        const flourish = this._stanceInited && !this.dead && this.champ !== 'roadmap';
+        this._stanceInited = true;
+        this._stanceKey = wantStance;
+        if (this.rig) {
+          this.rig.setStance(wantStance, { flourish });
+          if (flourish) {
+            this.pulseRim(this.rig._accentCol, 1.15, 0.28);
+          }
+        }
+      }
+      const wantCol = STANCE_TINT[wantStance] || 0;
       if (wantCol !== this._stanceCol) {
         this._stanceCol = wantCol;
         if (this.flashT <= 0) this._applyBaseEmissive();
       }
     }
+
+    // Skill action triggers + locomotion state.
+    if (!this.dead) {
+      if (c.action_seq !== this.seq) {
+        this.seq = c.action_seq;
+        const slot = c.action;
+        if (slot && slot.length === 1 && 'qwer'.includes(slot)) {
+          const authored = this.skillPoses ? this.skillPoses['qwer'.indexOf(slot)] : null;
+          const dur = slot === 'r' ? 0.54 : 0.42;
+          this.triggerCast(slot, '', dur);
+          if (this.propMesh) {
+            const wStyle = WEAPON_STYLE[this.champ] || (this.ranged ? 'channel' : 'chop');
+            const propKind = (authored && authored.prop) || (slot === 'q' ? wStyle : slot === 'w' ? 'raise' : slot === 'e' ? 'thrust' : (this.ranged ? 'channel' : 'spin'));
+            this._triggerPropAnim(propKind, slot === 'r' ? 0.52 : 0.38);
+          }
+        }
+      }
+      if (this.busy > 0) this.busy = Math.max(0, this.busy - dt);
+      else {
+        const moving = this.moving ? this.speed > 25 : this.speed > 70;
+        this.moving = moving;
+        this.play(moving ? 'Running_A' : 'Idle', moving ? 0.12 : 0.2);
+      }
+    }
+
+    // Populate pre-allocated animCtx for CC, slow, silence, recall, yaw velocity, and reduced motion.
+    const animCtx = this._animCtx;
+    const slowedByTimer = (c.slowUntil || 0) > now;
+    const silencedByTimer = (c.silencedUntil || 0) > now;
+    let effBuffs = tags;
+    if (slowedByTimer && (!effBuffs || !effBuffs.includes('cc:slow'))) {
+      effBuffs = effBuffs ? `${effBuffs},cc:slow` : 'cc:slow';
+    }
+    if (silencedByTimer && (!effBuffs || !effBuffs.includes('cc:silence'))) {
+      effBuffs = effBuffs ? `${effBuffs},cc:silence` : 'cc:silence';
+    }
+    const recalling = !this.dead && ((c.recallUntil || 0) > now || (!!tags && tags.includes('recall')));
+    animCtx.buffs = effBuffs;
+    animCtx.cc = this.dead ? '' : resolveCcState(c, tags, now);
+    animCtx.recall = recalling;
+    animCtx.recallP = (recalling && (c.recallUntil || 0) > now)
+      ? THREE.MathUtils.clamp(1 - (c.recallUntil - now) / RECALL_MS, 0, 1)
+      : 0;
+    animCtx.yawVel = yawVel;
+    animCtx.reducedMotion = this._reducedMotion;
+    animCtx.paused = dt <= 0;
+
+    if (this.rig) {
+      this.rig.update(dt, this.speed, this.dead, animCtx);
+    }
+    this._stepPropAnim(dt);
+
+    // Stealth / untargetable / friendly bush translucency across all 3 PBR materials.
+    const st = src && src.state && src.state();
+    const me = st && st.champions && st.champions.get && st.champions.get(src.localId);
+    const isOwnTeam = !me || c.team === me.team;
+    const ghosted = !!c.stealthed || (!!tags && (tags.includes('cc:untarget') || tags.includes('cc:ghost')));
+    const bushHidden = !this.dead && !!c.inBush && isOwnTeam;
+    const wantA = ghosted ? 0.38 : bushHidden ? 0.48 : 1;
+    if (wantA !== this._alpha) {
+      this._alpha = wantA;
+      for (let i = 0; i < this.mats.length; i++) {
+        const m = this.mats[i];
+        m.transparent = wantA < 1;
+        m.opacity = wantA;
+        m.depthWrite = wantA >= 1;
+        m.needsUpdate = true;
+      }
+    }
+
+    // Optional store cosmetic hat override (only when player explicitly equips a non-default store hat).
+    const hatId = c.hat || '';
+    if (hatId !== this._hatId) {
+      this._hatId = hatId;
+      if (HAT_INFO[hatId]) {
+        const tex = hatBadgeTexture(hatId);
+        if (tex) {
+          if (!this.hatSprite) {
+            this.hatSprite = new THREE.Sprite(
+              new THREE.SpriteMaterial({ transparent: true, depthTest: true, toneMapped: false })
+            );
+            this.hatSprite.scale.set(0.38, 0.38, 1);
+            this.hatSprite.position.set(0, this._hatY, 0);
+            this.hatSprite.renderOrder = 15;
+            this.root.add(this.hatSprite);
+          }
+          this.hatSprite.material.map = tex;
+          this.hatSprite.material.needsUpdate = true;
+        }
+      }
+    }
+    if (this.hatSprite) {
+      this.hatSprite.visible = !this.dead && !!HAT_INFO[this._hatId];
+      this.hatSprite.material.opacity = this._alpha;
+    }
+
+    // Hit flash override + restoration of per-role base emissive.
     if (this.flashT > 0) {
       this.flashT -= dt;
       if (this.flashT <= 0) {
         this._applyBaseEmissive();
       } else {
         const k = Math.max(0, this.flashT / 0.14) * 0.9;
-        for (const m of this.mats) m.emissive.setRGB(k, k * 0.8, k * 0.7);
+        for (let i = 0; i < this.mats.length; i++) {
+          this.mats[i].emissive.setRGB(k, k * 0.8, k * 0.7);
+        }
       }
     }
+
+    // Quadratic Fresnel rim decay across all 3 PBR materials.
     if (this.rimT > 0) {
       this.rimT = Math.max(0, this.rimT - dt);
       const frac = this.rimDur > 0 ? this.rimT / this.rimDur : 0;
@@ -677,12 +1048,22 @@ export class ChampView {
       }
     }
   }
+
   dispose() {
-    if (this.mixer) this.mixer.stopAllAction(); if (this.rig) this.rig.dispose();
-    for (const m of this.mats) m.dispose(); // (proc geometry is cached in proc.js)
-    for (const g of this.own) g.parent && g.parent.remove(g); // gear geometry / material are shared + cached (gear.js)
-    this.ring.geometry.dispose(); this.ring.material.dispose();
-    if (this.hatSprite) { this.hatSprite.material.dispose(); this.root.remove(this.hatSprite); this.hatSprite = null; }
-    this.root.parent && this.root.parent.remove(this.root);
+    if (this.mixer) this.mixer.stopAllAction();
+    if (this.rig) this.rig.dispose(); // disposes all 3 PBR role materials; shared geometries live in proc cache
+    for (let i = 0; i < this.own.length; i++) {
+      const g = this.own[i];
+      if (g.parent) g.parent.remove(g);
+    }
+    this.own.length = 0;
+    this.ring.material.dispose();
+    this.shadowDisc.material.dispose();
+    if (this.hatSprite) {
+      this.hatSprite.material.dispose();
+      this.root.remove(this.hatSprite);
+      this.hatSprite = null;
+    }
+    if (this.root.parent) this.root.parent.remove(this.root);
   }
 }

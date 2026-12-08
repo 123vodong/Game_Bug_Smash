@@ -1,6 +1,8 @@
-// world/ground.js - sculpted terrain: splat-blended PBR textures, sunken river basin,
-// plateau cliff drop-off + corner alcoves, translucent flowing data-stream river, and floor pads.
+// world/ground.js - layered Cyber-Office floor, sunken cooling-channel river,
+// beveled Mid crosswalk cable trays, and merged architectural floor inlays.
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MAP_W, LANES, LANE_WIDTH, BASE_RADIUS, CAMPS, EPIC_SPOTS, RIVER, RIVER_PATH, FOUNTAIN, distToSeg } from '../../../shared/moba/map.js';
 
 export const S = 0.01; // mirrors Renderer.js scale
@@ -8,12 +10,32 @@ export const TEAM_COL = { blue: 0x39a8ff, red: 0xff4d5e, neutral: 0xffd23f };
 export const asset = (rel) => new URL('../../../three/assets/' + rel, import.meta.url).href;
 
 export function disposeTree(obj) {
+  const seenTex = new Set();
+  const seenMat = new Set();
+  const seenGeo = new Set();
   obj.traverse((o) => {
-    if (o.geometry) o.geometry.dispose();
+    if (o.geometry && !seenGeo.has(o.geometry)) {
+      seenGeo.add(o.geometry);
+      o.geometry.dispose();
+    }
     const mats = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];
     for (const m of mats) {
-      for (const k of Object.keys(m)) { const v = m[k]; if (v && v.isTexture) v.dispose(); }
-      if (m.userData && m.userData.uniforms) for (const u of Object.values(m.userData.uniforms)) if (u.value && u.value.isTexture) u.value.dispose();
+      if (!m || seenMat.has(m)) continue;
+      seenMat.add(m);
+      for (const k of Object.keys(m)) {
+        const v = m[k];
+        if (v && v.isTexture && !seenTex.has(v)) { seenTex.add(v); v.dispose(); }
+      }
+      const uSets = [m.uniforms, m.userData && m.userData.uniforms];
+      for (const us of uSets) {
+        if (!us) continue;
+        for (const u of Object.values(us)) {
+          if (u && u.value && u.value.isTexture && !seenTex.has(u.value)) {
+            seenTex.add(u.value);
+            u.value.dispose();
+          }
+        }
+      }
       m.dispose();
     }
   });
@@ -21,8 +43,13 @@ export function disposeTree(obj) {
 }
 
 const loader = new THREE.TextureLoader();
-let _dummy = null;
-function dummyTex() { return _dummy || (_dummy = (() => { const t = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1); t.needsUpdate = true; return t; })()); }
+function makeDummyTex() {
+  const t = new THREE.DataTexture(new Uint8Array([128, 128, 255, 220]), 1, 1);
+  t.colorSpace = THREE.NoColorSpace;
+  t.needsUpdate = true;
+  return t;
+}
+
 export function tex(rel, srgb, aniso) {
   const t = loader.load(asset(rel));
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
@@ -36,6 +63,7 @@ const smoothstep = (e0, e1, x) => {
   const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
   return t * t * (3 - 2 * t);
 };
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 function distToRiver(px, pz) {
   const pts = RIVER_PATH && RIVER_PATH.length >= 2 ? RIVER_PATH : [RIVER.from, RIVER.to];
@@ -81,22 +109,250 @@ export function terrainHeight(wx, wz, world) {
   return -0.32 * inRiver * midBridge * endFade;
 }
 
-/** Region masks: R = lane carpet, G = base pad, B = river. */
-function makeSplat(world, W, H) {
-  const N = 1024, kx = N / W, ky = N / H, k = Math.sqrt(kx * ky);
+// ── Deterministic Procedural PBR Texture Baking (Zero Runtime Network Fetches) ──
+
+function hash2i(ix, iy, seed) {
+  let h = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041);
+  h = (h ^ (h >>> 13)) | 0;
+  h = Math.imul(h, 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function periodicNoise(u, v, period, seed) {
+  const fx = u * period, fy = v * period;
+  const x0 = Math.floor(fx), y0 = Math.floor(fy);
+  const tx = fx - x0, ty = fy - y0;
+  const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+  const ix0 = ((x0 % period) + period) % period;
+  const iy0 = ((y0 % period) + period) % period;
+  const ix1 = (ix0 + 1) % period;
+  const iy1 = (iy0 + 1) % period;
+  const a = hash2i(ix0, iy0, seed);
+  const b = hash2i(ix1, iy0, seed);
+  const c = hash2i(ix0, iy1, seed);
+  const d = hash2i(ix1, iy1, seed);
+  return (a + (b - a) * sx) + ((c + (d - c) * sx) - (a + (b - a) * sx)) * sy;
+}
+
+function periodicFbm(u, v, basePeriod, octaves, seed) {
+  let sum = 0, amp = 0.5, norm = 0, per = basePeriod;
+  for (let o = 0; o < octaves; o++) {
+    sum += periodicNoise(u, v, per, seed + o * 31) * amp;
+    norm += amp;
+    amp *= 0.5;
+    per *= 2;
+  }
+  return sum / norm;
+}
+
+function finalizeDataTex(data, size, srgb, aniso) {
+  const t = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.anisotropy = aniso;
+  t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  t.needsUpdate = true;
+  return t;
+}
+
+function bakeNormalRoughFromHeight(heights, roughs, size, strength, aniso) {
+  const data = new Uint8Array(size * size * 4);
+  const mask = size - 1;
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1) & mask, yp = (y + 1) & mask;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1) & mask, xp = (x + 1) & mask;
+      const dx = (heights[y * size + xp] - heights[y * size + xm]) * strength;
+      const dy = (heights[yp * size + x] - heights[ym * size + x]) * strength;
+      let nx = -dx, ny = -dy, nz = 1.0;
+      const inv = 1 / Math.hypot(nx, ny, nz);
+      nx *= inv; ny *= inv; nz *= inv;
+      const idx = (y * size + x) * 4;
+      data[idx] = Math.round((nx * 0.5 + 0.5) * 255);
+      data[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      data[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      data[idx + 3] = Math.round(clamp01(roughs[y * size + x]) * 255);
+    }
+  }
+  return finalizeDataTex(data, size, false, aniso);
+}
+
+/**
+ * 2x2 raised-floor data-center server tiles: beveled seams, corner hex bolts,
+ * cold-aisle vent sub-tile louvers, and anti-static micro-grain.
+ */
+function bakeRaisedTile(size, aniso, needNormal) {
+  const diff = new Uint8Array(size * size * 4);
+  const heights = needNormal ? new Float32Array(size * size) : null;
+  const roughs = needNormal ? new Float32Array(size * size) : null;
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    const tv = (v * 2) % 1;
+    const cellY = v < 0.5 ? 0 : 1;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const tu = (u * 2) % 1;
+      const cellX = u < 0.5 ? 0 : 1;
+      const edge = Math.min(tu, 1 - tu, tv, 1 - tv);
+      const seam = 1 - smoothstep(0.012, 0.032, edge);
+      const bevel = smoothstep(0.022, 0.038, edge) * (1 - smoothstep(0.038, 0.068, edge));
+
+      // Corner hex-bolt dimples
+      const bx = Math.min(Math.abs(tu - 0.085), Math.abs(tu - 0.915));
+      const by = Math.min(Math.abs(tv - 0.085), Math.abs(tv - 0.915));
+      const boltD = Math.hypot(bx, by);
+      const bolt = 1 - smoothstep(0.016, 0.028, boltD);
+
+      // Perforated cold-aisle vent grate in quadrant (1, 0)
+      let vent = 0;
+      if (cellX === 1 && cellY === 0 && tu > 0.20 && tu < 0.80 && tv > 0.20 && tv < 0.80) {
+        const slot = Math.abs(((tv * 16) % 1) - 0.5);
+        const rib = Math.abs(((tu * 4) % 1) - 0.5);
+        if (slot < 0.24 && rib < 0.42) vent = 1;
+      }
+
+      const panelVar = ((cellX ^ cellY) ? 0.035 : -0.02);
+      const grain = (periodicFbm(u, v, 8, 2, 101) - 0.5) * 0.08 + (hash2i(x, y, 7) - 0.5) * 0.03;
+      const shade = clamp01(0.56 + panelVar + grain + bevel * 0.12 - seam * 0.34 - bolt * 0.18 - vent * 0.24);
+
+      const idx = (y * size + x) * 4;
+      diff[idx] = Math.round(shade * 224);
+      diff[idx + 1] = Math.round(shade * 236);
+      diff[idx + 2] = Math.round(shade * 250);
+      diff[idx + 3] = 255;
+
+      if (needNormal) {
+        const p = y * size + x;
+        heights[p] = 0.5 + grain * 0.22 + bevel * 0.18 - seam * 0.65 - bolt * 0.35 - vent * 0.38;
+        roughs[p] = clamp01(0.84 - bevel * 0.34 - bolt * 0.22 + seam * 0.12 + grain * 0.18);
+      }
+    }
+  }
+  return {
+    diff: finalizeDataTex(diff, size, true, aniso),
+    norm: needNormal ? bakeNormalRoughFromHeight(heights, roughs, size, 2.2, aniso) : makeDummyTex(),
+  };
+}
+
+/**
+ * Brushed office corridor concrete & heavy server-bay deck plating:
+ * offset architectural expansion slabs, subtle aggregate weave, and flush cable-grate ribs.
+ */
+function bakeDeckTile(size, aniso, needNormal) {
+  const diff = new Uint8Array(size * size * 4);
+  const heights = needNormal ? new Float32Array(size * size) : null;
+  const roughs = needNormal ? new Float32Array(size * size) : null;
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    const row = Math.floor(v * 2);
+    const tv = (v * 2) % 1;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const uOff = (u + row * 0.5) % 1;
+      const tu = (uOff * 2) % 1;
+      const edge = Math.min(tu, 1 - tu, tv, 1 - tv);
+      const joint = 1 - smoothstep(0.010, 0.026, edge);
+      const lip = smoothstep(0.018, 0.032, edge) * (1 - smoothstep(0.032, 0.056, edge));
+
+      // Subtle directional brushed weave + concrete aggregate
+      const macro = (periodicFbm(u, v, 6, 3, 211) - 0.5) * 0.12;
+      const brush = (periodicNoise(u * 1.0, v * 0.25, 32, 307) - 0.5) * 0.04;
+      const micro = (hash2i(x, y, 19) - 0.5) * 0.03;
+
+      // Subtle recessed deck tread bar along slab center
+      let rib = 0;
+      if (tv > 0.44 && tv < 0.56 && tu > 0.14 && tu < 0.86) {
+        const dash = ((tu * 14) % 1);
+        if (dash > 0.22 && dash < 0.78) rib = 0.5;
+      }
+
+      const slabTint = ((row + Math.floor(uOff * 2)) & 1) ? 0.028 : -0.02;
+      const shade = clamp01(0.62 + slabTint + macro + brush + micro + lip * 0.09 - joint * 0.28 + rib * 0.05);
+
+      const idx = (y * size + x) * 4;
+      diff[idx] = Math.round(shade * 238);
+      diff[idx + 1] = Math.round(shade * 242);
+      diff[idx + 2] = Math.round(shade * 248);
+      diff[idx + 3] = 255;
+
+      if (needNormal) {
+        const p = y * size + x;
+        heights[p] = 0.5 + macro * 0.24 + brush * 0.14 + lip * 0.14 - joint * 0.55 + rib * 0.18;
+        roughs[p] = clamp01(0.80 - lip * 0.28 - rib * 0.16 + macro * 0.18);
+      }
+    }
+  }
+  return {
+    diff: finalizeDataTex(diff, size, true, aniso),
+    norm: needNormal ? bakeNormalRoughFromHeight(heights, roughs, size, 1.9, aniso) : makeDummyTex(),
+  };
+}
+
+/**
+ * Packed seamless water flow & ripple texture (256x256):
+ * R = base fBm wave height, G/B = divergence-free curl flow XY, A = high-freq ripple/foam detail.
+ */
+function bakeFlowNoise(size = 256) {
+  const pot = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      pot[y * size + x] = periodicFbm(x / size, v, 4, 3, 509);
+    }
+  }
+  const data = new Uint8Array(size * size * 4);
+  const mask = size - 1;
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    const ym = (y - 1) & mask, yp = (y + 1) & mask;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const xm = (x - 1) & mask, xp = (x + 1) & mask;
+      const dPdx = (pot[y * size + xp] - pot[y * size + xm]) * 6.0;
+      const dPdy = (pot[yp * size + x] - pot[ym * size + x]) * 6.0;
+      const fx = clamp01(dPdy * 0.5 + 0.5);
+      const fy = clamp01(-dPdx * 0.5 + 0.5);
+      const wave = periodicFbm(u, v, 6, 3, 613);
+      const ripple = periodicFbm(u, v, 14, 2, 719);
+      const idx = (y * size + x) * 4;
+      data[idx] = Math.round(clamp01(wave) * 255);
+      data[idx + 1] = Math.round(fx * 255);
+      data[idx + 2] = Math.round(fy * 255);
+      data[idx + 3] = Math.round(clamp01(ripple) * 255);
+    }
+  }
+  return finalizeDataTex(data, size, false, 1);
+}
+
+// ── Region Splat Map ──
+
+/**
+ * Region masks:
+ * R = lane corridor (0.0..0.82) + narrow recessed centerline conduit ridge (0.88..1.0)
+ * G = base deck (0.0..0.82) + radial fountain-to-lane conduit spokes (0.88..1.0)
+ * B = cooling-channel river + epic coves
+ */
+function makeSplat(world, W, H, lite) {
+  const N = lite ? 512 : 1024;
+  const kx = N / W, ky = N / H, k = Math.sqrt(kx * ky);
   const cv = document.createElement('canvas'); cv.width = cv.height = N;
   const g = cv.getContext('2d');
   g.fillStyle = '#000'; g.fillRect(0, 0, N, N);
   g.globalCompositeOperation = 'lighter';
   g.lineCap = 'round'; g.lineJoin = 'round';
-  g.filter = 'blur(4px)';
+  g.filter = lite ? 'blur(2px)' : 'blur(4px)';
+
   if (is5v5(world)) {
     const rPts = RIVER_PATH && RIVER_PATH.length >= 2 ? RIVER_PATH : [RIVER.from, RIVER.to];
     const grad = g.createLinearGradient(rPts[0].x * kx, rPts[0].y * ky, rPts[rPts.length - 1].x * kx, rPts[rPts.length - 1].y * ky);
     grad.addColorStop(0.0, 'rgba(0,0,255,0)');
     grad.addColorStop(0.14, 'rgba(0,0,255,1)');
     grad.addColorStop(0.45, 'rgba(0,0,255,0.92)');
-    grad.addColorStop(0.50, 'rgba(0,0,255,0.22)');
+    grad.addColorStop(0.50, 'rgba(0,0,255,0.20)');
     grad.addColorStop(0.55, 'rgba(0,0,255,0.92)');
     grad.addColorStop(0.86, 'rgba(0,0,255,1)');
     grad.addColorStop(1.0, 'rgba(0,0,255,0)');
@@ -104,44 +360,131 @@ function makeSplat(world, W, H) {
     g.beginPath();
     rPts.forEach((p, i) => (i ? g.lineTo(p.x * kx, p.y * ky) : g.moveTo(p.x * kx, p.y * ky)));
     g.stroke();
+
     for (const ep of Object.values(EPIC_SPOTS)) {
-      g.fillStyle = 'rgba(0,0,255,0.85)';
+      g.fillStyle = 'rgba(0,0,255,0.86)';
       g.beginPath(); g.arc(ep.x * kx, ep.y * ky, 275 * k, 0, Math.PI * 2); g.fill();
     }
-    g.strokeStyle = '#ff0000'; g.lineWidth = LANE_WIDTH * k * 1.25;
+
+    // Pass 1: lane corridor body (~0.80 red)
+    g.strokeStyle = 'rgb(204,0,0)';
+    g.lineWidth = LANE_WIDTH * k * 1.26;
     for (const pts of Object.values(LANES)) {
-      g.beginPath(); pts.forEach((p, i) => (i ? g.lineTo(p.x * kx, p.y * ky) : g.moveTo(p.x * kx, p.y * ky))); g.stroke();
+      g.beginPath();
+      pts.forEach((p, i) => (i ? g.lineTo(p.x * kx, p.y * ky) : g.moveTo(p.x * kx, p.y * ky)));
+      g.stroke();
     }
-    g.filter = 'blur(6px)';
+    // Pass 2: crisp narrow recessed centerline conduit (~+51 red -> 255)
+    g.filter = lite ? 'blur(1px)' : 'blur(1.6px)';
+    g.strokeStyle = 'rgb(56,0,0)';
+    g.lineWidth = LANE_WIDTH * k * 0.16;
+    for (const pts of Object.values(LANES)) {
+      g.beginPath();
+      pts.forEach((p, i) => (i ? g.lineTo(p.x * kx, p.y * ky) : g.moveTo(p.x * kx, p.y * ky)));
+      g.stroke();
+    }
+
+    // Base decks (~0.80 green) + radial base-to-lane conduit spokes (~+55 green -> 255)
+    g.filter = lite ? 'blur(3px)' : 'blur(6px)';
     for (const f of [FOUNTAIN.blue, FOUNTAIN.red]) {
-      g.fillStyle = '#00ff00'; g.beginPath(); g.arc(f.x * kx, f.y * ky, BASE_RADIUS * k * 0.92, 0, Math.PI * 2); g.fill();
+      g.fillStyle = 'rgb(0,204,0)';
+      g.beginPath(); g.arc(f.x * kx, f.y * ky, BASE_RADIUS * k * 0.92, 0, Math.PI * 2); g.fill();
+    }
+    g.filter = lite ? 'blur(1px)' : 'blur(1.8px)';
+    g.strokeStyle = 'rgb(0,56,0)';
+    g.lineWidth = 42 * k;
+    for (const [f, laneEnds] of [
+      [FOUNTAIN.blue, [LANES.top[0], LANES.mid[0], LANES.bot[0]]],
+      [FOUNTAIN.red, [LANES.top[LANES.top.length - 1], LANES.mid[LANES.mid.length - 1], LANES.bot[LANES.bot.length - 1]]],
+    ]) {
+      for (const end of laneEnds) {
+        g.beginPath();
+        g.moveTo(f.x * kx, f.y * ky);
+        g.lineTo(end.x * kx, end.y * ky);
+        g.stroke();
+      }
     }
   } else {
-    g.fillStyle = '#ff0000'; g.fillRect(0, 0, N, N);
-    g.filter = 'blur(6px)';
+    g.fillStyle = 'rgb(196,0,0)'; g.fillRect(0, 0, N, N);
+    g.filter = lite ? 'blur(3px)' : 'blur(6px)';
     const f = world.fountain && world.fountain.blue;
-    if (f && f.x >= 0 && f.y >= 0) { g.fillStyle = '#00ff00'; g.beginPath(); g.arc(f.x * kx, f.y * ky, 260 * k, 0, Math.PI * 2); g.fill(); }
+    if (f && f.x >= 0 && f.y >= 0) {
+      g.fillStyle = 'rgb(0,204,0)';
+      g.beginPath(); g.arc(f.x * kx, f.y * ky, 260 * k, 0, Math.PI * 2); g.fill();
+    }
   }
+
   const t = new THREE.CanvasTexture(cv);
-  t.flipY = false; t.colorSpace = THREE.NoColorSpace; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true;
+  t.flipY = false;
+  t.colorSpace = THREE.NoColorSpace;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
   return t;
 }
 
-const GROUND_FRAG_HEAD = `
-varying vec3 vWPos;
-uniform sampler2D tSplat, tCarpet, tMud, tMetal, nCarpet, nMud, nMetal;
-uniform float uTime, uTeamSplit, uLow;
-uniform vec2 uWorld;
-vec3 gW; float gLane, gJ, gBase, gRiver;
-`;
+// ── Geometry Merge Helpers (for Pads & River Architecture) ──
 
-function makeRiverWater(world, uniforms) {
+function prepGeo(geo, hex) {
+  const g = geo.index ? geo.toNonIndexed() : geo;
+  if (g !== geo) geo.dispose();
+  if (g.attributes.uv) g.deleteAttribute('uv');
+  if (!g.attributes.normal) g.computeVertexNormals();
+  const c = new THREE.Color(hex);
+  const n = g.attributes.position.count;
+  const col = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    col[i * 3] = c.r;
+    col[i * 3 + 1] = c.g;
+    col[i * 3 + 2] = c.b;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
+}
+
+function makeBoxPart(w, h, d, x, y, z, hex, ry = 0, rx = 0, rz = 0) {
+  const g = new THREE.BoxGeometry(w, h, d);
+  if (rx) g.rotateX(rx);
+  if (rz) g.rotateZ(rz);
+  if (ry) g.rotateY(ry);
+  g.translate(x, y, z);
+  return prepGeo(g, hex);
+}
+
+function makeRingPart(rIn, rOut, segs, x, y, z, hex, ry = 0) {
+  const g = new THREE.RingGeometry(rIn, rOut, segs);
+  g.rotateX(-Math.PI / 2);
+  if (ry) g.rotateY(ry);
+  g.translate(x, y, z);
+  return prepGeo(g, hex);
+}
+
+function makeCylPart(rTop, rBot, h, segs, x, y, z, hex, ry = 0) {
+  const g = new THREE.CylinderGeometry(rTop, rBot, h, segs);
+  if (ry) g.rotateY(ry);
+  g.translate(x, y, z);
+  return prepGeo(g, hex);
+}
+
+function mergeIntoMesh(parts, material, name) {
+  if (!parts.length) return null;
+  const geo = mergeGeometries(parts, false);
+  for (const p of parts) p.dispose();
+  const m = new THREE.Mesh(geo, material);
+  m.name = name;
+  return m;
+}
+
+// ── Cooling-Channel River Water (1 Draw Call, 2-Phase Curl-Flowmap, NaN-Safe) ──
+
+function makeRiverWater(world, uniforms, tFlowNoise, lite) {
   const W = ((world && world.w) || MAP_W) * S;
   const H = ((world && world.h) || MAP_W) * S;
   const pts = (RIVER_PATH && RIVER_PATH.length >= 2 ? RIVER_PATH : [RIVER.from, RIVER.to]).map((p) => [p.x * S, p.y * S]);
-  const SEGS = 56;
-  const wid = RIVER.width * S * 1.54;
-  // Resample smooth polyline & compute cumulative arc lengths for continuous curved river ribbon
+  const SEGS = lite ? 36 : 64;
+  const COLS = lite ? 6 : 10;
+  const WATER_Y = -0.09;
+  const wid = RIVER.width * S * 1.56;
+
   const sampleAt = (u) => {
     const f = Math.max(0, Math.min(1, u)) * (pts.length - 1);
     const i = Math.min(pts.length - 2, Math.floor(f));
@@ -150,22 +493,26 @@ function makeRiverWater(world, uniforms) {
     const z = pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t;
     const tx = pts[i + 1][0] - pts[i][0], tz = pts[i + 1][1] - pts[i][1];
     const tl = Math.hypot(tx, tz) || 1;
-    // Widen subtly into the Baron/Dragon epic coves
     const dDead = Math.hypot(x - EPIC_SPOTS.deadline.x * S, z - EPIC_SPOTS.deadline.y * S);
     const dGold = Math.hypot(x - EPIC_SPOTS.golden.x * S, z - EPIC_SPOTS.golden.y * S);
-    const hw = wid * 0.5 + Math.max(Math.exp(-(dDead * dDead) / 14), Math.exp(-(dGold * dGold) / 14)) * 0.95;
+    const hw = wid * 0.5 + Math.max(Math.exp(-(dDead * dDead) / 14), Math.exp(-(dGold * dGold) / 14)) * 1.05;
     return { x, z, nx: -tz / tl, nz: tx / tl, hw };
   };
-  const pos = [], uvs = [], idx = [];
-  const COLS = 6;
+
+  const pos = [], uvs = [], depths = [], idx = [];
   for (let i = 0; i <= SEGS; i++) {
     const u = i / SEGS;
     const s = sampleAt(u);
     for (let j = 0; j <= COLS; j++) {
       const v = j / COLS;
       const off = (v - 0.5) * 2 * s.hw;
-      pos.push(s.x + s.nx * off, -0.025, s.z + s.nz * off);
+      const wx = s.x + s.nx * off;
+      const wz = s.z + s.nz * off;
+      const bedY = terrainHeight(wx, wz, world);
+      const normDepth = clamp01((WATER_Y - bedY) / 0.23);
+      pos.push(wx, WATER_Y, wz);
       uvs.push(u, v);
+      depths.push(normDepth);
     }
   }
   for (let i = 0; i < SEGS; i++) {
@@ -174,146 +521,387 @@ function makeRiverWater(world, uniforms) {
       idx.push(a, c, b, b, c, d);
     }
   }
+
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setAttribute('aDepth', new THREE.Float32BufferAttribute(depths, 1));
   geo.setIndex(idx);
   geo.computeVertexNormals();
 
   const mat = new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
-    toneMapped: false,
+    toneMapped: true,
     uniforms: {
       uTime: uniforms.uTime,
+      uLow: uniforms.uLow,
+      tFlowNoise: { value: tFlowNoise },
       uCenter: { value: new THREE.Vector2(W * 0.5, H * 0.5) },
+      uSunDir: { value: new THREE.Vector3(-9, 17, 6).normalize() },
     },
     vertexShader: `
+      attribute float aDepth;
       varying vec2 vUv;
       varying vec3 vWPos;
+      varying float vDepth;
       void main() {
         vUv = uv;
+        vDepth = aDepth;
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vWPos = wp.xyz;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }`,
     fragmentShader: `
+      precision highp float;
       varying vec2 vUv;
       varying vec3 vWPos;
+      varying float vDepth;
       uniform float uTime;
+      uniform float uLow;
+      uniform sampler2D tFlowNoise;
       uniform vec2 uCenter;
+      uniform vec3 uSunDir;
+
       void main() {
-        float bank = smoothstep(0.0, 0.24, vUv.y) * (1.0 - smoothstep(0.76, 1.0, vUv.y));
-        float ends = smoothstep(0.0, 0.14, vUv.x) * (1.0 - smoothstep(0.86, 1.0, vUv.x));
+        float bankMask = smoothstep(0.0, 0.20, vUv.y) * (1.0 - smoothstep(0.80, 1.0, vUv.y));
+        float endMask = smoothstep(0.0, 0.12, vUv.x) * (1.0 - smoothstep(0.88, 1.0, vUv.x));
         float distMid = abs((vWPos.x - uCenter.x) + (vWPos.z - uCenter.y)) * 0.7071;
-        float bridgeMask = smoothstep(1.0, 2.55, distMid);
+        float bridgeMask = smoothstep(1.15, 2.65, distMid);
+        float depth = clamp(vDepth, 0.0, 1.0);
+
+        vec2 rUv = vec2(vUv.x * 6.5, vUv.y * 1.65);
+        float wave = 0.5;
+        float ripple = 0.5;
+        float spec = 0.0;
+
+        if (uLow > 0.5) {
+          vec4 fn = texture2D(tFlowNoise, rUv + vec2(-uTime * 0.14, 0.0));
+          wave = fn.r;
+          ripple = fn.a;
+        } else {
+          // 2-phase curl-flowmap advection (seamless loop, zero stretch pop)
+          float phase0 = fract(uTime * 0.18);
+          float phase1 = fract(uTime * 0.18 + 0.5);
+          float blend = abs(2.0 * phase0 - 1.0);
+
+          vec2 flow = (texture2D(tFlowNoise, rUv * 0.45).gb * 2.0 - 1.0) * 0.20;
+          vec2 dirUv0 = rUv + vec2(-uTime * 0.14, 0.0);
+          vec2 dirUv1 = rUv * 1.42 + vec2(-uTime * 0.19, 0.07);
+
+          vec4 s0 = texture2D(tFlowNoise, dirUv0 - flow * phase0);
+          vec4 s1 = texture2D(tFlowNoise, dirUv0 - flow * phase1 + vec2(0.37, 0.19));
+          wave = mix(s0.r, s1.r, blend);
+
+          vec4 r0 = texture2D(tFlowNoise, dirUv1 + flow * phase0 * 0.65);
+          vec4 r1 = texture2D(tFlowNoise, dirUv1 + flow * phase1 * 0.65 + vec2(0.23, 0.61));
+          ripple = mix(r0.a, r1.a, blend);
+
+          // Procedural normal perturbation from dual-scrolling ripple gradients (NaN-safe)
+          float hX = texture2D(tFlowNoise, dirUv0 + vec2(0.03, 0.0) - flow * phase0).r;
+          float hZ = texture2D(tFlowNoise, dirUv0 + vec2(0.0, 0.03) - flow * phase0).r;
+          vec3 wNorm = normalize(vec3((wave - hX) * 1.45, 1.0, (wave - hZ) * 1.45) + vec3(1e-5));
+          vec3 viewDir = normalize(cameraPosition - vWPos + vec3(1e-5));
+          vec3 halfDir = normalize(uSunDir + viewDir + vec3(1e-5));
+          float specDot = max(0.0, dot(wNorm, halfDir));
+          spec = pow(max(0.0001, specDot), 28.0) * (0.28 + ripple * 0.24);
+        }
+
+        // Depth-tinted cooling-channel gradient: shallow cyan-teal banks -> deep coolant channel
+        vec3 shallowCol = vec3(0.09, 0.44, 0.54);
+        vec3 deepCol = vec3(0.035, 0.19, 0.29);
+        vec3 col = mix(shallowCol, deepCol, smoothstep(0.08, 0.85, depth));
+
+        // Subsurface directional data-packet current shimmer (strictly < 0.72 linear)
         float across = abs(vUv.y - 0.5) * 2.0;
-        float flow = fract(vUv.x * 18.0 - uTime * 0.55 + across * 0.45 + sin(vUv.y * 8.0 + uTime) * 0.08);
-        float chev = smoothstep(0.0, 0.08, flow) * (1.0 - smoothstep(0.12, 0.3, flow));
-        float shimmer = 0.5 + 0.5 * sin(vUv.x * 32.0 + uTime * 1.4 + vUv.y * 9.0);
-        vec3 deep = vec3(0.06, 0.38, 0.52);
-        vec3 stream = vec3(0.22, 0.80, 0.96);
-        vec3 col = mix(deep, stream, chev * 0.65 + shimmer * 0.16);
-        float alpha = bank * ends * (0.18 + 0.82 * bridgeMask) * (0.58 + chev * 0.24);
+        float packetPhase = fract(vUv.x * 16.0 - uTime * 0.48 + across * 0.35 + (wave - 0.5) * 0.22);
+        float packet = smoothstep(0.0, 0.06, packetPhase) * (1.0 - smoothstep(0.09, 0.24, packetPhase));
+        float centerLane = 1.0 - smoothstep(0.20, 0.75, across);
+        col += vec3(0.11, 0.46, 0.56) * (packet * 0.42 * centerLane + ripple * 0.08);
+
+        // Crisp animated shoreline foam hugging concrete banks & Mid bridge abutments
+        float shoreZone = (1.0 - smoothstep(0.06, 0.36, depth)) * smoothstep(0.01, 0.07, depth);
+        float bridgeShore = smoothstep(2.85, 1.55, distMid) * smoothstep(1.05, 1.65, distMid);
+        float foamNoise = smoothstep(0.36, 0.68, wave * 0.65 + ripple * 0.35);
+        float foam = clamp((shoreZone * 0.95 + bridgeShore * 0.65) * (0.45 + foamNoise * 0.75), 0.0, 1.0);
+        col = mix(col, vec3(0.46, 0.74, 0.80), foam * 0.72);
+
+        // Controlled specular glint + strict HDR ceiling (< 0.82 so bloom never washes river)
+        col += vec3(0.42, 0.68, 0.76) * spec * (0.4 + 0.6 * depth);
+        col = min(col, vec3(0.82));
+
+        float baseAlpha = mix(0.48, 0.86, smoothstep(0.08, 0.85, depth));
+        float alpha = bankMask * endMask * bridgeMask * clamp(baseAlpha + foam * 0.22, 0.0, 0.92);
+        if (alpha < 0.01) discard;
         gl_FragColor = vec4(col, alpha);
       }`,
   });
+
   const water = new THREE.Mesh(geo, mat);
   water.name = 'river-water';
   water.renderOrder = 2;
   return water;
 }
 
-/** -> Mesh; mesh.userData.uniforms.uTime is advanced by the caller. */
+// ── Beveled Mid Crosswalk Cable Trays & Submerged River Conduits (1 Draw Call, High Only) ──
+
+function makeRiverArchitecture(world) {
+  const W = ((world && world.w) || MAP_W) * S;
+  const H = ((world && world.h) || MAP_W) * S;
+  const cx = W * 0.5, cz = H * 0.5;
+  const parts = [];
+
+  const C_CONCRETE = 0x3b4856;
+  const C_STEEL = 0x5c6e80;
+  const C_DARK = 0x1d2630;
+  const C_CYAN_CABLE = 0x2a7ea8;
+  const C_AMBER_CABLE = 0xa87534;
+  const C_SUB_PIPE = 0x203542;
+  const C_SUB_RIB = 0x2f4e5e;
+
+  // 1. Mid-lane crosswalk flanking curbs & low-profile perforated cable-tray rails
+  // Mid lane runs SW->NE (dir (+0.707, -0.707)); river runs NW->SE (dir (+0.707, +0.707)).
+  // Place curb rails outside LANE_WIDTH corridor (half-width = 1.60 + 0.36 clearance = 1.96 along river axis).
+  const diag = Math.SQRT1_2;
+  const railOffset = LANE_WIDTH * S * 0.5 + 0.36; // 1.96 units off Mid centerline
+  const bridgeSpan = 6.2; // spans across river trough width
+  const yawMid = Math.PI * 0.25; // +X local aligns with (+0.707, -0.707) SW->NE
+
+  for (const side of [-1, 1]) {
+    const rx = cx + side * railOffset * diag;
+    const rz = cz + side * railOffset * diag;
+    // Beveled concrete abutment curb (low profile: y <= 0.14 so champions are never occluded)
+    parts.push(makeBoxPart(bridgeSpan, 0.14, 0.34, rx, 0.04, rz, C_CONCRETE, yawMid));
+    parts.push(makeBoxPart(bridgeSpan + 0.16, 0.04, 0.22, rx, 0.13, rz, C_STEEL, yawMid));
+    // Side-mounted cable tray rail facing the cooling channel
+    const trayOff = railOffset + side * 0.24;
+    const tx = cx + side * trayOff * diag;
+    const tz = cz + side * trayOff * diag;
+    parts.push(makeBoxPart(bridgeSpan - 0.4, 0.08, 0.18, tx, 0.06, tz, C_DARK, yawMid));
+    // Bundled fiber-optic cables riding inside tray
+    parts.push(makeBoxPart(bridgeSpan - 0.5, 0.04, 0.05, tx - side * 0.03 * diag, 0.11, tz - side * 0.03 * diag, C_CYAN_CABLE, yawMid));
+    parts.push(makeBoxPart(bridgeSpan - 0.5, 0.04, 0.04, tx + side * 0.04 * diag, 0.11, tz + side * 0.04 * diag, C_AMBER_CABLE, yawMid));
+
+    // Anchor stanchion piers at each end of the bridge curb
+    for (const end of [-1, 1]) {
+      const px = rx + end * (bridgeSpan * 0.46) * diag;
+      const pz = rz - end * (bridgeSpan * 0.46) * diag;
+      parts.push(makeBoxPart(0.36, 0.22, 0.42, px, 0.09, pz, C_STEEL, yawMid));
+      parts.push(makeBoxPart(0.24, 0.05, 0.28, px, 0.21, pz, side < 0 ? C_CYAN_CABLE : C_AMBER_CABLE, yawMid));
+    }
+  }
+
+  // 2. Submerged stepping-stone baffles & coolant conduit ribs along riverbed (below WATER_Y = -0.09)
+  const pts = (RIVER_PATH && RIVER_PATH.length >= 2 ? RIVER_PATH : [RIVER.from, RIVER.to]).map((p) => [p.x * S, p.y * S]);
+  for (let i = 1; i < pts.length - 1; i++) {
+    const x = pts[i][0], z = pts[i][1];
+    const distMid = Math.abs(x + z - (W + H) * 0.5) * diag;
+    if (distMid < 3.4) continue; // skip under Mid bridge
+    const bedY = terrainHeight(x, z, world);
+    if (bedY > -0.18) continue;
+    const tx = pts[i + 1][0] - pts[i - 1][0];
+    const tz = pts[i + 1][1] - pts[i - 1][1];
+    const yaw = Math.atan2(-tz, tx);
+    // Submerged twin coolant pipes + transverse baffle stepping stones
+    parts.push(makeBoxPart(2.2, 0.08, 0.24, x, bedY + 0.04, z, C_SUB_PIPE, yaw));
+    parts.push(makeBoxPart(0.46, 0.10, 1.55, x, bedY + 0.05, z, C_SUB_RIB, yaw));
+  }
+
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.52,
+    metalness: 0.42,
+    flatShading: true,
+  });
+  const mesh = mergeIntoMesh(parts, mat, 'river-architecture');
+  if (mesh) {
+    mesh.receiveShadow = true;
+    mesh.castShadow = false;
+  }
+  return mesh;
+}
+
+// ── Layered Cyber-Office Ground Mesh ──
+
+const GROUND_FRAG_HEAD = `
+varying vec3 vWPos;
+uniform sampler2D tSplat, tTile, tDeck, nTile, nDeck, tFlowNoise;
+uniform float uTime, uTeamSplit, uLow;
+uniform vec2 uWorld;
+float gLane, gJ, gBase, gRiver, gLaneEdge, gConduit, gBaseSpoke, gWet, gRedSide, gEdgeBlend;
+vec2 gUv;
+`;
+
+/** -> Mesh; mesh.userData.uniforms.uTime and .uLow are updated by world/index.js. */
 export function makeGround(world, aniso = 8, lite = false) {
-  const W = (world && world.w) || MAP_W, H = (world && world.h) || MAP_W;
+  const W = (world && world.w) || MAP_W;
+  const H = (world && world.h) || MAP_W;
   const apron = is5v5(world) ? 48 : 24;
+  const texSize = lite ? 256 : 512;
+
+  const tileSet = bakeRaisedTile(texSize, aniso, !lite);
+  const deckSet = bakeDeckTile(texSize, aniso, !lite);
+  const flowNoise = bakeFlowNoise(lite ? 128 : 256);
+
   const uniforms = {
-    tSplat: { value: makeSplat(world, W, H) },
-    tCarpet: { value: tex('tex/dirty_carpet_diff.jpg', true, aniso) },
-    tMud: { value: tex('tex/mud_forest_diff.jpg', true, aniso) },
-    tMetal: { value: tex('tex/metal_plate_diff.jpg', true, aniso) },
-    nCarpet: { value: lite ? dummyTex() : tex('tex/dirty_carpet_nor_gl.jpg', false, aniso) },
-    nMud: { value: lite ? dummyTex() : tex('tex/mud_forest_nor_gl.jpg', false, aniso) },
-    nMetal: { value: lite ? dummyTex() : tex('tex/metal_plate_nor_gl.jpg', false, aniso) },
-    uLow: { value: lite ? 1 : 0 }, uTime: { value: 0 }, uWorld: { value: new THREE.Vector2(W * S, H * S) }, uTeamSplit: { value: is5v5(world) ? 1 : 0 },
+    tSplat: { value: makeSplat(world, W, H, lite) },
+    tTile: { value: tileSet.diff },
+    tDeck: { value: deckSet.diff },
+    nTile: { value: tileSet.norm },
+    nDeck: { value: deckSet.norm },
+    tFlowNoise: { value: flowNoise },
+    uLow: { value: lite ? 1 : 0 },
+    uTime: { value: 0 },
+    uWorld: { value: new THREE.Vector2(W * S, H * S) },
+    uTeamSplit: { value: is5v5(world) ? 1 : 0 },
   };
-  const mat = lite ? new THREE.MeshLambertMaterial({ color: 0xffffff }) : new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.02 });
+
+  const mat = lite
+    ? new THREE.MeshLambertMaterial({ color: 0xffffff })
+    : new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, metalness: 0.04 });
   mat.userData.uniforms = uniforms;
+
   mat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, uniforms);
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', '#include <common>\n' + GROUND_FRAG_HEAD)
       .replace('#include <map_fragment>', `
-        vec2 suv = clamp(vWPos.xz / uWorld, vec2(0.0), vec2(1.0));
+        vec2 suv = clamp(vWPos.xz / max(uWorld, vec2(0.0001)), vec2(0.0), vec2(1.0));
         vec4 sp = texture2D(tSplat, suv);
         vec2 edgeDelta = max(max(-vWPos.xz, vWPos.xz - uWorld), vec2(0.0));
         float outside = max(edgeDelta.x, edgeDelta.y);
-        float edgeBlend = smoothstep(0.0, 4.5, outside);
-        gBase = sp.g;
-        gLane = sp.r * (1.0 - gBase);
+        gEdgeBlend = smoothstep(0.0, 4.2, outside);
+
+        // Decode splat channels: R = lane + centerline ridge, G = base + radial spokes, B = river
+        gBase = smoothstep(0.04, 0.72, sp.g);
+        gBaseSpoke = smoothstep(0.84, 0.96, sp.g) * (1.0 - gEdgeBlend);
+        float rawLane = sp.r * (1.0 - gBase);
+        gLane = smoothstep(0.05, 0.68, rawLane);
+        float laneCenter = smoothstep(0.85, 0.96, sp.r) * (1.0 - gBase) * (1.0 - gEdgeBlend);
+        gConduit = max(laneCenter, gBaseSpoke);
+        gLaneEdge = smoothstep(0.08, 0.28, rawLane) * (1.0 - smoothstep(0.48, 0.76, rawLane)) * (1.0 - gEdgeBlend);
         gRiver = sp.b * (1.0 - gBase) * (1.0 - gLane);
         gJ = clamp(1.0 - gBase - gLane - gRiver, 0.0, 1.0);
-        vec2 uv = vec2(vWPos.x, -vWPos.z);
-        vec3 cC, cM, cB;
+        gRedSide = smoothstep(-2.0, 2.0, vWPos.x - vWPos.z) * uTeamSplit;
+        gWet = smoothstep(-0.015, -0.24, vWPos.y) * (1.0 - gEdgeBlend);
+        gUv = vec2(vWPos.x, -vWPos.z);
+
+        // Dual-scale procedural sampling (desktop) vs single-tap (low)
+        vec3 sTile, sDeck;
         if (uLow > 0.5) {
-          cC = texture2D(tCarpet, uv * 0.30).rgb * vec3(1.12, 1.14, 0.94) * 1.65 + vec3(0.14, 0.15, 0.10);
-          cM = texture2D(tMud, uv * 0.24).rgb * vec3(0.86, 1.08, 0.72) * 1.58 + vec3(0.08, 0.12, 0.05);
-          cB = texture2D(tMetal, uv * 0.35).rgb * vec3(0.95, 1.02, 1.04) * 1.55 + vec3(0.08, 0.10, 0.11);
+          sTile = texture2D(tTile, gUv * 0.36).rgb;
+          sDeck = texture2D(tDeck, gUv * 0.32).rgb;
         } else {
-          cC = mix(texture2D(tCarpet, uv * 0.30).rgb, texture2D(tCarpet, uv * 0.071 + 0.31).rgb, 0.45) * vec3(1.12, 1.14, 0.94) * 1.65 + vec3(0.14, 0.15, 0.10);
-          cM = mix(texture2D(tMud, uv * 0.24).rgb, texture2D(tMud, uv * 0.057 + 0.17).rgb, 0.5) * vec3(0.86, 1.08, 0.72) * 1.58 + vec3(0.08, 0.12, 0.05);
-          cB = mix(texture2D(tMetal, uv * 0.35).rgb, texture2D(tMetal, uv * 0.09).rgb, 0.4) * vec3(0.95, 1.02, 1.04) * 1.55 + vec3(0.08, 0.10, 0.11);
+          sTile = mix(texture2D(tTile, gUv * 0.36).rgb, texture2D(tTile, gUv * 0.09 + vec2(0.23, 0.17)).rgb, 0.32);
+          sDeck = mix(texture2D(tDeck, gUv * 0.32).rgb, texture2D(tDeck, gUv * 0.082 + vec2(0.31, 0.19)).rgb, 0.38);
         }
-        float redSide = step(vWPos.z, vWPos.x) * uTeamSplit;
-        cB *= mix(vec3(0.76, 1.04, 1.32), vec3(1.32, 0.84, 0.80), redSide);
-        vec3 riverBed = cM * vec3(0.24, 0.42, 0.50) + vec3(0.04, 0.14, 0.20);
-        vec3 albedo = cC * gLane + cM * gJ + cB * gBase + riverBed * gRiver;
-        float laneEdge = smoothstep(0.08, 0.32, gLane) * (1.0 - smoothstep(0.52, 0.82, gLane));
-        float weave = (smoothstep(0.43, 0.5, abs(fract(uv.x * 0.42) - 0.5))
-          + smoothstep(0.43, 0.5, abs(fract(uv.y * 0.42) - 0.5))) * 0.5;
-        albedo += vec3(0.32, 0.24, 0.10) * laneEdge * (0.34 + weave * 0.16);
-        float jungleMottle = sin(uv.x * 0.37) * sin(uv.y * 0.29) * 0.5 + 0.5;
-        albedo *= 1.0 - gJ * jungleMottle * 0.055;
-        float noiseFade = 0.92 + 0.08 * sin(vWPos.x * 0.57 + sin(vWPos.z * 0.31));
-        vec3 outskirts = cM * vec3(0.42, 0.48, 0.44) * noiseFade;
-        outskirts *= 1.0 - smoothstep(8.0, 44.0, outside) * 0.46;
-        albedo = mix(albedo, outskirts, edgeBlend);
-        gLane *= 1.0 - edgeBlend; gBase *= 1.0 - edgeBlend; gRiver *= 1.0 - edgeBlend;
-        gJ = mix(gJ, 1.0, edgeBlend);
-        diffuseColor.rgb = albedo;`)
+
+        // Biome linear albedo calibration (restrained luminance so units & VFX pop cleanly)
+        // 1. Dark Server-Room Jungle: charcoal anti-static raised floor tiles
+        vec3 cJungle = sTile * vec3(0.42, 0.48, 0.54) + vec3(0.022, 0.028, 0.036);
+        float aisleVar = 0.95 + 0.05 * sin(gUv.x * 0.42) * sin(gUv.y * 0.38);
+        cJungle *= aisleVar;
+
+        // 2. Brushed Office Corridor Lanes: crisp contrast above jungle
+        vec3 laneTone = mix(vec3(0.62, 0.68, 0.76), vec3(0.70, 0.62, 0.65), gRedSide * 0.55);
+        vec3 cLane = sDeck * laneTone + vec3(0.055, 0.062, 0.072);
+
+        // 3. Blue Startup Campus vs Red Legacy Wing Base Decks
+        vec3 baseTint = mix(vec3(0.48, 0.64, 0.82), vec3(0.76, 0.48, 0.52), gRedSide);
+        vec3 cBase = mix(sDeck, sTile, 0.35) * baseTint + vec3(0.032, 0.040, 0.050);
+
+        // 4. Sunken Cooling-Channel Basalt Bed
+        vec3 cRiverBed = sTile * vec3(0.18, 0.32, 0.40) + vec3(0.02, 0.055, 0.075);
+
+        vec3 albedo = cLane * gLane + cJungle * gJ + cBase * gBase + cRiverBed * gRiver;
+
+        // Brushed-metal lane curbs with subtle dashed routing ticks
+        float dashTick = smoothstep(0.35, 0.46, abs(fract((vWPos.x + vWPos.z) * 0.45) - 0.5));
+        vec3 curbCol = mix(vec3(0.24, 0.30, 0.37), vec3(0.34, 0.38, 0.44), dashTick);
+        albedo = mix(albedo, curbCol, gLaneEdge * 0.72);
+
+        // Recessed glass floor-conduit cavity along lane centerlines & base spokes
+        albedo = mix(albedo, albedo * 0.44 + vec3(0.02, 0.03, 0.04), gConduit * 0.85);
+
+        // Wet embankment ambient-occlusion darkening along sunken river drop-off
+        albedo *= 1.0 - gWet * 0.24;
+
+        // Outer sunken server-courtyard drop-off (desaturated deep slate-navy into fog)
+        float chasmShade = 0.92 + 0.08 * sin(vWPos.x * 0.48 + sin(vWPos.z * 0.31));
+        vec3 outskirtsCol = (sTile * vec3(0.15, 0.19, 0.24) + vec3(0.015, 0.022, 0.030)) * chasmShade;
+        outskirtsCol *= 1.0 - smoothstep(6.0, 42.0, outside) * 0.48;
+        albedo = mix(albedo, outskirtsCol, gEdgeBlend);
+
+        gLane *= 1.0 - gEdgeBlend;
+        gBase *= 1.0 - gEdgeBlend;
+        gRiver *= 1.0 - gEdgeBlend;
+        gJ = mix(gJ, 1.0, gEdgeBlend);
+        diffuseColor.rgb = albedo;
+      `)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        roughnessFactor = mix(roughnessFactor, 0.28, gRiver); roughnessFactor = mix(roughnessFactor, 0.55, gBase);`)
+        if (uLow < 0.5) {
+          float rTile = texture2D(nTile, gUv * 0.36).a;
+          float rDeck = texture2D(nDeck, gUv * 0.32).a;
+          float sampledR = mix(rTile, rDeck, clamp(gLane + gBase, 0.0, 1.0));
+          roughnessFactor = mix(0.76, 0.90, sampledR);
+          roughnessFactor = mix(roughnessFactor, 0.42, gLaneEdge);
+          roughnessFactor = mix(roughnessFactor, 0.20, gConduit);
+          roughnessFactor = mix(roughnessFactor, 0.54, gBase * 0.6);
+          roughnessFactor = mix(roughnessFactor, 0.32, gWet);
+          roughnessFactor = mix(roughnessFactor, 0.88, gEdgeBlend);
+        }
+      `)
+      .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
+        metalnessFactor = clamp(0.04 + gLaneEdge * 0.46 + gBase * 0.16 + gConduit * 0.20, 0.0, 0.65) * (1.0 - gEdgeBlend);
+      `)
       .replace('#include <normal_fragment_maps>', `
         if (uLow < 0.5) {
-        vec3 nC = texture2D(nCarpet, uv * 0.30).xyz * 2.0 - 1.0;
-        vec3 nM = texture2D(nMud, uv * 0.24).xyz * 2.0 - 1.0;
-        vec3 nB = texture2D(nMetal, uv * 0.35).xyz * 2.0 - 1.0;
-        vec3 nm = normalize(nC * gLane + nM * gJ + nB * gBase + vec3(0.0, 0.0, 1.0) * gRiver);
-        nm.xy *= 0.85; nm = normalize(nm);
-        vec3 nWorld = vec3(nm.x, nm.z, -nm.y);
-        normal = normalize((viewMatrix * vec4(nWorld, 0.0)).xyz);
-        }`)
+          vec3 nT = texture2D(nTile, gUv * 0.36).xyz * 2.0 - 1.0;
+          vec3 nD = texture2D(nDeck, gUv * 0.32).xyz * 2.0 - 1.0;
+          vec3 nm = nD * (gLane + gBase) + nT * gJ + vec3(0.0, 0.0, 1.0) * (gRiver + gEdgeBlend * 0.35);
+          nm.xy *= 0.82 * (1.0 - gEdgeBlend * 0.65);
+          nm = normalize(nm + vec3(0.0, 0.0, 1e-4));
+          vec3 vT = normalize((viewMatrix * vec4(1.0, 0.0, 0.0, 0.0)).xyz + vec3(1e-5));
+          vec3 vB = normalize((viewMatrix * vec4(0.0, 0.0, -1.0, 0.0)).xyz + vec3(1e-5));
+          normal = normalize(normal + (vT * nm.x + vB * nm.y) * 0.68 + vec3(1e-5));
+        }
+      `)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
         {
-          float along = (vWPos.x + vWPos.z) * 0.7071, across = (vWPos.z - vWPos.x) * 0.7071;
-          float f = fract(along * 0.55 - uTime * 0.55 + sin(across * 3.1 + uTime) * 0.12 + abs(across) * 0.35);
-          float stripe = smoothstep(0.0, 0.07, f) * (1.0 - smoothstep(0.10, 0.28, f));
-          float edge = smoothstep(0.55, 1.0, sp.b);
-          vec3 wcol = vec3(0.08, 0.42, 0.75) * (0.08 + stripe * 0.85);
-          totalEmissiveRadiance += wcol * gRiver * mix(0.35, 0.85, edge);
-          vec2 gp = abs(fract(uv * 0.5) - 0.5);
-          float line = 1.0 - smoothstep(0.0, 0.02, min(gp.x, gp.y));
-          totalEmissiveRadiance += mix(vec3(0.1, 0.45, 1.0), vec3(1.0, 0.2, 0.25), redSide) * line * gBase * 0.06;
-        }`);
+          // Recessed lane & base conduit scrolling data-packet dashes (clamped <= 0.38 linear)
+          vec3 teamTint = mix(vec3(0.14, 0.56, 0.90), vec3(0.90, 0.24, 0.30), gRedSide);
+          float flowCoord = (vWPos.x - vWPos.z) * 0.7071;
+          float dirSign = mix(1.0, -1.0, gRedSide);
+          float pkt = fract(flowCoord * 0.58 - uTime * 0.44 * dirSign);
+          float dash = smoothstep(0.0, 0.08, pkt) * (1.0 - smoothstep(0.16, 0.36, pkt));
+          vec3 conduitGlow = teamTint * gConduit * (0.12 + dash * 0.28);
+
+          // Subtle server-deck circuit grid seams in Blue/Red bases
+          vec2 gp = abs(fract(gUv * 0.5) - 0.5);
+          float gridLine = 1.0 - smoothstep(0.0, 0.018, min(gp.x, gp.y));
+          vec3 baseGrid = teamTint * gridLine * gBase * 0.085;
+
+          // Subtle submerged cooling-trough guide pulse visible under water
+          float rAlong = (vWPos.x + vWPos.z) * 0.7071;
+          float rAcross = (vWPos.z - vWPos.x) * 0.7071;
+          float rf = fract(rAlong * 0.45 - uTime * 0.36 + abs(rAcross) * 0.22);
+          float rPulse = smoothstep(0.0, 0.08, rf) * (1.0 - smoothstep(0.14, 0.32, rf));
+          vec3 riverBedGlow = vec3(0.06, 0.34, 0.48) * gRiver * (0.06 + rPulse * 0.16);
+
+          vec3 floorEmit = min(conduitGlow + baseGrid + riverBedGlow, vec3(0.42));
+          totalEmissiveRadiance += floorEmit * (1.0 - gEdgeBlend);
+        }
+      `);
   };
-  const segs = is5v5(world) ? (lite ? 64 : 112) : 24;
+
+  const segs = is5v5(world) ? (lite ? 48 : 92) : 24;
   const geo = new THREE.PlaneGeometry(W * S + apron * 2, H * S + apron * 2, segs, segs);
   geo.rotateX(-Math.PI / 2);
-  geo.translate(W * S / 2, 0, H * S / 2);
+  geo.translate(W * S * 0.5, 0, H * S * 0.5);
   const posAttr = geo.attributes.position;
   for (let i = 0; i < posAttr.count; i++) {
     const wx = posAttr.getX(i), wz = posAttr.getZ(i);
@@ -322,36 +910,122 @@ export function makeGround(world, aniso = 8, lite = false) {
   geo.computeVertexNormals();
 
   const m = new THREE.Mesh(geo, mat);
+  m.name = 'ground-terrain';
   m.receiveShadow = true;
   m.userData.uniforms = uniforms;
+
   if (is5v5(world)) {
-    const water = makeRiverWater(world, uniforms);
+    const water = makeRiverWater(world, uniforms, flowNoise, lite);
     m.add(water);
     m.userData.water = water;
+    if (!lite) {
+      const arch = makeRiverArchitecture(world);
+      if (arch) m.add(arch);
+    }
   }
   return m;
 }
 
-/** Floor rings: camp pads, epic pits, fountains. */
+// ── Merged Architectural Fountain Platforms, Camp Grates & Circuit Inlays (2 Draw Calls) ──
+
+function appendFountain(solid, glow, fx, fz, team) {
+  const isRed = team === 'red';
+  const deckCol = isRed ? 0x33272d : 0x263240;
+  const trimCol = isRed ? 0x625058 : 0x52657a;
+  const innerCol = isRed ? 0x241c21 : 0x1b242f;
+  // Idle luminance strictly < 0.80 linear so fountains never blow out champions
+  const emitMain = isRed ? 0xc43a49 : 0x2d86cc;
+  const emitSub = isRed ? 0xc27b35 : 0x2fa8b8;
+
+  // Low-profile chamfered 16-sided stepped platform (y <= 0.032)
+  solid.push(makeCylPart(3.16, 3.36, 0.026, 16, fx, 0.013, fz, trimCol, Math.PI / 16));
+  solid.push(makeCylPart(2.88, 2.98, 0.032, 16, fx, 0.016, fz, deckCol, Math.PI / 16));
+  solid.push(makeCylPart(1.88, 1.96, 0.024, 16, fx, 0.022, fz, innerCol, Math.PI / 16));
+
+  // 8 radial brushed-metal server-conduit spokes & perimeter anchor lugs
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+    const ca = Math.cos(a), sa = Math.sin(a);
+    solid.push(makeBoxPart(1.16, 0.028, 0.14, fx + ca * 2.42, 0.020, fz + sa * 2.42, trimCol, -a));
+    solid.push(makeBoxPart(0.28, 0.048, 0.24, fx + ca * 3.18, 0.024, fz + sa * 3.18, trimCol, -a));
+    // Glowing circuit trace inlaid into each spoke
+    glow.push(makeBoxPart(1.06, 0.008, 0.045, fx + ca * 2.42, 0.036, fz + sa * 2.42, i % 2 === 0 ? emitMain : emitSub, -a));
+  }
+
+  // Concentric circuit-board status rings on fountain deck
+  glow.push(makeRingPart(2.86, 3.00, 32, fx, 0.037, fz, emitMain));
+  glow.push(makeRingPart(1.82, 1.92, 24, fx, 0.037, fz, emitSub));
+  glow.push(makeRingPart(0.84, 0.92, 16, fx, 0.037, fz, emitMain));
+
+  // Outer base architectural perimeter curb ring
+  if (BASE_RADIUS) {
+    const baseR = BASE_RADIUS * S * 0.82;
+    glow.push(makeRingPart(baseR - 0.10, baseR, 48, fx, 0.018, fz, isRed ? 0x6b2832 : 0x225680));
+  }
+}
+
+function appendOctagonPad(solid, glow, x, z, r, y, rimCol, emitCol, innerEmitCol) {
+  // Flush recessed octagonal steel floor grate
+  solid.push(makeRingPart(r * 0.84, r, 8, x, y, z, rimCol, Math.PI / 8));
+  solid.push(makeRingPart(r * 0.56, r * 0.62, 8, x, y, z, 0x2a3542, Math.PI / 8));
+  // 4 cardinal conduit cross-bars
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI + Math.PI / 4;
+    solid.push(makeBoxPart(r * 0.28, 0.014, 0.09, x + Math.cos(a) * r * 0.72, y + 0.004, z + Math.sin(a) * r * 0.72, rimCol, -a));
+  }
+  glow.push(makeRingPart(r * 0.88, r * 0.94, 8, x, y + 0.010, z, emitCol, Math.PI / 8));
+  if (innerEmitCol) {
+    glow.push(makeRingPart(r * 0.58, r * 0.63, 8, x, y + 0.010, z, innerEmitCol, Math.PI / 8));
+  }
+}
+
+/** Merged architectural floor inlays: fountains, jungle camp grates, and epic pit bezels (2 draw calls). */
 export function makePads(world) {
   const g = new THREE.Group();
-  const ringGeo = new THREE.RingGeometry(0.9, 1, 48).rotateX(-Math.PI / 2);
-  const mk = (x, y, r, col, op, h = 0.02) => {
-    const m = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: op, depthWrite: false, toneMapped: false }));
-    m.position.set(x * S, h, y * S); m.scale.setScalar(r * S); g.add(m);
-  };
+  g.name = 'floor-pads';
+  const solid = [];
+  const glow = [];
+
   if (is5v5(world)) {
-    for (const c of CAMPS) mk(c.x, c.y, c.type === 'big' ? 130 : c.type === 'medium' ? 105 : 85, 0xc9a24a, 0.35);
-    for (const e of Object.values(EPIC_SPOTS)) {
-      mk(e.x, e.y, 210, 0xff5ad8, 0.45, -0.01);
-      mk(e.x, e.y, 145, 0xd8a84a, 0.3, -0.01);
+    for (const c of CAMPS) {
+      const r = (c.type === 'big' ? 130 : c.type === 'medium' ? 105 : 85) * S;
+      const emit = c.type === 'big' ? 0xb38a3b : 0x7e6d42;
+      appendOctagonPad(solid, glow, c.x * S, c.y * S, r, 0.012, 0x3b4856, emit, 0);
     }
-    for (const [team, f] of [['blue', FOUNTAIN.blue], ['red', FOUNTAIN.red]]) {
-      mk(f.x, f.y, BASE_RADIUS * 0.82, TEAM_COL[team], 0.16); mk(f.x, f.y, 300, TEAM_COL[team], 0.55); mk(f.x, f.y, 190, 0xc89b3c, 0.28);
+    for (const [key, e] of Object.entries(EPIC_SPOTS)) {
+      const isDeadline = key === 'deadline';
+      const rimCol = isDeadline ? 0x583b46 : 0x5e5339;
+      const emitOuter = isDeadline ? 0xb84672 : 0xc49a38;
+      const emitInner = isDeadline ? 0x99384a : 0x9e7d34;
+      const bedY = Math.max(-0.24, terrainHeight(e.x * S, e.y * S, world)) + 0.025;
+      appendOctagonPad(solid, glow, e.x * S, e.y * S, 2.10, bedY, rimCol, emitOuter, emitInner);
     }
+    appendFountain(solid, glow, FOUNTAIN.blue.x * S, FOUNTAIN.blue.y * S, 'blue');
+    appendFountain(solid, glow, FOUNTAIN.red.x * S, FOUNTAIN.red.y * S, 'red');
   } else {
-    const f = world.fountain && world.fountain.blue;
-    if (f && f.x >= 0 && f.y >= 0) mk(f.x, f.y, 260, TEAM_COL.blue, 0.55);
+    const f = world && world.fountain && world.fountain.blue;
+    if (f && f.x >= 0 && f.y >= 0) {
+      appendFountain(solid, glow, f.x * S, f.y * S, 'blue');
+    }
   }
+
+  const solidMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.48,
+    metalness: 0.45,
+    flatShading: true,
+  });
+  const glowMat = new THREE.MeshBasicMaterial({
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+    toneMapped: true,
+  });
+
+  const solidMesh = mergeIntoMesh(solid, solidMat, 'pads-solid');
+  const glowMesh = mergeIntoMesh(glow, glowMat, 'pads-inlay');
+  if (solidMesh) { solidMesh.receiveShadow = true; g.add(solidMesh); }
+  if (glowMesh) { glowMesh.renderOrder = 1; g.add(glowMesh); }
   return g;
 }

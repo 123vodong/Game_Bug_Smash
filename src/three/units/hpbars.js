@@ -1,48 +1,185 @@
-// units/hpbars.js - billboard HP bars, one instanced draw call. Billboarding uses the view matrix in the shader,
-// so no camera reference is needed. Ported from three/units3d.js.
+// units/hpbars.js - segmented MOBA billboard HP bars, one instanced draw call.
+// Supports 100 HP minor ticks, 500/1000 HP major ticks, translucent shield overlay,
+// and white/amber damage-trail lag bar. Backward-compatible 7-arg add() signature.
+// Author: Duke Nguyen <duc.nguyen@onethesis.com>
 import * as THREE from 'three';
 
 export class HpBars {
   constructor(scene, max = 400) {
     const geo = new THREE.PlaneGeometry(1, 1);
-    this.aHp = new THREE.InstancedBufferAttribute(new Float32Array(max), 1); this.aHp.setUsage(THREE.DynamicDrawUsage);
+    this.aHp = new THREE.InstancedBufferAttribute(new Float32Array(max), 1);
+    this.aHp.setUsage(THREE.DynamicDrawUsage);
+    // aMeta: x = shieldFrac (0..1), y = lagFrac (0..1), z = minorSegs, w = majorSegs
+    this.aMeta = new THREE.InstancedBufferAttribute(new Float32Array(max * 4), 4);
+    this.aMeta.setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('aHp', this.aHp);
+    geo.setAttribute('aMeta', this.aMeta);
+
     this.mat = new THREE.ShaderMaterial({
-      transparent: true, depthWrite: false, depthTest: false, toneMapped: false,
+      transparent: true,
+      depthWrite: false,
+      depthTest: false,
+      toneMapped: false,
       vertexShader: `
-        attribute float aHp; varying float vHp; varying vec2 vUv; varying vec3 vCol;
+        attribute float aHp;
+        attribute vec4 aMeta;
+        varying float vHp;
+        varying vec4 vMeta;
+        varying vec2 vUv;
+        varying vec3 vCol;
         void main(){
-          vHp = aHp; vUv = uv; vCol = instanceColor;
+          vHp = aHp;
+          vMeta = aMeta;
+          vUv = uv;
+          vCol = instanceColor;
           vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
           vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
-          vec3 c = instanceMatrix[3].xyz; vec2 sc = vec2(instanceMatrix[0][0], instanceMatrix[1][1]);
+          vec3 c = instanceMatrix[3].xyz;
+          vec2 sc = vec2(instanceMatrix[0][0], instanceMatrix[1][1]);
           vec3 p = c + right * position.x * sc.x + up * position.y * sc.y;
           gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
         }`,
       fragmentShader: `
-        varying float vHp; varying vec2 vUv; varying vec3 vCol;
+        varying float vHp;
+        varying vec4 vMeta;
+        varying vec2 vUv;
+        varying vec3 vCol;
         void main(){
-          float edge = step(vUv.x, 0.02) + step(0.98, vUv.x) + step(vUv.y, 0.12) + step(0.88, vUv.y);
-          vec3 col = vUv.x <= vHp ? vCol : vec3(0.07, 0.08, 0.12);
-          if (edge > 0.0) col = vec3(0.02, 0.03, 0.05);
-          gl_FragColor = vec4(col, 0.95);
+          float bx = 0.018;
+          float by = 0.13;
+          bool outerBorder = (vUv.x < bx || vUv.x > 1.0 - bx || vUv.y < by || vUv.y > 1.0 - by);
+          if (outerBorder) {
+            // Metallic obsidian outer border with top antique-gold hairline
+            vec3 rim = (vUv.y > 1.0 - by * 0.55) ? vec3(0.45, 0.37, 0.20) : vec3(0.02, 0.035, 0.055);
+            gl_FragColor = vec4(rim, 0.96);
+            return;
+          }
+
+          float ix = clamp((vUv.x - bx) / (1.0 - 2.0 * bx), 0.0, 1.0);
+          float iy = clamp((vUv.y - by) / (1.0 - 2.0 * by), 0.0, 1.0);
+          float sh = vMeta.x;
+          float lag = max(vHp, vMeta.y);
+          float minorN = vMeta.z;
+          float majorN = vMeta.w;
+
+          // Deep obsidian well background
+          vec3 col = vec3(0.04, 0.065, 0.095);
+
+          // Damage-trail amber/white lag segment
+          if (ix <= lag && ix > vHp) {
+            col = mix(vec3(0.95, 0.68, 0.28), vec3(1.0, 0.96, 0.85), iy);
+          }
+
+          // Primary HP gradient fill
+          if (ix <= vHp) {
+            float gloss = mix(0.76, 1.22, smoothstep(0.0, 1.0, iy));
+            col = clamp(vCol * gloss, 0.0, 1.0);
+          }
+
+          // Translucent white/cyan overshield overlay (right-anchored if hp + sh > 1)
+          if (sh > 0.001) {
+            float shStart = (vHp + sh <= 1.0) ? vHp : max(0.0, 1.0 - sh);
+            float shEnd = (vHp + sh <= 1.0) ? (vHp + sh) : 1.0;
+            if (ix >= shStart && ix <= shEnd) {
+              vec3 shCol = mix(vec3(0.62, 0.88, 0.98), vec3(0.96, 0.99, 1.0), iy);
+              float a = (ix <= vHp) ? 0.68 : 0.92;
+              col = mix(col, shCol, a);
+            }
+          }
+
+          // Minor 100-HP segment ticks (top 65% of bar height for clean MOBA read)
+          if (minorN >= 2.0 && ix > 0.01 && ix < 0.99 && iy > 0.30) {
+            float mf = fract(ix * minorN);
+            float distM = min(mf, 1.0 - mf);
+            if (distM < 0.032 * minorN * 0.22) {
+              col = mix(col, vec3(0.02, 0.03, 0.05), 0.78);
+            }
+          }
+
+          // Major 500/1000-HP full-height bold ticks
+          if (majorN >= 1.0 && ix > 0.01 && ix < 0.99) {
+            float jf = fract(ix * majorN);
+            float distJ = min(jf, 1.0 - jf);
+            if (distJ < 0.022) {
+              col = vec3(0.01, 0.015, 0.025);
+            }
+          }
+
+          gl_FragColor = vec4(col, 0.96);
         }`,
     });
+
     this.inst = new THREE.InstancedMesh(geo, this.mat, max);
-    this.inst.frustumCulled = false; this.inst.renderOrder = 50; this.inst.count = 0;
+    this.inst.frustumCulled = false;
+    this.inst.renderOrder = 50;
+    this.inst.count = 0;
     this.inst.setColorAt(0, new THREE.Color());
-    this.inst.instanceColor.setUsage(THREE.DynamicDrawUsage); this.inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    scene.add(this.inst); this.max = max; this.n = 0;
-    this._m = new THREE.Matrix4(); this._c = new THREE.Color();
+    this.inst.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    this.inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    scene.add(this.inst);
+    this.max = max;
+    this.n = 0;
+    this._m = new THREE.Matrix4();
+    this._c = new THREE.Color();
   }
+
   begin() { this.n = 0; }
-  /** (x,y,z) scene units (bar centre), w/h size, frac 0..1, color hex */
-  add(x, y, z, w, h, frac, color) {
+
+  /**
+   * (x,y,z) scene units (bar centre), w/h size, frac 0..1, color hex.
+   * Optional 8th parameter opts: { shield = 0, maxHp = 0, lag = 0 }.
+   */
+  add(x, y, z, w, h, frac, color, opts = null) {
     if (this.n >= this.max) return;
     const i = this.n++;
-    this._m.makeScale(w, h, 1); this._m.setPosition(x, y, z);
-    this.inst.setMatrixAt(i, this._m); this.inst.setColorAt(i, this._c.set(color)); this.aHp.array[i] = Math.max(0, Math.min(1, frac));
+    const hpFrac = Math.max(0, Math.min(1, frac));
+    this._m.makeScale(w, h, 1);
+    this._m.setPosition(x, y, z);
+    this.inst.setMatrixAt(i, this._m);
+    this.inst.setColorAt(i, this._c.set(color));
+    this.aHp.array[i] = hpFrac;
+
+    let shFrac = 0;
+    let lagFrac = hpFrac;
+    let minorSegs = 0;
+    let majorSegs = 0;
+    if (opts) {
+      const mhp = opts.maxHp > 0 ? opts.maxHp : 0;
+      if (opts.shield > 0) shFrac = mhp > 0 ? Math.min(1, opts.shield / mhp) : Math.min(1, opts.shield);
+      if (Number.isFinite(opts.lag)) lagFrac = Math.max(hpFrac, Math.min(1, opts.lag));
+      if (mhp > 0) {
+        const minorUnit = mhp > 3500 ? 500 : mhp > 1600 ? 250 : 100;
+        const majorUnit = mhp > 3500 ? 1000 : 500;
+        minorSegs = Math.min(18, mhp / minorUnit);
+        majorSegs = mhp >= majorUnit * 1.5 ? Math.min(8, mhp / majorUnit) : 0;
+      }
+    } else if (w >= 1.5) {
+      minorSegs = 10;
+      majorSegs = 2;
+    } else if (w >= 0.85) {
+      minorSegs = 6;
+      majorSegs = 1;
+    }
+
+    const o = i * 4;
+    this.aMeta.array[o] = shFrac;
+    this.aMeta.array[o + 1] = lagFrac;
+    this.aMeta.array[o + 2] = minorSegs;
+    this.aMeta.array[o + 3] = majorSegs;
   }
-  end() { this.inst.count = this.n; this.inst.instanceMatrix.needsUpdate = true; this.inst.instanceColor.needsUpdate = true; this.aHp.needsUpdate = true; }
-  dispose() { this.inst.parent && this.inst.parent.remove(this.inst); this.inst.geometry.dispose(); this.mat.dispose(); this.inst.dispose(); }
+
+  end() {
+    this.inst.count = this.n;
+    this.inst.instanceMatrix.needsUpdate = true;
+    this.inst.instanceColor.needsUpdate = true;
+    this.aHp.needsUpdate = true;
+    this.aMeta.needsUpdate = true;
+  }
+
+  dispose() {
+    if (this.inst.parent) this.inst.parent.remove(this.inst);
+    this.inst.geometry.dispose();
+    this.mat.dispose();
+    this.inst.dispose();
+  }
 }

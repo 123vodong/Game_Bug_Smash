@@ -15,6 +15,12 @@ export const PRESETS = {
     impactMode: 'full',
     pr: Math.min(typeof devicePixelRatio !== 'undefined' ? devicePixelRatio : 1.5, 2.0),
     lite: false,
+    ibl: true,
+    envIntensity: 0.65,
+    ambientMotes: true,
+    lodMode: 'high',
+    fogDensity: 0.0042,
+    exposure: 1.06,
     particles: 2500,
     flips: 70,
     teles: 28,
@@ -29,6 +35,12 @@ export const PRESETS = {
     impactMode: 'lite',
     pr: Math.min(typeof devicePixelRatio !== 'undefined' ? devicePixelRatio : 1, 1.5),
     lite: false,
+    ibl: true,
+    envIntensity: 0.55,
+    ambientMotes: true,
+    lodMode: 'med',
+    fogDensity: 0.0042,
+    exposure: 1.06,
     particles: 1200,
     flips: 40,
     teles: 20,
@@ -43,6 +55,12 @@ export const PRESETS = {
     impactMode: 'off',
     pr: Math.min(typeof devicePixelRatio !== 'undefined' ? devicePixelRatio : 1, 1.0),
     lite: true,
+    ibl: false,
+    envIntensity: 0,
+    ambientMotes: false,
+    lodMode: 'low',
+    fogDensity: 0.0038,
+    exposure: 1.12,
     particles: 400,
     flips: 16,
     teles: 10,
@@ -123,6 +141,7 @@ export class Quality {
       s.shadow = 'low';
     } else if (s.shadow === 'low') {
       s.shadow = 'off';
+      s.ambientMotes = false;
     } else if (s.pr > prFloor + 0.001) {
       const step = s.pr > 1.0 ? 0.25 : 0.15;
       s.pr = Math.max(prFloor, Math.round((s.pr - step) * 100) / 100);
@@ -130,6 +149,11 @@ export class Quality {
       s.bloom = false;
     } else if (s.composer) {
       s.composer = false;
+      s.ibl = false;
+      s.envIntensity = 0;
+      s.lodMode = 'low';
+      s.fogDensity = 0.0038;
+      s.exposure = 1.12;
     } else {
       return false;
     }

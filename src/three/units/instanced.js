@@ -1,103 +1,354 @@
-// units/instanced.js - InstancedMesh batch + jungle-camp geometry + the batch set (minion/tower geometry lives in bugs.js).
-// (the "instancing off" comparison path of the spike is dropped; everything is instanced).
+// units/instanced.js - Zero-allocation InstancedMesh batch pooling, sculpted camp/epic bestiary, and unit/structure batch set.
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import * as THREE from 'three';
-import { paint, merge, bx, sp, limb, FX, patchFx } from './geo.js';
+import {
+  paint, bakeAO, merge, bx, sp, ell, cyl, cone, torus, oct, chamferBox, limb, jointLeg, legs6, FX, CLOCK_Y, patchFx,
+} from './geo.js';
 import { minionGeos, towerGeos } from './bugs.js';
 
 const WHITE = new THREE.Color(1, 1, 1);
+const INK = 0x14171f;
+const STEEL = 0x8b98ae;
+const COPPER = 0xb87344;
 
 export class Batch {
   constructor(scene, geometry, material, max, { shadow = true } = {}) {
-    this.max = max; this.n = 0;
+    this.max = max;
+    this.n = 0;
     this.inst = new THREE.InstancedMesh(geometry, material, max);
-    this.inst.count = 0; this.inst.frustumCulled = false; this.inst.castShadow = shadow; this.inst.receiveShadow = true;
+    this.inst.count = 0;
+    this.inst.visible = false;
+    this.inst.frustumCulled = false;
+    this.inst.castShadow = shadow;
+    this.inst.receiveShadow = shadow;
     this.inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.inst.setColorAt(0, WHITE);
     this.inst.instanceColor.setUsage(THREE.DynamicDrawUsage);
     scene.add(this.inst);
-    this._m = new THREE.Matrix4(); this._q = new THREE.Quaternion(); this._p = new THREE.Vector3(); this._s = new THREE.Vector3(); this._c = new THREE.Color();
+    this._m = new THREE.Matrix4();
+    this._q = new THREE.Quaternion();
+    this._e = new THREE.Euler(0, 0, 0, 'YXZ');
+    this._p = new THREE.Vector3();
+    this._s = new THREE.Vector3();
+    this._c = new THREE.Color();
     this._up = new THREE.Vector3(0, 1, 0);
   }
-  begin() { this.n = 0; }
-  /** color: hex number or THREE.Color; flash 0..1 lerps toward white */
-  add(x, y, z, yaw, sx, sy, sz, color, flash = 0) {
+
+  begin() {
+    this.n = 0;
+  }
+
+  /**
+   * Push one instance transform and tint with zero heap allocations.
+   * color: hex number or THREE.Color; flash 0..1 lerps toward white; optional pitch/roll in radians.
+   */
+  add(x, y, z, yaw, sx, sy, sz, color, flash = 0, pitch = 0, roll = 0) {
     if (this.n >= this.max) return;
     const i = this.n++;
-    this._m.compose(this._p.set(x, y, z), this._q.setFromAxisAngle(this._up, yaw), this._s.set(sx, sy, sz));
+    if (pitch === 0 && roll === 0) {
+      this._q.setFromAxisAngle(this._up, yaw);
+    } else {
+      this._e.set(pitch, yaw, roll, 'YXZ');
+      this._q.setFromEuler(this._e);
+    }
+    this._m.compose(this._p.set(x, y, z), this._q, this._s.set(sx, sy, sz));
     this.inst.setMatrixAt(i, this._m);
-    this._c.set(color); if (flash > 0) this._c.lerp(WHITE, flash);
+    this._c.set(color);
+    if (flash > 0) this._c.lerp(WHITE, Math.min(1, flash));
     this.inst.setColorAt(i, this._c);
   }
-  end() { this.inst.count = this.n; this.inst.instanceMatrix.needsUpdate = true; this.inst.instanceColor.needsUpdate = true; }
-  dispose() { this.inst.parent && this.inst.parent.remove(this.inst); this.inst.geometry.dispose(); this.inst.material.dispose(); this.inst.dispose(); }
+
+  end() {
+    this.inst.count = this.n;
+    this.inst.visible = this.n > 0;
+    if (this.n > 0) {
+      this.inst.instanceMatrix.needsUpdate = true;
+      this.inst.instanceColor.needsUpdate = true;
+    }
+  }
+
+  dispose() {
+    if (this.inst.parent) this.inst.parent.remove(this.inst);
+    this.inst.geometry.dispose();
+    this.inst.material.dispose();
+    this.inst.dispose();
+  }
 }
 
 export function campGeos() {
-  const drone = merge([
-    paint(new THREE.CylinderGeometry(0.2, 0.15, 0.34, 10).translate(0, 0.2, 0), 0xf4f4f0), // coffee mug body
-    paint(new THREE.CylinderGeometry(0.17, 0.17, 0.03, 10).translate(0, 0.36, 0), 0x6b4a2b), // coffee
-    paint(new THREE.TorusGeometry(0.09, 0.025, 6, 10).translate(0.24, 0.2, 0), 0xf4f4f0), // handle
-    bx(0.7, 0.025, 0.05, 0, 0.5, 0, 0x2b2f3d), bx(0.05, 0.025, 0.7, 0, 0.5, 0, 0x2b2f3d), // rotor cross
-    paint(new THREE.CylinderGeometry(0.02, 0.02, 0.12, 5).translate(0, 0.43, 0), 0x2b2f3d),
-    sp(0.035, 0.07, 0.24, 0.17, 0x5ff3ff, 0, 1.2), sp(0.035, -0.07, 0.24, 0.17, 0x5ff3ff, 0, 1.2), // cyan eyes
-  ]);
-  const shredder = merge([
-    bx(0.62, 0.42, 0.42, 0, 0.3, 0, 0x4a5568), bx(0.5, 0.05, 0.1, 0, 0.5, 0.12, 0x0b0b0b), // body + paper slot
-    ...[-0.2, -0.1, 0, 0.1, 0.2].map((x) => paint(new THREE.ConeGeometry(0.035, 0.08, 4).rotateX(Math.PI).translate(x, 0.43, 0.2), 0xffffff)), // teeth
-    bx(0.22, 0.3, 0.02, 0, 0.7, 0, 0xffffff), // shredded paper
-    sp(0.05, 0.18, 0.34, 0.22, 0xff3b3b, 0, 1.3), sp(0.05, -0.18, 0.34, 0.22, 0xff3b3b, 0, 1.3), // angry red eyes
-    paint(new THREE.CylinderGeometry(0.08, 0.08, 0.05, 8).rotateZ(Math.PI / 2).translate(0.28, 0.08, 0.1), 0x1c1f2a), paint(new THREE.CylinderGeometry(0.08, 0.08, 0.05, 8).rotateZ(Math.PI / 2).translate(-0.28, 0.08, 0.1), 0x1c1f2a),
-  ]);
-  const mainframe = merge([
-    bx(0.62, 0.95, 0.4, 0, 0.5, 0, 0xd8cfb8), bx(0.62, 0.12, 0.4, 0, 1.0, 0, 0xb8ad92), bx(0.7, 0.06, 0.48, 0, 0.03, 0, 0x5a5243), // beige cabinet
-    paint(new THREE.CylinderGeometry(0.1, 0.1, 0.04, 12).rotateX(Math.PI / 2).translate(-0.15, 0.78, 0.22), 0x2b2b2b), paint(new THREE.CylinderGeometry(0.1, 0.1, 0.04, 12).rotateX(Math.PI / 2).translate(0.15, 0.78, 0.22), 0x2b2b2b), // tape reels
-    sp(0.03, -0.15, 0.78, 0.25, 0xff3b3b), sp(0.03, 0.15, 0.78, 0.25, 0xff3b3b),
-    bx(0.44, 0.16, 0.02, 0, 0.5, 0.21, 0x2b2b2b),
-    ...[0, 1, 2, 3, 4, 5].map((i) => sp(0.022, -0.17 + i * 0.068, 0.53 - (i % 2) * 0.07, 0.23, [0xff5e5e, 0x7ed957, 0xffd23f][i % 3], 0, -2.0, i * 1.9)), // blinkenlights
-    bx(0.22, 0.05, 0.02, 0, 1.0, 0.21, 0x4a4232), // COBOL plate
-  ]);
-  // golden bug epic: shiny golden scarab beetle, glowing shell, scuttling legs
-  const scarab = merge([
-    paint(new THREE.SphereGeometry(0.3, 10, 8).scale(1, 0.55, 1.25).translate(0, 0.25, 0), 0xffd700, 0, 0.35),
-    sp(0.14, 0, 0.27, 0.38, 0xffe066, 0, 0.5), bx(0.02, 0.02, 0.55, 0, 0.45, -0.02, 0xb8860b),
-    ...[-1, 1].flatMap((sx) => [0.12, 0, -0.12].map((z, i) => limb(sx * 0.2, 0.2, z, sx * 0.42, 0.02, z + (i - 1) * -0.08, 0.016, 0x8a6a00, (i + (sx > 0 ? 1 : 0)) % 2 ? 1 : -1))),
-    limb(0.06, 0.34, 0.45, 0.16, 0.6, 0.62, 0.01, 0x8a6a00, 0.6), limb(-0.06, 0.34, 0.45, -0.16, 0.6, 0.62, 0.01, 0x8a6a00, -0.6), // antennae
-    sp(0.04, 0.09, 0.32, 0.5, 0x111111), sp(0.04, -0.09, 0.32, 0.5, 0x111111),
-    sp(0.05, 0, 0.5, 0, 0xfff2a0, 0, 1.6), // gleam on the shell
-  ]);
-  // THE DEADLINE: bomb-with-timer clock. Hands tick by sim time (shader, pivot CLOCK_Y), digital countdown flashes, fuse sparks.
-  const tick = (i) => { const a = (i / 12) * Math.PI * 2; return paint(new THREE.BoxGeometry(0.03, i % 3 ? 0.05 : 0.09, 0.03).translate(0, 0.38 - (i % 3 ? 0 : 0.02), 0).rotateZ(-a).translate(0, 0.62, 0.1), 0x222222); };
-  const clock = merge([
-    paint(new THREE.CylinderGeometry(0.5, 0.5, 0.18, 20).rotateX(Math.PI / 2).translate(0, 0.62, 0), 0xe8e8f0),
-    paint(new THREE.TorusGeometry(0.5, 0.07, 8, 20).translate(0, 0.62, 0.0), 0xcc1f1f),
-    ...Array.from({ length: 12 }, (_, i) => tick(i)),
-    bx(0.04, 0.34, 0.04, 0, 0.62 + 0.17, 0.12, 0x111111, 0, 0, 1.2), bx(0.04, 0.24, 0.04, 0, 0.62 + 0.12, 0.14, 0xff2222, 0, 0, 0.1), // minute + hour hands (tick)
-    sp(0.05, 0, 0.62, 0.15, 0xcc1f1f),
-    paint(new THREE.CylinderGeometry(0.08, 0.1, 0.1, 8).rotateX(Math.PI / 2).translate(-0.34, 1.12, 0), 0xcc1f1f), paint(new THREE.CylinderGeometry(0.08, 0.1, 0.1, 8).rotateX(Math.PI / 2).translate(0.34, 1.12, 0), 0xcc1f1f), // alarm bells
-    bx(0.12, 0.3, 0.12, -0.25, 0.12, 0, 0x555566), bx(0.12, 0.3, 0.12, 0.25, 0.12, 0, 0x555566), // legs
-    bx(0.34, 0.12, 0.04, 0, 0.25, 0.1, 0xff2222, 0, -1.5, 3.3), // 00:00 countdown (flashes)
-    limb(0, 1.14, 0, 0.1, 1.32, 0, 0.012, 0x3a2a1a), limb(0.1, 1.32, 0, 0.05, 1.42, 0, 0.012, 0x3a2a1a), sp(0.045, 0.05, 1.45, 0, 0xffd23f, 0, -2.2, 1.7), // fuse + spark
-  ]);
+  // 1. Coffee Drone (Small Camp & Tester pet): ceramic mug chassis, espresso + foam rim, spinning coaxial quad-rotor
+  const drone = bakeAO(merge([
+    // Tapered ceramic office mug + subtle bottom rim
+    cyl(0.21, 0.16, 0.34, 0, 0.20, 0, 0xf2f0e8, 12),
+    torus(0.205, 0.016, 0, 0.365, 0, 0xffffff, 5, 12, Math.PI / 2, 0, 0),
+    // Recessed dark espresso surface + creamy latte foam crescent
+    cyl(0.185, 0.185, 0.025, 0, 0.355, 0, 0x4b2e17, 12),
+    torus(0.12, 0.016, 0.02, 0.37, 0.02, 0xe8d5b8, 5, 10, Math.PI / 2, 0, 0),
+    // Ergonomic curved mug handle
+    torus(0.095, 0.026, 0.23, 0.20, 0, 0xedeae0, 6, 12),
+    // Brushed-steel coaxial rotor mast + continuously spinning matte-carbon quad-rotor blades (aFx.z = -14.0 -> Y spin)
+    cyl(0.024, 0.032, 0.16, 0, 0.44, 0, STEEL, 6),
+    cyl(0.055, 0.055, 0.035, 0, 0.52, 0, 0x2c3240, 8),
+    bx(0.76, 0.018, 0.052, 0, 0.52, 0, 0x222733, 0, 0, -14.0),
+    bx(0.052, 0.018, 0.76, 0, 0.52, 0, 0x222733, 0, 0, -14.0),
+    bx(0.56, 0.014, 0.038, 0, 0.56, 0, 0x3b4456, 0, 0, -19.0),
+    // Cyan optical scanner eyes + underside scan emitter
+    bx(0.22, 0.075, 0.04, 0, 0.24, 0.185, 0x1b202b),
+    sp(0.032, 0.062, 0.24, 0.205, 0x4df0ff, 0, 0.88),
+    sp(0.032, -0.062, 0.24, 0.205, 0x4df0ff, 0, 0.88),
+    cyl(0.05, 0.03, 0.04, 0, 0.02, 0, 0x36d8f2, 8, 0, 0, 0, 0, 0.75),
+  ]), 0, 0.58, 0.65);
+
+  // 2. Shredder Bot (Medium Camp): chamfered steel hopper on 4 wheels, zigzag steel teeth, fluttering jammed paper, crimson optical bar
+  const shredder = bakeAO(merge([
+    // Chamfered gunmetal industrial paper-shredder chassis
+    chamferBox(0.64, 0.44, 0.46, 0, 0.32, 0, 0x465164, 0.05),
+    chamferBox(0.68, 0.09, 0.50, 0, 0.54, 0, 0x333c4c, 0.04), // top hopper lip
+    // Yellow/black industrial caution stripes along sides
+    bx(0.025, 0.07, 0.36, 0.33, 0.22, 0, 0xffc627),
+    bx(0.025, 0.07, 0.36, -0.33, 0.22, 0, 0xffc627),
+    bx(0.03, 0.07, 0.08, 0.33, 0.22, 0.10, INK),
+    bx(0.03, 0.07, 0.08, 0.33, 0.22, -0.10, INK),
+    bx(0.03, 0.07, 0.08, -0.33, 0.22, 0.10, INK),
+    bx(0.03, 0.07, 0.08, -0.33, 0.22, -0.10, INK),
+    // Recessed dark paper throat + 7 gleaming zigzag steel shredder teeth
+    bx(0.52, 0.06, 0.14, 0, 0.565, 0.06, INK),
+    ...[-0.21, -0.14, -0.07, 0, 0.07, 0.14, 0.21].map((tx, i) => cone(0.032, 0.085, tx, 0.53, 0.11 + (i % 2 ? 0.04 : -0.02), 0xe2e8f2, 4, Math.PI, 0, 0)),
+    // Crooked white office document jamming & chattering out of the top slot (aFx.x = 0.55)
+    paint(new THREE.BoxGeometry(0.28, 0.32, 0.022).rotateZ(0.12).rotateX(-0.14).translate(0.02, 0.72, 0.02), 0xf6f8fc, 0.55),
+    paint(new THREE.BoxGeometry(0.18, 0.018, 0.026).rotateZ(0.12).rotateX(-0.14).translate(0.02, 0.78, 0.03), 0x4b556b, 0.55),
+    paint(new THREE.BoxGeometry(0.14, 0.018, 0.026).rotateZ(0.12).rotateX(-0.14).translate(0.0, 0.72, 0.03), 0x4b556b, 0.55),
+    // Angry glowing crimson optical sensor bar
+    bx(0.46, 0.095, 0.04, 0, 0.36, 0.23, INK),
+    bx(0.38, 0.048, 0.045, 0, 0.36, 0.242, 0xff3242, 0, 1.25),
+    // 4 chunky rubberized wheels with steel axle hubs
+    cyl(0.10, 0.10, 0.065, 0.31, 0.10, 0.14, INK, 10, 0, 0, Math.PI / 2),
+    cyl(0.10, 0.10, 0.065, -0.31, 0.10, 0.14, INK, 10, 0, 0, Math.PI / 2),
+    cyl(0.10, 0.10, 0.065, 0.31, 0.10, -0.14, INK, 10, 0, 0, Math.PI / 2),
+    cyl(0.10, 0.10, 0.065, -0.31, 0.10, -0.14, INK, 10, 0, 0, Math.PI / 2),
+    cyl(0.045, 0.045, 0.078, 0.31, 0.10, 0.14, STEEL, 8, 0, 0, Math.PI / 2),
+    cyl(0.045, 0.045, 0.078, -0.31, 0.10, 0.14, STEEL, 8, 0, 0, Math.PI / 2),
+  ]), 0, 0.88, 0.58);
+
+  // 3. Legacy Mainframe (Big Camp): retro beige twin-reel magnetic-tape golem with blinkenlights & COBOL-74 brass plate
+  const mainframe = bakeAO(merge([
+    // Heavy grounded plinth feet + retro beige chamfered mainframe chassis
+    chamferBox(0.74, 0.10, 0.54, 0, 0.05, 0, 0x4a4438, 0.04),
+    chamferBox(0.66, 0.88, 0.44, 0, 0.52, 0, 0xd8cfb8, 0.05),
+    chamferBox(0.68, 0.14, 0.46, 0, 1.02, 0, 0xb8ad92, 0.04),
+    // Recessed dark tape-drive bay + dual magnetic tape reels + central spinning capstan hub (at CLOCK_Y = 0.62)
+    bx(0.54, 0.36, 0.04, 0, 0.78, 0.21, 0x1a1d24),
+    cyl(0.115, 0.115, 0.045, -0.15, 0.80, 0.23, 0x2b303a, 14, Math.PI / 2, 0, 0),
+    cyl(0.115, 0.115, 0.045, 0.15, 0.80, 0.23, 0x2b303a, 14, Math.PI / 2, 0, 0),
+    torus(0.105, 0.016, -0.15, 0.80, 0.245, STEEL, 5, 12),
+    torus(0.105, 0.016, 0.15, 0.80, 0.245, STEEL, 5, 12),
+    sp(0.036, -0.15, 0.80, 0.258, 0xff3b48, 0, 0.85),
+    sp(0.036, 0.15, 0.80, 0.258, 0xff3b48, 0, 0.85),
+    // Central spinning read-capstan indicator at (0, CLOCK_Y)
+    bx(0.09, 0.022, 0.025, 0, CLOCK_Y, 0.242, 0xffc633, 0, 0.65, 2.2),
+    // Lower console bay with staggered tri-color blinkenlight rows (green / amber / red)
+    bx(0.52, 0.20, 0.03, 0, 0.46, 0.215, 0x222630),
+    ...[0, 1, 2, 3, 4, 5, 6, 7].map((i) => sp(
+      0.020,
+      -0.21 + (i % 4) * 0.14,
+      0.50 - Math.floor(i / 4) * 0.08,
+      0.235,
+      [0x4ce878, 0xffc233, 0xff4450][i % 3],
+      0,
+      -0.92,
+      0,
+      i * 1.65,
+    )),
+    // Side oxidized copper cooling exhaust louvers
+    ...[-0.08, 0.08].map((oz) => bx(0.05, 0.42, 0.09, 0.34, 0.54, oz, COPPER)),
+    ...[-0.08, 0.08].map((oz) => bx(0.05, 0.42, 0.09, -0.34, 0.54, oz, COPPER)),
+    // Embossed COBOL-74 brass nameplate on crown
+    bx(0.30, 0.065, 0.03, 0, 1.02, 0.235, 0xc89a3b),
+    bx(0.24, 0.025, 0.035, 0, 1.02, 0.242, 0x3b311c),
+  ]), 0, 1.12, 0.56);
+
+  // 4. Golden Bug (Lower River Epic): faceted royal-gold cyber-scarab + orbiting golden coin-prism halo
+  const coinOrbit = [];
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2;
+    const ox = Math.cos(a) * 0.44;
+    const oz = Math.sin(a) * 0.44;
+    coinOrbit.push(oct(0.072, 0.85, 1.35, 0.5, ox, 0.64, oz, 0xffe46b, 0, 1.35, -2.4));
+  }
+  coinOrbit.push(torus(0.44, 0.015, 0, 0.64, 0, 0xffd23f, 5, 18, Math.PI / 2, 0, 0, 0, 0.92, -2.4));
+
+  const scarab = bakeAO(merge([
+    // Sculpted domed royal-gold cyber-scarab carapace + engraved bronze wing-case seams
+    ell(0.32, 1.05, 0.60, 1.32, 0, 0.26, -0.02, 0xf2bf24),
+    bx(0.022, 0.024, 0.62, 0, 0.445, -0.02, 0x7a5708), // center elytra seam
+    bx(0.44, 0.020, 0.032, 0, 0.415, 0.14, 0x8f660a), // engraved transverse seam
+    // Armored golden pronotum collar & faceted cyber-head
+    ell(0.19, 1.12, 0.70, 0.64, 0, 0.27, 0.30, 0xffd74a),
+    ell(0.13, 1.0, 0.82, 0.96, 0, 0.24, 0.44, 0xdead1c),
+    sp(0.038, 0.078, 0.28, 0.53, INK),
+    sp(0.038, -0.078, 0.28, 0.53, INK),
+    // Gleaming curved golden mandibles & royal brow horn
+    ...jointLeg(0.08, 0.21, 0.50, 0.16, 0.24, 0.62, 0.08, 0.27, 0.72, 0.026, 0xffe578),
+    ...jointLeg(-0.08, 0.21, 0.50, -0.16, 0.24, 0.62, -0.08, 0.27, 0.72, 0.026, 0xffe578),
+    cone(0.048, 0.22, 0, 0.39, 0.46, 0xffe680, 5, 0.48, 0, 0),
+    // Iridescent amber-white dorsal reactor core (1.55x HDR focal point)
+    oct(0.11, 1.15, 0.72, 1.35, 0, 0.47, -0.03, 0xfff3b0, 0, 1.55),
+    // Swept bronze antennae & 6 articulated bronze-gold legs
+    limb(0.06, 0.33, 0.48, 0.18, 0.56, 0.66, 0.011, 0x8a6408, 0.55),
+    limb(-0.06, 0.33, 0.48, -0.18, 0.56, 0.66, 0.011, 0x8a6408, -0.55),
+    ...legs6(0.20, 0.17, 0.48, 0x99700c, 0.022, 0.095),
+    // Orbiting golden coin-prism halo (continuous Y-axis orbit via aFx.z = -2.4)
+    ...coinOrbit,
+  ]), 0, 0.74, 0.62);
+
+  // 5. THE DEADLINE Boss (Upper River Epic): towering crimson-obsidian clockwork-calendar dreadnought
+  const hourTicks = [];
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const major = i % 3 === 0;
+    hourTicks.push(paint(
+      new THREE.BoxGeometry(major ? 0.038 : 0.024, major ? 0.095 : 0.055, 0.03)
+        .translate(0, 0.365 - (major ? 0.02 : 0), 0)
+        .rotateZ(-a)
+        .translate(0, CLOCK_Y, 0.145),
+      major ? 0xd92534 : 0x262934,
+    ));
+  }
+  const clock = bakeAO(merge([
+    // Heavy twin steel piston legs with bolted industrial feet
+    chamferBox(0.20, 0.10, 0.28, -0.28, 0.05, 0.02, 0x2e3442, 0.03),
+    chamferBox(0.20, 0.10, 0.28, 0.28, 0.05, 0.02, 0x2e3442, 0.03),
+    cyl(0.075, 0.09, 0.28, -0.28, 0.22, 0, STEEL, 8),
+    cyl(0.075, 0.09, 0.28, 0.28, 0.22, 0, STEEL, 8),
+    // Obsidian-and-crimson armored clockwork-calendar hull
+    chamferBox(1.06, 0.94, 0.34, 0, 0.64, -0.05, 0x1b1d26, 0.08),
+    // Crimson calendar header bar across top + 3 metallic calendar spiral binding coils
+    chamferBox(1.12, 0.18, 0.38, 0, 1.06, -0.04, 0xc71c2b, 0.05),
+    ...[-0.32, 0, 0.32].map((bxPos) => torus(0.055, 0.016, bxPos, 1.17, 0.06, STEEL, 5, 10, 0, Math.PI / 2, 0)),
+    // High-contrast recessed ivory clock face & thick crimson clock bezel centered at (0, CLOCK_Y = 0.62)
+    cyl(0.44, 0.44, 0.09, 0, CLOCK_Y, 0.10, 0xebedf5, 20, Math.PI / 2, 0, 0),
+    torus(0.45, 0.065, 0, CLOCK_Y, 0.12, 0xc91e2c, 8, 22),
+    ...hourTicks,
+    // Stepped 2 Hz ticking minute + hour hands (aFx.z > 0 rotates around (0, CLOCK_Y))
+    bx(0.038, 0.32, 0.035, 0, CLOCK_Y + 0.14, 0.165, INK, 0, 0, 1.2),
+    bx(0.044, 0.23, 0.038, 0, CLOCK_Y + 0.10, 0.185, 0xff2438, 0, 0.85, 0.15),
+    sp(0.052, 0, CLOCK_Y, 0.195, 0xc91e2c),
+    // Twin angled mechanical crimson alarm bells + striker hammer perched on crown
+    cyl(0.14, 0.09, 0.12, -0.38, 1.22, 0, 0xd42232, 10, 0, 0, 0.42),
+    cyl(0.14, 0.09, 0.12, 0.38, 1.22, 0, 0xd42232, 10, 0, 0, -0.42),
+    cyl(0.02, 0.02, 0.16, 0, 1.24, 0, STEEL, 6),
+    sp(0.045, 0, 1.32, 0, STEEL),
+    // Armored side shoulder plates + glowing hourglass sand-core cavity in lower torso
+    bx(0.12, 0.44, 0.32, 0.56, 0.66, -0.04, 0x2e3342),
+    bx(0.12, 0.44, 0.32, -0.56, 0.66, -0.04, 0x2e3342),
+    cone(0.075, 0.10, 0, 0.34, 0.15, 0xffa62b, 6, Math.PI, 0, 0, 0, 1.15),
+    cone(0.075, 0.10, 0, 0.24, 0.15, 0xffa62b, 6, 0, 0, 0, 0, 1.15),
+    // Flashing 00:00 crimson LED countdown banner (1.68x HDR strobe)
+    bx(0.46, 0.13, 0.06, 0, 0.20, 0.14, INK),
+    bx(0.38, 0.075, 0.04, 0, 0.20, 0.175, 0xff263a, 0, -1.68, 0, 3.3),
+    // Arched rooftop braided fuse + sparking HDR climax beacon (2.05x HDR)
+    limb(0.04, 1.16, -0.04, 0.16, 1.38, -0.02, 0.018, 0x453220),
+    limb(0.16, 1.38, -0.02, 0.10, 1.52, 0.02, 0.016, 0x453220),
+    oct(0.068, 1.0, 1.25, 1.0, 0.10, 1.56, 0.02, 0xffe04a, 0, -2.05, 0, 1.7),
+  ]), 0, 1.62, 0.54);
+
   return { drone, shredder, mainframe, scarab, clock };
 }
 
-/** The batches used by minions/monsters and structures. */
+/** Resolve vfx-root sibling when scene is opaqueGroup so additive translucent rings never enter DepthTexture pre-pass. */
+function resolveVfxRoot(scene) {
+  if (!scene) return scene;
+  const root = scene.parent || scene;
+  if (root && typeof root.getObjectByName === 'function') {
+    const vfx = root.getObjectByName('vfx-root');
+    if (vfx) return vfx;
+  }
+  return scene;
+}
+
+/** Build the complete instanced batch set for minions, bestiary, jungle camps, epics, and structures. */
 export function makeBatches(scene) {
-  const mg = minionGeos(), tg = towerGeos(), cg = campGeos();
-  const std = (extra = {}) => patchFx(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0.1, ...extra }));
-  const basic = () => new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
-  const rack = { roughness: 0.55, metalness: 0.25 };
-  // empty batches (count 0) are not drawn, so rarely-used kinds (pets, wards, dummies, rubble, smoke) cost nothing until they appear
+  const mg = minionGeos();
+  const tg = towerGeos();
+  const cg = campGeos();
+  const vfxRoot = resolveVfxRoot(scene);
+
+  const std = (extra = {}) => patchFx(new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.56,
+    metalness: 0.16,
+    ...extra,
+  }));
+  const rack = { roughness: 0.48, metalness: 0.35 };
+  const turretMat = () => patchFx(new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.34,
+    metalness: 0.55,
+  }));
+  const ledMat = () => patchFx(new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.35,
+    metalness: 0.05,
+  }));
+  const ringMat = () => new THREE.MeshBasicMaterial({
+    vertexColors: true,
+    toneMapped: false,
+  });
+  const holoRingMat = () => new THREE.MeshBasicMaterial({
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.82,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const smokeMat = () => new THREE.MeshBasicMaterial({
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.62,
+    depthWrite: false,
+    toneMapped: true,
+  });
+
+  // Empty batches (count === 0) set visible = false and emit 0 draw calls until an instance is added.
   return {
-    melee: new Batch(scene, mg.melee, std(), 160), ranged: new Batch(scene, mg.ranged, std(), 160), siege: new Batch(scene, mg.siege, std(), 40),
-    monster: new Batch(scene, mg.monster, std(), 120), misc: new Batch(scene, mg.misc, std(), 160),
-    duck: new Batch(scene, mg.duck, std(), 40), ward: new Batch(scene, mg.ward, std(), 40), dummy: new Batch(scene, mg.dummy, std(), 8),
-    drone: new Batch(scene, cg.drone, std(), 60), shredder: new Batch(scene, cg.shredder, std(), 40), mainframe: new Batch(scene, cg.mainframe, std(), 20),
-    scarab: new Batch(scene, cg.scarab, std({ emissive: 0x332200, metalness: 0.65, roughness: 0.3 }), 4), clock: new Batch(scene, cg.clock, std({ emissive: 0x220000 }), 4),
-    tBody: new Batch(scene, tg.body, std(rack), 24), tCrystal: new Batch(scene, tg.crystal, basic(), 24, { shadow: false }),
-    tRing: new Batch(scene, tg.ring, basic(), 24, { shadow: false }),
-    cBody: new Batch(scene, tg.cbody, std(rack), 4), cCrystal: new Batch(scene, tg.ccrystal, basic(), 4, { shadow: false }),
-    rubble: new Batch(scene, tg.rubble, std(), 28), smoke: new Batch(scene, tg.smoke, basic(), 96, { shadow: false }),
+    // Lane creeps & auxiliary entities
+    melee: new Batch(scene, mg.melee, std({ roughness: 0.50, metalness: 0.20 }), 160),
+    ranged: new Batch(scene, mg.ranged, std({ roughness: 0.36, metalness: 0.14 }), 160),
+    siege: new Batch(scene, mg.siege, std({ roughness: 0.48, metalness: 0.28 }), 40),
+    monster: new Batch(scene, mg.monster, std(), 120),
+    misc: new Batch(scene, mg.misc, std({ roughness: 0.45, metalness: 0.08 }), 160),
+    duck: new Batch(scene, mg.duck, std({ roughness: 0.30, metalness: 0.05 }), 40),
+    ward: new Batch(scene, mg.ward, std({ roughness: 0.42, metalness: 0.38 }), 40),
+    dummy: new Batch(scene, mg.dummy, std({ roughness: 0.68, metalness: 0.12 }), 8),
+
+    // Canonical Bug Bestiary batches (0 draw calls when absent from active view)
+    bugNull: new Batch(scene, mg.bugNull, std({ roughness: 0.40, metalness: 0.30 }), 64),
+    bugLeak: new Batch(scene, mg.bugLeak, std({ roughness: 0.28, metalness: 0.08 }), 64),
+    bugRace: new Batch(scene, mg.bugRace, std({ roughness: 0.38, metalness: 0.24 }), 64),
+    bugLegacy: new Batch(scene, mg.bugLegacy, std({ roughness: 0.62, metalness: 0.18 }), 32),
+    bugHeisen: new Batch(scene, mg.bugHeisen, std({ roughness: 0.34, metalness: 0.26 }), 32),
+    bugLady: new Batch(scene, mg.bugLady, std({ roughness: 0.28, metalness: 0.08 }), 64),
+    bugCrit: new Batch(scene, mg.bugCrit, std({ roughness: 0.42, metalness: 0.28 }), 32),
+
+    // 5v5 Jungle Camps & Epic Bosses
+    drone: new Batch(scene, cg.drone, std({ roughness: 0.38, metalness: 0.16 }), 60),
+    shredder: new Batch(scene, cg.shredder, std({ roughness: 0.44, metalness: 0.42 }), 40),
+    mainframe: new Batch(scene, cg.mainframe, std({ roughness: 0.58, metalness: 0.20 }), 20),
+    scarab: new Batch(scene, cg.scarab, std({ emissive: 0x2a1d00, metalness: 0.78, roughness: 0.24 }), 4),
+    clock: new Batch(scene, cg.clock, std({ emissive: 0x1e0406, metalness: 0.42, roughness: 0.38 }), 4),
+
+    // Server-Rack Towers, Production Core Nexus, Rubble & Damage Smoke
+    tBody: new Batch(scene, tg.body, std(rack), 24),
+    tLedBay: new Batch(scene, tg.ledBay, ledMat(), 24, { shadow: false }),
+    tCrystal: new Batch(scene, tg.crystal, turretMat(), 24),
+    tRing: new Batch(scene, tg.ring, ringMat(), 24, { shadow: false }),
+    cBody: new Batch(scene, tg.cbody, std(rack), 4),
+    cCrystal: new Batch(scene, tg.ccrystal, turretMat(), 4),
+    cRings: new Batch(vfxRoot, tg.cRings, holoRingMat(), 8, { shadow: false }),
+    rubble: new Batch(scene, tg.rubble, std({ roughness: 0.72, metalness: 0.22 }), 28),
+    smoke: new Batch(vfxRoot, tg.smoke, smokeMat(), 160, { shadow: false }),
   };
 }
+
 export { FX };

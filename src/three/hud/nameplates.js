@@ -1,15 +1,73 @@
-// Overhead nameplates (LoL style, DOM, pooled). Own rAF loop (30 fps cap) so plates follow the camera smoothly,
-// independent of the 10-20 Hz HUD update. Dirty-checked writes, transform-only positioning, skipped while the tab is hidden.
-// Champions: level badge, name (+bot/crown tag), segmented HP bar, shield, mana (allies only), status chips, cast bar.
-// Units / structures: thin HP bar; towers + epics get a bigger bar and a name.
+// hud/nameplates.js - Pooled DOM overhead nameplates (30 fps cap, dirty-checked writes).
+// Segmented MOBA HP bars (100 HP minor + 500/1000 HP major ticks), damage-trail lag bar,
+// translucent overflow shield, dedicated hard-CC duration banner, vector status/hat icons,
+// deterministic z-ordering, and single-pass champion separation. Zero raw emojis.
+// Author: Duke Nguyen <duc.nguyen@onethesis.com>
 import { CHAMPIONS, parseCcTags, parseKitTags, CC_TYPES } from '../../../shared/moba/champions.js';
 import { RECALL_MS } from '../../../shared/moba/rules.js';
 import { hatById } from '../../data/cosmetics.js';
+import { hudIconHtml, iconHtml } from './shop.js';
 
-const UNIT_NAMES = { dummy: 'Training Dummy', big: 'Memory Leak', medium: 'Stubborn Bug', small: 'Stray Bug', golden: 'Golden Bug', deadline: 'THE DEADLINE', siege: 'Legacy Code', pet: 'Rubber Duck', ward: 'CCTV' };
-const BUFF_ICONS = { deadline: ['⏰', 'Deadline'], coffee: ['☕', 'Coffee'], ghost: ['👻', 'Ghost'], ignited: ['🔥', 'Ignited'], recall: ['🏠', 'Recall'], spotted: ['🎯', 'Spotted', '#ff4040'], silenced: ['🔇', 'Silenced'] };
-const MAX_CHIPS = 7, MAX_PLATES = 90;
-const T_PX = 12; // champion-plate world offset above the feet, in world px at scale 1 (tuned from screenshots)
+const UNIT_NAMES = {
+  dummy: 'Training Dummy', big: 'Memory Leak', medium: 'Stubborn Bug',
+  small: 'Stray Bug', golden: 'Golden Bug', deadline: 'THE DEADLINE',
+  siege: 'Legacy Code', pet: 'Rubber Duck', ward: 'CCTV',
+};
+
+const HARD_CC_PRIORITY = ['suppress', 'airborne', 'stun', 'charm', 'fear', 'taunt', 'root', 'silence'];
+
+// Compact 14x14 inline SVG glyphs for all CC types, buffs, and kit status chips.
+const STATUS_SVG = {
+  stun: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M8 1.6L9.7 6.3L14.4 8L9.7 9.7L8 14.4L6.3 9.7L1.6 8L6.3 6.3L8 1.6Z" fill="currentColor"/></svg>',
+  root: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><rect x="3" y="5" width="4.4" height="6" rx="2" stroke="currentColor" stroke-width="1.6"/><rect x="8.6" y="5" width="4.4" height="6" rx="2" stroke="currentColor" stroke-width="1.6"/><line x1="6.4" y1="8" x2="9.6" y2="8" stroke="currentColor" stroke-width="1.6"/></svg>',
+  slow: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M8 2.4V13.6M4 9.6L8 13.6L12 9.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  silence: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M3 6H5.6L9 3.2V12.8L5.6 10H3V6Z" stroke="currentColor" stroke-width="1.4"/><path d="M11 5.6L14 10.4M14 5.6L11 10.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  charm: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M8 13.5C8 13.5 2.5 9.8 2.5 6.2C2.5 4.4 3.9 3.1 5.6 3.1C6.7 3.1 7.5 3.7 8 4.5C8.5 3.7 9.3 3.1 10.4 3.1C12.1 3.1 13.5 4.4 13.5 6.2C13.5 9.8 8 13.5 8 13.5Z" fill="currentColor"/></svg>',
+  fear: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M8 2.2L14 13.4H2L8 2.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><line x1="8" y1="6.4" x2="8" y2="9.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.4" r="0.9" fill="currentColor"/></svg>',
+  taunt: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.4" stroke="currentColor" stroke-width="1.6"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg>',
+  blind: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M2 8C3.6 5.2 5.7 3.8 8 3.8C10.3 3.8 12.4 5.2 14 8C12.4 10.8 10.3 12.2 8 12.2C5.7 12.2 3.6 10.8 2 8Z" stroke="currentColor" stroke-width="1.4"/><line x1="2.8" y1="13.2" x2="13.2" y2="2.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  disarm: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.6"/><line x1="4.2" y1="11.8" x2="11.8" y2="4.2" stroke="currentColor" stroke-width="1.6"/></svg>',
+  suppress: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.6" stroke="currentColor" stroke-width="1.6"/><path d="M5.5 5.5L10.5 10.5M10.5 5.5L5.5 10.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  airborne: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M8 13.6V2.4M4 6.4L8 2.4L12 6.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  untarget: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.4" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2.5 2"/></svg>',
+  stasis: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><rect x="4.5" y="3" width="2.5" height="10" rx="0.6" fill="currentColor"/><rect x="9" y="3" width="2.5" height="10" rx="0.6" fill="currentColor"/></svg>',
+  deadline: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><circle cx="8" cy="8.5" r="5.2" stroke="currentColor" stroke-width="1.6"/><path d="M8 8.5V5.6M8 8.5L10.4 9.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+  coffee: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M3.2 6.4H11.2V11C11.2 12.4 10 13.5 8.6 13.5H5.8C4.4 13.5 3.2 12.4 3.2 11V6.4Z" stroke="currentColor" stroke-width="1.5"/><path d="M11.2 7.6H12.8C13.6 7.6 14.2 8.2 14.2 9C14.2 9.8 13.6 10.4 12.8 10.4H11.2" stroke="currentColor" stroke-width="1.4"/></svg>',
+  ghost: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M3 5L7 8L3 11M8 4L13 8L8 12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  ignited: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M8.4 2C10.4 4.4 12.6 6.2 12.6 9.2C12.6 11.9 10.6 14 8 14C5.4 14 3.6 12 3.6 9.5C3.6 7.6 4.6 6 6 4.8C5.9 6.2 6.5 7 7.4 7.4C7.2 5.2 7.6 3.5 8.4 2Z" fill="currentColor"/></svg>',
+  spotted: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5" stroke="currentColor" stroke-width="1.5"/><circle cx="8" cy="8" r="1.8" fill="currentColor"/><path d="M8 1.5V3.5M8 12.5V14.5M1.5 8H3.5M12.5 8H14.5" stroke="currentColor" stroke-width="1.4"/></svg>',
+  bleed: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M8 2.2C8 2.2 12.4 7.2 12.4 10C12.4 12.4 10.4 14.2 8 14.2C5.6 14.2 3.6 12.4 3.6 10C3.6 7.2 8 2.2 8 2.2Z" fill="currentColor"/></svg>',
+  budget: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><polygon points="8,2 13.4,5 13.4,11 8,14 2.6,11 2.6,5" stroke="currentColor" stroke-width="1.6" fill="currentColor" fill-opacity="0.25"/></svg>',
+  growth: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M8 13.5V6M8 6C8 3.6 10 2.4 12.5 2.4C12.5 5 10.8 6.4 8 6ZM8 8.5C8 6.4 6.2 5.2 3.8 5.2C3.8 7.5 5.4 8.8 8 8.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>',
+  cv: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><rect x="3.5" y="2.2" width="9" height="11.6" rx="1.2" stroke="currentColor" stroke-width="1.5"/><line x1="5.8" y1="5.8" x2="10.2" y2="5.8" stroke="currentColor" stroke-width="1.3"/><line x1="5.8" y1="8.6" x2="10.2" y2="8.6" stroke="currentColor" stroke-width="1.3"/></svg>',
+  dashchain: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M6.4 9.6L9.6 6.4M4.8 8L3.4 9.4C2.4 10.4 2.4 12 3.4 13C4.4 14 6 14 7 13L8.4 11.6M7.6 4.4L9 3C10 2 11.6 2 12.6 3C13.6 4 13.6 5.6 12.6 6.6L11.2 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+  crunch: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="2.6" stroke="currentColor" stroke-width="1.6"/><path d="M8 2V3.8M8 12.2V14M2 8H3.8M12.2 8H14M3.8 3.8L5.1 5.1M10.9 10.9L12.2 12.2M12.2 3.8L10.9 5.1M5.1 10.9L3.8 12.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+  tumble: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M12.6 6.2A5 5 0 1 0 12.6 9.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M10.2 6.2H13V3.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  charge: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M9.4 1.8L4.2 8.8H7.8L6.6 14.2L11.8 7.2H8.2L9.4 1.8Z" fill="currentColor"/></svg>',
+  ricochet: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M2.5 11.5L7.5 4.5L13.5 10.5M10.5 10.5H13.5V7.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  arena: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><polygon points="8,2 14,5.4 14,10.6 8,14 2,10.6 2,5.4" stroke="currentColor" stroke-width="1.5"/></svg>',
+  attach: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><rect x="2.6" y="4" width="10.8" height="8" rx="1.4" stroke="currentColor" stroke-width="1.5"/><line x1="2.6" y1="7" x2="13.4" y2="7" stroke="currentColor" stroke-width="1.4"/></svg>',
+  grapple: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M3.5 12.5L11 5M8.2 4.5L11.5 4.5L11.5 7.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  live: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="4.5" fill="currentColor"/></svg>',
+  bush: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M8 13.6C8 9.8 5.8 6.8 2.4 5C3 8.6 4.8 11.2 8 13.6ZM8 13.6C8 9.8 10.2 6.8 13.6 5C13 8.6 11.2 11.2 8 13.6ZM8 12.2L6.4 7L8 2.6L9.6 7L8 12.2Z" fill="currentColor"/></svg>',
+};
+
+const BUFF_META = {
+  deadline: ['deadline', 'Deadline', '#ff5e5e'],
+  coffee: ['coffee', 'Coffee', '#52e07a'],
+  ghost: ['ghost', 'Overtime', '#39c2ff'],
+  ignited: ['ignited', 'Escalate', '#ff7b3b'],
+  spotted: ['spotted', 'Spotted', '#ff4040'],
+  silenced: ['silence', 'Silenced', '#b794f4'],
+};
+
+const HAT_SVG_BADGE = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true"><path d="M3.5 10.8L5 5H11L12.5 10.8" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><line x1="2" y1="11.6" x2="14" y2="11.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>';
+
+const statusGlyph = (key, col = '') => iconHtml(STATUS_SVG[key] || STATUS_SVG.stun, 12, 'np-ic', col);
+
+const MAX_CHIPS = 5;
+const MAX_PLATES = 90;
+const T_PX = 12;
 
 function heatColor(k) {
   const c = Math.max(0, Math.min(1, k));
@@ -21,47 +79,97 @@ function heatColor(k) {
 
 const mk = (p, tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; if (p) p.appendChild(e); return e; };
 const sText = (e, v) => { if (e._v !== v) { e._v = v; e.textContent = v; } };
+const sHtml = (e, v) => { if (e._h !== v) { e._h = v; e.innerHTML = v; } };
 const sSty = (e, k, v) => { const key = '_' + k; if (e[key] !== v) { e[key] = v; e.style.setProperty(k, v); } };
 const sHid = (e, h) => { if (e.hidden !== h) e.hidden = h; };
 const sCls = (e, c) => { if (e._c !== c) { e._c = c; e.className = c; } };
 
 export function createNameplates({ source, project, root }) {
   const layer = mk(root, 'div', 'bsh-np-layer');
-  const plates = new Map(), free = [], objHeat = new Map();
+  const plates = new Map(), free = [], objHeat = new Map(), ccFxByChamp = new Map();
+
   const offFx = source && source.on ? source.on('fx', (m) => {
     if (!m) return;
     if (m.k === 'objHeat' && m.oid != null) objHeat.set(m.oid, m.h || 0);
     else if (m.k === 'objEnd' && m.oid != null) objHeat.delete(m.oid);
+    else if ((m.k === 'cc' || m.k === 'ccBreak') && m.type) {
+      const cid = m.target || m.id;
+      if (!cid) return;
+      let map = ccFxByChamp.get(cid);
+      if (!map) { map = {}; ccFxByChamp.set(cid, map); }
+      if (m.k === 'cc') {
+        map[m.type] = { at: Date.now(), ms: Math.max(200, Number(m.ms) || (CC_TYPES[m.type] && CC_TYPES[m.type].typMs) || 1000) };
+      } else {
+        delete map[m.type];
+      }
+    }
   }) : null;
-  const flags = (window.__three = window.__three || {}); flags.hud = flags.hud || {};
-  if (flags.hud.hideChampBars == null) flags.hud.hideChampBars = true; // units/index.js should skip its 3D champion HP bar while this is true
-  let raf = 0, last = 0, disposed = false, suppressed = false, mePos = null, pxScale = 1, W = innerWidth, H = innerHeight;
-  const onResize = () => { W = innerWidth; H = innerHeight; };
+
+  const flags = (window.__three = window.__three || {});
+  flags.hud = flags.hud || {};
+  if (flags.hud.hideChampBars == null) flags.hud.hideChampBars = true;
+
+  let raf = 0, last = 0, disposed = false, suppressed = false, mePos = null, pxScale = 1;
+  const onResize = () => {};
   addEventListener('resize', onResize);
 
   function build(kind) {
     const el = mk(layer, 'div', 'bsh-np');
-    const p = { el, kind, id: '', cls: '', x: 0, y: 0, init: false, seen: 0 };
+    const p = { el, kind, id: '', cls: '', x: 0, y: 0, sx: 0, sy: 0, offPx: 0, prio: 0, hpLag: 1, init: false, seen: 0 };
     if (kind === 'champ') {
-      el.innerHTML = '<div class="lv"></div><div class="col"><div class="nm"><span class="tg"></span><span class="nt"></span></div>'
-        + '<div class="hb"><i class="hp"></i><i class="sh"></i><u></u></div><div class="mb"><i></i></div>'
-        + '<div class="cs"><i></i><b></b></div><div class="cc"></div></div>';
-      p.lv = el.querySelector('.lv'); p.tg = el.querySelector('.tg'); p.nt = el.querySelector('.nt');
-      p.hb = el.querySelector('.hb'); p.hp = p.hb.children[0]; p.sh = p.hb.children[1]; p.ticks = p.hb.children[2];
-      p.mb = el.querySelector('.mb'); p.mp = p.mb.firstChild; p.cs = el.querySelector('.cs'); p.csf = p.cs.firstChild; p.cst = p.cs.lastChild; p.cc = el.querySelector('.cc');
+      el.innerHTML = '<div class="lv"></div><div class="col">'
+        + '<div class="cc-bar" hidden><span class="ccb-ic"></span><span class="ccb-lb"></span><span class="ccb-tm"></span><i class="ccb-fill"></i></div>'
+        + '<div class="nm"><span class="tg"></span><span class="nt"></span></div>'
+        + '<div class="hb"><i class="lag"></i><i class="hp"></i><i class="sh"></i><u></u></div>'
+        + '<div class="mb"><i></i></div>'
+        + '<div class="cs"><i></i><b></b></div>'
+        + '<div class="cc"></div></div>';
+      p.lv = el.querySelector('.lv');
+      p.ccBar = el.querySelector('.cc-bar');
+      p.ccBarIc = el.querySelector('.ccb-ic');
+      p.ccBarLb = el.querySelector('.ccb-lb');
+      p.ccBarTm = el.querySelector('.ccb-tm');
+      p.ccBarFill = el.querySelector('.ccb-fill');
+      p.tg = el.querySelector('.tg');
+      p.nt = el.querySelector('.nt');
+      p.hb = el.querySelector('.hb');
+      p.lag = p.hb.children[0];
+      p.hp = p.hb.children[1];
+      p.sh = p.hb.children[2];
+      p.ticks = p.hb.children[3];
+      p.mb = el.querySelector('.mb');
+      p.mp = p.mb.firstChild;
+      p.cs = el.querySelector('.cs');
+      p.csf = p.cs.firstChild;
+      p.cst = p.cs.lastChild;
+      p.cc = el.querySelector('.cc');
       p.chips = [];
-      for (let i = 0; i < MAX_CHIPS; i++) { const c = mk(p.cc, 'span', 'chip', '<em></em><b></b>'); c.hidden = true; p.chips.push(c); }
+      for (let i = 0; i < MAX_CHIPS; i++) {
+        const c = mk(p.cc, 'span', 'chip', '<em></em><b></b>');
+        c.hidden = true;
+        p.chips.push(c);
+      }
     } else if (kind === 'obj') {
-      el.innerHTML = '<div class="nt"></div><div class="hb"><i class="hp"></i></div><div class="heat" style="width:44px;height:4px;background:rgba(0,0,0,.82);border:1px solid #000;overflow:hidden;margin-top:1px;"><i style="display:block;height:100%;width:0%;background:#ffd23f;"></i></div>';
-      p.nt = el.children[0]; p.hb = el.children[1]; p.hp = p.hb.firstChild;
-      p.heatWrap = el.children[2]; p.heatFill = p.heatWrap.firstChild;
+      el.innerHTML = '<div class="nt"></div><div class="hb"><i class="lag"></i><i class="hp"></i></div><div class="heat"><i style="display:block;height:100%;width:0%;background:#ffd23f;"></i></div>';
+      p.nt = el.children[0];
+      p.hb = el.children[1];
+      p.lag = p.hb.children[0];
+      p.hp = p.hb.children[1];
+      p.heatWrap = el.children[2];
+      p.heatFill = p.heatWrap.firstChild;
     } else {
-      el.innerHTML = '<div class="nt"></div><div class="hb"><i class="hp"></i><b class="hpt" style="position:absolute;inset:0;text-align:center;font:700 9px/11px Consolas,monospace;color:#fff;text-shadow:0 0 2px #000;pointer-events:none;"></b></div>';
-      p.nt = el.firstChild; p.hb = el.lastChild; p.hp = p.hb.firstChild; p.hpt = p.hb.lastChild;
+      el.innerHTML = '<div class="nt"></div><div class="hb"><i class="lag"></i><i class="hp"></i><u></u><b class="hpt"></b></div>';
+      p.nt = el.firstChild;
+      p.hb = el.lastChild;
+      p.lag = p.hb.children[0];
+      p.hp = p.hb.children[1];
+      p.ticks = p.hb.children[2];
+      p.hpt = p.hb.children[3];
       p.hpt.hidden = true;
     }
     return p;
   }
+
   const getPlate = (id, kind) => {
     let p = plates.get(id);
     if (p && p.kind !== kind) { release(id); p = null; }
@@ -69,110 +177,277 @@ export function createNameplates({ source, project, root }) {
       if (plates.size >= MAX_PLATES) return null;
       const i = free.findIndex((f) => f.kind === kind);
       p = i >= 0 ? free.splice(i, 1)[0] : build(kind);
-      p.id = id; p.init = false; plates.set(id, p);
+      p.id = id;
+      p.init = false;
+      p.hpLag = 1;
+      plates.set(id, p);
     }
     return p;
   };
-  function release(id) { const p = plates.get(id); if (!p) return; plates.delete(id); sHid(p.el, true); free.push(p); }
 
-  const place = (p, sx, sy, offPx) => {
-    if (!p.init) { p.x = sx; p.y = sy; p.init = true; } else { p.x += (sx - p.x) * 0.45; p.y += (sy - p.y) * 0.45; }
-    const t = `translate3d(${Math.round(p.x)}px,${Math.round(p.y - offPx)}px,0) translate(-50%,-100%)`;
+  function release(id) {
+    const p = plates.get(id);
+    if (!p) return;
+    plates.delete(id);
+    sHid(p.el, true);
+    free.push(p);
+  }
+
+  const place = (p, sx, sy, offPx, zIndex) => {
+    if (!p.init) { p.x = sx; p.y = sy; p.init = true; }
+    else { p.x += (sx - p.x) * 0.45; p.y += (sy - p.y) * 0.45; }
+    p.sx = p.x;
+    p.sy = p.y - offPx;
+    p.offPx = offPx;
+    const t = `translate3d(${Math.round(p.sx)}px,${Math.round(p.sy)}px,0) translate(-50%,-100%)`;
     if (p._t !== t) { p._t = t; p.el.style.transform = t; }
+    const zs = String(zIndex);
+    if (p._z !== zs) { p._z = zs; p.el.style.zIndex = zs; }
     sHid(p.el, false);
   };
+
   const frac = (a, b) => Math.max(0, Math.min(1, b > 0 ? a / b : 0));
 
-  function champPlate(c, id, myId, myTeam, srvNow, scale, tick) {
-    const sx = (id === myId && mePos) ? mePos.x : c.x, sy = (id === myId && mePos) ? mePos.y : c.y;
-    const pr = project(sx, sy); if (!pr || !pr.visible) { const q = plates.get(id); if (q) sHid(q.el, true); return; }
-    const p = getPlate(id, 'champ'); if (!p) return; p.seen = tick;
+  function updateLag(p, f) {
+    if (!p.init || f >= p.hpLag) p.hpLag = f;
+    else p.hpLag = Math.max(f, p.hpLag - Math.max(0.014, (p.hpLag - f) * 0.18));
+    return p.hpLag;
+  }
+
+  function applyTicks(elTicks, barW, mhp) {
+    const minorUnit = mhp > 3500 ? 500 : mhp > 1600 ? 250 : 100;
+    const majorUnit = mhp > 3500 ? 1000 : 500;
+    const tk = Math.max(4, (barW * minorUnit) / mhp);
+    const tkMaj = Math.max(tk * 2, (barW * majorUnit) / mhp);
+    sSty(elTicks, '--tk', `${tk.toFixed(2)}px`);
+    sSty(elTicks, '--tk-maj', `${tkMaj.toFixed(2)}px`);
+  }
+
+  const visibleChamps = [];
+
+  function champPlate(c, id, myId, myTeam, srvNow, nowMs, scale, tick) {
+    const sx = (id === myId && mePos) ? mePos.x : c.x;
+    const sy = (id === myId && mePos) ? mePos.y : c.y;
+    const pr = project(sx, sy);
+    if (!pr || !pr.visible) {
+      const q = plates.get(id);
+      if (q) sHid(q.el, true);
+      return;
+    }
+    const p = getPlate(id, 'champ');
+    if (!p) return;
+    p.seen = tick;
     const me = id === myId, ally = c.team === myTeam, rel = me ? 'me' : ally ? 'ally' : 'foe';
     const def = CHAMPIONS[c.champ];
     sCls(p.el, `bsh-np champ ${rel}`);
     sText(p.lv, String(c.level | 0));
+
+    // Vector badge tags (bot / rank crown / hat) - zero emojis
     const hat = c.hat ? hatById(c.hat) : null;
-    const hatEmoji = hat && hat.id ? hat.emoji : '';
-    sText(p.tg, (c.isBot ? '🤖' : '') + (c.rank && /Principal|Lead|Staff/i.test(c.rank) ? '👑' : '') + hatEmoji);
+    let tgHtml = '';
+    if (c.isBot) tgHtml += hudIconHtml('bot', 12, '#8ea3b0');
+    if (c.rank && /Principal|Lead|Staff/i.test(c.rank)) tgHtml += hudIconHtml('crown', 12, '#f0d58a');
+    if (hat && hat.id) tgHtml += `<span class="np-hat" title="${hat.name || ''}">${iconHtml(HAT_SVG_BADGE, 12, 'np-ic', '#0ac8b9')}</span>`;
+    sHtml(p.tg, tgHtml);
+    sHid(p.tg, !tgHtml);
     sText(p.nt, c.name || (def && def.name) || '?');
-    const mhp = Math.max(1, c.maxHp || 1), hp = Math.max(0, c.hp || 0), sh = c.shield || 0, f = Math.min(1, hp / mhp);
-    sSty(p.hp, 'width', `${f * 100}%`);
-    const shw = Math.max(0, Math.min(1 - f, sh / mhp)) * 100; sSty(p.sh, 'left', `${f * 100}%`); sSty(p.sh, 'width', `${shw}%`);
-    const unit = mhp > 3000 ? 500 : mhp > 1400 ? 250 : 100, tk = Math.max(3, 112 * unit / mhp); // 112 = bar width px (css)
-    sSty(p.ticks, '--tk', `${tk.toFixed(2)}px`);
-    const showMp = (me || ally) && c.maxMana > 0; sHid(p.mb, !showMp); if (showMp) sSty(p.mp, 'width', `${frac(c.mana || 0, c.maxMana) * 100}%`);
-    // status chips
-    let n = 0;
-    const add = (ic, label, until, accent) => {
-      if (n >= MAX_CHIPS) return; const ch = p.chips[n++]; sHid(ch, false); sText(ch.firstChild, ic); ch.title = label;
-      sText(ch.lastChild, until > 0 ? (until >= 1000 ? String(Math.ceil(until / 1000)) : (until / 1000).toFixed(1)) : '');
-      sSty(ch, 'border-color', accent || ''); sSty(ch, 'color', accent || '');
-    };
-    if ((c.stunnedUntil || 0) > srvNow) add('💫', 'Stunned', c.stunnedUntil - srvNow);
-    if ((c.rootedUntil || 0) > srvNow) add('⛓', 'Rooted', c.rootedUntil - srvNow);
-    if ((c.slowUntil || 0) > srvNow) add('🐌', `Slowed ${c.slowPct | 0}%`, c.slowUntil - srvNow);
+
+    // Segmented HP + damage trail lag + overflow-safe shield
+    const mhp = Math.max(1, c.maxHp || 1);
+    const hp = Math.max(0, c.hp || 0);
+    const sh = Math.max(0, c.shield || 0);
+    const f = Math.min(1, hp / mhp);
+    const lag = updateLag(p, f);
+    sSty(p.hp, 'width', `${(f * 100).toFixed(2)}%`);
+    sSty(p.lag, 'width', `${(lag * 100).toFixed(2)}%`);
+
+    if (sh > 0) {
+      const shFrac = Math.min(1, sh / mhp);
+      const ovf = f + shFrac > 1;
+      p.sh.classList.toggle('ovf', ovf);
+      if (ovf) {
+        sSty(p.sh, 'left', 'auto');
+        sSty(p.sh, 'right', '0px');
+        sSty(p.sh, 'width', `${(shFrac * 100).toFixed(2)}%`);
+      } else {
+        sSty(p.sh, 'right', 'auto');
+        sSty(p.sh, 'left', `${(f * 100).toFixed(2)}%`);
+        sSty(p.sh, 'width', `${(shFrac * 100).toFixed(2)}%`);
+      }
+    } else {
+      sSty(p.sh, 'width', '0%');
+    }
+
+    applyTicks(p.ticks, 114, mhp);
+
+    const showMp = (me || ally) && c.maxMana > 0;
+    sHid(p.mb, !showMp);
+    if (showMp) sSty(p.mp, 'width', `${(frac(c.mana || 0, c.maxMana) * 100).toFixed(2)}%`);
+
+    // Dedicated Hard-CC status banner + duration bar
     const tags = c.buffs || '';
+    const ccs = tags ? parseCcTags(tags) : [];
+    const fxMap = ccFxByChamp.get(id) || null;
+    let activeHardCc = null;
+    for (const ccKey of HARD_CC_PRIORITY) {
+      if (ccKey === 'stun' && (c.stunnedUntil || 0) > srvNow) {
+        const left = c.stunnedUntil - srvNow;
+        const tot = (fxMap && fxMap.stun && fxMap.stun.ms) || 1500;
+        activeHardCc = { key: 'stun', label: 'STUNNED', left, frac: Math.min(1, left / Math.max(left, tot)), col: '#ffd23f' };
+        break;
+      }
+      if (ccKey === 'root' && (c.rootedUntil || 0) > srvNow) {
+        const left = c.rootedUntil - srvNow;
+        const tot = (fxMap && fxMap.root && fxMap.root.ms) || 1500;
+        activeHardCc = { key: 'root', label: 'ROOTED', left, frac: Math.min(1, left / Math.max(left, tot)), col: '#52e07a' };
+        break;
+      }
+      if (ccs.includes(ccKey)) {
+        const ty = CC_TYPES[ccKey];
+        const fx = fxMap && fxMap[ccKey];
+        const tot = (fx && fx.ms) || (ty && ty.typMs) || 1200;
+        const left = fx ? Math.max(0, tot - (nowMs - fx.at)) : 0;
+        const col = ty && Number.isFinite(ty.color) ? '#' + ((ty.color >>> 0) & 0xffffff).toString(16).padStart(6, '0') : '#ffd23f';
+        activeHardCc = { key: ccKey, label: String((ty && ty.label) || ccKey).toUpperCase(), left, frac: fx ? Math.max(0, Math.min(1, left / tot)) : 1, col };
+        break;
+      }
+    }
+    sHid(p.ccBar, !activeHardCc);
+    if (activeHardCc) {
+      sSty(p.ccBar, '--ccc', activeHardCc.col);
+      sHtml(p.ccBarIc, statusGlyph(activeHardCc.key, activeHardCc.col));
+      sText(p.ccBarLb, activeHardCc.label);
+      sText(p.ccBarTm, activeHardCc.left > 0 ? `${(activeHardCc.left / 1000).toFixed(1)}s` : '');
+      sSty(p.ccBarFill, 'width', `${(activeHardCc.frac * 100).toFixed(1)}%`);
+    }
+
+    // Compact secondary status chips (max 5, zero raw emojis)
+    let n = 0;
+    const add = (iconKey, label, until, accent) => {
+      if (n >= MAX_CHIPS) return;
+      const ch = p.chips[n++];
+      sHid(ch, false);
+      sHtml(ch.firstChild, statusGlyph(iconKey, accent || ''));
+      ch.title = label;
+      sText(ch.lastChild, until > 0 ? (until >= 1000 ? String(Math.ceil(until / 1000)) : (until / 1000).toFixed(1)) : '');
+      sSty(ch, 'border-color', accent || '');
+      sSty(ch, 'color', accent || '');
+    };
+    if ((c.slowUntil || 0) > srvNow) add('slow', `Slowed ${c.slowPct | 0}%`, c.slowUntil - srvNow, '#7ec8ff');
     if (tags) {
-      const ccs = parseCcTags(tags);
-      for (const k of ccs) { const ty = CC_TYPES[k]; if (ty) add(ty.icon, ty.label, 0); }
-      for (const k in BUFF_ICONS) {
-        if (k === 'recall' || (k === 'silenced' && ccs.includes('silence'))) continue;
-        if (tags.indexOf(k) >= 0) add(BUFF_ICONS[k][0], BUFF_ICONS[k][1], 0, BUFF_ICONS[k][2]);
+      for (const k of ccs) {
+        if (activeHardCc && k === activeHardCc.key) continue;
+        const ty = CC_TYPES[k];
+        if (ty) {
+          const col = Number.isFinite(ty.color) ? '#' + ((ty.color >>> 0) & 0xffffff).toString(16).padStart(6, '0') : '';
+          add(k, ty.label, 0, col);
+        }
+      }
+      for (const k in BUFF_META) {
+        if (k === 'silenced' && ccs.includes('silence')) continue;
+        if (tags.indexOf(k) >= 0) add(BUFF_META[k][0], BUFF_META[k][1], 0, BUFF_META[k][2]);
       }
       const kt = parseKitTags(tags);
-      if (kt.bleed) add('🩸', `Bleed x${kt.bleed}`, 0, '#ff5a5a');
-      if (kt.tracked) add('🎯', 'Tracked', 0, '#ff8a1f');
-      if (kt.budget && +kt.budget >= 0) add('💰', `Budget ${kt.budget}%`, 0, '#f4e04d');
-      if (kt.growth && +kt.growth > 0) add('🌱', `Growth ${kt.growth}`, 0, '#5fd35f');
-      if (kt.cv && +kt.cv > 0) add('📄', `CV x${kt.cv}`, 0, '#ff7eb6');
-      if (kt.dashchain) add('🔗', `Chain ${kt.dashchain}`, 0, '#1fb5a8');
-      if (kt.crunch && +kt.crunch > 0) add('⚙️', `Crunch ${kt.crunch}/3`, 0, '#9b6bff');
-      if (kt.tumble) add('🌀', 'Tumble ready', 0, '#9b6bff');
-      if (kt.charge) add('💥', 'Unstoppable', 0, '#ff5252');
-      if (kt.ricochet) add('📱', 'Ricochet', 0, '#ff4f8b');
-      if (kt.arena) add('🏢', 'Duel ring', 0, '#4a7bd0');
-      if (kt.attach) add('🗂️', 'Riding a host', 0, '#b39ddb');
-      if (kt.hosted) add('🗂️', 'Hosting Aide', 0, '#b39ddb');
-      if (kt.grapple) add('🪝', `Grapple x${kt.grapple}`, 0, '#f2a900');
-      if (kt.live) add('🔴', 'LIVE', 0, '#ff2d2d');
+      if (kt.bleed) add('bleed', `Bleed x${kt.bleed}`, 0, '#ff5a5a');
+      if (kt.tracked) add('spotted', 'Tracked', 0, '#ff8a1f');
+      if (kt.budget && +kt.budget >= 0) add('budget', `Budget ${kt.budget}%`, 0, '#f4e04d');
+      if (kt.growth && +kt.growth > 0) add('growth', `Growth ${kt.growth}`, 0, '#5fd35f');
+      if (kt.cv && +kt.cv > 0) add('cv', `CV x${kt.cv}`, 0, '#ff7eb6');
+      if (kt.dashchain) add('dashchain', `Chain ${kt.dashchain}`, 0, '#1fb5a8');
+      if (kt.crunch && +kt.crunch > 0) add('crunch', `Crunch ${kt.crunch}/3`, 0, '#9b6bff');
+      if (kt.tumble) add('tumble', 'Tumble ready', 0, '#9b6bff');
+      if (kt.charge) add('charge', 'Unstoppable', 0, '#ff5252');
+      if (kt.ricochet) add('ricochet', 'Ricochet', 0, '#ff4f8b');
+      if (kt.arena) add('arena', 'Duel ring', 0, '#4a7bd0');
+      if (kt.attach) add('attach', 'Riding a host', 0, '#b39ddb');
+      if (kt.hosted) add('attach', 'Hosting Aide', 0, '#b39ddb');
+      if (kt.grapple) add('grapple', `Grapple x${kt.grapple}`, 0, '#f2a900');
+      if (kt.live) add('live', 'LIVE', 0, '#ff2d2d');
     }
-    if (c.stealthed) add('🌿', 'Hidden', 0);
-    if (c.inBush && !c.stealthed) add('🌿', 'In bush', 0);
+    if (c.stealthed) add('bush', 'Hidden', 0, '#52e07a');
+    if (c.inBush && !c.stealthed) add('bush', 'In bush', 0, '#52e07a');
     for (; n < MAX_CHIPS; n++) sHid(p.chips[n], true);
-    // cast bar (recall)
-    const rec = (c.recallUntil || 0) > srvNow; sHid(p.cs, !rec);
-    if (rec) { const l = c.recallUntil - srvNow; sSty(p.csf, 'width', `${Math.max(0, 1 - l / RECALL_MS) * 100}%`); sText(p.cst, `Recall ${(l / 1000).toFixed(1)}s`); }
-    place(p, pr.x, pr.y, T_PX * 0 + 150 * scale);
+
+    // Recall cast bar
+    const rec = (c.recallUntil || 0) > srvNow;
+    sHid(p.cs, !rec);
+    if (rec) {
+      const l = c.recallUntil - srvNow;
+      sSty(p.csf, 'width', `${(Math.max(0, 1 - l / RECALL_MS) * 100).toFixed(1)}%`);
+      sText(p.cst, `Recall ${(l / 1000).toFixed(1)}s`);
+    }
+
+    const yTie = Math.max(0, Math.min(40, Math.round(pr.y * 0.04)));
+    const prio = me ? 300 : rel === 'foe' ? 220 + yTie : 190 + yTie;
+    p.prio = prio;
+    place(p, pr.x, pr.y, T_PX * 0 + 150 * scale, prio);
+    visibleChamps.push(p);
   }
 
   function smallPlate(key, e, kind, myTeam, scale, tick, myAd) {
-    const pr = project(e.x, e.y); if (!pr || !pr.visible) { const q = plates.get(key); if (q) sHid(q.el, true); return; }
-    const p = getPlate(key, 'small'); if (!p) return; p.seen = tick;
+    const pr = project(e.x, e.y);
+    if (!pr || !pr.visible) {
+      const q = plates.get(key);
+      if (q) sHid(q.el, true);
+      return;
+    }
+    const p = getPlate(key, 'small');
+    if (!p) return;
+    p.seen = tick;
     const isStruct = kind === 'struct', k = e.kind;
-    const big = isStruct || k === 'deadline' || k === 'golden' || k === 'big' || k === 'dummy';
+    const isEpic = k === 'deadline' || k === 'golden';
+    const big = isStruct || isEpic || k === 'big' || k === 'dummy';
     const rel = e.team === 'neutral' || !e.team ? 'neu' : e.team === myTeam ? 'ally' : 'foe';
-    sCls(p.el, `bsh-np small ${rel}${big ? ' big' : ''}${k === 'deadline' || k === 'golden' ? ' epic' : ''}${isStruct ? ' struct' : ''}`);
-    const lock = isStruct && e.invulnerable ? '🛡️ ' : '';
-    const name = isStruct ? `${lock}${k === 'core' ? 'Production Server' : 'Server Rack'}` : (big ? UNIT_NAMES[k] || '' : '');
-    sText(p.nt, name); sHid(p.nt, !name);
-    sSty(p.hp, 'width', `${frac(e.hp || 0, e.maxHp || 1) * 100}%`);
     const lastHit = !isStruct && e.team !== myTeam && (k === 'melee' || k === 'ranged' || k === 'siege') && myAd > 0 && e.hp > 0 && e.hp <= myAd;
-    sSty(p.hp, 'background', lastHit ? '#ffffff' : '');
-    sSty(p.hp, 'box-shadow', lastHit ? '0 0 6px #ffffff' : '');
+    sCls(p.el, `bsh-np small ${rel}${big ? ' big' : ''}${isEpic ? ' epic' : ''}${isStruct ? ' struct' : ''}${lastHit ? ' exec' : ''}`);
+
+    if (isStruct) {
+      const lockIcon = e.invulnerable ? hudIconHtml('shieldLock', 12, '#0ac8b9') : '';
+      const label = k === 'core' ? 'Production Server' : 'Server Rack';
+      sHtml(p.nt, `${lockIcon}<span>${label}</span>`);
+      sHid(p.nt, false);
+    } else {
+      const name = big ? UNIT_NAMES[k] || '' : '';
+      sText(p.nt, name);
+      sHid(p.nt, !name);
+    }
+
+    const mhp = Math.max(1, e.maxHp || 1);
+    const f = frac(e.hp || 0, mhp);
+    const lag = updateLag(p, f);
+    sSty(p.hp, 'width', `${(f * 100).toFixed(2)}%`);
+    sSty(p.lag, 'width', `${(lag * 100).toFixed(2)}%`);
+    sHid(p.ticks, !big);
+    if (big) applyTicks(p.ticks, isEpic ? 150 : isStruct ? 100 : 84, mhp);
+
     const showHpText = isStruct && k === 'core';
     sHid(p.hpt, !showHpText);
-    if (showHpText) sText(p.hpt, `${Math.max(0, Math.round(e.hp || 0))} / ${Math.round(e.maxHp || 1)}`);
+    if (showHpText) sText(p.hpt, `${Math.max(0, Math.round(e.hp || 0))} / ${Math.round(mhp)}`);
+
     const up = (isStruct ? (k === 'core' ? 330 : 300) : k === 'deadline' ? 360 : k === 'golden' ? 200 : k === 'big' ? 220 : k === 'dummy' ? 190 : 110);
-    place(p, pr.x, pr.y, up * scale);
+    const yTie = Math.max(0, Math.min(30, Math.round(pr.y * 0.03)));
+    const zIndex = isEpic ? 170 + yTie : isStruct ? 140 + yTie : big ? 110 + yTie : 60 + yTie;
+    place(p, pr.x, pr.y, up * scale, zIndex);
   }
 
   function objPlate(key, id, u, st, myTeam, scale, tick) {
-    const pr = project(u.x, u.y); if (!pr || !pr.visible) { const q = plates.get(key); if (q) sHid(q.el, true); return; }
-    const p = getPlate(key, 'obj'); if (!p) return; p.seen = tick;
+    const pr = project(u.x, u.y);
+    if (!pr || !pr.visible) {
+      const q = plates.get(key);
+      if (q) sHid(q.el, true);
+      return;
+    }
+    const p = getPlate(key, 'obj');
+    if (!p) return;
+    p.seen = tick;
     const rel = u.team === 'neutral' || !u.team ? 'neu' : u.team === myTeam ? 'ally' : 'foe';
     sCls(p.el, `bsh-np small ${rel}`);
     sHid(p.nt, true);
-    sSty(p.hp, 'width', `${frac(u.hp || 0, u.maxHp || 1) * 100}%`);
+    const f = frac(u.hp || 0, u.maxHp || 1);
+    const lag = updateLag(p, f);
+    sSty(p.hp, 'width', `${(f * 100).toFixed(2)}%`);
+    sSty(p.lag, 'width', `${(lag * 100).toFixed(2)}%`);
+
     const extH = window.__threeObjHeat && window.__threeObjHeat.get ? window.__threeObjHeat.get(id) : undefined;
     const hVal = extH !== undefined ? extH : objHeat.get(id);
     const ownerChamp = u.owner && st.champions && st.champions.get ? st.champions.get(u.owner)?.champ : '';
@@ -180,34 +455,82 @@ export function createNameplates({ source, project, root }) {
     sHid(p.heatWrap, !isTurret);
     if (isTurret) {
       const k = Math.max(0, Math.min(1, (hVal || 0) / 10));
-      sSty(p.heatFill, 'width', `${k * 100}%`);
+      sSty(p.heatFill, 'width', `${(k * 100).toFixed(1)}%`);
       sSty(p.heatFill, 'background', heatColor(k));
     }
-    place(p, pr.x, pr.y, 115 * scale);
+    const yTie = Math.max(0, Math.min(30, Math.round(pr.y * 0.03)));
+    place(p, pr.x, pr.y, 115 * scale, 60 + yTie);
+  }
+
+  function separateChampions() {
+    if (visibleChamps.length < 2) return;
+    visibleChamps.sort((a, b) => b.prio - a.prio);
+    for (let i = 1; i < visibleChamps.length; i++) {
+      const cur = visibleChamps[i];
+      let lift = 0;
+      for (let j = 0; j < i; j++) {
+        const hi = visibleChamps[j];
+        if (Math.abs(cur.sx - hi.sx) < 124) {
+          const dy = Math.abs((cur.sy - lift) - hi.sy);
+          if (dy < 34) lift = Math.min(36, lift + (34 - dy));
+        }
+      }
+      if (lift > 0.5) {
+        const ny = cur.sy - lift;
+        const t = `translate3d(${Math.round(cur.sx)}px,${Math.round(ny)}px,0) translate(-50%,-100%)`;
+        if (cur._t !== t) { cur._t = t; cur.el.style.transform = t; }
+      }
+    }
   }
 
   let tickN = 0;
   function frame(t) {
     raf = requestAnimationFrame(frame);
-    if (disposed || document.hidden || t - last < 50) return; last = t;
+    if (disposed || document.hidden || t - last < 33) return;
+    last = t;
     if (suppressed) { layer.hidden = true; return; }
-    const st = source.state && source.state(); if (!st) return;
-    const myId = source.localId, srvNow = source.srvNow(), me = st.champions && st.champions.get ? st.champions.get(myId) : null, myTeam = me ? me.team : 'blue';
+    const st = source.state && source.state();
+    if (!st) return;
+    const myId = source.localId, srvNow = source.srvNow(), nowMs = Date.now();
+    const me = st.champions && st.champions.get ? st.champions.get(myId) : null;
+    const myTeam = me ? me.team : 'blue';
     const hide = (flags.hud && flags.hud.nameplates === false);
-    if (hide) { layer.hidden = true; return; } layer.hidden = false;
-    const a = project(me ? me.x : 3000, me ? me.y : 3000), b = project((me ? me.x : 3000) + 200, me ? me.y : 3000);
-    const sc = a && b ? Math.abs(b.x - a.x) / 200 : 0.3; pxScale = Math.max(0.05, Math.min(3, sc));
+    if (hide) { layer.hidden = true; return; }
+    layer.hidden = false;
+
+    const a = project(me ? me.x : 3000, me ? me.y : 3000);
+    const b = project((me ? me.x : 3000) + 200, me ? me.y : 3000);
+    const sc = a && b ? Math.abs(b.x - a.x) / 200 : 0.3;
+    pxScale = Math.max(0.05, Math.min(3, sc));
     const tick = ++tickN, scale = pxScale, myAd = (me && me.ad) || 0;
-    if (st.champions) st.champions.forEach((c, key) => {
-      const id = c.id || key; if (c.dead || (c.stealthed && c.team !== myTeam)) { const q = plates.get(id); if (q) sHid(q.el, true); return; }
-      champPlate(c, id, myId, myTeam, srvNow, scale, tick);
-    });
-    if (st.units) st.units.forEach((u, key) => {
-      if (u.alive === false || u.kind === 'pet' || u.kind === 'ward' || !(u.maxHp > 0)) return;
-      if (u.kind === 'obj') { objPlate('u' + key, u.id || key, u, st, myTeam, scale, tick); return; }
-      smallPlate('u' + key, u, 'unit', myTeam, scale, tick, myAd);
-    });
-    if (st.structures) st.structures.forEach((s, key) => { if (s.alive === false || !(s.maxHp > 0)) return; smallPlate('s' + key, s, 'struct', myTeam, scale, tick, 0); });
+
+    visibleChamps.length = 0;
+    if (st.champions) {
+      st.champions.forEach((c, key) => {
+        const id = c.id || key;
+        if (c.dead || (c.stealthed && c.team !== myTeam)) {
+          const q = plates.get(id);
+          if (q) sHid(q.el, true);
+          return;
+        }
+        champPlate(c, id, myId, myTeam, srvNow, nowMs, scale, tick);
+      });
+    }
+    separateChampions();
+
+    if (st.units) {
+      st.units.forEach((u, key) => {
+        if (u.alive === false || u.kind === 'pet' || u.kind === 'ward' || !(u.maxHp > 0)) return;
+        if (u.kind === 'obj') { objPlate('u' + key, u.id || key, u, st, myTeam, scale, tick); return; }
+        smallPlate('u' + key, u, 'unit', myTeam, scale, tick, myAd);
+      });
+    }
+    if (st.structures) {
+      st.structures.forEach((s, key) => {
+        if (s.alive === false || !(s.maxHp > 0)) return;
+        smallPlate('s' + key, s, 'struct', myTeam, scale, tick, 0);
+      });
+    }
     for (const [id, p] of plates) if (p.seen !== tick) release(id);
   }
   raf = requestAnimationFrame(frame);
@@ -215,7 +538,17 @@ export function createNameplates({ source, project, root }) {
   return {
     setMePos(p) { mePos = p; },
     setHidden(on) { suppressed = !!on; if (suppressed) layer.hidden = true; },
-    dispose() { disposed = true; cancelAnimationFrame(raf); removeEventListener('resize', onResize); if (typeof offFx === 'function') offFx(); layer.remove(); plates.clear(); free.length = 0; objHeat.clear(); },
+    dispose() {
+      disposed = true;
+      cancelAnimationFrame(raf);
+      removeEventListener('resize', onResize);
+      if (typeof offFx === 'function') offFx();
+      layer.remove();
+      plates.clear();
+      free.length = 0;
+      objHeat.clear();
+      ccFxByChamp.clear();
+    },
   };
 }
 

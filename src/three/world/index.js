@@ -1,6 +1,7 @@
 // world/index.js - static arena for any source.world (5v5 Open Office or a Story floor). Contract (Renderer.js):
-//   createWorld({THREE,scene,source,renderer,quality,mode}) -> {update(ctx{state,srvNow,dtSec,t,camera}), setDoor(id,s), setQuality(settings), sun, dispose()}
+//   createWorld({scene,source,renderer,quality,mode}) -> {sun, root, update(ctx), setDoor(id,state), setQuality(settings), dispose()}
 // Reads only source.world (static) and, for sun-follow, the local champion from ctx.state.
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import * as THREE from 'three';
 import { makeGround, makePads, disposeTree, S } from './ground.js';
 import { makeWalls } from './walls.js';
@@ -13,45 +14,110 @@ import { makeRelics } from './relics.js';
 import { makeEpics } from './epics.js';
 import { makeOutskirts } from './outskirts.js';
 
+const EMPTY_CTX = Object.freeze({});
+
+function applySubQuality(sub, settings, isLite) {
+  if (!sub) return;
+  if (typeof sub.setQuality === 'function') sub.setQuality(settings);
+  if (sub.userData && typeof sub.userData.setLite === 'function') sub.userData.setLite(isLite);
+  if (sub.group && sub.group.userData && typeof sub.group.userData.setLite === 'function') {
+    sub.group.userData.setLite(isLite);
+  }
+}
+
 export function createWorld({ scene, source, renderer, quality, mode } = {}) {
-  const world = source.world || { id: '5v5', w: 6000, h: 6000, walls: [], bushes: [], fountain: {} };
-  const W = (world.w || 6000) * S, H = (world.h || 6000) * S;
+  const world = (source && source.world) || { id: '5v5', w: 6000, h: 6000, walls: [], bushes: [], fountain: {} };
+  const W = (world.w || 6000) * S;
+  const H = (world.h || 6000) * S;
   const lite = !!(quality && quality.lite);
   const aniso = lite ? 1 : Math.min(8, (renderer && renderer.capabilities && renderer.capabilities.getMaxAnisotropy()) || 1);
-  const root = new THREE.Group(); root.name = 'world'; scene.add(root);
+
+  const root = new THREE.Group();
+  root.name = 'world';
+  scene.add(root);
+
   const ground = makeGround(world, aniso, lite);
   const outskirts = makeOutskirts(world, lite);
   const pads = makePads(world);
   const walls = makeWalls(world, aniso, lite);
   const bushes = makeBushes(world, lite);
-  root.add(ground, outskirts, pads, walls.group); if (bushes) root.add(bushes);
-  const codeWalls = makeCodeWalls(world); if (codeWalls) root.add(codeWalls); // theme: code-snippet panels on walls (1 draw call)
-  const props = makeProps(world, lite); if (props) root.add(props);          // theme: monitors/mugs/racks/ducks/bugs (1 draw call)
-  const camps = makeCamps(world), epics = makeEpics(world), relics = source.world && source.world.id === '5v5' || !source.world ? makeRelics() : null; // C10: 5v5 map extras
-  for (const x of [camps, epics, relics]) if (x) root.add(x.group);
-  const lights = makeLights(scene);
+  root.add(ground, outskirts, pads, walls.group);
+  if (bushes) root.add(bushes);
+
+  const codeWalls = makeCodeWalls(world, lite);
+  if (codeWalls) root.add(codeWalls);
+  const props = makeProps(world, lite);
+  if (props) root.add(props);
+
+  const camps = makeCamps(world);
+  const epics = makeEpics(world);
+  const relics = (!source || !source.world || source.world.id === '5v5') ? makeRelics() : null;
+  if (camps && camps.group) root.add(camps.group);
+  if (epics && epics.group) root.add(epics.group);
+  if (relics && relics.group) root.add(relics.group);
+
+  const lights = makeLights(scene, { quality });
+  if (lights && typeof lights.setBiome === 'function') lights.setBiome(world);
   lights.follow(W / 2, H / 2);
-  const setQuality = (s) => { lights.setQuality(s); if (props) props.userData.setLite(!!s.lite); outskirts.userData.setLite(!!s.lite); if (ground.userData.uniforms.uLow) ground.userData.uniforms.uLow.value = s.lite ? 1 : 0; ground.receiveShadow = s.shadow !== 'off'; };
+
+  const gUniforms = ground && ground.userData ? ground.userData.uniforms : null;
+  const gWaterUni = ground && ground.userData && ground.userData.water && ground.userData.water.material
+    ? ground.userData.water.material.uniforms
+    : null;
+  const codeUni = codeWalls && codeWalls.userData ? codeWalls.userData.uni : null;
+  const bushUni = bushes && bushes.userData ? bushes.userData.uni : null;
+  const bushFx = bushes && bushes.userData ? bushes.userData.fx : null;
+
+  const setQuality = (s) => {
+    if (!s) return;
+    const isLite = !!s.lite;
+    const hasShadow = s.shadow !== 'off';
+    applySubQuality(lights, s, isLite);
+    applySubQuality(ground, s, isLite);
+    if (gUniforms && gUniforms.uLow) gUniforms.uLow.value = isLite ? 1 : 0;
+    if (ground) ground.receiveShadow = hasShadow;
+    applySubQuality(outskirts, s, isLite);
+    applySubQuality(walls, s, isLite);
+    applySubQuality(codeWalls, s, isLite);
+    applySubQuality(bushes, s, isLite);
+    applySubQuality(props, s, isLite);
+    applySubQuality(camps, s, isLite);
+    applySubQuality(epics, s, isLite);
+    applySubQuality(relics, s, isLite);
+  };
   if (quality) setQuality(quality);
+
   let lastT = 0;
   return {
-    sun: lights.sun, root,
-    update(ctx = {}) {
-      const t = ctx.t || 0, dt = ctx.dtSec != null ? ctx.dtSec : Math.max(0, t - lastT); lastT = t;
-      ground.userData.uniforms.uTime.value = t;
-      if (ground.userData.water) ground.userData.water.material.uniforms.uTime.value = t;
-      if (bushes) bushes.userData.uni.uTime.value = t;
-      walls.update(dt, t);
-      if (bushes) bushes.userData.fx.update(ctx, dt);
-      if (camps) camps.update(ctx, source.localId);
-      if (epics) epics.update(ctx);
-      if (relics) relics.update(ctx);
-      const me = ctx.state && ctx.state.champions && ctx.state.champions.get && ctx.state.champions.get(source.localId);
+    sun: lights.sun,
+    root,
+    update(ctx) {
+      const c = ctx || EMPTY_CTX;
+      const t = c.t || 0;
+      const dt = c.dtSec != null ? c.dtSec : Math.max(0, t - lastT);
+      lastT = t;
+      if (gUniforms && gUniforms.uTime) gUniforms.uTime.value = t;
+      if (gWaterUni && gWaterUni.uTime) gWaterUni.uTime.value = t;
+      if (codeUni && codeUni.uTime) codeUni.uTime.value = t;
+      if (bushUni && bushUni.uTime) bushUni.uTime.value = t;
+      if (walls && walls.update) walls.update(dt, t);
+      if (bushFx) bushFx.update(c, dt);
+      const localId = source ? source.localId : null;
+      if (camps) camps.update(c, localId);
+      if (epics) epics.update(c);
+      if (relics) relics.update(c);
+      const me = c.state && c.state.champions && c.state.champions.get && c.state.champions.get(localId);
       if (me) lights.follow(me.x * S, me.y * S);
+      if (lights && lights.update) lights.update(dt, t);
     },
-    setDoor(id, state) { walls.setDoor(id, state); },
+    setDoor(id, state) {
+      if (walls && walls.setDoor) walls.setDoor(id, state);
+    },
     setQuality,
-    dispose() { lights.dispose(); disposeTree(root); },
+    dispose() {
+      if (lights && lights.dispose) lights.dispose();
+      disposeTree(root);
+    },
   };
 }
 export default createWorld;

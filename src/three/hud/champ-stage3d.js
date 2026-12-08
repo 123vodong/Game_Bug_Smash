@@ -1,52 +1,54 @@
-// src/three/hud/champ-stage3d.js — Interactive Three.js r160 3D Champion Turntable Pedestal stage
-// for Champion Select. Loads and renders real ChampView models with studio lighting and holographic pedestal.
-// Author: Duke Nguyen <duc.nguyen@onethesis.com>
+// src/three/hud/champ-stage3d.js — Interactive Three.js r160 3D Champion Showcase Stage
+// for Champion Select. Renders sculpted non-boxy 36-champion ProcRig models with vendored
+// RoomEnvironment IBL, calibrated ACES Filmic tone mapping, 3-point hero lighting,
+// chamfered dev-pedestal with rotating circuit ring, entrance drop-in, idle office-prop
+// fidgets, Q/W/E/R cast previews, and Lock-In signature salute.
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
 
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { CHAMPIONS } from '../../../shared/moba/champions.js';
-import { ChampView, loadChampionModels } from '../units/champions.js';
-import { loadSkillModels } from '../assets/skill-assets.js';
+import { HATS } from '../../data/cosmetics.js';
+import { ProcRig, getChampionProfile } from '../units/proc.js';
+import '../units/champions-b1.js';
+import '../units/champions-b2.js';
+import '../units/champions-b3.js';
+import '../units/champions-b4.js';
+import '../units/champions-b5.js';
+import '../units/champions-b6.js';
 
 const BG_HEX = 0x060b12;
 const CYAN_HEX = 0x0ac8b9;
 const GOLD_HEX = 0xf0d58a;
+const SKY_HEX = 0xc8e4ff;
+const GROUND_BOUNCE_HEX = 0x16202c;
+const KEY_WARM_HEX = 0xfff1dc;
+const RIM_COOL_HEX = 0x4fc3f7;
+
 const HERO_Y = 0.08;
+const RIG_STAGE_UNIT = 0.68;
 const DEFAULT_HERO_SCALE = 1.25;
 const AUTO_ROTATE_RAD_S = 0.22;
 const RESUME_DRIFT_DELAY_S = 2.5;
-const SWAP_ANIM_S = 0.28;
-const LOCK_ANIM_S = 0.8;
+const SWAP_ANIM_S = 0.42;
+const DROP_PHASE_FRAC = 0.42; // 0.176s drop onto plinth, followed by knee-compression settle
+const LOCK_ANIM_S = 0.80;
+const FIDGET_INTERVAL_S = 5.5;
 const POSE_SLOTS = ['q', 'w', 'e', 'r'];
 const GLYPH_TOKENS = ['{ }', '</>', '0x', ';'];
+
+const HAT_MAP = new Map(HATS.filter((h) => h && h.id).map((h) => [h.id, h]));
 
 const NOOP_CONTROLLER = Object.freeze({
   setChampion() {},
   setHat() {},
   triggerPose() {},
+  playCast() {},
   triggerLock() {},
+  playLockIn() {},
   resize() {},
   dispose() {},
 });
-
-// Module-level cached model bundle so reopening select or switching tabs is instantaneous.
-let _sharedModelsPromise = null;
-function loadStageModels() {
-  if (!_sharedModelsPromise) {
-    _sharedModelsPromise = Promise.all([
-      loadChampionModels(),
-      loadSkillModels().catch((err) => {
-        console.warn('[champ-stage3d] skill models fallback', err);
-        return null;
-      }),
-    ])
-      .then(([base, presentation]) => (presentation ? { ...base, presentation } : base))
-      .catch((err) => {
-        _sharedModelsPromise = null;
-        throw err;
-      });
-  }
-  return _sharedModelsPromise;
-}
 
 function createGlyphTexture(text) {
   const cv = document.createElement('canvas');
@@ -69,6 +71,168 @@ function createGlyphTexture(text) {
   return tex;
 }
 
+/**
+ * Generates a procedural PCB/circuit ring texture (pure vector traces, vias, and code ticks).
+ */
+function createCircuitRingTexture() {
+  const size = 512;
+  const cv = document.createElement('canvas');
+  cv.width = size;
+  cv.height = size;
+  const g = cv.getContext('2d');
+  if (g) {
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+    g.clearRect(0, 0, size, size);
+
+    // Outer and inner concentric data bus rails
+    g.strokeStyle = 'rgba(255,255,255,0.75)';
+    g.lineWidth = 2.5;
+    g.beginPath();
+    g.arc(cx, cy, 224, 0, Math.PI * 2);
+    g.stroke();
+
+    g.strokeStyle = 'rgba(255,255,255,0.45)';
+    g.lineWidth = 1.6;
+    g.beginPath();
+    g.arc(cx, cy, 198, 0, Math.PI * 2);
+    g.stroke();
+
+    // Segmented arc traces and solder-pad node vias
+    const segments = 12;
+    for (let i = 0; i < segments; i++) {
+      const a0 = (i / segments) * Math.PI * 2 + 0.06;
+      const a1 = ((i + 0.72) / segments) * Math.PI * 2;
+      const rBus = i % 2 === 0 ? 211 : 184;
+
+      g.strokeStyle = i % 3 === 0 ? 'rgba(255,255,255,0.92)' : 'rgba(255,255,255,0.52)';
+      g.lineWidth = i % 3 === 0 ? 3.2 : 2.0;
+      g.beginPath();
+      g.arc(cx, cy, rBus, a0, a1);
+      g.stroke();
+
+      // Radial jog connecting trace to pad via
+      const x0 = cx + Math.cos(a0) * rBus;
+      const y0 = cy + Math.sin(a0) * rBus;
+      const rPad = i % 2 === 0 ? 186 : 222;
+      const x1 = cx + Math.cos(a0) * rPad;
+      const y1 = cy + Math.sin(a0) * rPad;
+
+      g.strokeStyle = 'rgba(255,255,255,0.75)';
+      g.lineWidth = 1.8;
+      g.beginPath();
+      g.moveTo(x0, y0);
+      g.lineTo(x1, y1);
+      g.stroke();
+
+      g.fillStyle = '#ffffff';
+      g.beginPath();
+      g.arc(x1, y1, 3.6, 0, Math.PI * 2);
+      g.fill();
+
+      // Micro calibration ticks around rim
+      const aTick = ((i + 0.36) / segments) * Math.PI * 2;
+      g.strokeStyle = 'rgba(255,255,255,0.65)';
+      g.lineWidth = 2.0;
+      g.beginPath();
+      g.moveTo(cx + Math.cos(aTick) * 230, cy + Math.sin(aTick) * 230);
+      g.lineTo(cx + Math.cos(aTick) * 244, cy + Math.sin(aTick) * 244);
+      g.stroke();
+    }
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Generates a crisp geometric holographic crest texture for cosmetic hats (zero emojis).
+ */
+function createHatBadgeTexture(hatId) {
+  const info = HAT_MAP.get(hatId);
+  const rawName = (info && info.name) ? info.name : hatId;
+  const words = String(rawName || 'DEV').toUpperCase().replace(/[^A-Z0-9 ]/g, '').trim().split(/\s+/);
+  const monogram = words.length >= 2
+    ? (words[0][0] + words[1][0])
+    : (words[0] || 'DEV').slice(0, 3);
+
+  const cv = document.createElement('canvas');
+  cv.width = 128;
+  cv.height = 128;
+  const g = cv.getContext('2d');
+  if (g) {
+    const cx = 64;
+    const cy = 64;
+    g.clearRect(0, 0, 128, 128);
+
+    // Outer hexagonal badge outline
+    const drawHex = (r) => {
+      g.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2 - Math.PI / 2;
+        const x = cx + Math.cos(a) * r;
+        const y = cy + Math.sin(a) * r;
+        if (i === 0) g.moveTo(x, y);
+        else g.lineTo(x, y);
+      }
+      g.closePath();
+    };
+
+    drawHex(52);
+    g.fillStyle = 'rgba(8, 18, 28, 0.86)';
+    g.fill();
+    g.lineWidth = 4;
+    g.strokeStyle = '#0ac8b9';
+    g.stroke();
+
+    drawHex(43);
+    g.lineWidth = 1.6;
+    g.strokeStyle = 'rgba(240, 213, 138, 0.82)';
+    g.stroke();
+
+    // Monogram label
+    g.font = '800 32px Consolas, "Segoe UI", monospace';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.shadowColor = 'rgba(10, 200, 185, 0.75)';
+    g.shadowBlur = 10;
+    g.fillStyle = '#f5e6bd';
+    g.fillText(monogram, cx, cy + 2);
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Patches shared Fresnel rim glow shader onto ProcRig's 3-role PBR materials.
+ */
+function patchStageRim(mat, rimUniforms) {
+  if (!mat || !mat.isMeshStandardMaterial) return;
+  mat.customProgramCacheKey = () => 'bs-champ-rim-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uRimColor = rimUniforms.uRimColor;
+    shader.uniforms.uRimIntensity = rimUniforms.uRimIntensity;
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nuniform vec3 uRimColor;\nuniform float uRimIntensity;'
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+if (uRimIntensity > 0.001) {
+  vec3 _rimN = normalize(normal + vec3(1e-5));
+  vec3 _rimV = normalize(vViewPosition + vec3(1e-5));
+  float _rimF = pow(max(0.0001, 1.0 - abs(dot(_rimN, _rimV))), 2.6);
+  totalEmissiveRadiance += uRimColor * (_rimF * uRimIntensity);
+}`
+      );
+  };
+}
+
 function easeOutBack(t) {
   const c1 = 1.45;
   const c3 = c1 + 1;
@@ -76,9 +240,20 @@ function easeOutBack(t) {
   return 1 + c3 * x * x * x + c1 * x * x;
 }
 
+function easeOutCubic(t) {
+  const u = 1 - t;
+  return 1 - u * u * u;
+}
+
+function shortestAngleDiff(from, to) {
+  let d = ((to - from + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
 /**
  * Mounts an interactive Three.js 3D champion showcase stage inside `containerEl`.
- * Returns `{ setChampion, setHat, triggerPose, triggerLock, resize, dispose }`.
+ * Returns `{ setChampion, setHat, triggerPose, playCast, triggerLock, playLockIn, resize, dispose }`.
  * Falls back cleanly to a no-op controller if WebGL cannot be initialized.
  */
 export function createChampStage3D(containerEl, opts = {}) {
@@ -98,9 +273,12 @@ export function createChampStage3D(containerEl, opts = {}) {
     return { ...NOOP_CONTROLLER };
   }
 
+  // Calibrated ACES Filmic color pipeline matching 01_LIGHTING_AND_DEPTH.md
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.12;
+  renderer.toneMappingExposure = 1.06;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.setClearColor(BG_HEX, 1);
 
   canvas.style.position = 'absolute';
@@ -114,15 +292,43 @@ export function createChampStage3D(containerEl, opts = {}) {
 
   const heroScale = Number.isFinite(opts.heroScale) ? opts.heroScale : DEFAULT_HERO_SCALE;
   const autoSpeed = Number.isFinite(opts.autoRotateSpeed) ? opts.autoRotateSpeed : AUTO_ROTATE_RAD_S;
-  const team = opts.team || 'blue';
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(BG_HEX);
-  scene.fog = new THREE.FogExp2(BG_HEX, 0.085);
+  scene.fog = new THREE.FogExp2(BG_HEX, 0.055);
+
+  // Vendored RoomEnvironment PMREM IBL (zero network fetches, r160 emitter calibration)
+  let pmremGenerator = null;
+  let envRT = null;
+  try {
+    pmremGenerator = new THREE.PMREMGenerator(renderer);
+    pmremGenerator.compileEquirectangularShader();
+    const roomEnv = new RoomEnvironment();
+    const iblScale = 0.68;
+    roomEnv.traverse((obj) => {
+      if (obj.isLight) {
+        obj.intensity *= iblScale;
+      } else if (obj.isMesh && obj.material && obj.material.isMeshBasicMaterial && obj.material.color) {
+        obj.material.color.multiplyScalar(iblScale);
+      }
+    });
+    envRT = pmremGenerator.fromScene(roomEnv, 0.04);
+    roomEnv.dispose();
+    pmremGenerator.dispose();
+    pmremGenerator = null;
+    scene.environment = envRT.texture;
+  } catch (err) {
+    console.warn('[champ-stage3d] RoomEnvironment IBL init failed; falling back to direct lighting', err);
+    if (pmremGenerator) {
+      try { pmremGenerator.dispose(); } catch (_) {}
+      pmremGenerator = null;
+    }
+    envRT = null;
+  }
 
   const camera = new THREE.PerspectiveCamera(38, 16 / 9, 0.1, 40);
   const camBasePos = new THREE.Vector3(0, 1.62, 4.35);
-  const camLockPos = new THREE.Vector3(0, 1.50, 3.78);
+  const camLockPos = new THREE.Vector3(0, 1.50, 3.74);
   const camLookAt = new THREE.Vector3(0, 0.96, 0);
   camera.position.copy(camBasePos);
   camera.lookAt(camLookAt);
@@ -135,77 +341,108 @@ export function createChampStage3D(containerEl, opts = {}) {
   const trackMat = (m) => { ownedMats.push(m); return m; };
   const trackTex = (t) => { ownedTex.push(t); return t; };
 
-  // Studio 3-point + dynamic champion back-rim lighting.
-  const hemiLight = new THREE.HemisphereLight(0x9be6ff, 0x09131c, 0.95);
+  // 3-Point Hero Stage Lighting + Dynamic Champion Back-Rim
+  const hemiLight = new THREE.HemisphereLight(SKY_HEX, GROUND_BOUNCE_HEX, envRT ? 0.88 : 1.35);
   scene.add(hemiLight);
 
-  const keyLight = new THREE.DirectionalLight(0xfff4e0, 2.05);
-  keyLight.position.set(3.2, 5.2, 4.0);
+  const keyLight = new THREE.DirectionalLight(KEY_WARM_HEX, 2.25);
+  keyLight.position.set(3.0, 5.4, 4.2);
+  keyLight.castShadow = true;
+  keyLight.shadow.mapSize.set(1024, 1024);
+  keyLight.shadow.camera.near = 1.0;
+  keyLight.shadow.camera.far = 16.0;
+  keyLight.shadow.camera.left = -2.4;
+  keyLight.shadow.camera.right = 2.4;
+  keyLight.shadow.camera.top = 2.6;
+  keyLight.shadow.camera.bottom = -1.6;
+  keyLight.shadow.bias = -0.0004;
+  keyLight.shadow.normalBias = 0.022;
+  keyLight.shadow.radius = 2.2;
   scene.add(keyLight);
 
-  const fillLight = new THREE.DirectionalLight(0x4fc3f7, 0.85);
-  fillLight.position.set(-3.8, 2.4, 2.2);
-  scene.add(fillLight);
+  const coolRimDir = new THREE.DirectionalLight(RIM_COOL_HEX, 1.15);
+  coolRimDir.position.set(-3.4, 2.8, -3.2);
+  scene.add(coolRimDir);
 
-  const rimLight = new THREE.PointLight(CYAN_HEX, 4.6, 9.5, 1.6);
+  const rimLight = new THREE.PointLight(CYAN_HEX, 3.4, 8.8, 1.6);
   rimLight.position.set(-0.35, 2.05, -2.15);
   scene.add(rimLight);
 
-  const underLight = new THREE.PointLight(CYAN_HEX, 1.45, 4.2, 1.9);
-  underLight.position.set(0, 0.24, 0.55);
+  const underLight = new THREE.PointLight(CYAN_HEX, 1.15, 4.0, 1.9);
+  underLight.position.set(0, 0.24, 0.58);
   scene.add(underLight);
 
   // Studio floor disc beneath pedestal.
   const floorGeo = trackGeo(new THREE.CircleGeometry(10, 48).rotateX(-Math.PI / 2));
   const floorMat = trackMat(new THREE.MeshStandardMaterial({
     color: 0x070d16,
-    roughness: 0.86,
-    metalness: 0.24,
+    roughness: 0.84,
+    metalness: 0.22,
+    envMapIntensity: 0.45,
   }));
   const floorMesh = new THREE.Mesh(floorGeo, floorMat);
   floorMesh.position.y = -0.16;
+  floorMesh.receiveShadow = true;
   scene.add(floorMesh);
 
-  // Holographic Hexagonal Office-Tech Pedestal at (0, 0, 0).
+  // Sleek Chamfered Dev-Pedestal Plinth at (0, 0, 0) built via LatheGeometry.
   const pedestalGroup = new THREE.Group();
   scene.add(pedestalGroup);
 
-  const basePlinthGeo = trackGeo(new THREE.CylinderGeometry(1.38, 1.56, 0.16, 6));
+  const plinthProfile = [
+    new THREE.Vector2(1.62, -0.16),
+    new THREE.Vector2(1.58, -0.10),
+    new THREE.Vector2(1.44, -0.05),
+    new THREE.Vector2(1.36, -0.02),
+    new THREE.Vector2(1.36, 0.02),
+    new THREE.Vector2(1.26, 0.055),
+    new THREE.Vector2(1.18, 0.08),
+    new THREE.Vector2(0.001, 0.08),
+  ];
+  const basePlinthGeo = trackGeo(new THREE.LatheGeometry(plinthProfile, 12));
+  basePlinthGeo.computeVertexNormals();
   const basePlinthMat = trackMat(new THREE.MeshStandardMaterial({
-    color: 0x0c1722,
-    roughness: 0.42,
-    metalness: 0.72,
+    color: 0x0d1924,
+    roughness: 0.36,
+    metalness: 0.78,
+    envMapIntensity: 0.92,
   }));
   const basePlinth = new THREE.Mesh(basePlinthGeo, basePlinthMat);
-  basePlinth.position.y = -0.08;
+  basePlinth.receiveShadow = true;
   pedestalGroup.add(basePlinth);
 
-  const topDeckGeo = trackGeo(new THREE.CylinderGeometry(1.16, 1.32, 0.08, 6));
+  // Chamfered brushed-metal top deck inlay with subtle specular rim.
+  const topDeckProfile = [
+    new THREE.Vector2(1.13, 0.072),
+    new THREE.Vector2(1.09, 0.084),
+    new THREE.Vector2(0.001, 0.084),
+  ];
+  const topDeckGeo = trackGeo(new THREE.LatheGeometry(topDeckProfile, 12));
+  topDeckGeo.computeVertexNormals();
   const topDeckMat = trackMat(new THREE.MeshStandardMaterial({
-    color: 0x112230,
-    roughness: 0.34,
-    metalness: 0.68,
+    color: 0x132636,
+    roughness: 0.30,
+    metalness: 0.72,
+    envMapIntensity: 0.95,
   }));
   const topDeck = new THREE.Mesh(topDeckGeo, topDeckMat);
-  topDeck.position.y = 0.04;
+  topDeck.receiveShadow = true;
   pedestalGroup.add(topDeck);
 
-  // Subtle metallic bevel trim wire around upper hex plinth.
-  const hexEdgeGeo = trackGeo(new THREE.RingGeometry(1.155, 1.185, 6).rotateX(-Math.PI / 2));
-  const hexEdgeMat = trackMat(new THREE.MeshBasicMaterial({
-    color: 0x3f5e6e,
-    transparent: true,
-    opacity: 0.72,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-    toneMapped: false,
+  // Chamfered metallic bezel trim around the upper plinth rim.
+  const bevelRingGeo = trackGeo(new THREE.TorusGeometry(1.155, 0.014, 8, 24).rotateX(Math.PI / 2));
+  const bevelRingMat = trackMat(new THREE.MeshStandardMaterial({
+    color: 0x5c7c8e,
+    roughness: 0.24,
+    metalness: 0.90,
+    envMapIntensity: 1.1,
   }));
-  const hexEdge = new THREE.Mesh(hexEdgeGeo, hexEdgeMat);
-  hexEdge.position.y = 0.081;
-  pedestalGroup.add(hexEdge);
+  const bevelRing = new THREE.Mesh(bevelRingGeo, bevelRingMat);
+  bevelRing.position.y = 0.079;
+  pedestalGroup.add(bevelRing);
 
-  // Glowing inner accent hex ring dynamically tinted to selected champion color.
-  const innerRingGeo = trackGeo(new THREE.RingGeometry(0.98, 1.07, 6).rotateX(-Math.PI / 2));
+  // Glowing inner accent ring dynamically tinted to selected champion color.
+  const innerRingGeo = trackGeo(new THREE.RingGeometry(0.95, 1.03, 12).rotateX(-Math.PI / 2));
   const innerRingMat = trackMat(new THREE.MeshBasicMaterial({
     color: CYAN_HEX,
     transparent: true,
@@ -216,10 +453,10 @@ export function createChampStage3D(containerEl, opts = {}) {
     toneMapped: false,
   }));
   const innerRing = new THREE.Mesh(innerRingGeo, innerRingMat);
-  innerRing.position.y = 0.084;
+  innerRing.position.y = 0.088;
   pedestalGroup.add(innerRing);
 
-  const innerHaloGeo = trackGeo(new THREE.RingGeometry(1.07, 1.34, 6).rotateX(-Math.PI / 2));
+  const innerHaloGeo = trackGeo(new THREE.RingGeometry(1.03, 1.32, 12).rotateX(-Math.PI / 2));
   const innerHaloMat = trackMat(new THREE.MeshBasicMaterial({
     color: CYAN_HEX,
     transparent: true,
@@ -230,19 +467,36 @@ export function createChampStage3D(containerEl, opts = {}) {
     toneMapped: false,
   }));
   const innerHalo = new THREE.Mesh(innerHaloGeo, innerHaloMat);
-  innerHalo.position.y = 0.082;
+  innerHalo.position.y = 0.086;
   pedestalGroup.add(innerHalo);
 
-  // Rotating thin cyan/gold outer calibration ring + 6 calibration notches.
+  // Rotating glowing code/circuit ring orbiting the chamfered plinth collar.
+  const circuitTex = trackTex(createCircuitRingTexture());
+  const circuitGeo = trackGeo(new THREE.PlaneGeometry(3.26, 3.26).rotateX(-Math.PI / 2));
+  const circuitMat = trackMat(new THREE.MeshBasicMaterial({
+    map: circuitTex,
+    color: CYAN_HEX,
+    transparent: true,
+    opacity: 0.62,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    toneMapped: false,
+  }));
+  const circuitRing = new THREE.Mesh(circuitGeo, circuitMat);
+  circuitRing.position.y = 0.042;
+  pedestalGroup.add(circuitRing);
+
+  // Counter-rotating outer calibration ring + 6 metallic/gold notches.
   const calibGroup = new THREE.Group();
-  calibGroup.position.y = 0.025;
+  calibGroup.position.y = 0.015;
   pedestalGroup.add(calibGroup);
 
-  const outerRingGeo = trackGeo(new THREE.RingGeometry(1.56, 1.615, 48).rotateX(-Math.PI / 2));
+  const outerRingGeo = trackGeo(new THREE.RingGeometry(1.58, 1.625, 48).rotateX(-Math.PI / 2));
   const outerRingMat = trackMat(new THREE.MeshBasicMaterial({
     color: CYAN_HEX,
     transparent: true,
-    opacity: 0.56,
+    opacity: 0.52,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
     depthWrite: false,
@@ -250,7 +504,7 @@ export function createChampStage3D(containerEl, opts = {}) {
   }));
   calibGroup.add(new THREE.Mesh(outerRingGeo, outerRingMat));
 
-  const dashRingGeo = trackGeo(new THREE.RingGeometry(1.70, 1.72, 6).rotateX(-Math.PI / 2));
+  const dashRingGeo = trackGeo(new THREE.RingGeometry(1.72, 1.74, 12).rotateX(-Math.PI / 2));
   const dashRingMat = trackMat(new THREE.MeshBasicMaterial({
     color: GOLD_HEX,
     transparent: true,
@@ -262,11 +516,11 @@ export function createChampStage3D(containerEl, opts = {}) {
   }));
   calibGroup.add(new THREE.Mesh(dashRingGeo, dashRingMat));
 
-  const tickGeo = trackGeo(new THREE.BoxGeometry(0.14, 0.018, 0.04));
+  const tickGeo = trackGeo(new THREE.BoxGeometry(0.14, 0.016, 0.036));
   const tickMat = trackMat(new THREE.MeshBasicMaterial({
     color: GOLD_HEX,
     transparent: true,
-    opacity: 0.78,
+    opacity: 0.76,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     toneMapped: false,
@@ -274,20 +528,20 @@ export function createChampStage3D(containerEl, opts = {}) {
   for (let i = 0; i < 6; i++) {
     const ang = (i / 6) * Math.PI * 2;
     const tick = new THREE.Mesh(tickGeo, tickMat);
-    tick.position.set(Math.cos(ang) * 1.65, 0.005, Math.sin(ang) * 1.65);
+    tick.position.set(Math.cos(ang) * 1.67, 0.005, Math.sin(ang) * 1.67);
     tick.rotation.y = -ang;
     calibGroup.add(tick);
   }
 
-  // Orbiting code-bracket accent particles (~16 pooled planes sharing 1 geometry + 4 glyph textures).
-  const glyphGeo = trackGeo(new THREE.PlaneGeometry(0.22, 0.22));
+  // Orbiting code-bracket accent particles (16 pooled planes sharing 1 geometry + 4 glyph textures).
+  const glyphGeo = trackGeo(new THREE.PlaneGeometry(0.21, 0.21));
   const glyphMats = GLYPH_TOKENS.map((tok) => {
     const tex = trackTex(createGlyphTexture(tok));
     return trackMat(new THREE.MeshBasicMaterial({
       map: tex,
       color: CYAN_HEX,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.40,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
@@ -312,36 +566,50 @@ export function createChampStage3D(containerEl, opts = {}) {
     particles.push({ mesh, radius, angle, baseY, speed, bobAmp, phase });
   }
 
-  // Turntable pivot hosting the live ChampView.
+  // Pooled holographic hat badge sprite anchored to rig.bones.head when a hat is equipped.
+  const hatTexCache = new Map();
+  const hatSpriteMat = trackMat(new THREE.SpriteMaterial({
+    transparent: true,
+    depthTest: true,
+    toneMapped: false,
+  }));
+  const hatSprite = new THREE.Sprite(hatSpriteMat);
+  hatSprite.scale.set(0.42, 0.42, 1);
+  hatSprite.renderOrder = 12;
+  hatSprite.visible = false;
+
+  // Turntable pivot hosting the live ProcRig.
   const heroPivot = new THREE.Group();
   heroPivot.position.set(0, HERO_Y, 0);
   heroPivot.scale.setScalar(heroScale);
   scene.add(heroPivot);
 
+  // Shared Fresnel rim uniform object patched onto the active ProcRig's 3-role PBR materials.
+  const rimUniforms = {
+    uRimColor: { value: new THREE.Color(CYAN_HEX) },
+    uRimIntensity: { value: 0.0 },
+  };
+  let rimT = 0;
+  let rimDur = 0;
+  let rimPeak = 0;
+
+  function pulseRim(colorOrHex, peak = 1.65, dur = 0.42) {
+    if (colorOrHex && colorOrHex.isColor) rimUniforms.uRimColor.value.copy(colorOrHex);
+    else rimUniforms.uRimColor.value.setHex(Number.isFinite(colorOrHex) ? colorOrHex : CYAN_HEX);
+    rimPeak = peak;
+    rimDur = Math.max(0.05, dur);
+    rimT = rimDur;
+    rimUniforms.uRimIntensity.value = peak;
+  }
+
   // Runtime state.
   let disposed = false;
-  let models = null;
-  let champView = null;
+  let rig = null;
   let curChampId = '';
-  let pendingChampId = opts.initialChamp || '';
   let curHat = opts.initialHat || '';
   let poseIdx = 0;
 
-  const fakeState = {
-    champ: '',
-    x: 0,
-    y: 0,
-    team,
-    dead: false,
-    buffs: '',
-    hat: curHat,
-    action: '',
-    action_seq: 0,
-    stealthed: false,
-    inBush: false,
-  };
-
-  // Visual transition & animation timers.
+  // Visual transition & animation timers (pre-allocated colors, zero per-frame allocations).
   const curAccent = new THREE.Color(CYAN_HEX);
   const targetAccent = new THREE.Color(CYAN_HEX);
   const goldColor = new THREE.Color(GOLD_HEX);
@@ -349,9 +617,14 @@ export function createChampStage3D(containerEl, opts = {}) {
   const tmpColor = new THREE.Color();
 
   let swapT = 0;
+  let swapLanded = true;
   let ringPulse = 0;
   let lockT = 0;
   let lockedHold = false;
+  let recoilT = 0;
+  let recoilDur = 0.24;
+  let recoilStr = 0;
+  let stageFidgetT = 0;
 
   // Interactive turntable rotation state.
   let yaw = 0;
@@ -363,16 +636,44 @@ export function createChampStage3D(containerEl, opts = {}) {
   let movedPx = 0;
   let idleResumeT = 0;
 
+  function applyHatVisual() {
+    if (!rig) {
+      if (hatSprite.parent) hatSprite.parent.remove(hatSprite);
+      hatSprite.visible = false;
+      return;
+    }
+    if (!curHat) {
+      if (hatSprite.parent) hatSprite.parent.remove(hatSprite);
+      hatSprite.visible = false;
+      return;
+    }
+    let tex = hatTexCache.get(curHat);
+    if (!tex) {
+      tex = trackTex(createHatBadgeTexture(curHat));
+      hatTexCache.set(curHat, tex);
+    }
+    hatSpriteMat.map = tex;
+    hatSpriteMat.needsUpdate = true;
+
+    const anchor = (rig.bones && rig.bones.head) || rig.model;
+    if (hatSprite.parent !== anchor) anchor.add(hatSprite);
+    hatSprite.position.set(0, anchor === rig.model ? (rig.K ? rig.K.H + 0.28 : 2.3) : 0.46, 0);
+    hatSprite.visible = true;
+  }
+
   function clearCurrentHero() {
-    if (champView) {
-      champView.dispose();
-      champView = null;
+    if (hatSprite.parent) hatSprite.parent.remove(hatSprite);
+    hatSprite.visible = false;
+    if (rig) {
+      if (rig.model && rig.model.parent) rig.model.parent.remove(rig.model);
+      rig.dispose();
+      rig = null;
     }
     curChampId = '';
   }
 
   function spawnHero(champId) {
-    if (disposed || !models) return;
+    if (disposed) return;
     const def = champId && CHAMPIONS[champId] ? CHAMPIONS[champId] : null;
     if (!def) {
       clearCurrentHero();
@@ -382,35 +683,57 @@ export function createChampStage3D(containerEl, opts = {}) {
 
     clearCurrentHero();
     curChampId = champId;
-    targetAccent.setHex(Number.isFinite(def.color) ? def.color : CYAN_HEX);
 
-    fakeState.champ = champId;
-    fakeState.hat = curHat;
-    fakeState.action = '';
+    const profile = getChampionProfile(champId);
+    const palArg = (def.look && def.look.palette) || null;
+    const accentHex = Number.isFinite(def.color)
+      ? def.color
+      : (profile && profile.palette && Number.isFinite(profile.palette.accent) ? profile.palette.accent : CYAN_HEX);
+    targetAccent.setHex(accentHex);
 
-    champView = new ChampView(heroPivot, fakeState, 'stage-hero', models);
-    champView.yaw = 0;
-    champView.faceYaw = 0;
-    champView.ring.visible = false;
-    champView.update(fakeState, 0.016);
-    champView.ring.visible = false;
-    champView.pulseRim(targetAccent, 1.65, 0.42);
+    rig = new ProcRig(champId, '', palArg, '', { lite: false });
+
+    // Patch Fresnel rim shader onto all 3 PBR roles (matte, metal, accent).
+    for (let i = 0; i < rig.mats.length; i++) {
+      patchStageRim(rig.mats[i], rimUniforms);
+    }
+
+    // Apply champion-calibrated height/width proportions on top of archetype metrics.
+    const sc = (rig._entry && Array.isArray(rig._entry.scale)) ? rig._entry.scale : [1, 1];
+    const kh = Number.isFinite(sc[0]) ? sc[0] : 1;
+    const kw = Number.isFinite(sc[1]) ? sc[1] : 1;
+    rig.model.scale.set(RIG_STAGE_UNIT * kw, RIG_STAGE_UNIT * kh, RIG_STAGE_UNIT * kw);
+    heroPivot.add(rig.model);
+
+    applyHatVisual();
+
+    // Trigger entrance drop-in choreography (0.42s drop + knee-compression landing settle).
+    rig.triggerShowcase('entrance', SWAP_ANIM_S);
+    rig.update(0.016, 0, false, { yawVel: 0 });
 
     swapT = SWAP_ANIM_S;
-    ringPulse = 1.0;
+    swapLanded = false;
+    ringPulse = 0.85;
     lockedHold = false;
-    heroPivot.scale.setScalar(heroScale * 0.62);
+    lockT = 0;
+    recoilT = 0;
+    stageFidgetT = 0;
+    heroPivot.position.set(0, HERO_Y + 0.35, 0);
+    heroPivot.scale.setScalar(heroScale * 0.72);
+    pulseRim(targetAccent, 1.45, 0.38);
   }
 
-  function setChampion(champId, hatId) {
+  function setChampion(champId, hatOrOpts) {
     if (disposed) return;
-    if (hatId !== undefined) {
-      curHat = hatId || '';
-      fakeState.hat = curHat;
+    if (hatOrOpts !== undefined) {
+      if (hatOrOpts && typeof hatOrOpts === 'object') {
+        if (hatOrOpts.hat !== undefined) curHat = hatOrOpts.hat || '';
+      } else {
+        curHat = hatOrOpts || '';
+      }
     }
-    const nextId = champId && CHAMPIONS[champId] ? champId : '';
-    pendingChampId = nextId;
 
+    const nextId = champId && CHAMPIONS[champId] ? champId : '';
     if (!nextId) {
       clearCurrentHero();
       targetAccent.setHex(CYAN_HEX);
@@ -421,32 +744,52 @@ export function createChampStage3D(containerEl, opts = {}) {
     const def = CHAMPIONS[nextId];
     targetAccent.setHex(Number.isFinite(def.color) ? def.color : CYAN_HEX);
 
-    if (nextId === curChampId && champView) {
+    if (nextId === curChampId && rig) {
+      applyHatVisual();
       ringPulse = Math.max(ringPulse, 0.45);
-      champView.pulseRim(targetAccent, 1.1, 0.3);
+      pulseRim(targetAccent, 1.15, 0.30);
       return;
     }
-    if (models) {
-      spawnHero(nextId);
-    }
+
+    spawnHero(nextId);
   }
 
   function setHat(hatId) {
     if (disposed) return;
     curHat = hatId || '';
-    fakeState.hat = curHat;
+    applyHatVisual();
   }
 
   function triggerPose(slotName) {
-    if (disposed || !champView) return;
-    const slot = (slotName && POSE_SLOTS.includes(slotName))
-      ? slotName
+    if (disposed || !rig) return;
+    const norm = typeof slotName === 'string' ? slotName.toLowerCase() : '';
+    const slot = POSE_SLOTS.includes(norm)
+      ? norm
       : POSE_SLOTS[poseIdx++ % POSE_SLOTS.length];
-    fakeState.action = slot;
-    fakeState.action_seq += 1;
-    champView.pulseRim(targetAccent, 1.65, 0.48);
-    champView.triggerCastRecoil(slot, 0.32);
-    ringPulse = Math.max(ringPulse, 0.72);
+
+    const upper = slot.toUpperCase();
+    const profile = getChampionProfile(curChampId) || rig.profile;
+    const mapped = profile && profile.castMap ? profile.castMap[upper] : '';
+
+    if (mapped === 'STANCE_SWAP') {
+      const stanceKeys = rig._stanceGroups ? Object.keys(rig._stanceGroups) : [];
+      if (stanceKeys.length > 1) {
+        const curIdx = stanceKeys.indexOf(rig.stance);
+        const nextKey = stanceKeys[(curIdx + 1) % stanceKeys.length];
+        rig.setStance(nextKey, { flourish: true, dur: 0.36 });
+      } else {
+        rig.triggerCast('STANCE_SWAP', 0.36, upper);
+      }
+    } else {
+      rig.triggerShowcase(`preview:${slot}`, slot === 'r' ? 0.68 : 0.56);
+    }
+
+    stageFidgetT = 0;
+    recoilDur = slot === 'r' ? 0.32 : 0.24;
+    recoilT = recoilDur;
+    recoilStr = slot === 'r' ? 0.08 : 0.055;
+    pulseRim(targetAccent, slot === 'r' ? 1.95 : 1.65, 0.48);
+    ringPulse = Math.max(ringPulse, slot === 'r' ? 0.92 : 0.72);
   }
 
   function triggerLock() {
@@ -454,24 +797,23 @@ export function createChampStage3D(containerEl, opts = {}) {
     lockT = LOCK_ANIM_S;
     lockedHold = true;
     ringPulse = 1.25;
-    if (champView) {
-      fakeState.action = 'r';
-      fakeState.action_seq += 1;
-      champView.pulseRim(GOLD_HEX, 2.35, 0.85);
-      champView.triggerCastRecoil('r', 0.42);
+    stageFidgetT = 0;
+    yawVel = 0;
+    idleResumeT = RESUME_DRIFT_DELAY_S;
+
+    if (rig) {
+      rig.triggerShowcase('salute', 0.75);
+      recoilDur = 0.36;
+      recoilT = recoilDur;
+      recoilStr = 0.07;
+      pulseRim(GOLD_HEX, 2.35, 0.85);
     }
   }
 
-  // Begin async model loading immediately (cached at module scope).
-  loadStageModels()
-    .then((bundle) => {
-      if (disposed) return;
-      models = bundle;
-      if (pendingChampId) spawnHero(pendingChampId);
-    })
-    .catch((err) => {
-      console.warn('[champ-stage3d] failed to load champion models', err);
-    });
+  // Spawn initial champion synchronously if provided in options.
+  if (opts.initialChamp && CHAMPIONS[opts.initialChamp]) {
+    spawnHero(opts.initialChamp);
+  }
 
   // Pointer drag turntable + tap-to-pose.
   function onPointerDown(e) {
@@ -483,6 +825,7 @@ export function createChampStage3D(containerEl, opts = {}) {
     movedPx = 0;
     yawVel = 0;
     idleResumeT = RESUME_DRIFT_DELAY_S;
+    stageFidgetT = 0;
     canvas.style.cursor = 'grabbing';
     try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
   }
@@ -499,6 +842,7 @@ export function createChampStage3D(containerEl, opts = {}) {
     yaw += deltaYaw;
     yawVel = THREE.MathUtils.clamp(deltaYaw / dt, -9, 9);
     idleResumeT = RESUME_DRIFT_DELAY_S;
+    stageFidgetT = 0;
   }
 
   function endDrag(e, isTapCandidate) {
@@ -557,33 +901,65 @@ export function createChampStage3D(containerEl, opts = {}) {
     lastMs = nowMs;
     elapsed += dt;
 
-    // Smooth turntable inertia and auto-drift resume.
+    // Turntable inertia, lock-in camera-facing settle, and idle auto-drift.
+    let frameYawVel = yawVel;
     if (!dragging) {
-      if (Math.abs(yawVel) > 0.0005) {
-        yaw += yawVel * dt;
-        yawVel *= Math.exp(-7.5 * dt);
+      if (lockT > 0) {
+        const diff = shortestAngleDiff(yaw, 0.16);
+        const step = diff * (1 - Math.exp(-7.5 * dt));
+        yaw += step;
+        frameYawVel = step / dt;
       } else {
-        yawVel = 0;
-      }
-      if (idleResumeT > 0) {
-        idleResumeT = Math.max(0, idleResumeT - dt);
-      } else {
-        yaw += autoSpeed * dt;
+        if (Math.abs(yawVel) > 0.0005) {
+          yaw += yawVel * dt;
+          yawVel *= Math.exp(-7.5 * dt);
+        } else {
+          yawVel = 0;
+        }
+        if (idleResumeT > 0) {
+          idleResumeT = Math.max(0, idleResumeT - dt);
+        } else {
+          yaw += autoSpeed * dt;
+          frameYawVel = autoSpeed;
+        }
       }
     }
     heroPivot.rotation.y = yaw;
 
-    // Snappy champion swap scale-in.
+    // Entrance drop-in animation (0.18s drop onto plinth + 0.24s landing compression).
     if (swapT > 0) {
       swapT = Math.max(0, swapT - dt);
       const p = 1 - swapT / SWAP_ANIM_S;
-      const s = THREE.MathUtils.lerp(0.62, 1.0, easeOutBack(p));
-      heroPivot.scale.setScalar(heroScale * s);
-    } else if (heroPivot.scale.x !== heroScale) {
-      heroPivot.scale.setScalar(heroScale);
+      if (p < DROP_PHASE_FRAC) {
+        const dropU = p / DROP_PHASE_FRAC;
+        heroPivot.position.y = HERO_Y + 0.35 * (1 - easeOutCubic(dropU));
+        const s = THREE.MathUtils.lerp(0.72, 1.0, easeOutBack(dropU));
+        heroPivot.scale.setScalar(heroScale * s);
+      } else {
+        if (!swapLanded) {
+          swapLanded = true;
+          ringPulse = 1.05;
+          pulseRim(targetAccent, 1.65, 0.42);
+        }
+        heroPivot.position.y = HERO_Y;
+        heroPivot.scale.setScalar(heroScale);
+      }
+    } else {
+      if (heroPivot.position.y !== HERO_Y) heroPivot.position.y = HERO_Y;
+      if (heroPivot.scale.x !== heroScale) heroPivot.scale.setScalar(heroScale);
     }
 
-    // Lock-in dramatic celebration (0.8s camera zoom + gold ring flash).
+    // Subtle cast/lock recoil kick along local Z.
+    if (recoilT > 0) {
+      recoilT = Math.max(0, recoilT - dt);
+      const rp = 1 - recoilT / recoilDur;
+      const kick = Math.sin(rp * Math.PI) * (1 - rp) * recoilStr;
+      heroPivot.position.z = -kick;
+    } else if (heroPivot.position.z !== 0) {
+      heroPivot.position.z = 0;
+    }
+
+    // Lock-in dramatic celebration (0.80s camera zoom + gold rim/pedestal surge).
     let lockFlash = 0;
     if (lockT > 0) {
       lockT = Math.max(0, lockT - dt);
@@ -594,11 +970,23 @@ export function createChampStage3D(containerEl, opts = {}) {
     camera.position.lerp(camGoal, 1 - Math.exp(-5.5 * dt));
     camera.lookAt(camLookAt);
 
-    // Pedestal and rim light color transitions.
-    curAccent.lerp(targetAccent, 1 - Math.exp(-7.0 * dt));
-    ringPulse = Math.max(0, ringPulse - dt * 1.9);
+    // Fresnel rim intensity decay.
+    if (rimT > 0) {
+      rimT = Math.max(0, rimT - dt);
+      const frac = rimDur > 0 ? rimT / rimDur : 0;
+      rimUniforms.uRimIntensity.value = rimPeak * frac * frac;
+      if (rimT <= 0) {
+        rimDur = 0;
+        rimPeak = 0;
+        rimUniforms.uRimIntensity.value = 0;
+      }
+    }
 
-    const ringGlowColor = tmpColor.copy(curAccent).lerp(goldColor, lockFlash * 0.9);
+    // Pedestal, circuit ring, and rim light color transitions.
+    curAccent.lerp(targetAccent, 1 - Math.exp(-7.0 * dt));
+    ringPulse = Math.max(0, ringPulse - dt * 1.85);
+
+    const ringGlowColor = tmpColor.copy(curAccent).lerp(goldColor, lockFlash * 0.92);
     innerRingMat.color.copy(ringGlowColor);
     innerHaloMat.color.copy(ringGlowColor);
     innerRingMat.opacity = 0.72 + Math.sin(elapsed * 2.4) * 0.08 + ringPulse * 0.25 + lockFlash * 0.25;
@@ -606,25 +994,29 @@ export function createChampStage3D(containerEl, opts = {}) {
 
     const ringScale = 1 + ringPulse * 0.06 + lockFlash * 0.09;
     innerRing.scale.setScalar(ringScale);
-    innerHalo.scale.setScalar(1 + ringPulse * 0.1 + lockFlash * 0.14);
+    innerHalo.scale.setScalar(1 + ringPulse * 0.10 + lockFlash * 0.14);
 
-    // Outer calibration ring rotation and gold lock flash.
+    // Rotating glowing code/circuit ring + counter-rotating calibration ring.
+    circuitRing.rotation.y = -elapsed * 0.26 - lockFlash * 0.42;
+    circuitMat.color.copy(ringGlowColor);
+    circuitMat.opacity = 0.50 + Math.sin(elapsed * 1.9) * 0.06 + ringPulse * 0.22 + lockFlash * 0.32;
+
     calibGroup.rotation.y = elapsed * 0.18 + lockFlash * 0.35;
     outerRingMat.color.copy(cyanColor).lerp(goldColor, lockFlash * 0.95);
     outerRingMat.opacity = 0.48 + lockFlash * 0.45;
     dashRingMat.opacity = 0.30 + lockFlash * 0.55;
     tickMat.opacity = 0.68 + lockFlash * 0.32;
 
-    // Dynamic back-rim & under-pedestal lights.
+    // Dynamic back-rim & under-pedestal accent lights.
     rimLight.color.copy(ringGlowColor);
-    rimLight.intensity = 4.6 + ringPulse * 2.2 + lockFlash * 3.4;
+    rimLight.intensity = 3.4 + ringPulse * 2.0 + lockFlash * 3.2;
     underLight.color.copy(ringGlowColor);
-    underLight.intensity = 1.45 + ringPulse * 0.9 + lockFlash * 1.4;
+    underLight.intensity = 1.15 + ringPulse * 0.85 + lockFlash * 1.35;
 
     // Orbiting code-bracket particles.
     for (let i = 0; i < glyphMats.length; i++) {
       glyphMats[i].color.copy(ringGlowColor);
-      glyphMats[i].opacity = 0.32 + lockFlash * 0.35;
+      glyphMats[i].opacity = 0.30 + lockFlash * 0.35;
     }
     for (let i = 0; i < particles.length; i++) {
       const p = particles[i];
@@ -637,10 +1029,24 @@ export function createChampStage3D(containerEl, opts = {}) {
       p.mesh.quaternion.copy(camera.quaternion);
     }
 
-    // Update live 3D champion rig/mixer.
-    if (champView) {
-      champView.update(fakeState, dt);
-      champView.ring.visible = false;
+    // Periodic idle office-prop fidget on turntable (5.5s interval when idle).
+    if (rig) {
+      const anim = rig.anim;
+      if (dragging || lockT > 0 || swapT > 0 || (anim && anim.actionType)) {
+        stageFidgetT = 0;
+        if (dragging && anim) anim.idleTimer = 0;
+      } else if (anim && !anim.fidgetActive) {
+        stageFidgetT += dt;
+        if (stageFidgetT >= FIDGET_INTERVAL_S) {
+          stageFidgetT = 0;
+          rig.triggerFidget();
+          ringPulse = Math.max(ringPulse, 0.32);
+        }
+      } else {
+        stageFidgetT = 0;
+      }
+
+      rig.update(dt, 0, false, { yawVel: frameYawVel });
     }
 
     renderer.render(scene, camera);
@@ -686,6 +1092,21 @@ export function createChampStage3D(containerEl, opts = {}) {
     canvas.removeEventListener('pointercancel', onPointerCancel);
 
     clearCurrentHero();
+    hatTexCache.clear();
+
+    scene.environment = null;
+    if (envRT) {
+      envRT.dispose();
+      envRT = null;
+    }
+    if (pmremGenerator) {
+      pmremGenerator.dispose();
+      pmremGenerator = null;
+    }
+    if (keyLight.shadow && keyLight.shadow.map) {
+      keyLight.shadow.map.dispose();
+      keyLight.shadow.map = null;
+    }
 
     for (let i = 0; i < ownedGeos.length; i++) ownedGeos[i].dispose();
     for (let i = 0; i < ownedMats.length; i++) ownedMats[i].dispose();
@@ -702,7 +1123,9 @@ export function createChampStage3D(containerEl, opts = {}) {
     setChampion,
     setHat,
     triggerPose,
+    playCast: triggerPose,
     triggerLock,
+    playLockIn: triggerLock,
     resize,
     dispose,
   };

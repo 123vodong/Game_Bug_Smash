@@ -20,6 +20,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { createImpactPostPass, createImpactController, resetImpactPostUniforms } from '../fx/vfx-kit/ImpactPostPass.js';
 import { Quality, SHADOW_SIZE, qualityFromUrl, IS_MOBILE } from './Quality.js';
 import { FrameClock } from './Clock.js';
@@ -73,9 +74,41 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     powerPreference: 'high-performance',
   });
   gl.shadowMap.type = THREE.PCFShadowMap;
+  gl.outputColorSpace = THREE.SRGBColorSpace;
+  gl.toneMapping = THREE.ACESFilmicToneMapping;
+  gl.toneMappingExposure = 1.06;
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x14161c);
+  scene.background = new THREE.Color(0x0d151d);
+
+  // Procedural RoomEnvironment PMREM IBL (baked once on GPU with zero network fetches)
+  let pmremGenerator = null;
+  let envRT = null;
+  const ensureEnvironment = (intensityScale) => {
+    if (envRT) return envRT;
+    try {
+      pmremGenerator = new THREE.PMREMGenerator(gl);
+      pmremGenerator.compileEquirectangularShader();
+      const roomEnv = new RoomEnvironment();
+      const scale = intensityScale > 0 ? intensityScale : 0.65;
+      // Three.js r160 ignores scene.environmentIntensity, so calibrate emitters during PMREM bake.
+      roomEnv.traverse((obj) => {
+        if (obj.isLight) obj.intensity *= scale;
+        else if (obj.isMesh && obj.material && obj.material.isMeshBasicMaterial && obj.material.color) {
+          obj.material.color.multiplyScalar(scale);
+        }
+      });
+      envRT = pmremGenerator.fromScene(roomEnv, 0.04);
+      roomEnv.dispose();
+      pmremGenerator.dispose();
+      pmremGenerator = null;
+    } catch (e) {
+      console.warn('[Renderer] RoomEnvironment IBL init failed; continuing without IBL', e);
+      if (pmremGenerator) { try { pmremGenerator.dispose(); } catch (_) { /* ignore */ } pmremGenerator = null; }
+      envRT = null;
+    }
+    return envRT;
+  };
 
   // Explicit scene graph partition: opaque geometry vs depth-sampling VFX/overlays (zero WebGL2 feedback loops)
   const opaqueGroup = new THREE.Group();
@@ -94,7 +127,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
   let reducedMotion = false;
   let pausedForScreenshot = false;
 
-  const pipeline = { depthEnabled: false, useComposer: false };
+  const pipeline = { depthEnabled: false, useComposer: false, iblEnabled: false };
   const ndc = new THREE.Vector2(), ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hit = new THREE.Vector3(), v3 = new THREE.Vector3();
   const drawBuf = new THREE.Vector2(1, 1);
   const clock = new FrameClock({ fixedDtMs: opts.fixedDt ? 100 : 0 });
@@ -249,6 +282,19 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
   const applyQuality = (s, note) => {
     gl.setPixelRatio(s.pr);
     gl.shadowMap.enabled = SHADOW_SIZE[s.shadow] > 0;
+    const wantIbl = !!(s.ibl !== false && !s.lite);
+    const envIntensity = wantIbl ? (s.envIntensity != null ? s.envIntensity : 0.65) : 0;
+    if (wantIbl) {
+      const rt = ensureEnvironment(envIntensity);
+      scene.environment = rt ? rt.texture : null;
+      pipeline.iblEnabled = !!rt;
+    } else {
+      scene.environment = null;
+      pipeline.iblEnabled = false;
+    }
+    scene.environmentIntensity = pipeline.iblEnabled ? envIntensity : 0;
+    gl.toneMapping = THREE.ACESFilmicToneMapping;
+    gl.toneMappingExposure = s.exposure != null ? s.exposure : (pipeline.iblEnabled ? 1.06 : 1.12);
     pipeline.depthEnabled = !!(s.depthPass && isWebGL2 && depthTarget);
     depthShared.uHasDepth.value = pipeline.depthEnabled ? 1.0 : 0.0;
     pipeline.useComposer = !!(s.composer && composer);
@@ -385,7 +431,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       input.hooks.ping = (p) => {
         mods.fx?.pingWorld?.(p.x, p.y, p.enemy);
         try { AudioManager.uiClick?.(); } catch (_) { /* ignore */ }
-        if (hud && hud.toast) hud.toast(p.enemy ? '⚔ Danger here! (bug spotted)' : '📍 On my way!', p.enemy ? '#ff8a8a' : '#9fdcff', 1100);
+        if (hud && hud.toast) hud.toast(p.enemy ? 'Danger here! (bug spotted)' : 'On my way!', p.enemy ? '#ff8a8a' : '#9fdcff', 1100);
       };
     }
     if (input && units) {
@@ -497,6 +543,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       return {
         depthEnabled: pipeline.depthEnabled,
         useComposer: pipeline.useComposer,
+        iblEnabled: pipeline.iblEnabled,
         bloomEnabled: !!(bloomPass && bloomPass.enabled),
         impactMode: impactController ? impactController.getMode() : 'off',
         reducedMotion,
@@ -614,6 +661,9 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
         depthTarget.dispose();
       }
       dummyDepthTex.dispose();
+      scene.environment = null;
+      if (envRT) { envRT.dispose(); envRT = null; }
+      if (pmremGenerator) { pmremGenerator.dispose(); pmremGenerator = null; }
       if (typeof window !== 'undefined' && window.__three && window.__three.fxDebug === fxDebug) {
         delete window.__three.fxDebug;
       }
