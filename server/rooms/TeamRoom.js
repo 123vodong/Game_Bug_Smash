@@ -74,6 +74,7 @@ import { Objects } from '../game/moba/Objects.js';
 import { Cc } from '../game/moba/Cc.js';
 import { Rewind } from '../game/moba/Rewind.js';
 import { MobaBots, BOT_SKILL, botSkillFor } from '../game/moba/MobaBots.js';
+import { BOT_LEVEL_META, DEFAULT_BOT_LEVEL, isBotLevel, normalizeBotLevel } from '../../shared/moba/botLevels.js';
 import { LANE_IDS, otherTeam, dist, minionPath, bushAtFast } from '../game/moba/geo.js';
 import { Mover, freeSpot, resolveWalls, nearWall } from '../game/moba/Mover.js';
 import {
@@ -189,7 +190,7 @@ export class TeamRoom extends Room {
     this.patchRate = PATCH_MS;
     const st0 = this.state;
     st0.custom = custom;
-    st0.botLevel = custom ? 'easy' : '';
+    st0.botLevel = custom ? DEFAULT_BOT_LEVEL : '';
     if (custom) {
       st0.phase = 'room';
       st0.roomName = cleanText(options?.roomName, ROOM_NAME_MAX) || `${sanitizeName(options?.name)}'s room`.slice(0, ROOM_NAME_MAX);
@@ -643,16 +644,17 @@ export class TeamRoom extends Room {
     return true;
   }
 
-  /** botLevel {level} — custom room, phase 'room', host only: set bot difficulty ('easy'|'normal'|'hard'). */
+  /** botLevel {level} — custom room, phase 'room', host only: set bot difficulty ('beginner'..'expert', legacy aliases accepted). */
   _doBotLevel(sid, msg) {
     const st = this.state;
     if (!st.custom || st.phase !== 'room' || sid !== st.hostId) return false;
-    const lv = String(msg?.level || '').toLowerCase();
-    if (lv !== 'easy' && lv !== 'normal' && lv !== 'hard') return false;
+    const raw = String(msg?.level || '').trim().toLowerCase();
+    if (!isBotLevel(raw)) return false;
+    const lv = normalizeBotLevel(raw);
     if (st.botLevel === lv) return true;
     st.botLevel = lv;
-    const label = lv === 'easy' ? 'Easy' : lv === 'hard' ? 'Hard' : 'Normal';
-    this._feed({ text: `🤖 Bot difficulty set to ${label}`, color: lv === 'easy' ? '#7ed957' : lv === 'hard' ? '#ff6b6b' : '#7ec8ff', a: sid });
+    const meta = BOT_LEVEL_META[lv];
+    this._feed({ text: `Bot difficulty set to ${meta.name}`, color: meta.css, a: sid });
     this._updateMetadata();
     return true;
   }
@@ -960,14 +962,14 @@ export class TeamRoom extends Room {
   }
 
   /**
-   * Bot skill for this match: the humans' average hidden skill rating (MMR) → easy / normal / hard
-   * (MobaBots.BOT_SKILL). New players start at MMR_START → easy bots; beating bots raises MMR → sharper
-   * bots. Bots-only matches: normal. `_botSkillOverride` (harness / debug) wins when set.
+   * Bot skill for this match: the humans' average hidden skill rating (MMR) ->
+   * beginner / basic / standard / advanced / expert (MobaBots.BOT_SKILL).
+   * Bots-only matches default to 'advanced'. `_botSkillOverride` (harness / debug) wins when set.
    */
   _botSkillLevel() {
-    if (this._botSkillOverride) return this._botSkillOverride;
-    if (this.state.custom && (this.state.botLevel === 'easy' || this.state.botLevel === 'normal' || this.state.botLevel === 'hard')) {
-      return this.state.botLevel;
+    if (this._botSkillOverride) return normalizeBotLevel(this._botSkillOverride, 'advanced');
+    if (this.state.custom && isBotLevel(this.state.botLevel)) {
+      return normalizeBotLevel(this.state.botLevel);
     }
     let sum = 0, n = 0;
     for (const sl of this.slots.values()) {
@@ -975,7 +977,7 @@ export class TeamRoom extends Room {
       sum += Ranking.skill(this._pubs.get(sl.id) || '');
       n++;
     }
-    return n ? botSkillFor(sum / n) : 'normal';
+    return n ? botSkillFor(sum / n) : 'advanced';
   }
 
   /** Back-compat name (debug / harness): from the lobby this starts champion select. */
@@ -2944,6 +2946,9 @@ export class TeamRoom extends Room {
     if (t.etype === 'champ' && ((t._stasisUntil || 0) > Date.now() || (t._untargetUntil || 0) > Date.now())) return 0;
     if (t.etype === 'struct' && t.invulnerable) return 0;
     if (t.etype === 'unit' && t.resetting) return 0;
+    if (src?.isBot && t?.champ && !t.isBot && (this.bots?.k?.botDmgMul ?? 1) < 1) {
+      raw *= this.bots.k.botDmgMul;
+    }
     const now = Date.now();
     let dmg = raw;
     if (!trueDmg) {

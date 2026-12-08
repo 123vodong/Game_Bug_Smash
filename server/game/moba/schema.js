@@ -266,7 +266,7 @@ export class TeamState extends Schema {
     // Experience Pass 1 (appended): how the match was decided — '' (not yet) | 'core' | 'rollback'.
     this.winReason = '';
     this.relicsJson = '';
-    this.botLevel = '';        // custom room bot difficulty: 'easy' | 'normal' | 'hard' ('' = MMR auto)
+    this.botLevel = '';        // custom room bot difficulty: 'beginner' | 'basic' | 'standard' | 'advanced' | 'expert' ('' = MMR auto)
   }
 }
 type('string')(TeamState.prototype, 'phase');

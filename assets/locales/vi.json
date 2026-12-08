@@ -370,5 +370,15 @@
   "kit.ticketFail": "Kh\u00f4ng d\u00f9ng \u0111\u01b0\u1ee3c phi\u1ebfu n\u00e0y",
   "kit.attachFail": "Kh\u00f4ng th\u1ec3 b\u00e1m v\u00e0o \u0111\u1ed3ng minh n\u00e0y",
   "kit.arenaWhiff": "Cu\u1ed9c h\u1ecdp 1-1 tr\u01b0\u1ee3t m\u1ee5c ti\u00eau",
-  "kit.grappleMiss": "M\u00f3c kh\u00f4ng b\u00e1m \u0111\u01b0\u1ee3c v\u00e0o t\u01b0\u1eddng n\u00e0o"
+  "kit.grappleMiss": "M\u00f3c kh\u00f4ng b\u00e1m \u0111\u01b0\u1ee3c v\u00e0o t\u01b0\u1eddng n\u00e0o",
+  "bot.beginner": "T\u1eadp S\u1ef1",
+  "bot.basic": "C\u01a1 B\u1ea3n",
+  "bot.standard": "Ti\u00eau Chu\u1ea9n",
+  "bot.advanced": "N\u00e2ng Cao",
+  "bot.expert": "Cao Th\u1ee7",
+  "bot.beginnerDesc": "R\u1ea5t d\u1ec5 cho ng\u01b0\u1eddi m\u1edbi - bot ph\u1ea3n \u1ee9ng ch\u1eadm, \u00edt tung chi\u00eau v\u00e0 di chuy\u1ec3n \u0111\u01a1n gi\u1ea3n.",
+  "bot.basicDesc": "D\u1ec5 l\u00e0m quen - bot farm nh\u1eb9 nh\u00e0ng, \u00edt g\u00e2y \u00e1p l\u1ef1c v\u00e0 hi\u1ebfm khi n\u00e9 chi\u00eau.",
+  "bot.standardDesc": "C\u00e2n b\u1eb1ng - bot \u0111i \u0111\u01b0\u1eddng \u1ed5n, bi\u1ebft ph\u1ed1i h\u1ee3p c\u01a1 b\u1ea3n v\u00e0 \u0111\u00e1nh m\u1ee5c ti\u00eau.",
+  "bot.advancedDesc": "Kh\u00f3 - bot trao \u0111\u1ed5i chi\u00eau chu\u1ea9n x\u00e1c, bi\u1ebft n\u00e9 k\u1ef9 n\u0103ng v\u00e0 ki\u1ec3m so\u00e1t b\u1ea3n \u0111\u1ed3.",
+  "bot.expertDesc": "C\u1ef1c kh\u00f3 - bot ph\u1ea3n x\u1ea1 nhanh, ph\u1ed1i h\u1ee3p giao tranh v\u00e0 \u00e9p m\u1ee5c ti\u00eau g\u1eaft gao."
 }

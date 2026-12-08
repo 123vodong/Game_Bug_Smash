@@ -365,7 +365,8 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
   function buy(id) {
     const r = rowInfo(id), why = reason(r);
     if (why) { AudioManager.failure?.(); toast(`[SHOP] ${why}`, '#ff8a8a'); return; }
-    AudioManager.reward?.();
+    if (AudioManager.shopBuy) AudioManager.shopBuy();
+    else AudioManager.reward?.();
     send('buy', { item: id });
     sig = '';
   }
@@ -373,7 +374,8 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
   function sell(slot) {
     if (!ctxRef.canShop) { AudioManager.failure?.(); toast(`[SHOP] ${t('shop.returnSell')}`, '#ff8a8a'); return; }
     if (!inv()[slot]) return;
-    AudioManager.uiClick?.();
+    if (AudioManager.shopSell) AudioManager.shopSell();
+    else AudioManager.uiClick?.();
     send('sell', { slot });
     selSlot = -1;
     sig = '';

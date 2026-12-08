@@ -37,6 +37,7 @@ import { SPELLS } from '../../../shared/moba/spells.js';
 import { classifySkill } from './SkillEngine.js';
 import { b2Casts, cvWalk } from './BotsB2.js';
 import { resolveSkill } from '../../../shared/moba/champions.js';
+import { BOT_LEVEL_META, BOT_SKILL_MMR, normalizeBotLevel, botSkillFor } from '../../../shared/moba/botLevels.js';
 import { lanePath, dist, otherTeam, LANE_IDS } from './geo.js';
 import { BOT_TEAM_LINES, BOT_TEAM_REPLIES } from './lines.js';
 import { VOTE_BOT_KILL_GAP } from './tuning.js';
@@ -74,42 +75,14 @@ const SIEGE_FIRST_MS = 2 * 60000;     // EP-05: from here a jungler drops its ca
 const SIEGE_ROAM_RANGE = 5000;
 const PUSH_THROUGH_MS = 3.5 * 60000;    // EP-05: from here a laner keeps shoving its wave through any contest it isn't losing (stalemate breaker)
 const DEFEND_RANGE_EARLY = 2200;      // EP-05: before the group phase only bots this close answer a defend call (was 3400 always)
-const HUMAN_GANK_GRACE_MS = 5 * 60000; // junglers leave human laners alone early
-// EP-05 newcomer protection — pacing must not come from farming humans:
-const HUMAN_GRACE_MS = 5 * 60000;     // bots don't START fights with humans before this (they still hit back)
-const HUMAN_MERCY_DEATHS = 2;         // … nor with a human who died this often …
-const HUMAN_MERCY_WINDOW_MS = 180000; // … within this window
 const PROVOKED_MS = 4000;             // a human who hit this bot this recently is fair game
 const BOT_CHAT_GAP_MS = [2800, 5200];
 const IDLE_CHAT_EVERY_MS = [45000, 90000];
 // v3 summoner spells
-// ── Bot skill (adaptive) ──
-// Bots follow the humans' hidden skill rating (MMR, server/game/Ranking.js): new or struggling players
-// get the gentle "easy" bots (the EP-05 newcomer grace + mercy rule); players who keep beating bots
-// climb in MMR and meet sharper ones. The room picks the level at match start (setSkill) from the
-// humans' average MMR; bots-only matches play "normal". Easy = the constants above, unchanged.
-export const BOT_SKILL = {
-  easy: {
-    name: 'Easy', think: [480, 680], aim: [0.25, 0.50], aggro: [0.35, 0.65], castProb: 0.45, spellUse: false,
-    retreatHp: 0.28, retreatOut: 0.48, fightMinHp: 0.40, danger: 1.4,
-    graceMs: HUMAN_GRACE_MS, gankGraceMs: HUMAN_GANK_GRACE_MS, mercyDeaths: HUMAN_MERCY_DEATHS, mercyMs: HUMAN_MERCY_WINDOW_MS,
-    readyMul: 1.5, shopAny: false,
-  },
-  normal: {
-    name: 'Normal', think: [300, 440], aim: [0.50, 0.75], aggro: [0.50, 0.80], castProb: 0.68, spellUse: true,
-    retreatHp: 0.22, retreatOut: 0.42, fightMinHp: 0.34, danger: 1.65,
-    graceMs: 2 * 60000, gankGraceMs: 2 * 60000, mercyDeaths: 3, mercyMs: 120000,
-    readyMul: 1.9, shopAny: true,
-  },
-  hard: {
-    name: 'Hard', think: [170, 250], aim: [0.80, 0.96], aggro: [0.70, 0.95], castProb: 0.90, spellUse: true,
-    retreatHp: 0.16, retreatOut: 0.35, fightMinHp: 0.25, danger: 2.0,
-    graceMs: 0, gankGraceMs: 0, mercyDeaths: Infinity, mercyMs: 0,
-    readyMul: 2.5, shopAny: true,
-  },
-};
-export const BOT_SKILL_MMR = { normal: 1050, hard: 1200 };   // average human MMR from which bots step up
-export function botSkillFor(avgMmr) { return avgMmr >= BOT_SKILL_MMR.hard ? 'hard' : avgMmr >= BOT_SKILL_MMR.normal ? 'normal' : 'easy'; }
+// Bot skill (adaptive 5-tier ladder from shared/moba/botLevels.js):
+// Re-export BOT_SKILL, BOT_SKILL_MMR, and botSkillFor so existing imports stay intact.
+export const BOT_SKILL = BOT_LEVEL_META;
+export { BOT_SKILL_MMR, botSkillFor };
 
 const SPELL_FLASH_ESCAPE_HP = 0.22;   // Flash home when chased this low
 const SPELL_GHOST_ESCAPE_HP = 0.45;
@@ -134,12 +107,12 @@ export class MobaBots {
     this._idleChatAt = Date.now() + rand(...IDLE_CHAT_EVERY_MS);
     this._laneTowers = this._precomputeLaneTowers();
     this._humanDeaths = new Map(); // EP-05: human sid -> recent death times (mercy rule)
-    this.setSkill('normal');
+    this.setSkill('advanced');
   }
 
-  /** Bot skill level for this match ('easy' | 'normal' | 'hard'); set before the brains are added. */
+  /** Bot skill level for this match ('beginner'..'expert', legacy aliases supported); set before the brains are added. */
   setSkill(level) {
-    this.skillLevel = BOT_SKILL[level] ? level : 'normal';
+    this.skillLevel = normalizeBotLevel(level, 'advanced');
     this.k = BOT_SKILL[this.skillLevel];
   }
 

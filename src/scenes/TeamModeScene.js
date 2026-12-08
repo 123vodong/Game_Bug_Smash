@@ -186,6 +186,7 @@ export default class TeamModeScene extends Phaser.Scene {
     this.localId = null; this.myTeam = null;
     this.myChamp = isChampionId(d.champ) ? d.champ : 'pixel';
     this.playerName = String(d.name || SaveManager.getPlayerName?.() || 'Player').slice(0, 16);
+    this._botLevel = d.botLevel || '';
     this._clockOffset = Number.isFinite(d.clockOffset) ? d.clockOffset : 0; // handed over by TeamSelectScene
     this._clockSet = Number.isFinite(d.clockOffset);
     this._bestRtt = Infinity;   // a fresh `time` sample always replaces the handed-over offset
@@ -486,7 +487,7 @@ export default class TeamModeScene extends Phaser.Scene {
 
   /** The online match is gone — start a fresh offline practice with the same champion. */
   _restartOffline() {
-    const data = { offline: true, champ: this.myChamp, name: this.playerName, spells: this.mySpells };
+    const data = { offline: true, champ: this.myChamp, name: this.playerName, spells: this.mySpells, botLevel: this._botLevel };
     this._cleanup();
     this.scene.start('TeamModeScene', data);
   }
@@ -602,12 +603,13 @@ export default class TeamModeScene extends Phaser.Scene {
 
   _startOffline(d = {}) {
     this.hud.closeModal();
+    this._botLevel = d.botLevel || this._botLevel || '';
     const lq = new URLSearchParams(window.location.search).get('lobby');
     const lobbyMs = lq != null && Number.isFinite(Number(lq)) ? Number(lq) : 0; // v3: straight to playing
     this._sim = new OfflineSim({
       champ: this.myChamp, name: this.playerName, lobbyMs, spells: this.mySpells, hat: SaveManager.getHat?.() || '',
       allies: Array.isArray(d.allies) ? d.allies : null, enemies: Array.isArray(d.enemies) ? d.enemies : null,
-      sandbox: !!d.sandbox,
+      sandbox: !!d.sandbox, botLevel: d.botLevel || this._botLevel || undefined,
       emit: (type, m) => { if (!this._shuttingDown) this._onMsg(type, m ?? {}); },
     });
     this.localId = this._sim.localId;
@@ -783,7 +785,11 @@ export default class TeamModeScene extends Phaser.Scene {
       if (!a) continue;
       const fv = this._viewOf(a.f), tv = this._viewOf(a.t);
       if (!fv || !tv) continue;
-      if (a.f === this.localId) { this._markMine(a.t); AudioManager.teamAttack?.(!!a.r); }
+      if (a.f === this.localId) {
+        this._markMine(a.t);
+        if (AudioManager.champAttack) AudioManager.champAttack(this.myChamp, !!a.r);
+        else AudioManager.teamAttack?.(!!a.r);
+      }
       const tp = tv.aimPoint();
       if (fv instanceof ChampionView) fv.faceTo = tp.x;
       if (!this.fx.onScreen(fv.x, fv.y, 400) && !this.fx.onScreen(tp.x, tp.y, 400)) continue;
@@ -1407,7 +1413,8 @@ export default class TeamModeScene extends Phaser.Scene {
     const now = this.time.now;
     if (now - this._lastCastSfx < 150) return;
     this._lastCastSfx = now;
-    AudioManager.teamCast?.(slot);
+    if (AudioManager.champSkill) AudioManager.champSkill({ champId: this.myChamp, slot, kind: 'cast' });
+    else AudioManager.teamCast?.(slot);
   }
 
   _recall() {
