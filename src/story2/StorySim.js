@@ -1,15 +1,16 @@
 // src/story2/StorySim.js — Story Mode 2.0 world: OfflineSim (champions, skills, damage, knockback,
 // zones, pets, bushes) on a story floor, with the adventure layer on top.
+// Author: Duke Nguyen <duc.nguyen@onethesis.com>
 //
 // Same interface as OfflineSim (TeamModeScene drives it): state · receive(type, msg) · update(dt) ·
 // emit(type, payload) · debug(cmd, …). Extra:
 //   receive('talk', { id })   talk to an NPC champion within reach (it may join the party)
-//   emit('story', m)          m.k: 'say' { who, line } · 'door' { id, state } · 'join' { id, name, champ }
-//                             · 'pickup' { kind, key?, amount? } · 'objective' { text, optional } · 'cleared'
+//   emit('story', m)          m.k: 'say' · 'door' · 'join' · 'pickup' · 'objective' · 'cleared'
+//                             · 'bossSpawn' · 'bossPhase' · 'bossTelegraph' · 'bossSlam' · 'bossDown' · 'combatHit'
 //   story                     { doors, pickups, rooms, keys, smashed, allies, objective, optional, room, cleared }
 //
 // Teams: the party is 'blue' (you + allies + not-yet-met NPCs, which are invulnerable and idle);
-// bugs and nests are 'red' units with `_story` set. No waves, towers, camps or epics.
+// bugs, nests, and bosses are 'red' units with `_story` set. No waves, towers, camps or epics.
 import { OfflineSim } from '../entities/moba/OfflineSim.js';
 import * as R from '../../shared/moba/rules.js';
 import { CHAMPIONS, CHAMPION_IDS } from '../../shared/moba/champions.js';
@@ -19,11 +20,16 @@ import { STORY_BUGS } from './bugs.js';
 const DOOR_W = 54;                 // a closed door's wall thickness
 const TALK_RANGE = 320;
 const PICKUP_RANGE = 85;
+const PICKUP_MAGNET_RANGE = 185;
+const PICKUP_MAGNET_SPEED = 340;
+const BOSS_ADD_CAP = 4;
 const LOCKIN_INSET = 140;          // you must be this far inside a room before its lock-in doors close
 const KEY_DOOR_RANGE = 300;
 const ALLY_FOLLOW = 300, ALLY_STOP = 170, ALLY_FIGHT = 650, ALLY_TELEPORT = 1700;
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const inRect = (r, x, y, inset = 0) => x >= r[0] + inset && y >= r[1] + inset && x <= r[0] + r[2] - inset && y <= r[1] + r[3] - inset;
+const toDropList = (drops) => (!drops ? [] : (Array.isArray(drops) ? drops : [drops]));
+const hasKeyDrop = (drops, key) => toDropList(drops).some((d) => d && d.kind === 'keycard' && (d.key || 'blue') === key);
 
 export class StorySim extends OfflineSim {
   constructor({ floor, world, champ, name, emit, spells = null, hat = '' }) {
@@ -52,18 +58,31 @@ export class StorySim extends OfflineSim {
     super.receive(type, m);
   }
 
-  debug(cmd, a, b) {
+  debug(cmd, a, b, c) {
     const me = this.state.champions.get(this.localId);
-    if (cmd === 'clearRoom') { // harness: smash every bug + nest in a room
-      for (const u of [...this.state.units.values()]) if (u.alive && u._story && u._room === a) this._kill(u, me);
+    if (cmd === 'clearRoom') { // harness: smash every bug + nest + spawned boss in a room
+      for (let pass = 0; pass < 6; pass++) {
+        const list = [...this.state.units.values()].filter((u) => u.alive && u._story && u._room === a);
+        if (!list.length) break;
+        for (const u of list) this._kill(u, me);
+      }
       return true;
+    }
+    if (cmd === 'spawnBoss') { // harness: spawn boss_pm | boss_legacy | boss_deadline at (x, y)
+      const kind = STORY_BUGS[a]?.boss ? a : 'boss_pm';
+      const bx = Number.isFinite(b) ? b : (me ? me.x + 240 : this.floor.spawn.x + 240);
+      const by = Number.isFinite(c) ? c : (me ? me.y : this.floor.spawn.y);
+      const room = this._roomAt(bx, by)?.id || '';
+      const boss = this._spawnBoss(kind, bx, by, room, null);
+      this._objective();
+      return boss ? boss.id : false;
     }
     if (cmd === 'key') { this.story.keys.add(String(a || 'blue')); this._objective(); return true; }
     if (cmd === 'tpTo') { // harness: next to an NPC / a door (b = y offset, default +160) / a pickup / the exit
       let p = null;
-      const c = this.state.champions.get(a), d = this.story.doors.find((x) => x.id === a), pk = this.story.pickups.find((x) => x.id === a);
+      const ch = this.state.champions.get(a), d = this.story.doors.find((x) => x.id === a), pk = this.story.pickups.find((x) => x.id === a);
       if (a === 'exit') p = { x: this.floor.exit.x, y: this.floor.exit.y };
-      else if (c) p = { x: c.x, y: c.y + 140 };
+      else if (ch) p = { x: ch.x, y: ch.y + 140 };
       else if (d) p = { x: (d.x1 + d.x2) / 2, y: (d.y1 + d.y2) / 2 + (Number.isFinite(b) ? b : 160) };
       else if (pk) p = { x: pk.x, y: pk.y };
       if (!p) return false;
@@ -89,6 +108,9 @@ export class StorySim extends OfflineSim {
       const id = this._addStoryUnit('nest', n.at.x, n.at.y, n.room, null);
       const u = st.units.get(id); u._nest = n; u._spawnAt = 0; u._spawnIdx = 0;
     }
+    for (const b of f.bosses || []) {
+      this._spawnBoss(b.kind, b.at.x, b.at.y, b.room, b.drops || null);
+    }
     const mine = st.champions.get(this.localId)?.champ;
     this._who = {};   // NPC lines are written for the floor's champion; a stand-in speaks them instead
     for (const n of f.npcs) {
@@ -102,7 +124,7 @@ export class StorySim extends OfflineSim {
     st.champions.forEach((c) => this._spawnPet(c));
     this._say(f.script?.intro);
     this._objective();
-    this.emit('announce', { title: `🏢 ${f.name}`, sub: `${f.clock} · Story Mode`, color: '#ffd23f', big: true });
+    this.emit('announce', { title: f.name, sub: `${f.clock} · Story Mode`, color: '#ffd23f', big: true });
   }
 
   _addStoryUnit(kind, x, y, room, pack) {
@@ -113,9 +135,39 @@ export class StorySim extends OfflineSim {
     return id;
   }
 
+  _spawnBoss(kind, x, y, room = '', drops = null) {
+    const bossKind = STORY_BUGS[kind]?.boss ? kind : 'boss_pm';
+    const sp = STORY_BUGS[bossKind];
+    const rad = Math.max(24, (sp.size || 78) * 0.42);
+    const q = this.nav.nearestFree(x, y, rad);
+    const resolvedRoom = room || this._roomAt(q.x, q.y)?.id || '';
+    const id = this._addStoryUnit(bossKind, q.x, q.y, resolvedRoom, null);
+    const u = this.state.units.get(id);
+    u._boss = true;
+    u._phase = 1;
+    u._castAt = this.t + 1600;
+    u._phaseWindupUntil = 0;
+    u._telegraphs = [];
+    u._patternIdx = 0;
+    u._drops = drops || null;
+    this.emit('story', {
+      k: 'bossSpawn',
+      id,
+      kind: bossKind,
+      name: sp.name,
+      title: sp.title || '',
+      hp: Math.round(u.hp),
+      maxHp: Math.round(u.maxHp),
+      phase: 1,
+      color: sp.color || 0xff9800,
+      x: Math.round(u.x),
+      y: Math.round(u.y),
+    });
+    return u;
+  }
+
   // ───────────────────────── tick ─────────────────────────
-  update(dtMs) {
-    const now = Date.now();
+  update(dtMs, now = Date.now()) {
     const dt = Math.min(0.1, Math.max(0, (now - this.t) / 1000));
     this.t = now;
     const st = this.state;
@@ -127,8 +179,27 @@ export class StorySim extends OfflineSim {
     st.units.forEach((u) => this._unitTick(u, dt));
     st.champions.forEach((c) => this._champTick(c, dt));
     this._updateBushes();
-    this._storyTick();
+    this._storyTick(dt);
     if (this._atk.length) { this.emit('atk', this._atk); this._atk = []; }
+  }
+
+  _damage(target, raw, src, byPet = false, trueDmg = false, dmgType = 'physical', meta = null) {
+    const wasStory = !!(target && target._story && target.alive);
+    const dealt = super._damage(target, raw, src, byPet, trueDmg, dmgType, meta);
+    if (wasStory && dealt > 0) {
+      if (target.alive && target._boss && src?.champ && !src._npc) target._aggro = target._aggro || src.id;
+      this.emit('story', {
+        k: 'combatHit',
+        id: target.id,
+        x: Math.round(target.x),
+        y: Math.round(target.y),
+        dmg: Math.round(dealt),
+        kill: !target.alive,
+        isBoss: !!target._boss,
+        color: target._spec?.color || 0xff5e5e,
+      });
+    }
+    return dealt;
   }
 
   _radius(e) {
@@ -163,6 +234,7 @@ export class StorySim extends OfflineSim {
         if (u._pack) this.state.units.forEach((o) => { if (o.alive && o._pack === u._pack && !o._aggro) o._aggro = target.id; });
       }
     }
+    if (u._boss && this._bossTick(u, dt, target)) return;
     if (!target) {
       if (dist(u, u._home) > 30) this._moveAlong(u, u._home, sp.speed, dt, 'home');
       else u.hp = Math.min(u.maxHp, u.hp + u.maxHp * 0.25 * dt);
@@ -175,6 +247,235 @@ export class StorySim extends OfflineSim {
       u._atkAt = this.t + sp.atkMs;
       this._attack(u, target, sp.dmg, (sp.range || 0) > 200);
     }
+  }
+
+  /** Multi-phase boss controller: Phase 2 shift, telegraph detonation, and pattern rotation. */
+  _bossTick(u, dt, target) {
+    const sp = u._spec;
+    if (u._phase === 1 && u.hp <= u.maxHp * (sp.phase2Pct || 0.5)) {
+      u._phase = 2;
+      const mul = u.kind === 'boss_deadline' ? 1.25 : 1.18;
+      sp.speed = Math.round((sp.speed || 170) * mul);
+      u.slowUntil = 0;
+      u.slowPct = 0;
+      u._phaseWindupUntil = this.t + 450;
+      u._patternIdx = 0;
+      u._castAt = this.t + 650;
+      this.emit('story', {
+        k: 'bossPhase',
+        id: u.id,
+        kind: u.kind,
+        name: sp.name,
+        phase: 2,
+        label: sp.phase2Label || 'PHASE SHIFT',
+        color: sp.phase2Color || sp.color || 0xff9800,
+        x: Math.round(u.x),
+        y: Math.round(u.y),
+      });
+    }
+    if (u._telegraphs && u._telegraphs.length) {
+      for (let i = u._telegraphs.length - 1; i >= 0; i--) {
+        const tg = u._telegraphs[i];
+        if (this.t >= tg.detAt) {
+          u._telegraphs.splice(i, 1);
+          this._resolveBossSlam(u, tg);
+        }
+      }
+    }
+    if (this.t < (u._phaseWindupUntil || 0)) return true;
+    if (target && this.t >= (u._castAt || 0)) {
+      this._castBossPattern(u, target);
+    }
+    return false;
+  }
+
+  _queueBossTelegraph(u, spec) {
+    if (!u.alive) return;
+    const x = Math.round(spec.x ?? u.x);
+    const y = Math.round(spec.y ?? u.y);
+    const tx = Math.round(spec.tx ?? x);
+    const ty = Math.round(spec.ty ?? y);
+    const delayMs = Math.max(300, Math.round(spec.delayMs || 900));
+    const color = spec.color ?? u._spec?.color ?? 0xff9800;
+    const tg = {
+      ability: spec.ability || 'BOSS SLAM',
+      shape: spec.shape || 'circle',
+      x, y, tx, ty,
+      r: Math.round(spec.r || 0),
+      rInner: Math.round(spec.rInner || 0),
+      len: Math.round(spec.len || 0),
+      w: Math.round(spec.w || 0),
+      delayMs,
+      detAt: this.t + delayMs,
+      dmg: spec.dmg || 80,
+      slowPct: spec.slowPct || 0,
+      slowMs: spec.slowMs || 0,
+      stunMs: spec.stunMs || 0,
+      color,
+    };
+    (u._telegraphs ||= []).push(tg);
+    this.emit('story', {
+      k: 'bossTelegraph',
+      id: u.id,
+      kind: u.kind,
+      name: u._spec?.name || 'Boss',
+      ability: tg.ability,
+      shape: tg.shape,
+      x: tg.x, y: tg.y, tx: tg.tx, ty: tg.ty,
+      r: tg.r, rInner: tg.rInner, len: tg.len, w: tg.w,
+      delayMs: tg.delayMs,
+      color: tg.color,
+    });
+  }
+
+  _resolveBossSlam(u, tg) {
+    this.emit('story', {
+      k: 'bossSlam',
+      id: u.id,
+      kind: u.kind,
+      shape: tg.shape,
+      x: tg.x, y: tg.y, tx: tg.tx, ty: tg.ty,
+      r: tg.r, rInner: tg.rInner, len: tg.len, w: tg.w,
+      color: tg.color,
+    });
+    let ux = 1, uy = 0;
+    if (tg.shape === 'line') {
+      const dx = tg.tx - tg.x, dy = tg.ty - tg.y;
+      const d = Math.hypot(dx, dy);
+      if (d > 1) { ux = dx / d; uy = dy / d; }
+    }
+    const ex = tg.x + ux * tg.len, ey = tg.y + uy * tg.len;
+    this.state.champions.forEach((c) => {
+      if (c.dead || c.team !== 'blue' || c._npc) return;
+      let hit = false;
+      if (tg.shape === 'circle') {
+        hit = Math.hypot(c.x - tg.tx, c.y - tg.ty) <= tg.r + CHAMP_RADIUS * 0.5;
+      } else if (tg.shape === 'donut') {
+        const d = Math.hypot(c.x - tg.tx, c.y - tg.ty);
+        hit = d >= Math.max(0, tg.rInner - CHAMP_RADIUS * 0.4) && d <= tg.r + CHAMP_RADIUS * 0.4;
+      } else if (tg.shape === 'line') {
+        hit = distToSeg(c.x, c.y, tg.x, tg.y, ex, ey) <= tg.w * 0.5 + CHAMP_RADIUS * 0.5;
+      }
+      if (!hit) return;
+      this._damage(c, tg.dmg, u, false, false, 'magic', { kind: 'skill', label: tg.ability });
+      if (tg.stunMs > 0) c.stunnedUntil = Math.max(c.stunnedUntil || 0, this.t + tg.stunMs);
+      if (tg.slowMs > 0 && tg.slowPct > 0) {
+        c.slowUntil = Math.max(c.slowUntil || 0, this.t + tg.slowMs);
+        c.slowPct = Math.max(c.slowPct || 0, Math.round(tg.slowPct * 100));
+      }
+    });
+  }
+
+  _castBossPattern(u, target) {
+    const p2 = u._phase >= 2;
+    const idx = (u._patternIdx || 0) % 2;
+    u._patternIdx = (idx + 1) % 2;
+
+    if (u.kind === 'boss_pm') {
+      let aliveAdds = 0;
+      this.state.units.forEach((o) => { if (o.alive && o._from === u.id) aliveAdds++; });
+      if (idx === 1 && aliveAdds < BOSS_ADD_CAP) {
+        const count = Math.min(2, BOSS_ADD_CAP - aliveAdds);
+        for (let i = 0; i < count; i++) {
+          const a = (Math.PI * 0.5) + i * Math.PI + (Math.random() - 0.5) * 0.6;
+          const q = this.nav.nearestFree(u.x + Math.cos(a) * 115, u.y + Math.sin(a) * 115, 22);
+          const id = this._addStoryUnit('bug_ladybug', q.x, q.y, u._room, null);
+          const add = this.state.units.get(id);
+          add._from = u.id; add._aggro = target.id;
+          this.emit('fx', { k: 'circle', x: Math.round(q.x), y: Math.round(q.y), r: 65, delay: 0, color: 0xb084ff });
+        }
+        u._castAt = this.t + (p2 ? 4600 : 5500);
+        return;
+      }
+      // Scope Creep Circle (Phase 2: twin staggered circles offset by 150px)
+      const cx = target.x, cy = target.y;
+      this._queueBossTelegraph(u, {
+        ability: 'SCOPE CREEP', shape: 'circle', x: u.x, y: u.y, tx: cx, ty: cy,
+        r: 190, delayMs: 950, dmg: 75, slowPct: 0.35, slowMs: 1400, color: 0xb084ff,
+      });
+      if (p2) {
+        const ang = Math.atan2(cy - u.y, cx - u.x);
+        const q2 = this.nav.nearestFree(cx + Math.cos(ang) * 150, cy + Math.sin(ang) * 150, 24);
+        this._timers.push([this.t + 260, () => {
+          if (!u.alive) return;
+          this._queueBossTelegraph(u, {
+            ability: 'SCOPE PIVOT', shape: 'circle', x: u.x, y: u.y, tx: q2.x, ty: q2.y,
+            r: 190, delayMs: 950, dmg: 75, slowPct: 0.35, slowMs: 1400, color: 0xb084ff,
+          });
+        }]);
+      }
+      u._castAt = this.t + (p2 ? 4200 : 5200);
+      return;
+    }
+
+    if (u.kind === 'boss_legacy') {
+      if (idx === 0) {
+        // Deprecated Slam (+ Phase 2 delayed outer donut shock ring)
+        const close = dist(u, target) <= 260;
+        const cx = close ? u.x : target.x, cy = close ? u.y : target.y;
+        this._queueBossTelegraph(u, {
+          ability: 'DEPRECATED SLAM', shape: 'circle', x: u.x, y: u.y, tx: cx, ty: cy,
+          r: 240, delayMs: 1050, dmg: 110, stunMs: 600, color: 0xff9800,
+        });
+        if (p2) {
+          this._timers.push([this.t + 1050, () => {
+            if (!u.alive) return;
+            this._queueBossTelegraph(u, {
+              ability: 'UNHANDLED SHOCKWAVE', shape: 'donut', x: cx, y: cy, tx: cx, ty: cy,
+              rInner: 210, r: 370, delayMs: 750, dmg: 95, slowPct: 0.35, slowMs: 1200, color: 0xff9800,
+            });
+          }]);
+        }
+        u._castAt = this.t + (p2 ? 4600 : 5400);
+        return;
+      }
+      // Tech Debt Line
+      this._queueBossTelegraph(u, {
+        ability: 'TECH DEBT LINE', shape: 'line', x: u.x, y: u.y, tx: target.x, ty: target.y,
+        len: 520, w: 110, delayMs: 850, dmg: 95, slowPct: 0.4, slowMs: 1200, color: 0xff9800,
+      });
+      u._castAt = this.t + (p2 ? 4000 : 4800);
+      return;
+    }
+
+    // boss_deadline
+    if (idx === 0) {
+      const close = dist(u, target) <= 240;
+      const cx = close ? u.x : target.x, cy = close ? u.y : target.y;
+      if (!p2) {
+        this._queueBossTelegraph(u, {
+          ability: 'CRUNCH PULSE', shape: 'circle', x: u.x, y: u.y, tx: cx, ty: cy,
+          r: 260, delayMs: 900, dmg: 120, slowPct: 0.45, slowMs: 1500, color: 0xff3b3b,
+        });
+      } else {
+        // Phase 2: 3-ring expanding cadence
+        this._queueBossTelegraph(u, {
+          ability: 'OVERTIME RING I', shape: 'circle', x: cx, y: cy, tx: cx, ty: cy,
+          r: 190, delayMs: 850, dmg: 105, slowPct: 0.4, slowMs: 1200, color: 0xff3b3b,
+        });
+        this._timers.push([this.t + 300, () => {
+          if (!u.alive) return;
+          this._queueBossTelegraph(u, {
+            ability: 'OVERTIME RING II', shape: 'donut', x: cx, y: cy, tx: cx, ty: cy,
+            rInner: 170, r: 280, delayMs: 850, dmg: 115, slowPct: 0.45, slowMs: 1400, color: 0xff3b3b,
+          });
+        }]);
+        this._timers.push([this.t + 600, () => {
+          if (!u.alive) return;
+          this._queueBossTelegraph(u, {
+            ability: 'OVERTIME RING III', shape: 'donut', x: cx, y: cy, tx: cx, ty: cy,
+            rInner: 260, r: 360, delayMs: 850, dmg: 125, slowPct: 0.45, slowMs: 1500, color: 0xff3b3b,
+          });
+        }]);
+      }
+      u._castAt = this.t + (p2 ? 4400 : 5000);
+      return;
+    }
+    this._queueBossTelegraph(u, {
+      ability: 'COUNTDOWN BEAM', shape: 'line', x: u.x, y: u.y, tx: target.x, ty: target.y,
+      len: 640, w: 120, delayMs: 950, dmg: 135, stunMs: 500, color: 0xff3b3b,
+    });
+    u._castAt = this.t + (p2 ? 4000 : 4800);
   }
 
   _nestTick(u) {
@@ -289,13 +590,26 @@ export class StorySim extends OfflineSim {
       c._npc = false; c.invulnerable = false; c._joined = true;
       this.story.allies.push(c.id);
       this.emit('story', { k: 'join', id: c.id, name: c.name, champ: c.champ });
-      this.emit('announce', { title: `🤝 ${c.name} joined your party`, sub: 'Allies follow you and fight with their full kit', color: '#7ed957' });
+      this.emit('announce', { title: `${c.name} joined your party`, sub: 'Allies follow you and fight with their full kit', color: '#7ed957' });
       this._objective();
     }]);
     return true;
   }
 
   // ───────────────────────── kills ─────────────────────────
+  _spawnPickups(drops, x, y) {
+    const list = toDropList(drops);
+    let droppedKey = false;
+    list.forEach((d, idx) => {
+      if (!d || !d.kind) return;
+      const offX = idx === 0 ? 0 : (idx % 2 ? 52 : -52);
+      const q = this.nav.nearestFree(x + offX, y + 40, 18);
+      this.story.pickups.push({ ...d, id: `pk${this.story.pickups.length}`, x: q.x, y: q.y, taken: false });
+      if (d.kind === 'keycard') droppedKey = true;
+    });
+    return droppedKey;
+  }
+
   _kill(target, src) {
     if (target.champ) {
       const was = target.dead;
@@ -316,11 +630,37 @@ export class StorySim extends OfflineSim {
     if (killer && killer.id !== this.localId && killer.team === 'blue' && me) me.gold += target._spec?.gold || 0;
     if (target.kind === 'nest' && target._nest) {
       const n = target._nest;
-      this.emit('announce', { title: '💥 BUG NEST DESTROYED', color: '#b084ff', big: true });
-      // its spawn stops; leftover spawns keep fighting
-      if (n.drops) {
-        this.story.pickups.push({ ...n.drops, id: `pk${this.story.pickups.length}`, x: target.x, y: target.y + 40, taken: false });
+      this.emit('announce', { title: 'BUG NEST DESTROYED', color: '#b084ff', big: true });
+      if (n.spawnsBoss) {
+        const b = n.spawnsBoss;
+        const boss = this._spawnBoss(b.kind, target.x, target.y, n.room || target._room, b.drops || null);
+        this.emit('fx', { k: 'circle', x: Math.round(target.x), y: Math.round(target.y), r: 190, delay: 0, color: boss?._spec?.color || 0xff9800 });
         this._say(this.floor.script?.nestDown);
+      } else if (n.drops) {
+        this._spawnPickups(n.drops, target.x, target.y);
+        this._say(this.floor.script?.nestDown);
+      }
+    }
+    if (target._boss) {
+      target._telegraphs = [];
+      const bName = target._spec?.name || 'Boss';
+      this.emit('story', {
+        k: 'bossDown',
+        id: target.id,
+        kind: target.kind,
+        name: bName,
+        x: Math.round(target.x),
+        y: Math.round(target.y),
+      });
+      this.emit('announce', {
+        title: `${String(bName).toUpperCase()} DEFEATED`,
+        sub: target._spec?.title || 'Floor guardian cleared',
+        color: '#ffd23f',
+        big: true,
+      });
+      if (target._drops) {
+        const droppedKey = this._spawnPickups(target._drops, target.x, target.y);
+        if (droppedKey) this._say(this.floor.script?.bossLegacyDown || this.floor.script?.nestDown);
       }
     }
     this._objective();
@@ -334,6 +674,11 @@ export class StorySim extends OfflineSim {
 
   _roomAlive(roomId) {
     for (const u of this.state.units.values()) if (u.alive && u._story && u._room === roomId) return true;
+    return false;
+  }
+
+  _bossAliveInRoom(roomId) {
+    for (const u of this.state.units.values()) if (u.alive && u._story && u._boss && (!roomId || u._room === roomId)) return true;
     return false;
   }
 
@@ -358,7 +703,7 @@ export class StorySim extends OfflineSim {
     this.emit('story', { k: 'door', id: d.id, state });
   }
 
-  _storyTick() {
+  _storyTick(dt = 0) {
     const st = this.state, s = this.story, me = st.champions.get(this.localId);
     if (!me || s.cleared) return;
     // where you are: first visits say their lines; lock-in rooms close behind you
@@ -380,14 +725,14 @@ export class StorySim extends OfflineSim {
           }
         }
         for (const d of doors) this._setDoor(d, 'closed');
-        this.emit('announce', { title: '🔒 LOCKED IN', sub: 'Clear the room to open the doors', color: '#ff8a8a' });
+        this.emit('announce', { title: 'LOCKED IN', sub: 'Clear the room to open the doors', color: '#ff8a8a' });
       }
     }
     for (const id of [...s.locked]) {
       if (this._roomAlive(id)) continue;
       s.locked.delete(id);
       for (const d of s.doors) if (d.kind === 'lockin' && d.room === id) this._setDoor(d, 'open');
-      this.emit('announce', { title: '🔓 ROOM CLEARED', sub: 'The doors are open', color: '#7ed957' });
+      this.emit('announce', { title: 'ROOM CLEARED', sub: 'The doors are open', color: '#7ed957' });
       this._objective();
     }
     // keycard doors open when the party has the key and you walk up to them
@@ -398,15 +743,27 @@ export class StorySim extends OfflineSim {
       if (s.keys.has(d.key)) { this._setDoor(d, 'open'); this._say(this.floor.script?.doorOpen); this._objective(); }
       else if (this.t >= this._lockedSayAt) { this._lockedSayAt = this.t + 9000; this._say(this.floor.script?.locked); }
     }
-    // pickups
+    // pickups + gentle magnet pull within 185px
     for (const p of s.pickups) {
-      if (p.taken || me.dead || Math.hypot(me.x - p.x, me.y - p.y) > PICKUP_RANGE) continue;
-      p.taken = true;
-      this._pickup(me, p);
+      if (p.taken || me.dead) continue;
+      const dx = me.x - p.x, dy = me.y - p.y;
+      let d = Math.hypot(dx, dy);
+      if (d > PICKUP_RANGE && d <= PICKUP_MAGNET_RANGE && dt > 0) {
+        const step = Math.min(d - PICKUP_RANGE * 0.5, PICKUP_MAGNET_SPEED * dt);
+        if (step > 0 && d > 0.001) {
+          p.x += (dx / d) * step;
+          p.y += (dy / d) * step;
+          d = Math.hypot(me.x - p.x, me.y - p.y);
+        }
+      }
+      if (d <= PICKUP_RANGE) {
+        p.taken = true;
+        this._pickup(me, p);
+      }
     }
-    // the stairs up
+    // the stairs up (guarded by any boss in records)
     const ex = this.floor.exit;
-    if (ex && !me.dead && Math.hypot(me.x - ex.x, me.y - ex.y) <= ex.r) this._clearFloor();
+    if (ex && !me.dead && Math.hypot(me.x - ex.x, me.y - ex.y) <= ex.r && !this._bossAliveInRoom('records')) this._clearFloor();
   }
 
   _pickup(me, p) {
@@ -418,12 +775,20 @@ export class StorySim extends OfflineSim {
       this.emit('gold', { n: p.amount || 50, x: Math.round(p.x), y: Math.round(p.y) });
     } else if (p.kind === 'keycard') {
       this.story.keys.add(p.key || 'blue');
-      this.emit('announce', { title: `🔑 ${String(p.key || 'blue').toUpperCase()} KEYCARD`, sub: 'Opens the matching door', color: '#39c2ff' });
+      this.emit('announce', { title: `${String(p.key || 'blue').toUpperCase()} KEYCARD`, sub: 'Opens the matching door', color: '#39c2ff' });
       this._say(this.floor.script?.keycard);
     } else if (p.kind === 'note' && p.text) {
       this._say([{ who: 'note', line: p.text }]);
     }
-    this.emit('story', { k: 'pickup', id: p.id, kind: p.kind, key: p.key, amount: p.amount });
+    this.emit('story', {
+      k: 'pickup',
+      id: p.id,
+      kind: p.kind,
+      key: p.key,
+      amount: p.amount,
+      x: Math.round(p.x),
+      y: Math.round(p.y),
+    });
     this._objective();
   }
 
@@ -438,20 +803,36 @@ export class StorySim extends OfflineSim {
   /** Recompute the tracker line (main objective + optional one); emits on change. */
   _objective() {
     const s = this.story, st = this.state;
-    let text = '🪜 Take the stairs up';
+    let text = 'Take the stairs up';
+    let keyDoorLocked = false;
     for (const d of s.doors) {
       if (d.kind !== 'keycard' || d.state === 'open') continue;
+      keyDoorLocked = true;
       const key = d.key || 'blue', K = key.toUpperCase();
-      if (s.keys.has(key)) { text = `🚪 Open the door with the ${K} keycard`; break; }
-      const nest = [...st.units.values()].find((u) => u.alive && u.kind === 'nest' && u._nest?.drops?.key === key);
+      if (s.keys.has(key)) { text = `Open the door with the ${K} keycard`; break; }
+      const holderBoss = [...st.units.values()].find((u) => u.alive && u._boss && hasKeyDrop(u._drops, key));
+      if (holderBoss) {
+        const bRoom = s.rooms.find((r) => r.id === holderBoss._room);
+        text = `Defeat ${holderBoss._spec?.name || 'the boss'} in ${bRoom?.name || 'the room'}`;
+        break;
+      }
+      const nest = [...st.units.values()].find((u) => u.alive && u.kind === 'nest'
+        && (hasKeyDrop(u._nest?.drops, key) || hasKeyDrop(u._nest?.spawnsBoss?.drops, key)));
       const drop = s.pickups.find((p) => !p.taken && p.kind === 'keycard' && p.key === key);
       const room = nest && s.rooms.find((r) => r.id === nest._room);
-      text = nest ? `🐞 Destroy the bug nest in the ${room?.name || 'nest room'}` : drop ? `🔑 Pick up the ${K} keycard` : `🔑 Find the ${K} keycard`;
+      text = nest ? `Destroy the bug nest in the ${room?.name || 'nest room'}` : drop ? `Pick up the ${K} keycard` : `Find the ${K} keycard`;
       break;
+    }
+    if (!keyDoorLocked) {
+      const exitBoss = [...st.units.values()].find((u) => u.alive && u._boss && u._room === 'records');
+      if (exitBoss) {
+        const room = s.rooms.find((r) => r.id === exitBoss._room);
+        text = `Defeat ${exitBoss._spec?.name || 'THE DEADLINE'} in ${room?.name || 'Records Archive'}`;
+      }
     }
     const npc = [...st.champions.values()].find((c) => c._npc);
     const nroom = npc && this._roomAt(npc.x, npc.y);
-    const optional = npc ? `💬 Optional: talk to ${npc.name}${nroom ? ` (${nroom.name})` : ''}` : '';
+    const optional = npc ? `Optional: talk to ${npc.name}${nroom ? ` (${nroom.name})` : ''}` : '';
     if (text !== s.objective || optional !== s.optional) {
       s.objective = text; s.optional = optional;
       this.emit('story', { k: 'objective', text, optional });

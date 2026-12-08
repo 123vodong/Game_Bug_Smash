@@ -774,3 +774,141 @@ export function createStylizedSolidMaterial(arg0, arg1) {
     `,
   });
 }
+
+/**
+ * Single-draw-call instanced ground scorch / cracked-circuit impact decal shader.
+ * Pair with an InstancedBufferGeometry carrying per-instance attributes:
+ *   - iTransform: vec4(wx, wy, wz, radius)
+ *   - iState:     vec4(age01, rotRad, styleId, seed)
+ *   - iGlow:      vec4(glowR, glowG, glowB, opacity)
+ */
+export function createScorchDecalMaterial(
+  noiseTex = null,
+  {
+    lowQuality = false,
+    reducedMotion = false,
+  } = {},
+) {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    toneMapped: false,
+    side: THREE.DoubleSide,
+    blending: THREE.NormalBlending,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+    uniforms: {
+      uNoise: { value: noiseTex },
+      uHasNoise: { value: noiseTex ? 1.0 : 0.0 },
+      uTime: { value: 0.0 },
+      uLow: { value: lowQuality ? 1.0 : 0.0 },
+      uReducedMotion: { value: reducedMotion ? 1.0 : 0.0 },
+    },
+    vertexShader: /* glsl */ `
+      attribute vec4 iTransform;
+      attribute vec4 iState;
+      attribute vec4 iGlow;
+
+      varying vec2 vLocal;
+      varying vec4 vState;
+      varying vec4 vGlow;
+
+      void main() {
+        vLocal = position.xz;
+        vState = iState;
+        vGlow = iGlow;
+        float rad = max(0.0, iTransform.w);
+        vec3 wp = vec3(
+          iTransform.x + position.x * rad,
+          iTransform.y,
+          iTransform.z + position.z * rad
+        );
+        gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      precision highp float;
+      uniform sampler2D uNoise;
+      uniform float uHasNoise;
+      uniform float uTime;
+      uniform float uLow;
+      uniform float uReducedMotion;
+
+      varying vec2 vLocal;
+      varying vec4 vState;
+      varying vec4 vGlow;
+
+      void main() {
+        float age = clamp(vState.x, 0.0, 1.0);
+        float baseOp = vGlow.a;
+        if (baseOp <= 0.002 || age >= 1.0) discard;
+
+        float r = length(vLocal);
+        if (r > 1.0) discard;
+
+        float c = cos(vState.y);
+        float s = sin(vState.y);
+        vec2 p = vec2(vLocal.x * c - vLocal.y * s, vLocal.x * s + vLocal.y * c);
+        float seed = vState.w;
+        float styleId = vState.z;
+
+        // Primary soot & fracture noise tap
+        vec2 uv0 = p * 0.5 + 0.5;
+        vec2 nUv = uv0 * 1.45 + vec2(seed * 0.37, seed * 0.71);
+        float sootN = 0.55;
+        float crackN = 0.0;
+        if (uHasNoise > 0.5) {
+          vec4 ns = texture2D(uNoise, nUv);
+          sootN = ns.r;
+          crackN = ns.a;
+        } else {
+          sootN = 0.5 + 0.35 * sin(p.x * 6.0 + seed) * cos(p.y * 6.0 - seed);
+          crackN = abs(sin(p.x * 9.0 + p.y * 7.0 + seed));
+        }
+
+        // Manhattan PCB circuit trace grid clipped inside the fracture radius
+        vec2 grid = abs(fract(p * (styleId > 1.5 ? 6.0 : 5.0) + vec2(seed * 0.25)) - 0.5);
+        float traceLine = 1.0 - smoothstep(0.03, 0.085, min(grid.x, grid.y));
+        float padNode = 1.0 - smoothstep(0.07, 0.13, length(grid - vec2(0.5)));
+
+        // Radial fracture seams radiating from epicenter (stronger on siege ram / tower collapse)
+        float ang = (r > 0.0001) ? atan(p.y, p.x) : 0.0;
+        float spokeFreq = styleId > 0.5 ? 7.0 : 5.0;
+        float radialCrack = pow(max(0.0001, abs(sin(ang * spokeFreq + sootN * 2.4 + seed * 3.1))), 14.0);
+        float crackMask = clamp(smoothstep(0.56, 0.86, crackN) * 0.85 + radialCrack * 0.65, 0.0, 1.0);
+        crackMask *= smoothstep(0.05, 0.22, r) * (1.0 - smoothstep(0.62, 0.94, r));
+
+        float circuitMask = (traceLine * 0.82 + padNode * 0.55) * (1.0 - smoothstep(0.42, 0.84, r));
+        float seamMask = clamp(max(crackMask, circuitMask * (0.45 + 0.55 * sootN)), 0.0, 1.0);
+
+        // Organic charred server-floor silhouette
+        float edgeR = 0.72 + sootN * 0.24 + (styleId > 1.5 ? 0.04 : 0.0);
+        float scorchCore = 1.0 - smoothstep(edgeR * 0.28, edgeR, r);
+        float outerRim = smoothstep(edgeR * 0.42, edgeR * 0.72, r) * (1.0 - smoothstep(edgeR * 0.72, edgeR, r));
+
+        // Thermal ember cooling curve: bright HDR flare early -> warm smolder -> clean erosion over final 28%
+        float hotPhase = 1.0 - smoothstep(0.0, 0.18, age);
+        float coolPhase = 1.0 - smoothstep(0.18, 0.78, age);
+        float flicker = (uLow > 0.5 || uReducedMotion > 0.5)
+          ? 1.0
+          : (0.86 + 0.14 * sin(uTime * 6.5 + seed * 9.0 + r * 5.0));
+        float emberPower = (0.28 + 0.52 * coolPhase + 0.55 * hotPhase) * flicker;
+
+        // Erosion dissolve over final 28% of lifetime (age 0.72 -> 1.0)
+        float erodeProg = smoothstep(0.72, 1.0, age);
+        float field = clamp(scorchCore * 0.78 + sootN * 0.34, 0.0, 1.0);
+        float erodeMask = 1.0 - smoothstep(max(0.0, field - 0.14), field + 0.04, erodeProg * 1.06);
+
+        vec3 charredCol = vec3(0.035, 0.045, 0.06);
+        vec3 rimTint = mix(charredCol, vGlow.rgb * 0.22, outerRim * 0.5);
+        vec3 emberCol = vGlow.rgb * seamMask * emberPower * (uLow > 0.5 ? 0.95 : 1.32);
+        vec3 finalCol = rimTint + emberCol;
+
+        float alpha = clamp((scorchCore * 0.84 + seamMask * 0.52 * (0.4 + 0.6 * coolPhase)) * erodeMask * baseOp, 0.0, 0.94);
+        if (alpha < 0.008) discard;
+        gl_FragColor = vec4(finalCol, alpha);
+      }
+    `,
+  });
+}

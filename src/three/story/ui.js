@@ -1,82 +1,337 @@
-// story/ui.js - Story Mode DOM UI for the 3D renderer: dialogue box (typewriter + champion portrait), objective tracker
-// (floor clock, bugs smashed, keys), TALK prompt (T / tap) with a bubble over NPCs, FLOOR CLEARED panel (best time, saved via
-// SaveManager.story2 like the 2D scene). Behaviour is copied from story2/StoryWorldScene.js (lines ~101-295).
+// story/ui.js - Zero-emoji Cyber-IDE Story Mode DOM HUD for the 3D renderer:
+// chamfered HUD chips, objective tracker, dynamic Boss Health Bar widget (Phase I/II badge,
+// damage-lag bar, telegraph warning pill, Phase Shift flash banner), dialogue box with
+// champion crests & painted inline speaker SVGs, TALK prompt, and FLOOR CLEARED panel.
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
+//
 // createStoryUi({ source, floor, project, onAgain, onChampion, onMenu }) -> { onMsg(m), update(nowMs), dispose() }
 import { CHAMPIONS } from '../../../shared/moba/champions.js';
 import { AudioManager } from '../../core/AudioManager.js';
 import { SaveManager } from '../../core/SaveManager.js';
 import { fmtRunTime } from '../../story2/catalog.js';
+import { hudIconHtml, statIconHtml } from '../hud/shop.js';
+import { champCrestSvg } from '../hud/select-icons.js';
 
-const TYPE_MS = 22, HOLD_MS = 2300;
-const SPEAKER = { duck: { icon: '🦆', name: 'RUBBER DUCK' }, note: { icon: '📝', name: 'STICKY NOTE' } };
+const TYPE_MS = 22;
+const HOLD_MS = 2300;
+const PHASE_BANNER_MS = 1400;
+
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const sfx = (fn, ...a) => { try { AudioManager[fn] && AudioManager[fn](...a); } catch (_) { /* audio is optional */ } };
+const sfx = (fn, ...a) => { try { AudioManager[fn] && AudioManager[fn](...a); } catch (_) { /* audio optional */ } };
+const stripEmoji = (s) => String(s || '').replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '').replace(/\s{2,}/g, ' ').trim();
+const toHexCss = (v, fb = '#ff9800') => {
+  if (typeof v === 'string' && /^#/.test(v)) return v;
+  if (Number.isFinite(v)) return '#' + ((v >>> 0) & 0xffffff).toString(16).padStart(6, '0');
+  return fb;
+};
+
+// Local crisp 36x36 painted inline SVG speaker badges (unique bsst-* IDs, zero SVG filter tags, zero emojis)
+const RUBBER_DUCK_SVG = `<svg viewBox="0 0 36 36" width="52" height="52" fill="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="bsst-duck-bg" x1="4" y1="3" x2="32" y2="33" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#17263f"/><stop offset="100%" stop-color="#0a1222"/>
+    </linearGradient>
+    <linearGradient id="bsst-duck-body" x1="10" y1="8" x2="26" y2="29" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff08a"/><stop offset="55%" stop-color="#ffd23f"/><stop offset="100%" stop-color="#e59b14"/>
+    </linearGradient>
+    <linearGradient id="bsst-duck-bill" x1="22" y1="14" x2="31" y2="19" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff9a2e"/><stop offset="100%" stop-color="#e8581c"/>
+    </linearGradient>
+  </defs>
+  <polygon points="18,2 32,9.5 32,26.5 18,34 4,26.5 4,9.5" fill="url(#bsst-duck-bg)" stroke="#ffd23f" stroke-width="1.6"/>
+  <path d="M9.5 23.5C9.5 19.6 12.6 17.6 16.8 17.6H22.2C25.2 17.6 27 19.8 27 22.6C27 26.2 23.8 28.4 18.2 28.4C12.8 28.4 9.5 26.6 9.5 23.5Z" fill="url(#bsst-duck-body)" stroke="#7a4e08" stroke-width="1.1"/>
+  <path d="M12.2 23.2C14.2 21.4 18.6 21.2 21.6 23.2C19.8 25.4 15.2 25.8 12.2 23.2Z" fill="#f3b21c" stroke="#99640b" stroke-width="0.9"/>
+  <circle cx="19.2" cy="14.2" r="5.5" fill="url(#bsst-duck-body)" stroke="#7a4e08" stroke-width="1.1"/>
+  <path d="M23.8 13.6L30.2 14.8C30.8 15 30.8 16.4 30 16.8L23.5 17.4Z" fill="url(#bsst-duck-bill)" stroke="#7a2c08" stroke-width="0.9" stroke-linejoin="round"/>
+  <circle cx="21.4" cy="13.1" r="1.45" fill="#09111f"/>
+  <circle cx="21.9" cy="12.6" r="0.55" fill="#39c2ff"/>
+  <path d="M16.2 10.6C17.2 9.4 19.2 9.2 20.6 9.8" stroke="#ffffff" stroke-width="1.1" stroke-linecap="round" opacity="0.75"/>
+</svg>`;
+
+const STICKY_NOTE_SVG = `<svg viewBox="0 0 36 36" width="52" height="52" fill="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="bsst-note-bg" x1="3" y1="3" x2="33" y2="33" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#19243b"/><stop offset="100%" stop-color="#0a111f"/>
+    </linearGradient>
+    <linearGradient id="bsst-note-paper" x1="8" y1="7" x2="28" y2="29" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff89c"/><stop offset="70%" stop-color="#ffe759"/><stop offset="100%" stop-color="#e3be26"/>
+    </linearGradient>
+    <linearGradient id="bsst-note-fold" x1="21" y1="22" x2="28" y2="29" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d4aa16"/><stop offset="100%" stop-color="#a6800c"/>
+    </linearGradient>
+  </defs>
+  <rect x="2.5" y="2.5" width="31" height="31" rx="5" fill="url(#bsst-note-bg)" stroke="#ffe759" stroke-width="1.5"/>
+  <path d="M8.5 8H27.5V22.5L21.5 28.5H8.5V8Z" fill="url(#bsst-note-paper)" stroke="#8c6d0b" stroke-width="1.1" stroke-linejoin="round"/>
+  <path d="M21.5 28.5V22.5H27.5L21.5 28.5Z" fill="url(#bsst-note-fold)" stroke="#8c6d0b" stroke-width="0.9" stroke-linejoin="round"/>
+  <circle cx="18" cy="8.2" r="2.1" fill="#39c2ff" stroke="#081322" stroke-width="0.9"/>
+  <path d="M11.6 13.8H24.2M11.6 17.6H22.4M11.6 21.4H18.6" stroke="#5e4b08" stroke-width="1.6" stroke-linecap="round"/>
+</svg>`;
+
+const SYSTEM_SPEAKER_SVG = `<svg viewBox="0 0 36 36" width="52" height="52" fill="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="bsst-sys-bg" x1="3" y1="3" x2="33" y2="33" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#13253b"/><stop offset="100%" stop-color="#08111e"/>
+    </linearGradient>
+  </defs>
+  <polygon points="18,2.5 32,10 32,26 18,33.5 4,26 4,10" fill="url(#bsst-sys-bg)" stroke="#39c2ff" stroke-width="1.6"/>
+  <path d="M11.5 14L16 18L11.5 22M18 22H24.5" stroke="#39c2ff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`;
+
+const SPEAKER = {
+  duck: { svg: RUBBER_DUCK_SVG, name: 'RUBBER DUCK', border: '#ffd23f' },
+  note: { svg: STICKY_NOTE_SVG, name: 'STICKY NOTE', border: '#ffe759' },
+};
+
+const BOSS_META = {
+  boss_pm: {
+    name: 'PRODUCT MANAGER',
+    title: 'Scope Creep Overlord',
+    color: '#b084ff',
+    phase2Label: 'SCOPE PIVOT',
+    phase2Color: '#c084fc',
+  },
+  boss_legacy: {
+    name: 'LEGACY BOSS',
+    title: 'COBOL Monolith',
+    color: '#ff9800',
+    phase2Label: 'UNHANDLED EXCEPTION',
+    phase2Color: '#ff7043',
+  },
+  boss_deadline: {
+    name: 'THE DEADLINE',
+    title: 'Midnight Crunch Avatar',
+    color: '#ff3b3b',
+    phase2Label: 'OVERTIME ENRAGE',
+    phase2Color: '#ff2942',
+  },
+};
 
 const CSS = `
-#bs3d-story{position:fixed;inset:0;z-index:30;pointer-events:none;font:14px Consolas,"Courier New",monospace;color:#eef3ff}
-#bs3d-story .top{position:absolute;left:50%;top:48px;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:4px;max-width:min(46vw,560px)}
+#bs3d-story{position:fixed;inset:0;z-index:30;pointer-events:none;font:13px Consolas,"Courier New",monospace;color:#eef3ff}
+#bs3d-story .bsi{display:inline-flex;align-items:center;justify-content:center;line-height:0;flex-shrink:0}
+#bs3d-story .top{position:absolute;left:50%;top:46px;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:5px;max-width:min(54vw,600px);width:max-content}
 #bs3d-story .chips{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
-#bs3d-story .chip{padding:2px 9px;background:rgba(7,11,22,.85);border:1.5px solid #39c2ff;border-radius:4px;font-weight:700;white-space:nowrap}
-#bs3d-story .obj{padding:4px 12px;background:rgba(7,11,22,.88);border:2px solid #ffd23f;border-radius:4px;color:#ffe9a6;font-size:14px;text-align:center}
-#bs3d-story .obj.pop{animation:stypop .38s ease-out}
-#bs3d-story .opt{font-size:12px;color:#9fe39f;background:rgba(7,11,22,.7);padding:1px 8px;border-radius:3px}
-@keyframes stypop{from{transform:scale(1.25)}to{transform:scale(1)}}
-#bs3d-story .dlg{position:absolute;left:50%;bottom:232px;transform:translateX(-50%);width:min(760px,94vw);box-sizing:border-box;display:flex;gap:12px;align-items:center;padding:10px 14px;min-height:96px;background:#070b16;border:3px solid #ffd23f;border-radius:6px;pointer-events:auto;cursor:pointer}
-#bs3d-story .por{flex:0 0 74px;height:74px;border-radius:50%;background:#14203a;border:2px solid #39c2ff;display:flex;align-items:center;justify-content:center;font-size:44px}
-#bs3d-story .nm{font:900 14px Arial,sans-serif;color:#ffd23f;text-shadow:0 0 3px #000;margin-bottom:3px}
-#bs3d-story .tx{font-size:16px;line-height:1.35;min-height:3.9em}
-#bs3d-story .hint{position:absolute;right:10px;bottom:4px;font-size:11px;color:#7f8db0}
-#bs3d-story .talk{position:absolute;left:50%;bottom:342px;transform:translateX(-50%);padding:10px 20px;background:rgba(16,48,28,.96);border:2px solid #7ed957;border-radius:6px;font:900 16px Arial,sans-serif;color:#fff;pointer-events:auto;cursor:pointer;text-shadow:0 0 3px #000}
-#bs3d-story .bub{position:absolute;left:0;top:0;font-size:34px;text-shadow:0 0 4px #000;will-change:transform}
-.bsx-end{display:none!important}/* story has its own FLOOR CLEARED panel; hide the 5v5 end screen */
-#bs3d-story .clr{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.55);pointer-events:auto;animation:stypop .25s ease-out}
-#bs3d-story .box{width:min(560px,92vw);padding:22px 20px;background:rgba(7,11,22,.97);border:4px solid #ffd23f;border-radius:8px;text-align:center}
-#bs3d-story .box h2{margin:0 0 4px;font:900 32px Arial,sans-serif;color:#ffd23f;text-shadow:0 0 6px #000}
-#bs3d-story .box .sub{font:900 15px Arial,sans-serif;color:#c9d6ee;margin-bottom:14px}
-#bs3d-story .box .ln{font-size:17px;line-height:1.9}
+#bs3d-story .chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;background:rgba(8,15,25,.90);border:1px solid rgba(57,194,255,.55);border-top-color:rgba(126,220,255,.78);clip-path:polygon(6px 0,100% 0,100% calc(100% - 6px),calc(100% - 6px) 100%,0 100%,0 6px);font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:.04em;white-space:nowrap;backdrop-filter:blur(6px);box-shadow:0 4px 14px rgba(0,0,0,.45)}
+#bs3d-story .obj{display:inline-flex;align-items:center;gap:7px;padding:5px 14px;background:rgba(8,15,25,.92);border:1.5px solid rgba(255,210,63,.85);clip-path:polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px);color:#ffe9a6;font:700 13px Consolas,"Courier New",monospace;letter-spacing:.03em;text-align:center;backdrop-filter:blur(6px);box-shadow:0 4px 16px rgba(0,0,0,.5)}
+#bs3d-story .obj.pop{animation:stypop .36s ease-out}
+#bs3d-story .opt{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#9fe39f;background:rgba(8,15,25,.82);border:1px solid rgba(126,217,87,.35);padding:2px 10px;border-radius:3px}
+@keyframes stypop{from{transform:scale(1.14)}to{transform:scale(1)}}
+@keyframes styphase{0%{opacity:0;transform:translateY(-8px) scale(.92)}14%{opacity:1;transform:translateY(0) scale(1.03)}84%{opacity:1;transform:translateY(0) scale(1)}100%{opacity:0;transform:translateY(-4px) scale(.98)}}
+@keyframes stypulse{0%,100%{opacity:.82}50%{opacity:1}}
+
+/* Dynamic Boss Health Bar Widget */
+#bs3d-story .sty-boss{--bc:#ff9800;width:min(460px,86vw);margin-top:4px;padding:7px 12px 8px;background:rgba(8,15,25,.93);border:1.5px solid var(--bc);border-top-width:2px;clip-path:polygon(10px 0,100% 0,100% calc(100% - 10px),calc(100% - 10px) 100%,0 100%,0 10px);backdrop-filter:blur(8px);box-shadow:0 8px 24px rgba(0,0,0,.62),inset 0 0 18px rgba(0,0,0,.45)}
+#bs3d-story .sty-boss-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px}
+#bs3d-story .sty-boss-id{display:flex;align-items:center;gap:7px;min-width:0}
+#bs3d-story .sty-boss-nm{font:900 13px "Segoe UI",Arial,sans-serif;letter-spacing:.08em;color:#f8fafc;white-space:nowrap}
+#bs3d-story .sty-boss-tt{font:600 11px Consolas,"Courier New",monospace;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#bs3d-story .sty-boss-ph{padding:2px 7px;border-radius:2px;font:800 10px Consolas,"Courier New",monospace;letter-spacing:.09em;color:#ffd23f;background:rgba(255,210,63,.12);border:1px solid rgba(255,210,63,.45);white-space:nowrap;flex-shrink:0}
+#bs3d-story .sty-boss-ph.is-p2{color:#ffffff;background:var(--bc);border-color:#ffffff;box-shadow:0 0 10px var(--bc);animation:stypulse 1s ease-in-out infinite}
+#bs3d-story .sty-boss-track{position:relative;height:16px;background:rgba(4,8,15,.95);border:1px solid rgba(148,163,184,.35);overflow:hidden;border-radius:2px}
+#bs3d-story .sty-boss-lag{position:absolute;inset:0 auto 0 0;background:linear-gradient(90deg,#f59e0b,#fffbeb);width:100%;transition:none}
+#bs3d-story .sty-boss-fill{position:absolute;inset:0 auto 0 0;background:linear-gradient(180deg,rgba(255,255,255,.28),rgba(0,0,0,.18)),var(--bc);width:100%}
+#bs3d-story .sty-boss-notch{position:absolute;top:0;bottom:0;left:50%;width:2px;background:rgba(255,255,255,.65);box-shadow:0 0 4px #000}
+#bs3d-story .sty-boss-hp{position:absolute;right:7px;top:50%;transform:translateY(-50%);font:800 11px Consolas,"Courier New",monospace;font-variant-numeric:tabular-nums;color:#ffffff;text-shadow:0 1px 3px #000,0 0 2px #000}
+#bs3d-story .sty-boss-tele{margin-top:6px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 8px;background:rgba(255,59,59,.14);border:1px solid rgba(255,210,63,.65);border-radius:2px;font:800 11px Consolas,"Courier New",monospace;letter-spacing:.06em;color:#ffe69c;animation:stypulse .55s ease-in-out infinite}
+#bs3d-story .sty-boss-tele-txt{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+#bs3d-story .sty-boss-tele-bar{flex:1;max-width:130px;height:5px;background:rgba(0,0,0,.55);border-radius:2px;overflow:hidden}
+#bs3d-story .sty-boss-tele-bar i{display:block;height:100%;width:0%;background:linear-gradient(90deg,#ffd23f,#ff3b3b)}
+#bs3d-story .sty-phase-banner{--pc:#ff9800;margin-top:4px;display:inline-flex;align-items:center;gap:8px;padding:6px 16px;background:rgba(10,16,28,.95);border:1.5px solid var(--pc);clip-path:polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px);color:#ffffff;font:900 13px "Segoe UI",Arial,sans-serif;letter-spacing:.12em;text-transform:uppercase;box-shadow:0 0 20px rgba(0,0,0,.65);animation:styphase 1.4s ease-out forwards}
+
+/* Dialogue & Talk Prompt */
+#bs3d-story .dlg{position:absolute;left:50%;bottom:232px;transform:translateX(-50%);width:min(760px,94vw);box-sizing:border-box;display:flex;gap:14px;align-items:center;padding:12px 16px;min-height:96px;background:rgba(8,15,25,.94);border:2px solid #ffd23f;clip-path:polygon(12px 0,100% 0,100% calc(100% - 12px),calc(100% - 12px) 100%,0 100%,0 12px);pointer-events:auto;cursor:pointer;backdrop-filter:blur(8px);box-shadow:0 12px 30px rgba(0,0,0,.62)}
+#bs3d-story .por{flex:0 0 68px;height:68px;border-radius:8px;background:#0d182b;border:2px solid #39c2ff;display:flex;align-items:center;justify-content:center;overflow:hidden}
+#bs3d-story .por svg{display:block}
+#bs3d-story .nm{font:900 13px "Segoe UI",Arial,sans-serif;letter-spacing:.08em;color:#ffd23f;text-shadow:0 1px 2px #000;margin-bottom:4px}
+#bs3d-story .tx{font-size:15px;line-height:1.38;min-height:3.6em;color:#edf4ff}
+#bs3d-story .hint{position:absolute;right:12px;bottom:6px;display:inline-flex;align-items:center;gap:5px;font-size:11px;color:#8fa3c6;letter-spacing:.05em}
+#bs3d-story .sty-kbd{display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:18px;padding:0 5px;background:rgba(57,194,255,.16);border:1px solid rgba(57,194,255,.6);border-radius:3px;font:800 11px Consolas,"Courier New",monospace;color:#e6f7ff;line-height:1}
+#bs3d-story .talk{position:absolute;left:50%;bottom:342px;transform:translateX(-50%);display:inline-flex;align-items:center;gap:8px;padding:9px 18px;background:rgba(10,34,24,.95);border:1.5px solid #7ed957;clip-path:polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px);font:900 14px "Segoe UI",Arial,sans-serif;letter-spacing:.06em;color:#ffffff;pointer-events:auto;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,.55)}
+#bs3d-story .talk:hover{background:rgba(18,54,36,.98)}
+#bs3d-story .bub{position:absolute;left:0;top:0;display:inline-flex;align-items:center;gap:4px;padding:4px 8px;background:rgba(8,15,25,.92);border:1.5px solid #7ed957;border-radius:6px;color:#7ed957;font:900 11px Consolas,"Courier New",monospace;box-shadow:0 4px 12px rgba(0,0,0,.55);will-change:transform}
+
+/* Floor Cleared Overlay */
+.bsx-end{display:none!important}
+#bs3d-story .clr{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(4,8,16,.68);backdrop-filter:blur(4px);pointer-events:auto;animation:stypop .25s ease-out}
+#bs3d-story .box{width:min(540px,92vw);padding:24px 22px;background:rgba(8,15,25,.97);border:2px solid #ffd23f;clip-path:polygon(14px 0,100% 0,100% calc(100% - 14px),calc(100% - 14px) 100%,0 100%,0 14px);text-align:center;box-shadow:0 18px 48px rgba(0,0,0,.72)}
+#bs3d-story .box h2{margin:0 0 6px;display:inline-flex;align-items:center;justify-content:center;gap:10px;font:900 28px "Segoe UI",Arial,sans-serif;letter-spacing:.08em;color:#ffd23f}
+#bs3d-story .box .sub{font:700 13px Consolas,"Courier New",monospace;letter-spacing:.06em;color:#9fb4d8;margin-bottom:16px}
+#bs3d-story .box .stats{display:flex;flex-direction:column;gap:8px;padding:12px 14px;background:rgba(15,24,42,.75);border:1px solid rgba(57,194,255,.28);border-radius:4px;text-align:left}
+#bs3d-story .box .stat-row{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:15px}
+#bs3d-story .box .stat-lbl{display:inline-flex;align-items:center;gap:8px;color:#c7d6ee}
+#bs3d-story .box .stat-val{display:inline-flex;align-items:center;gap:6px;font-weight:800;color:#ffffff;font-variant-numeric:tabular-nums}
+#bs3d-story .box .best-tag{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border-radius:3px;background:rgba(255,210,63,.16);border:1px solid rgba(255,210,63,.55);color:#ffd23f;font-size:11px;font-weight:800}
+#bs3d-story .box .next-ln{margin-top:12px;font-size:12px;color:#8ea4c9;letter-spacing:.04em}
 #bs3d-story .btns{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:18px}
-#bs3d-story .btns button{padding:12px 16px;min-width:150px;background:#0b1322;color:#fff;border:3px solid var(--c);border-radius:6px;font:900 15px Arial,sans-serif;cursor:pointer}
-#bs3d-story .btns button:hover{background:#17243b}
+#bs3d-story .btns button{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:11px 16px;min-width:146px;background:#0b1526;color:#ffffff;border:2px solid var(--c);clip-path:polygon(7px 0,100% 0,100% calc(100% - 7px),calc(100% - 7px) 100%,0 100%,0 7px);font:800 13px "Segoe UI",Arial,sans-serif;letter-spacing:.06em;cursor:pointer}
+#bs3d-story .btns button:hover{background:#152540}
 `;
 
 export function createStoryUi({ source, floor, project, onAgain, onChampion, onMenu } = {}) {
-  const styleEl = document.createElement('style'); styleEl.id = 'bs3d-story-css'; styleEl.textContent = CSS; document.head.appendChild(styleEl);
-  const root = document.createElement('div'); root.id = 'bs3d-story';
+  const styleEl = document.createElement('style');
+  styleEl.id = 'bs3d-story-css';
+  styleEl.textContent = CSS;
+  document.head.appendChild(styleEl);
+
+  const root = document.createElement('div');
+  root.id = 'bs3d-story';
   root.innerHTML = `
-    <div class="top"><div class="chips"><span class="chip" data-r="clock"></span><span class="chip" data-r="bugs"></span><span class="chip" data-r="keys"></span></div>
-      <div class="obj" data-r="obj" hidden></div><div class="opt" data-r="opt" hidden></div></div>
-    <div class="bub" data-r="bub" hidden>💬</div>
+    <div class="top">
+      <div class="chips">
+        <span class="chip" data-r="clock"></span>
+        <span class="chip" data-r="bugs"></span>
+        <span class="chip" data-r="keys"></span>
+      </div>
+      <div class="obj" data-r="obj" hidden></div>
+      <div class="opt" data-r="opt" hidden></div>
+      <div class="sty-boss" data-r="boss" hidden>
+        <div class="sty-boss-hd">
+          <div class="sty-boss-id">
+            <span class="sty-boss-ic" data-r="bossIc"></span>
+            <span class="sty-boss-nm" data-r="bossNm"></span>
+            <span class="sty-boss-tt" data-r="bossTt"></span>
+          </div>
+          <span class="sty-boss-ph" data-r="bossPh">PHASE I</span>
+        </div>
+        <div class="sty-boss-track">
+          <div class="sty-boss-lag" data-r="bossLag"></div>
+          <div class="sty-boss-fill" data-r="bossFill"></div>
+          <div class="sty-boss-notch" data-r="bossNotch"></div>
+          <span class="sty-boss-hp" data-r="bossHp"></span>
+        </div>
+        <div class="sty-boss-tele" data-r="bossTele" hidden>
+          <span class="sty-boss-tele-txt" data-r="bossTeleTxt"></span>
+          <span class="sty-boss-tele-bar"><i data-r="bossTeleFill"></i></span>
+        </div>
+      </div>
+      <div class="sty-phase-banner" data-r="phaseBanner" hidden></div>
+    </div>
+    <div class="bub" data-r="bub" hidden>${hudIconHtml('chat', 16, '#7ed957')}<span>T</span></div>
     <div class="talk" data-r="talk" hidden></div>
-    <div class="dlg" data-r="dlg" hidden><div class="por" data-r="por"></div><div><div class="nm" data-r="nm"></div><div class="tx" data-r="tx"></div></div><span class="hint">click / T ▸</span></div>`;
+    <div class="dlg" data-r="dlg" hidden>
+      <div class="por" data-r="por"></div>
+      <div><div class="nm" data-r="nm"></div><div class="tx" data-r="tx"></div></div>
+      <span class="hint">CLICK / <kbd class="sty-kbd">T</kbd></span>
+    </div>`;
   document.body.appendChild(root);
+
   const $ = (r) => root.querySelector(`[data-r="${r}"]`);
-  const el = { clock: $('clock'), bugs: $('bugs'), keys: $('keys'), obj: $('obj'), opt: $('opt'), bub: $('bub'), talk: $('talk'), dlg: $('dlg'), por: $('por'), nm: $('nm'), tx: $('tx') };
-  const last = {}; const setText = (k, v) => { if (last[k] !== v) { last[k] = v; el[k].textContent = v; } };
+  const el = {
+    clock: $('clock'), bugs: $('bugs'), keys: $('keys'), obj: $('obj'), opt: $('opt'),
+    boss: $('boss'), bossIc: $('bossIc'), bossNm: $('bossNm'), bossTt: $('bossTt'),
+    bossPh: $('bossPh'), bossLag: $('bossLag'), bossFill: $('bossFill'), bossNotch: $('bossNotch'),
+    bossHp: $('bossHp'), bossTele: $('bossTele'), bossTeleTxt: $('bossTeleTxt'), bossTeleFill: $('bossTeleFill'),
+    phaseBanner: $('phaseBanner'),
+    bub: $('bub'), talk: $('talk'), dlg: $('dlg'), por: $('por'), nm: $('nm'), tx: $('tx'),
+  };
+
+  const last = {};
+  const setText = (k, v) => { if (last[k] !== v) { last[k] = v; el[k].textContent = v; } };
+  const setHtml = (k, v) => { if (last[k] !== v) { last[k] = v; el[k].innerHTML = v; } };
   const show = (k, on) => { if (el[k].hidden === on) el[k].hidden = !on; };
 
-  let q = [], cur = null, objective = { text: '', optional: '' }, talkTarget = null, ended = false, disposed = false, clearedStats = null, clearRecord = null, panelTimer = 0;
+  let q = [], cur = null;
+  let objective = { text: '', optional: '' };
+  let talkTarget = null, ended = false, disposed = false;
+  let clearedStats = null, clearRecord = null, panelTimer = 0;
+
+  // Boss HUD state
+  const bossMeta = new Map(); // id -> { id, kind, name, title, phase, color, phase2Color, phase2Label }
+  let activeBossId = '';
+  let bossLagPct = 1;
+  let lastFrameT = performance.now();
+  let activeTelegraph = null; // { bossId, ability, startAt, durMs, color }
+  let phaseBannerUntil = 0;
+
   const now = () => performance.now();
+
+  function getBossInfo(u, id) {
+    let info = bossMeta.get(id);
+    if (!info) {
+      const kind = String((u && u.kind) || '');
+      const fallback = BOSS_META[kind] || {
+        name: String((u && u._spec && u._spec.name) || 'OFFICE BOSS').toUpperCase(),
+        title: (u && u._spec && u._spec.title) || 'Priority Escalation',
+        color: toHexCss(u && u._spec && u._spec.phase2Color, '#ff9800'),
+        phase2Label: (u && u._spec && u._spec.phase2Label) || 'PHASE SHIFT',
+        phase2Color: toHexCss(u && u._spec && u._spec.phase2Color, '#ff3b3b'),
+      };
+      info = {
+        id,
+        kind,
+        name: fallback.name,
+        title: fallback.title,
+        phase: (u && u._phase) || 1,
+        color: fallback.color,
+        phase2Color: fallback.phase2Color,
+        phase2Label: fallback.phase2Label,
+      };
+      bossMeta.set(id, info);
+    }
+    if (u && u._phase && u._phase > info.phase) info.phase = u._phase;
+    return info;
+  }
+
+  function showPhaseBanner(label, colorHex) {
+    const col = toHexCss(colorHex, '#ff9800');
+    el.phaseBanner.style.setProperty('--pc', col);
+    el.phaseBanner.innerHTML = `${hudIconHtml('warn', 16, col)}<span>PHASE II &middot; ${esc(String(label || 'ENRAGE').toUpperCase())}</span>`;
+    el.phaseBanner.hidden = false;
+    el.phaseBanner.style.animation = 'none';
+    void el.phaseBanner.offsetWidth;
+    el.phaseBanner.style.animation = '';
+    phaseBannerUntil = now() + PHASE_BANNER_MS;
+  }
 
   // ----- dialogue (queue, urgent champion lines cut in front of narration, typewriter) -----
   function queueSay(who, line, ttl = 0) {
     if (!line) return;
     const item = { who: String(who || ''), line: String(line), urgent: !!CHAMPIONS[who], until: ttl > 0 ? now() + ttl : 0 };
-    if (item.urgent && cur && !cur.urgent) { q.unshift({ who: cur.who, line: cur.line, urgent: false }); q.unshift(item); cur = null; nextSay(); return; }
-    if (item.urgent) { let i = 0; while (i < q.length && q[i].urgent) i++; q.splice(i, 0, item); } else q.push(item);
+    if (item.urgent && cur && !cur.urgent) {
+      q.unshift({ who: cur.who, line: cur.line, urgent: false });
+      q.unshift(item);
+      cur = null;
+      nextSay();
+      return;
+    }
+    if (item.urgent) {
+      let i = 0;
+      while (i < q.length && q[i].urgent) i++;
+      q.splice(i, 0, item);
+    } else {
+      q.push(item);
+    }
     if (!cur) nextSay();
   }
+
   function nextSay() {
     let n = q.shift();
-    while (n && n.until && now() > n.until) n = q.shift(); // stale room lines are skipped
+    while (n && n.until && now() > n.until) n = q.shift();
     if (!n) { cur = null; show('dlg', false); return; }
     const d = CHAMPIONS[n.who];
-    if (d) { el.por.textContent = d.emoji || '🐞'; el.por.style.borderColor = d.color ? '#' + Number(d.color).toString(16).padStart(6, '0') : '#39c2ff'; setText('nm', `${d.name.toUpperCase()} · ${d.title || ''}`); }
-    else { const sp = SPEAKER[n.who] || { icon: '💬', name: '' }; el.por.textContent = sp.icon; el.por.style.borderColor = '#ffd23f'; setText('nm', sp.name); }
-    el.tx.textContent = ''; last.tx = ''; show('dlg', true);
+    if (d) {
+      el.por.innerHTML = champCrestSvg(n.who, 56);
+      el.por.style.borderColor = d.color ? '#' + Number(d.color).toString(16).padStart(6, '0') : '#39c2ff';
+      setText('nm', `${d.name.toUpperCase()} - ${d.title || ''}`);
+    } else {
+      const sp = SPEAKER[n.who] || { svg: SYSTEM_SPEAKER_SVG, name: 'SYSTEM', border: '#39c2ff' };
+      el.por.innerHTML = sp.svg;
+      el.por.style.borderColor = sp.border || '#ffd23f';
+      setText('nm', sp.name);
+    }
+    el.tx.textContent = '';
+    last.tx = '';
+    show('dlg', true);
     cur = { ...n, at: now(), shown: -1, doneAt: 0 };
     if (n.who === 'duck') sfx('uiHover');
   }
-  function skipSay() { if (!cur) return; if (cur.shown < cur.line.length) cur.at = -1e9; else nextSay(); }
+
+  function skipSay() {
+    if (!cur) return;
+    if (cur.shown < cur.line.length) cur.at = -1e9;
+    else nextSay();
+  }
+
   function tickSay(t) {
     if (!cur) return;
     const n = Math.min(cur.line.length, Math.floor((t - cur.at) / TYPE_MS));
@@ -84,15 +339,23 @@ export function createStoryUi({ source, floor, project, onAgain, onChampion, onM
     if (n >= cur.line.length && !cur.doneAt) cur.doneAt = t;
     if (cur.doneAt && t - cur.doneAt > HOLD_MS) nextSay();
   }
+
   el.dlg.addEventListener('pointerdown', (e) => { e.stopPropagation(); skipSay(); });
 
   // ----- talk -----
-  function talk() { if (!talkTarget || ended) return; source.send('talk', { id: talkTarget }); show('talk', false); sfx('uiClick'); }
+  function talk() {
+    if (!talkTarget || ended) return;
+    source.send('talk', { id: talkTarget });
+    show('talk', false);
+    sfx('uiClick');
+  }
   el.talk.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); talk(); });
   const onKey = (e) => {
     if (e.code !== 'KeyT' || e.repeat) return;
-    const a = document.activeElement; if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA')) return;
-    if (talkTarget && !el.talk.hidden) talk(); else if (cur) skipSay();
+    const a = document.activeElement;
+    if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA')) return;
+    if (talkTarget && !el.talk.hidden) talk();
+    else if (cur) skipSay();
   };
   window.addEventListener('keydown', onKey);
 
@@ -100,29 +363,131 @@ export function createStoryUi({ source, floor, project, onAgain, onChampion, onM
   function onMsg(m) {
     if (disposed || !m) return;
     switch (m.k) {
-      case 'say': queueSay(m.who, m.line, m.ttl); break;
-      case 'door': sfx(m.state === 'open' ? 'skillPickup' : 'skillExpire', 'buff'); break; // the door mesh itself is moved by launch.js
-      case 'join': sfx('reward'); break;
-      case 'pickup': if (m.kind === 'gold') sfx('coin'); else sfx('skillPickup', m.kind === 'keycard' ? 'buff' : 'heal'); break;
-      case 'objective': objective = { text: m.text || '', optional: m.optional || '' }; el.obj.classList.remove('pop'); void el.obj.offsetWidth; el.obj.classList.add('pop'); break;
+      case 'say':
+        queueSay(m.who, m.line, m.ttl);
+        break;
+      case 'door':
+        sfx(m.state === 'open' ? 'skillPickup' : 'skillExpire', 'buff');
+        break;
+      case 'join':
+        sfx('reward');
+        break;
+      case 'pickup':
+        if (m.kind === 'gold') sfx('coin');
+        else sfx('skillPickup', m.kind === 'keycard' ? 'buff' : 'heal');
+        break;
+      case 'objective':
+        objective = { text: stripEmoji(m.text || ''), optional: stripEmoji(m.optional || '') };
+        el.obj.classList.remove('pop');
+        void el.obj.offsetWidth;
+        el.obj.classList.add('pop');
+        break;
+      case 'bossSpawn': {
+        const fb = BOSS_META[m.kind] || {};
+        bossMeta.set(m.id, {
+          id: m.id,
+          kind: m.kind || '',
+          name: String(m.name || fb.name || 'BOSS').toUpperCase(),
+          title: m.title || fb.title || '',
+          phase: m.phase || 1,
+          color: fb.color || toHexCss(m.color, '#ff9800'),
+          phase2Color: fb.phase2Color || toHexCss(m.color, '#ff3b3b'),
+          phase2Label: fb.phase2Label || 'PHASE SHIFT',
+        });
+        break;
+      }
+      case 'bossPhase': {
+        const fb = BOSS_META[m.kind] || {};
+        const prev = bossMeta.get(m.id) || {
+          id: m.id,
+          kind: m.kind || '',
+          name: String(m.name || fb.name || 'BOSS').toUpperCase(),
+          title: fb.title || '',
+          color: fb.color || '#ff9800',
+        };
+        const p2Col = toHexCss(m.color, fb.phase2Color || prev.color || '#ff3b3b');
+        const label = m.label || fb.phase2Label || 'PHASE SHIFT';
+        prev.phase = m.phase || 2;
+        prev.phase2Color = p2Col;
+        prev.phase2Label = label;
+        bossMeta.set(m.id, prev);
+        showPhaseBanner(label, p2Col);
+        sfx('skillPickup', 'buff');
+        break;
+      }
+      case 'bossTelegraph': {
+        const ability = stripEmoji(m.ability || (m.shape === 'line' ? 'BEAM STRIKE' : (m.shape === 'donut' ? 'SHOCK RING' : 'HEAVY SLAM')));
+        activeTelegraph = {
+          bossId: String(m.id || ''),
+          ability: ability.toUpperCase(),
+          startAt: now(),
+          durMs: Math.max(250, Number(m.delayMs) || 950),
+          color: toHexCss(m.color, '#ffd23f'),
+        };
+        break;
+      }
+      case 'bossSlam':
+        if (activeTelegraph && (!m.id || activeTelegraph.bossId === String(m.id))) {
+          activeTelegraph = null;
+        }
+        break;
+      case 'bossDown':
+        bossMeta.delete(m.id);
+        if (activeTelegraph && activeTelegraph.bossId === String(m.id)) activeTelegraph = null;
+        if (activeBossId === m.id) activeBossId = '';
+        sfx('reward');
+        break;
       case 'cleared':
         clearedStats = m;
-        try { clearRecord = SaveManager.recordStory2Clear(floor.id, { ms: m.ms, smashed: m.smashed, champ: source.sim.state.champions.get(source.localId).champ }); } catch (_) { clearRecord = null; }
-        ended = true; show('talk', false); sfx('victory');
+        try {
+          clearRecord = SaveManager.recordStory2Clear(floor.id, {
+            ms: m.ms,
+            smashed: m.smashed,
+            champ: source.sim.state.champions.get(source.localId).champ,
+          });
+        } catch (_) {
+          clearRecord = null;
+        }
+        ended = true;
+        show('talk', false);
+        show('boss', false);
+        sfx('victory');
         panelTimer = setTimeout(() => { if (!disposed) showCleared(); }, 2600);
         break;
-      default: break;
+      default:
+        break;
     }
   }
   const offStory = source.on('story', onMsg);
 
   function showCleared() {
-    const st = clearedStats || {}, s = (source.sim && source.sim.story) || {}, rec = clearRecord;
-    const best = !rec ? '' : (rec.best ? (rec.clears > 1 ? '  🏅 new best!' : '') : `  (best ${fmtRunTime(rec.bestMs)})`);
-    const d = document.createElement('div'); d.className = 'clr';
-    d.innerHTML = `<div class="box"><h2>🏆 FLOOR CLEARED</h2><div class="sub">${esc(floor.name)} · ${esc(floor.clock)}</div>
-      <div class="ln">🐞 Bugs smashed: ${st.smashed ?? s.smashed ?? 0}<br>⏱ Time: ${fmtRunTime(st.ms)}${esc(best)}<br>🤝 Coworkers in your party: ${st.allies ?? (s.allies && s.allies.length) ?? 0}<br>Next: 1F · Open Office (coming soon)</div>
-      <div class="btns"><button style="--c:#7ed957" data-b="again">▶ PLAY AGAIN</button><button style="--c:#ffd23f" data-b="champ">👥 CHAMPION</button><button style="--c:#39c2ff" data-b="menu">🏠 MENU</button></div></div>`;
+    const st = clearedStats || {};
+    const s = (source.sim && source.sim.story) || {};
+    const rec = clearRecord;
+    const bestHtml = !rec
+      ? ''
+      : (rec.best
+        ? (rec.clears > 1 ? `<span class="best-tag">${hudIconHtml('medal', 12, '#ffd23f')}NEW BEST</span>` : '')
+        : `<span class="best-tag">BEST ${esc(fmtRunTime(rec.bestMs))}</span>`);
+    const smashed = st.smashed ?? s.smashed ?? 0;
+    const allies = st.allies ?? (s.allies && s.allies.length) ?? 0;
+    const d = document.createElement('div');
+    d.className = 'clr';
+    d.innerHTML = `<div class="box">
+      <h2>${hudIconHtml('trophy', 26, '#ffd23f')}<span>FLOOR CLEARED</span></h2>
+      <div class="sub">${esc(floor.name)} &middot; ${esc(floor.clock)}</div>
+      <div class="stats">
+        <div class="stat-row"><span class="stat-lbl">${hudIconHtml('bug', 16, '#ff6b6b')}<span>Bugs smashed</span></span><span class="stat-val">${esc(smashed)}</span></div>
+        <div class="stat-row"><span class="stat-lbl">${statIconHtml('haste', 16, '#39c2ff')}<span>Run time</span></span><span class="stat-val">${esc(fmtRunTime(st.ms))}${bestHtml}</span></div>
+        <div class="stat-row"><span class="stat-lbl">${hudIconHtml('shield', 16, '#7ed957')}<span>Coworkers in party</span></span><span class="stat-val">${esc(allies)}</span></div>
+      </div>
+      <div class="next-ln">Next: 1F &middot; Open Office (coming soon)</div>
+      <div class="btns">
+        <button type="button" style="--c:#7ed957" data-b="again">${hudIconHtml('play', 14, '#7ed957')}<span>PLAY AGAIN</span></button>
+        <button type="button" style="--c:#ffd23f" data-b="champ">${hudIconHtml('swap', 14, '#ffd23f')}<span>CHAMPION</span></button>
+        <button type="button" style="--c:#39c2ff" data-b="menu">${hudIconHtml('door', 14, '#39c2ff')}<span>MENU</span></button>
+      </div>
+    </div>`;
     d.addEventListener('pointerdown', (e) => e.stopPropagation());
     d.querySelector('[data-b="again"]').onclick = () => { sfx('uiClick'); onAgain && onAgain(); };
     d.querySelector('[data-b="champ"]').onclick = () => { sfx('uiClick'); onChampion && onChampion(); };
@@ -130,37 +495,155 @@ export function createStoryUi({ source, floor, project, onAgain, onChampion, onM
     root.appendChild(d);
   }
 
+  function updateBossBar(st, me, t, dt) {
+    if (phaseBannerUntil && t >= phaseBannerUntil) {
+      phaseBannerUntil = 0;
+      show('phaseBanner', false);
+    }
+    if (ended || !st || !st.units) {
+      show('boss', false);
+      return;
+    }
+
+    let best = null;
+    let bestId = '';
+    let bestDist = 1e9;
+    st.units.forEach((u, key) => {
+      if (!u || !u._story || u.alive === false) return;
+      const isBoss = (typeof u.kind === 'string' && u.kind.startsWith('boss_')) || !!(u._spec && u._spec.boss);
+      if (!isBoss) return;
+      const id = u.id || key;
+      const d = me ? Math.hypot(me.x - u.x, me.y - u.y) : 0;
+      const engaged = !!u._aggro || (u.maxHp > 0 && u.hp < u.maxHp) || d <= 1150;
+      if (!engaged) return;
+      if (d < bestDist) { bestDist = d; best = u; bestId = id; }
+    });
+
+    if (!best) {
+      show('boss', false);
+      activeBossId = '';
+      return;
+    }
+
+    const info = getBossInfo(best, bestId);
+    const maxHp = Math.max(1, Number(best.maxHp) || 1);
+    const curHp = Math.max(0, Math.min(maxHp, Number(best.hp) || 0));
+    const hpPct = curHp / maxHp;
+
+    if (activeBossId !== bestId) {
+      activeBossId = bestId;
+      bossLagPct = hpPct;
+    } else if (bossLagPct > hpPct) {
+      bossLagPct += (hpPct - bossLagPct) * Math.min(1, dt * 4.2);
+    } else {
+      bossLagPct = hpPct;
+    }
+
+    const isP2 = info.phase >= 2;
+    const barCol = isP2 ? (info.phase2Color || info.color) : info.color;
+    el.boss.style.setProperty('--bc', barCol);
+    show('boss', true);
+
+    setHtml('bossIc', hudIconHtml('skull', 15, barCol));
+    setText('bossNm', info.name);
+    setText('bossTt', info.title ? `// ${info.title}` : '');
+    const phTxt = isP2 ? 'PHASE II' : 'PHASE I';
+    setText('bossPh', phTxt);
+    el.bossPh.classList.toggle('is-p2', isP2);
+    el.bossNotch.hidden = isP2;
+
+    const fillW = `${(hpPct * 100).toFixed(2)}%`;
+    const lagW = `${(bossLagPct * 100).toFixed(2)}%`;
+    if (last.bossFillW !== fillW) { last.bossFillW = fillW; el.bossFill.style.width = fillW; }
+    if (last.bossLagW !== lagW) { last.bossLagW = lagW; el.bossLag.style.width = lagW; }
+    setText('bossHp', `${Math.ceil(curHp)} / ${Math.round(maxHp)}`);
+
+    if (activeTelegraph && t <= activeTelegraph.startAt + activeTelegraph.durMs + 150) {
+      const prog = Math.max(0, Math.min(1, (t - activeTelegraph.startAt) / activeTelegraph.durMs));
+      show('bossTele', true);
+      setHtml('bossTeleTxt', `${hudIconHtml('warn', 13, '#ffd23f')}<span>[!] ${esc(activeTelegraph.ability)}</span>`);
+      el.bossTeleFill.style.width = `${(prog * 100).toFixed(1)}%`;
+    } else {
+      activeTelegraph = null;
+      show('bossTele', false);
+    }
+  }
+
   // ----- per frame (DOM writes only on change) -----
   function update(t = now()) {
     if (disposed) return;
+    const dt = Math.min(0.1, Math.max(0, (t - lastFrameT) / 1000));
+    lastFrameT = t;
     tickSay(t);
-    const sim = source.sim, s = sim && sim.story; if (!s) return;
+
+    const sim = source.sim, s = sim && sim.story;
+    if (!s) return;
+
     const mins = s.startedAt ? Math.floor((Date.now() - s.startedAt) / 60000) : 0;
     const base = String(floor.clock || '8:00 PM').match(/^(\d+):(\d+)\s*(AM|PM)$/i);
-    setText('clock', '🕗 ' + (base ? `${base[1]}:${String((Number(base[2]) + mins) % 60).padStart(2, '0')} ${base[3].toUpperCase()}` : floor.clock));
-    setText('bugs', `🐞 ${s.smashed}`);
-    setText('keys', s.keys.size ? [...s.keys].map(() => '🔑').join('') : '🔒');
-    show('obj', !!objective.text); setText('obj', objective.text);
-    show('opt', !!objective.optional); setText('opt', objective.optional);
+    const clockStr = base ? `${base[1]}:${String((Number(base[2]) + mins) % 60).padStart(2, '0')} ${base[3].toUpperCase()}` : String(floor.clock || '');
+    setHtml('clock', `${hudIconHtml('deadlineClock', 14, '#39c2ff')}<span>${esc(clockStr)}</span>`);
+    setHtml('bugs', `${hudIconHtml('bug', 14, '#ff6b6b')}<span>${s.smashed}</span>`);
+    if (s.keys && s.keys.size) {
+      const keyNames = [...s.keys].map((k) => String(k).toUpperCase()).join(', ');
+      setHtml('keys', `${hudIconHtml('unlock', 14, '#39c2ff')}<span>${esc(keyNames)} KEY</span>`);
+    } else {
+      setHtml('keys', `${hudIconHtml('lock', 14, '#7f8db0')}<span>NO KEY</span>`);
+    }
+
+    show('obj', !!objective.text);
+    if (objective.text) setHtml('obj', `${hudIconHtml('target', 14, '#ffd23f')}<span>${esc(objective.text)}</span>`);
+    show('opt', !!objective.optional);
+    if (objective.optional) setHtml('opt', `${hudIconHtml('chat', 13, '#7ed957')}<span>${esc(objective.optional)}</span>`);
+
+    const st = source.state();
+    const me = st && st.champions && st.champions.get(source.localId);
+    updateBossBar(st, me, t, dt);
+
     // NPC bubble + talk prompt
-    const st = source.state(), me = st && st.champions && st.champions.get(source.localId);
     let npc = null, nd = 330, any = null;
-    if (st && st.champions) st.champions.forEach((c) => {
-      if (!c._npc) return; if (!any) any = c;
-      if (me && !me.dead && !c._talking) { const d = Math.hypot(me.x - c.x, me.y - c.y); if (d < nd) { nd = d; npc = c; } }
-    });
+    if (st && st.champions) {
+      st.champions.forEach((c) => {
+        if (!c._npc) return;
+        if (!any) any = c;
+        if (me && !me.dead && !c._talking) {
+          const d = Math.hypot(me.x - c.x, me.y - c.y);
+          if (d < nd) { nd = d; npc = c; }
+        }
+      });
+    }
     if (any && !any._talking && project && !ended) {
       const p = project(any.x, any.y - 20);
-      if (p.visible) { el.bub.hidden = false; el.bub.style.transform = `translate(${Math.round(p.x - 17)}px,${Math.round(p.y - 120)}px)`; } else el.bub.hidden = true;
-    } else el.bub.hidden = true;
+      if (p.visible) {
+        el.bub.hidden = false;
+        el.bub.style.transform = `translate(${Math.round(p.x - 22)}px,${Math.round(p.y - 118)}px)`;
+      } else {
+        el.bub.hidden = true;
+      }
+    } else {
+      el.bub.hidden = true;
+    }
+
     talkTarget = npc ? npc.id : null;
-    const showTalk = !!npc && !ended; show('talk', showTalk);
-    if (showTalk) setText('talk', `💬 TALK TO ${String(npc.name).toUpperCase()}  [T]`);
+    const showTalk = !!npc && !ended;
+    show('talk', showTalk);
+    if (showTalk) {
+      setHtml('talk', `${hudIconHtml('chat', 15, '#7ed957')}<span>TALK TO ${esc(String(npc.name).toUpperCase())}</span><kbd class="sty-kbd">T</kbd>`);
+    }
   }
 
   return {
-    onMsg, update,
-    dispose() { disposed = true; clearTimeout(panelTimer); window.removeEventListener('keydown', onKey); try { offStory && offStory(); } catch (_) { /* ignore */ } root.remove(); styleEl.remove(); },
+    onMsg,
+    update,
+    dispose() {
+      disposed = true;
+      clearTimeout(panelTimer);
+      window.removeEventListener('keydown', onKey);
+      try { offStory && offStory(); } catch (_) { /* ignore */ }
+      bossMeta.clear();
+      root.remove();
+      styleEl.remove();
+    },
   };
 }
 export default createStoryUi;

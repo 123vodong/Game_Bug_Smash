@@ -15,7 +15,9 @@
 //   matchHistory  Array<MatchRecord>    — last 20 completed 5v5 Office Siege matches (newest first)
 //   champMastery  { [champId]: { points, games, wins, bestGrade, sCount, lastPlayedAt } }
 //   preferredRole 'top' | 'jg' | 'mid' | 'bot' | 'sup' | ''
+//   itemSets      { [champId]: string[] }  — custom 6-slot build paths per champion
 import './FxPrefs.js'; // side effect: camera shake/flash obey settings.shake / settings.flashes
+import { sanitizeItemSet } from '../../shared/moba/items.js';
 import {
   MAX_MATCH_HISTORY,
   GRADE_RANK,
@@ -46,6 +48,7 @@ export const DEFAULT_KEYBINDS = {
   info: 'KeyC',
   itemActive: 'Digit1',
   ward: 'Digit4',
+  emote: 'KeyT',
 };
 
 const KEYBIND_KEYS = Object.keys(DEFAULT_KEYBINDS);
@@ -75,6 +78,15 @@ const SETTINGS_DEFAULTS = {
 const TUTORIAL_FLAGS = ['coachCampaign', 'tipsArena', 'tipsSiege'];
 
 const settingsListeners = new Set();
+const itemSetListeners = new Set();
+
+function notifyItemSetListeners(champId, ids) {
+  if (!itemSetListeners.size) return;
+  const copy = Array.isArray(ids) ? ids.slice() : null;
+  for (const fn of [...itemSetListeners]) {
+    try { fn(champId, copy); } catch (e) { console.error('[SaveManager] itemSet listener', e); }
+  }
+}
 
 function clampNum(v, min, max, fallback) {
   const n = Number(v);
@@ -460,6 +472,70 @@ export const SaveManager = {
     return this.recordMatch(matchRecord);
   },
 
+  // -------- Team Mode: per-champion custom saved item sets (up to 6 slots) --------
+  /** Returns sanitized custom build array (1..6 item IDs) for `champId`, or `null` if unset. */
+  getItemSet(champId) {
+    const key = String(champId || '').trim().slice(0, 32);
+    if (!key) return null;
+    const raw = read().itemSets;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const clean = sanitizeItemSet(raw[key]);
+    return clean.length > 0 ? clean : null;
+  },
+  /** Returns defensive copy of all saved custom item sets keyed by champId. */
+  getAllItemSets() {
+    const raw = read().itemSets;
+    const out = {};
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (const [id, list] of Object.entries(raw)) {
+        const key = String(id || '').trim().slice(0, 32);
+        if (!key) continue;
+        const clean = sanitizeItemSet(list);
+        if (clean.length > 0) out[key] = clean;
+      }
+    }
+    return out;
+  },
+  /** Save a sanitized 1..6 slot custom build for `champId` (empty removes override). */
+  setItemSet(champId, itemIds) {
+    const key = String(champId || '').trim().slice(0, 32);
+    if (!key) return null;
+    const clean = sanitizeItemSet(itemIds);
+    const d = read();
+    if (!d.itemSets || typeof d.itemSets !== 'object' || Array.isArray(d.itemSets)) {
+      d.itemSets = {};
+    }
+    if (!clean.length) {
+      delete d.itemSets[key];
+      write(d);
+      notifyItemSetListeners(key, null);
+      return null;
+    }
+    d.itemSets[key] = clean;
+    write(d);
+    notifyItemSetListeners(key, clean);
+    return clean.slice();
+  },
+  /** Clear the custom build override for `champId`. Returns true if one existed. */
+  resetItemSet(champId) {
+    const key = String(champId || '').trim().slice(0, 32);
+    if (!key) return false;
+    const d = read();
+    if (!d.itemSets || typeof d.itemSets !== 'object' || !Object.prototype.hasOwnProperty.call(d.itemSets, key)) {
+      return false;
+    }
+    delete d.itemSets[key];
+    write(d);
+    notifyItemSetListeners(key, null);
+    return true;
+  },
+  /** Subscribe to live custom item set updates. Returns an unsubscribe function. */
+  onItemSetChange(fn) {
+    if (typeof fn !== 'function') return () => {};
+    itemSetListeners.add(fn);
+    return () => { itemSetListeners.delete(fn); };
+  },
+
   // -------- Story Mode 2.0 (2026-11-25): last pick + best clear per floor --------
   /** { champ, spells: [d, f] | null, floors: { [floorId]: { clears, bestMs, smashed, champ } } } */
   getStory2() {
@@ -572,3 +648,8 @@ export const recordMatch = (matchRecord) => SaveManager.recordMatch(matchRecord)
 export const recordMatchProgression = (matchRecord) => SaveManager.recordMatchProgression(matchRecord);
 export const getPreferredRole = () => SaveManager.getPreferredRole();
 export const setPreferredRole = (role) => SaveManager.setPreferredRole(role);
+export const getItemSet = (champId) => SaveManager.getItemSet(champId);
+export const setItemSet = (champId, ids) => SaveManager.setItemSet(champId, ids);
+export const resetItemSet = (champId) => SaveManager.resetItemSet(champId);
+export const getAllItemSets = () => SaveManager.getAllItemSets();
+export const onItemSetChange = (fn) => SaveManager.onItemSetChange(fn);

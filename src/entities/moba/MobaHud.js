@@ -405,6 +405,11 @@ export class MobaHud {
 
     // Gold, K/D/A, indicators (non-interactive on desktop — use B / P / C keys).
     const rx = L + SP + 620;
+    this.bountyPill = s.add.container(rx, T - 13).setVisible(false);
+    this.bountyBg = s.add.rectangle(0, 0, 108, 20, 0x3a2906, 0.94).setStrokeStyle(1.5, 0xffd23f, 0.95);
+    this.bountyTxt = s.add.text(0, 0, '', { fontFamily: FONT, fontSize: 10, color: '#ffd23f', stroke: '#000', strokeThickness: 3 }).setOrigin(0.5);
+    this.bountyPill.add([this.bountyBg, this.bountyTxt]);
+    root.add(this.bountyPill);
     this.gold = addT(rx, T + 20, '🪙 0', { fontSize: 19, color: '#ffd23f', stroke: '#000', strokeThickness: 4 });
     this.kda = addT(rx, T + 45, '', { fontFamily: MONO, fontSize: 12, color: '#cfd8e8' });
     this.baseBtn = mkPanelBtn(rx - 50, T + 80, 46, 34, this.touch ? t('hud.base') : 'B', 0x39c2ff, () => this.o.onRecall?.(), 12);
@@ -598,7 +603,10 @@ export class MobaHud {
     this._kit = {}; this._kitBuffs = null; this._kitSince = {};
     this._unsubSkillTex?.();
     this._unsubSkillTex = ensureSkillTexturesForChamp(this.s, def.id, () => this._refreshSkillIcons());
-    for (const slot of SLOTS) this._applySlotSpec(slot, resolveSkill(def, slot, null));
+    for (const slot of SLOTS) {
+      if (this.slots[slot]) this.slots[slot].stance = '';
+      this._applySlotSpec(slot, resolveSkill(def, slot, null));
+    }
     if (this._hoverKey?.startsWith('skill:')) this._showSkillTip(this._hoverKey.slice(6));
     else if (this._hoverKey === 'champ') this._showChampTip();
   }
@@ -747,25 +755,39 @@ export class MobaHud {
     const g = this.mmDyn, { x: x0, y: y0, k } = this.mm;
     g.clear();
     st.structures?.forEach((t) => {
+      const tx = x0 + t.x * k, ty = y0 + t.y * k;
+      if (t.kind === 'inhibitor') {
+        const r = 4.5;
+        const pts = [{ x: tx, y: ty - r }, { x: tx + r, y: ty }, { x: tx, y: ty + r }, { x: tx - r, y: ty }];
+        g.fillStyle(t.alive ? teamColor(t.team) : 0x4a4f58, 1);
+        g.fillPoints(pts, true);
+        g.lineStyle(1.2, t.alive ? 0x000000 : 0xffb347, 1);
+        g.strokePoints(pts, true);
+        return;
+      }
       const r = t.kind === 'core' ? 6 : 4;
       g.fillStyle(t.alive ? teamColor(t.team) : 0x4a4f58, 1);
-      g.fillRect(x0 + t.x * k - r, y0 + t.y * k - r, r * 2, r * 2);
-      g.lineStyle(1, 0x000000, 1); g.strokeRect(x0 + t.x * k - r, y0 + t.y * k - r, r * 2, r * 2);
+      g.fillRect(tx - r, ty - r, r * 2, r * 2);
+      g.lineStyle(1, 0x000000, 1); g.strokeRect(tx - r, ty - r, r * 2, r * 2);
     });
     // Squares only: fillCircle would re-tessellate ~100 points per dot every frame.
     st.units?.forEach((u) => {
       if (!u.alive || u.kind === 'pet') return;
       const isSiegeBot = u.kind === 'siege_bot';
+      const isSuper = u.kind === 'super';
       const epic = u.kind === 'golden' || u.kind === 'deadline' || u.kind === 'herald';
       const col = u.team === 'blue' || u.team === 'red'
         ? teamColor(u.team)
         : (u.kind === 'golden' ? 0xffd700 : (u.kind === 'herald' ? 0xff9800 : (u.kind === 'deadline' ? 0xff3b3b : 0xd8b65a)));
-      const r = isSiegeBot ? 5.2 : (epic ? 4.5 : (u.campId ? 2 : 1.6));
+      const r = isSiegeBot ? 5.2 : (epic ? 4.5 : (isSuper ? 3.0 : (u.campId ? 2 : 1.6)));
       const ux = x0 + u.x * k, uy = y0 + u.y * k;
       g.fillStyle(col, 1);
       g.fillRect(ux - r, uy - r, r * 2, r * 2);
       if (isSiegeBot) {
         g.lineStyle(1.5, 0xffffff, 1);
+        g.strokeRect(ux - r, uy - r, r * 2, r * 2);
+      } else if (isSuper) {
+        g.lineStyle(1.2, 0xffffff, 1);
         g.strokeRect(ux - r, uy - r, r * 2, r * 2);
       } else if (u.kind === 'herald') {
         g.lineStyle(1, 0x1a0e00, 1);
@@ -1311,13 +1333,19 @@ export class MobaHud {
     this.hideBox.setVisible(true);
   }
 
-  /** entry: { text, color?, mine? } — top-right, newest at the bottom. */
+  /** entry: { text, color?, mine?, bounty? } — top-right, newest at the bottom. */
   feed(entry) {
     if (!entry?.text) return;
     const s = this.s;
-    const t = s.add.text(this.W - 12, 0, String(entry.text).slice(0, 96), {
-      fontFamily: MONO, fontSize: 13, color: entry.color || '#dfe6f0', stroke: '#000', strokeThickness: 3,
-      backgroundColor: entry.mine ? 'rgba(255,210,63,0.22)' : 'rgba(5,9,16,0.6)', padding: { x: 6, y: 2 },
+    const bounty = Math.max(0, Math.round(Number(entry.bounty) || 0));
+    const rawText = String(entry.text);
+    const label = bounty > 0 && !/SHUTDOWN/i.test(rawText) ? `SHUTDOWN (+${bounty}g) ${rawText}` : rawText;
+    const bgCol = bounty > 0
+      ? 'rgba(92,62,8,0.88)'
+      : (entry.mine ? 'rgba(255,210,63,0.22)' : 'rgba(5,9,16,0.6)');
+    const t = s.add.text(this.W - 12, 0, label.slice(0, 112), {
+      fontFamily: MONO, fontSize: 13, color: bounty > 0 ? '#ffd23f' : (entry.color || '#dfe6f0'), stroke: '#000', strokeThickness: 3,
+      backgroundColor: bgCol, padding: { x: 6, y: 2 },
       wordWrap: { width: this.W / 2 - 200 }, align: 'right', // stays clear of the top score widget
     }).setOrigin(1, 0).setScrollFactor(0).setDepth(55);
     t._born = s.time.now;
@@ -1939,10 +1967,14 @@ export class MobaHud {
     }
     // Skills.
     const def = this.def;
+    const stance = this._kit?.stance || '';
     for (const slot of SLOTS) {
-      const sl = this.slots[slot], sk = resolveSkill(def, slot, this._kit?.stance);
+      const sl = this.slots[slot], sk = resolveSkill(def, slot, stance);
       if (!sk) continue;
-      if (sl.spec !== sk) this._applySlotSpec(slot, sk); // stance changed: icon / mana / frame / tooltip follow the resolved spec
+      if (sl.spec !== sk || sl.stance !== stance) {
+        sl.stance = stance;
+        this._applySlotSpec(slot, sk); // stance changed: icon / mana / frame / tooltip follow the resolved spec
+      }
       this._slotExtras(slot, sl, sk, ctx);
       const readyAt = me['cd' + slot.toUpperCase()] || 0;
       const left = readyAt > srvNow ? readyAt - srvNow : 0;
@@ -2065,6 +2097,15 @@ export class MobaHud {
     const shopCol = ctx.canShop ? '#ffe680' : '#ffd23f';
     if (this._cache.goldCol !== shopCol) { this._cache.goldCol = shopCol; this.gold.setColor(shopCol); }
     this._set('kda', this.kda, `${me.kills | 0} / ${me.deaths | 0} / ${me.assists | 0} · 🐞 ${me.cs | 0}`);
+    const bounty = Math.max(0, Math.round(Number(this._kit?.bounty) || 0));
+    if (this.bountyPill) {
+      this.bountyPill.setVisible(bounty > 0);
+      if (bounty > 0) {
+        this._set('bounty', this.bountyTxt, `BOUNTY +${bounty}g`);
+        const bwPill = Math.max(92, Math.ceil(this.bountyTxt.width) + 16);
+        if (this._cache.bountyW !== bwPill) { this._cache.bountyW = bwPill; this.bountyBg.setSize(bwPill, 20); }
+      }
+    }
     this._set('stats', this.stats, `⚔${me.ad | 0} ✦${me.ap | 0} 🛡${me.armor | 0} 👟${me.ms | 0}`);
     const sbCol = ctx.canShop ? '#ffe680' : '#b49a3a';
     if (this._cache.shopCol !== sbCol) { this._cache.shopCol = sbCol; this.shopBtn._label.setColor(sbCol); }

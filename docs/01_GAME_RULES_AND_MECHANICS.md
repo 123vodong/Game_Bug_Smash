@@ -133,21 +133,22 @@ When `trueDmg === false`, resistance mitigation executes strictly in three deter
 - **Starting Gold:** `500g` · **Passive Gold:** `2.4g/s` starting at `0:30` (`144g/min`).
 - **Champion Takedowns:** Kill `300g` · Assist pool `150g` (split among assisters who dealt damage within `ASSIST_WINDOW_MS = 10s`) · First Blood `+100g`.
 - **Champion Kill XP:** `140 + 30 * victimLevel` shared equally among living enemy champions within `XP_SHARE_RADIUS = 1300 px`.
-- **Tower Destruction:** `+120g` to every living/dead teammate (`18` towers + `2` cores on map; `9` towers per team across `3` lanes).
-- **Shop & Sell Rules:** `SHOP_ONLY_IN_FOUNTAIN = true` (`FOUNTAIN_RADIUS = 520 px`, or while dead). Selling refunds `75%` of item cost; there is no undo window (`SELL_UNDO_MS = 0`). Fountain heals `12% max HP/s` and `15% max Mana/s`.
+- **Tower & Deploy Gate Destruction:** Towers award `+120g` to every living/dead teammate (`18` towers + `6` Deploy Gate Inhibitors + `2` Production Server Cores = `26` structures; `9` towers + `3` Deploy Gates + `1` Core per team across `3` lanes). Destroying an enemy Deploy Gate Inhibitor awards `+50g` to the killer (`INHIBITOR.goldKiller`) plus `+50g` team-wide (`INHIBITOR.goldTeam`).
+- **Shop, Sell & Undo Rules:** `SHOP_ONLY_IN_FOUNTAIN = true` (`FOUNTAIN_RADIUS = 520 px`, or while dead). Selling refunds `75%` of item cost (`SELL_UNDO_MS = 0` legacy time-window); non-consumable buys, combines, smart-buys, and accidental sells remain `100%` reversible via the authoritative `undo` / `shopUndo` stack while inside the fountain. Fountain heals `12% max HP/s` and `15% max Mana/s`.
 
-### 3.1. Minion Waves, AI & Anti-Pileup Caps
+### 3.1. Minion Waves, Production Super Minions & Anti-Pileup Caps
 - **Spawn Cadence:** First wave at `0:20` (`WAVE_FIRST_MS = 20000`), subsequent waves every `30s` (`WAVE_EVERY_MS = 30000`), growing **linearly** `+2.5%` HP/DMG per wave (`1 + 0.025 * (wave - 1)`, **capped at `MINION_GROWTH_MAX = 1.85x`** around wave 35 / `17:30` so late-game waves remain clearable).
 - **Support Ambient Lane Gold (`NEARBY_MINION_GOLD_PCT = 0.25`):** When a champion last-hits a lane minion, the single lowest-gold nearby ally within `XP_SHARE_RADIUS = 1300 px` (excluding the killer) receives `25%` ambient gold (`~32g/wave = +64g/min`) without reducing the killer's `100%` gold, allowing Supports to stay on item pace without stealing CS.
-- **Composition:** `3 Melee + 3 Ranged` per wave; `+1 Siege` every `3` waves. Super Minions (`1.85x HP`, `1.55x DMG`) replace the lead unit in a lane while that lane's enemy Tier-3 Core Firewall (`top_3`, `mid_3`, or `bot_3`) is destroyed (and halt if the Tier-3 Core Firewall respawns).
+- **Composition & Production Super Minions (`buildWaveKinds()`):** Standard waves spawn `3 Melee + 3 Ranged`, plus `+1 Siege` every `3` waves. While a lane's enemy **Deploy Gate Inhibitor** (`top_inhib`, `mid_inhib`, or `bot_inhib`) is down, every allied wave in that lane spawns **`1` Production Mech (`kind: 'super'`)** (`1650 HP`, `80 Armor`, `0 MR`, `190` melee DMG, ally rally aura `+25% DMG` & `+20 Armor` within `500 px`, `8%` tower/Core max-HP shot cap). When **all `3`** enemy Deploy Gate Inhibitors are down simultaneously, **`2` Production Mechs** spawn per wave in **every** lane! Production Mech spawns halt automatically in a lane once its enemy Deploy Gate reboots.
 - **Wave Caps & Spacing (`tuning.js`):** `MINION_SPACING = 48 px`, `MINION_LANE_CAP = 16` per team per lane, `MINION_TOTAL_CAP = 60` server-wide, `MINION_CORE_STOP = 160 px`, `UNIT_REMOVE_MS = 600 ms` death linger.
 - **Minion Aggro:** `MINION_AGGRO_RANGE = 520 px`, `MINION_RETARGET_MS = 250 ms`, `MINION_CHAMP_AGGRO_MS = 2500 ms` (switches onto enemy champions attacking allied champions), `MINION_CHASE_RANGE = 700 px`.
 
-| Kind | Name | Base HP | Base DMG | Range | Atk Cadence | Speed | Gold | XP | Size |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `melee` | Robo-Vacuum | 460 | 14 | 70 px | 1250 ms | 170 | 21g | 60 XP | 46 |
-| `ranged` | Project Bot | 300 | 24 | 330 px | 1550 ms | 170 | 15g | 30 XP | 42 |
-| `siege` | Printer Tank | 950 | 42 | 320 px | 2000 ms | 170 | 60g | 92 XP | 60 |
+| Kind | Name | Base HP | Armor / MR | Base DMG | Range | Atk Cadence | Speed | Gold | XP | Size |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `melee` | Robo-Vacuum | 460 | 0 / 0 | 14 | 70 px | 1250 ms | 170 | 21g | 60 XP | 46 |
+| `ranged` | Project Bot | 300 | 0 / 0 | 24 | 330 px | 1550 ms | 170 | 15g | 30 XP | 42 |
+| `siege` | Printer Tank | 950 | 0 / 0 | 42 | 320 px | 2000 ms | 170 | 60g | 92 XP | 60 |
+| `super` | Production Mech | 1650 | 80 / 0 | 190 | 85 px | 1200 ms | 190 | 90g | 97 XP | 72 |
 
 ### 3.2. Jungle Camps (12 Camps Total: 4 Quadrants x 3 Camps Each)
 - **Spawn & Leash:** Initial spawn at `0:15` (`CAMP_SPAWN_MS = 15000`); `CAMP_LEASH_RADIUS = 620 px` (`MONSTER_SPEED = 300`, `MONSTER_RETURN_SPEED = 600`, `MONSTER_REACH = 70 px`; leashed monsters regenerate `50% max HP/s` on return).
@@ -182,31 +183,37 @@ When `trueDmg === false`, resistance mitigation executes strictly in three deter
 | `herald` | CI RUNNER | Upper `(1995, 1645)` | 3600 | 78 | 1550 ms | +150g/teammate | 350 XP | 6:00 / Once (despawns `13:00`) | Deploys allied **CI Runner Siege Bot** (`siege_bot`) lane tower rammer |
 | `deadline` | THE DEADLINE | Upper `(1995, 1645)` | 4500 | 110 | 1700 ms | +100g/teammate | 400 XP | 13:00 / 4:00 | Pure Siege (`+20%` struct dmg + `+40%` minion HP/DMG for `90s`; `0%` PvP amp) |
 
-### 3.4. Kill Streak & Shutdown Bounty Table
-| Victim Consecutive Streak | Shutdown Bonus | Total Kill Gold |
+### 3.4. Kill Streak & Visible Shutdown Bounty Table (`shutdownBountyGold(streak)`)
+Canonical shutdown bonus gold is exported from `shared/moba/rules.js` (`shutdownBountyGold` / `bountyBonus`, `SHUTDOWN_BOUNTY_MIN_STREAK = 3`, `SHUTDOWN_BOUNTY_CAP = 700`), dual-synced with zero schema changes via `kit:bounty:<gold>` in `TeamChamp.buffs` (overhead nameplates/target frame/2D self-HUD) and `TeamState.objectivesJson.bounties` (FoW-safe TAB scoreboard), and surfaced as antique-gold `+Xg` pills and `SHUTDOWN +Xg` kill feed entries (`feed.bounty`):
+
+| Victim Consecutive Streak | Shutdown Bonus Badge | Total Kill Gold (`300g` + Bonus) |
 | :---: | :---: | :---: |
-| 0 – 2 | +0g | 300g |
-| 3 | +150g | 450g |
-| 4 | +300g | 600g |
-| 5 | +450g | 750g |
-| 6+ | +600g | 900g |
+| 0 - 2 | +0g (hidden) | 300g |
+| 3 | `+300g` | 600g |
+| 4 | `+450g` | 750g |
+| 5 | `+600g` | 900g |
+| 6+ | `+700g` (cap) | 1,000g |
 
 ---
 
 ## 4. Structures, Tower AI, Ward Trinket & Heal Relics
 
-- **Structure HP & Armor:** Tier-1 Tower `2100 HP` / `40 Armor`; Tier-2 Tower `2500 HP` / `40 Armor`; Tier-3 Core Firewall (`top_3`, `mid_3`, `bot_3`) `2900 HP` / `40 Armor`; Production Server Core `5000 HP` / `30 Armor`.
-- **Outer Tier-1 Turret Plating ("Firewall Plating", `0:00–10:00`):**
-  - Applies exclusively to all `6` outer Tier-1 lane towers (`top_1`, `mid_1`, `bot_1` per side; Tier-2, Tier-3 Core Firewalls, and Production Cores never receive plates).
+- **Structure HP & Armor:** Tier-1 Tower `2100 HP` / `40 Armor`; Tier-2 Tower `2500 HP` / `40 Armor`; Tier-3 Core Firewall (`top_3`, `mid_3`, `bot_3`) `2900 HP` / `40 Armor`; **Deploy Gate Inhibitor (`kind: 'inhibitor'`, `tier: 4`, `top_inhib`/`mid_inhib`/`bot_inhib`)** `4000 HP` / `20 Armor` / `20 MR` (non-attacking, `750 px` sight radius); Production Server Core (`tier: 5`) `5000 HP` / `30 Armor`.
+- **Outer Tier-1 Turret Plating ("Firewall Plating", `0:00-10:00`):**
+  - Applies exclusively to all `6` outer Tier-1 lane towers (`top_1`, `mid_1`, `bot_1` per side; Tier-2, Tier-3 Core Firewalls, Deploy Gate Inhibitors, and Production Cores never receive plates).
   - **5 Destructible Plates (`TURRET_PLATES = 5`):** Each plate spans `20%` max HP (`420 HP` on a `2100 HP` T1 tower), computed deterministically from existing `TeamStructure` fields via `turretPlatesRemaining(struct, matchMs)` (zero Colyseus schema changes).
   - **Local Gold Split (`TURRET_PLATE_GOLD = 125g`):** Crossing each `20%` threshold splits `125g` equally among all alive enemy champions within `TURRET_PLATE_SHARE_RADIUS = 1200 px` (falling back to the attacking champion if out of range; `0g` if broken by unattended minions), emitting `fx: 'plateBreak'` + `AudioManager.plateBreak()`.
-  - **Stacking Resistance (`TURRET_PLATE_RESIST_PER_LOST = +25`):** Each broken plate adds `+25` bonus Armor and MR (`40 -> 65 -> 90 -> 115 -> 140` resist across 0–4 broken plates) until `10:00`.
+  - **Stacking Resistance (`TURRET_PLATE_RESIST_PER_LOST = +25`):** Each broken plate adds `+25` bonus Armor and MR (`40 -> 65 -> 90 -> 115 -> 140` resist across 0-4 broken plates) until `10:00`.
   - **10:00 Expiration (`TURRET_PLATE_END_MS = 600000`):** At `10:00`, all remaining Firewall Plates shed cleanly across surviving T1 towers (`announce: 'plates_fall'`), removing all bonus plate resistance.
 - **Tower & Core Combat / Aggro:**
-  - **Towers:** `range = 600 px`, `atkMs = 1000 ms`, `dmgChampByTier = { T1: 155, T2: 195, T3 Core Firewall: 260 }` (`+25%` per consecutive hit on the same champion, capped at `TOWER_MAX_RAMP_HITS = 6` -> `+150%` max, up to `650/shot` on Tier-3 Core Firewall on both server & `OfflineSim`), `dmgMinionPctMaxHp = 28%` max HP, `dmgSiegeBotPctMaxHp = 10%` max HP against `CI Runner Siege Bot` (`siege_bot`).
-  - **Production Server Core (`CORE`):** Defends itself with `range = 640 px`, `atkMs = 950 ms`, `dmgChamp = 300` (`+25%` per consecutive hit, capped at `6` stacks -> up to `750/shot`), `dmgMinionPctMaxHp = 32%` max HP, `dmgSiegeBotPctMaxHp = 10%` max HP against `siege_bot`, bush vision inside `640 px`, and live target laser + danger range ring.
+  - **Towers:** `range = 600 px`, `atkMs = 1000 ms`, `dmgChampByTier = { T1: 155, T2: 195, T3 Core Firewall: 260 }` (`+25%` per consecutive hit on the same champion, capped at `TOWER_MAX_RAMP_HITS = 6` -> `+150%` max, up to `650/shot` on Tier-3 Core Firewall on both server & `OfflineSim`), `dmgMinionPctMaxHp = 28%` max HP, `dmgSiegeBotPctMaxHp = 10%` max HP against `CI Runner Siege Bot` (`siege_bot`), and `dmgSuperPctMaxHp = 8%` max HP against `Production Mech` (`super`).
+  - **Production Server Core (`CORE`):** Defends itself with `range = 640 px`, `atkMs = 950 ms`, `dmgChamp = 300` (`+25%` per consecutive hit, capped at `6` stacks -> up to `750/shot`), `dmgMinionPctMaxHp = 32%` max HP, `dmgSiegeBotPctMaxHp = 10%` max HP against `siege_bot`, `dmgSuperPctMaxHp = 8%` max HP against `super`, bush vision inside `640 px`, and live target laser + danger range ring.
   - **Targeting Priority:** Both Towers and Production Server switch immediately to any enemy champion damaging an ally within `TOWER_AGGRO_VICTIM_PAD = 200 px` over the last `TOWER_AGGRO_MS = 2000 ms` with a red Warning Laser, else enemy minions first, else nearest enemy champion.
-- **Tier-3 Core Firewall Respawn (`TOWER.tier3RespawnMs = 180000 ms`):** Each destroyed Tier-3 Core Firewall (`top_3`, `mid_3`, `bot_3`) rebuilds automatically after `180s` (`3 min`) at full `2900 HP`, halts Super Minions in that lane, and re-locks the Production Server's invulnerability shield if all 3 Tier-3 Core Firewalls are standing again.
+- **Deploy Gate Inhibitor Lifecycle (`INHIBITOR`, `TOWER.tier3RespawnMs = 0`):**
+  - Tier-3 Core Firewalls no longer respawn (`TOWER.tier3RespawnMs = 0`). Each lane's **Deploy Gate Inhibitor** (`top_inhib`, `mid_inhib`, `bot_inhib`) sits directly behind its Tier-3 tower and unlocks strictly when that lane's Tier-3 tower falls.
+  - **Out-of-Combat Self-Repair:** Living damaged Deploy Gates regenerate `15 HP/s` (`regenPerSec`) after `5s` without taking damage (`regenDelayMs = 5000`).
+  - **5-Minute Respawn (`respawnMs = 300,000 ms`) & Core Lock:** Destroying any Deploy Gate unlocks the enemy Production Server Core, starts a `300s` respawn timer synced in `TeamState.objectivesJson.inhibs` (`parseInhibitorRespawns`), emits `announce: 'inhib_down'`, and triggers allied `Production Mech` waves in that lane (`2` per lane across all 3 lanes if all 3 enemy Deploy Gates are down). At `15s` remaining (`warnBeforeMs = 15000`), emits `announce: 'inhib_soon'` once; at `300s`, restores the Deploy Gate at full `4000 HP`, emits `announce: 'inhib_respawn'`, halts Super Minions in that lane, and re-locks the Production Server's invulnerability shield if all 3 Deploy Gates are standing again.
+  - **`CI_BOT` Siege Bot Parity:** If all 9 enemy towers are down, `_deploySiegeBot` selects a lane with a standing Deploy Gate Inhibitor; `heraldCharge` tower ram-charges remain restricted to `kind === 'tower'` while standard Siege Bot melee attacks damage exposed Inhibitors and the Core cleanly.
 - **Backdoor Protection & Crunch Time:** Structures take `0.40x` damage (`BACKDOOR_DAMAGE_MUL = 0.4`) without allied minions within `BACKDOOR_RADIUS = 700 px`. After `30:00` (`CRUNCH_MS`), backdoor guard disables and structures take `2.0x` damage (`CRUNCH_STRUCT_MUL = 2`) in both `TeamRoom` and `OfflineSim`.
 - **Tower Heal Relics:** `6` orbs behind Tier-1 towers restore `18% max HP + 15% max Mana` (`60s` respawn).
 - **Jungle Buffs (75s):** Top-side big camp -> **Blue Buff** (`+3%` max mana/s regen, `+15%` Haste in the capped `40%` Haste pool); Bot-side big camp -> **Red Buff** (`+18` burn dmg, `20%` slow for `1.5s`).
@@ -398,7 +405,10 @@ Every `50 ms` (`20 Hz`), the authoritative simulation advances `dt = min(0.1, el
 | `TURRET_PLATE_RESIST_PER_LOST` | `+25` Armor & MR | Bonus T1 resistance per broken plate until `10:00` |
 | `SPRINT_MAX_STACKS` / `RELEASE_SOUL` | `4` stacks / `4,000 ms` CD | Golden Bug Sprint tiers (`1..4`) and Release Soul combat proc |
 | `CI_BOT` / `TOWER.dmgSiegeBotPctMaxHp` | `450 + 18% maxHp` / `10%` | CI Runner Siege Bot tower slam true dmg and tower shot cap |
-| `BAN_MS` / `BAN_SLOTS_PER_TEAM` / `EMOTE_COOLDOWN_MS` | `20,000 ms` / `3` / `4,000 ms` | Draft 3v3 Ban Phase timer/slots and Mastery Emote rate limit |
+| `INHIBITOR` / `TOWER.tier3RespawnMs` | `4000 HP`, `20 ARM/MR`, `300s` / `0 ms` | Deploy Gate Inhibitor stats, `15 HP/s` OOC repair, `15s` warning, `750 px` vision |
+| `MINIONS.super` / `dmgSuperPctMaxHp` | `1650 HP`, `80 ARM`, `190 DMG` / `8%` | Production Mech stats, `500 px` ally rally aura (`+25% DMG`, `+20 ARM`), tower shot cap |
+| `SHUTDOWN_BOUNTY_MIN_STREAK` / `CAP` | `3` streak / `+700g` cap | Visible Shutdown Bounty progression (`+300/+450/+600/+700g`) |
+| `BAN_MS` / `BAN_SLOTS_PER_TEAM` / `EMOTE_COOLDOWN_MS` | `20,000 ms` / `3` / `4,000 ms` | Draft 3v3 Ban Phase timer/slots and 5-kind Emote Wheel rate limit |
 | `CRUNCH_MS` / `CRUNCH_STRUCT_MUL` | `30 min` / `2.0x` | Late-game stalemate breaker |
 | `KNOCKBACK_MS` / `BUSH_REVEAL_MS` | `200 ms` / `1,500 ms` | Displacement duration and bush attack reveal |
 | `PET_SPEED_MUL` / `PET_LEASH` / `PET_OWNER_HIT_MEMORY_MS` | `1.15x` / `900 px` / `3,000 ms` | Companion pet follow, leash, and target memory |
@@ -472,6 +482,11 @@ Team Mode uses a dual-rating system separating hidden skill matchmaking (`mmr`) 
 - `releaseSoul`: Permanent team buff unlocked at `4` Golden Bug Sprint Stacks (`Hotfix Regen` + `4s` CD adaptive combat burst + `+15%` MS for `1.5s` on champion damage).
 - `ghost`: Active `Overtime` Summoner Spell (`+35%` MS + unit collision ignore for `6.0s`).
 - `ignited`: Active `Escalate` DoT (`60 + 20/lv` True Damage over `5.0s` + `-50%` healing).
+- `stasis`: Active `Debugger Breakpoint` (`[1]`) `2.0s` invulnerable stasis (golden crystalline shell + frozen 3D rig).
+- `grievous`: Active `Strict Linter` (`-40%` healing cut for `3.0s`, overhead red-lint warning sigil).
+- `lastStand`: Active `Last Stand` Augment (`-15%` damage taken for `3.0s`, amber defensive shell).
+- `stealth`: Active `Shadow Proxy` (`[1]`) `1.8s` stealth veil (invisible beyond `280 px`, translucent `0.38` ally cloak).
+- `kit:bounty:<gold>`: Active visible Shutdown Bounty (`300..700`), synced alongside `objectivesJson.bounties`.
 
 ### 13.2. Fountain Safe Zone & Anti-Spawn-Camp Rules
 - **Radius & Healing (`FOUNTAIN_RADIUS = 520 px`):** Allied champions inside their fountain regenerate `12% max HP/s` and `15% max Mana/s` continuously and have full shop/sell access (`SHOP_ONLY_IN_FOUNTAIN = true`).
@@ -518,13 +533,13 @@ Team Mode uses a dual-rating system separating hidden skill matchmaking (`mmr`) 
 ```
 
 ### 14.2. `MobaBots._plan(team, now)` Macro Plan Priority
-1. **Defend (`plan.defend`):** Scans all living friendly structures hit within the last `3000 ms` with `>= 1` visible enemy champion within `1200 px`; selects the highest-tier threatened structure (`tier 4 Core > tier 3 Firewall > tier 2 > tier 1`).
+1. **Defend (`plan.defend`):** Scans all living friendly structures hit within the last `3000 ms` with `>= 1` visible enemy champion within `1200 px`, **plus** checks for enemy `Production Mech` (`super`) minions pushing near the allied Production Server Core; selects the highest-tier threatened structure (`tier 5 Core > tier 4 Deploy Gate > tier 3 Firewall > tier 2 > tier 1`).
 2. **River Epic (`plan.epic`):**
    - Drops active epic call if alive allies `< 2` or elapsed `> 60,000 ms` (`25,000 ms` cooldown).
    - Evaluates `deadline` (`avgLevel >= 6`, `>= 3` allies), `herald` CI Runner (`avgLevel >= 5`, `>= 2` allies), and `golden` (`avgLevel >= 3`, `>= 3` allies or `>= 2` with jungler staged) when `alive >= enemiesAlive - 1` and `avgHp > 50%`, or contests immediately when an enemy is spotted within `650 px` of a live epic.
-3. **Group Push (`plan.group`):**
+3. **Group Push (`plan.group`) & Inhibitor Siege:**
    - Activates once `matchMs >= 10:00` (`600,000 ms`) or `enemyTowersDown >= 3`.
-   - `_pushLane(team)` scores each lane (`+10` per destroyed tower, `+(1 - hp/maxHp)` on standing tower, `+0.5` mid tiebreaker) and refreshes target every `45,000 ms`.
+   - `_precomputeLaneTowers()` includes each lane's Deploy Gate Inhibitor; non-attacking Inhibitors are excluded from `_enemyTowerAt()` / `_towerShootingMe()`, `_pushLane(team)` scores exposed enemy Deploy Gate lanes highest, and `_farmTarget` / `_lastHitTarget` prioritize enemy `'super'` and `'siege_bot'` threats.
 
 ### 14.3. Complete Combat Damage Pipeline (`OfflineSim._damage` & `TeamRoom._dealDamage`)
 ```text
@@ -571,11 +586,48 @@ To ensure offline practice (`OfflineSim.js`) teaches identical combat timing, to
 | **CC Diminishing Returns** | `applyHardCcDuration` (`[1, 0.5, 0.25]`, `2.0s` immunity @ 3) | `applyHardCcDuration` (`[1, 0.5, 0.25]`, `2.0s` immunity @ 3) | Exact Match |
 | **Basic-Attack Crit & Combat Passives** | `crit3`/`crit` (`1.6x`), Champion & Item Passives + `AmpCeiling` | `crit3`/`crit` (`1.6x`), Champion & Item Passives + `AmpCeiling` | Exact Match |
 | **River Epics (Economy / Push / Siege)** | Golden (`200g` + Sprint) / CI Runner (`150g` + Siege Bot) / Deadline (`100g` + `90s` Siege) | Golden (`200g` + Sprint) / CI Runner (`150g` + Siege Bot) / Deadline (`100g` + `90s` Siege) | Exact Match |
+| **Deploy Gate Inhibitors & Production Mechs** | 6 Inhibitors (`300s` respawn, `15 HP/s` OOC), `1`/`2` `super` per wave, `8%` tower shot cap | 6 Inhibitors (`300s` respawn, `15 HP/s` OOC), `1`/`2` `super` per wave, `8%` tower shot cap | Exact Match |
+| **Shutdown Bounties (`+300g..+700g`)** | `shutdownBountyGold()`, `kit:bounty:<g>`, `objectivesJson.bounties`, `feed.bounty` | `shutdownBountyGold()`, `kit:bounty:<g>`, `objectivesJson.bounties`, `feed.bounty` | Exact Match |
+| **13 Item/Augment Combat VFX Events** | `itemAct`, `itemProc`, `augProc`, `stasis`/`grievous`/`lastStand`/`stealth` buffs, FoW strip | `itemAct`, `itemProc`, `augProc`, `stasis`/`grievous`/`lastStand`/`stealth` buffs | Exact Match |
+| **5-Sticker Office Emote Wheel** | `EMOTE_KINDS` (`mastery`, `lgtm`, `shipit`, `coffee`, `hotfix`), `4s` CD, FoW-safe | `EMOTE_KINDS` (`mastery`, `lgtm`, `shipit`, `coffee`, `hotfix`), `4s` CD | Exact Match |
 
 ---
 
 ## 16. Immediate Gameplay Pacing & Balance Safeguards Applied
-1. **Separated Neutral Objective Timers (`3:00` vs. `6:00`):** Moving `The Deadline` first spawn from `4:00` to `6:00` restores a dedicated early laning window before the first team-buff boss fight.
+1. **Separated Neutral Objective Timers (`3:00` vs. `6:00`):** Moving `The Deadline` first spawn from `4:00` to `6:00` (and subsequently handing `6:00-13:00` to `CI Runner` and `13:00+` to `THE DEADLINE`) preserves a dedicated early laning window before mid-game siege fights.
 2. **Delayed Bot Grouping (`10:00`):** Moving `GROUP_AFTER_MS` from `8:00` to `10:00` preserves side-lane duels, split-push pressure, and mid-game jungle rotations.
 3. **Reduced Kit Overload Outliers:** Lowered `Zero W` damage reduction (`30% -> 20%`), shortened `Pager R` engage reach (`950 -> 820 px`) and stun (`1.2s -> 1.0s`), and removed free stat inflation on `Server Rack Armor`.
 4. **Eliminated 2+ Second Hard CC Lockouts:** Trimmed base Hard CC & `wallStun` durations across `Stack`, `Hira`, `Lint`, `Brick`, `Patch`, `Volt`, and `Model`; tightened `CC_DR_MUL` to `[1, 0.5, 0.25]` + `2.0s` Hard CC Chain Immunity after 3 hits; and unified `wallStun`, `OfflineSim.js`, and `TeamRoom.js` on `applyHardCcDuration`.
+
+---
+
+## 17. Practice Tool 2.0, Stance Icons, Emote Wheel & Singleplayer Modes
+
+### 17.1. Practice Tool 2.0 (`OfflineSim.js`, `src/three/practice.js`, `src/three/hud/extras.js`, `TeamModeScene.js`)
+- Strictly sandbox-gated (`if (!this.sandbox) return;`, never enabled on online `TeamRoom.js`) across 5v5 Sandbox, Practice Ground (`2600x1900`), and 2D Phaser Practice Mode:
+  - **On-Demand Objectives (`spawnEpic`):** Spawns or resets `golden`, `herald`, or `deadline` (respecting upper-pit mutual exclusion between `herald` and `deadline`, and arena clamping inside Practice Ground).
+  - **Instant Wave (`spawnWave`):** Immediately spawns 3-lane waves (respecting live Deploy Gate Inhibitor state) in 5v5 Sandbox or a balanced 3v3 clash wave in Practice Ground.
+  - **Structure Protection (`setTowerInvuln`):** Globally toggles invulnerability across all alive structures (`TOWERS: INVULN/LIVE`).
+  - **Cooldown & Telemetry Resets (`resetCd`, `resetDps`):** Instant zeroing of all Q/W/E/R/D/F, active item, and ward cooldowns + full HP/Mana restore; `resetDps` clears live dummy telemetry and restores dummy HP.
+  - **Live Combat Telemetry / DPS Meter (`dummyDps`):** Streams rolling `dps`, `3s` `peakBurst`, `dmg` (last hit) + `dmgType`, cumulative `sessionTotal`, `hits`, and `physPct` / `magicPct` / `truePct` damage split into `#bs-dps-meter` (3D) and the 2D status readout (`TeamModeScene.js`).
+
+### 17.2. 18 Stance-Variant Skill Icons & 5-Sticker Office Emote Wheel
+- **Stance Icons (`src/three/hud/skill-icons-stances.js`):** Provides 18 bespoke `48x48` alternate skill SVGs for every multi-stance champion kit, hot-swapping cleanly on live `kit:stance:<id>` changes across 3D HUD/tooltips and 2D `MobaHud` / `InfoPanel`.
+- **5-Sticker Office Emote Wheel (`EMOTE_KINDS`):** Expands the `4s`-CD FoW-safe emote system from Mastery-only to 5 stickers (`mastery`, `lgtm`, `shipit`, `coffee`, `hotfix`), triggered via hold-`T` radial wheel (`emotewheel.js`, disabled in Story Mode so `T` talks to NPCs), `Ctrl+6` Mastery quick-fire, or touch press-and-drag with a `128 px` cancel ring.
+
+### 17.3. Story Mode 2.0 Multi-Phase Office Bosses (`src/story2/`, `src/three/story/`)
+- Floor 1 integrates **3 multi-phase Office Bosses** (`src/story2/bugs.js`, `StorySim.js`, `floors/f1.js`):
+  - **`boss_pm` (`Product Manager`, `1600 HP`, `office`):** Phase 2 `SCOPE PIVOT` at `<= 50%` HP (`+18%` speed, twin staggered `circle` slams + ladybug add summon cap 4).
+  - **`boss_legacy` (`Legacy Boss`, `2200 HP`, spawned from `n_server` holding `blue` keycard):** Phase 2 `UNHANDLED EXCEPTION` at `<= 50%` HP (`+18%` speed, `Deprecated Slam` + delayed outer `donut` ring + `Tech Debt Line`).
+  - **`boss_deadline` (`THE DEADLINE`, `2600 HP`, guarding `records` exit):** Phase 2 `OVERTIME ENRAGE` at `<= 50%` HP (`+25%` speed, 3-ring expanding `Crunch Pulse` + `Countdown Beam` stun; exit trigger requires defeating `boss_deadline`).
+- All boss telegraphs grant fair `850-1050 ms` dodge windows (`bossTelegraph` -> `bossSlam`), pickups magnetically pull toward the champion within `185 px` (`340 px/s`), and 3D Story renders pooled telegraphs/boss auras via `src/three/story/vfx.js` + a zero-emoji Cyber-IDE HUD with live Boss HP bar.
+
+### 17.4. 3D Bug Hunt Combo, Roguelike Perks & Endless Waves (`src/three/hunt/`)
+- **4-Tier Combo Multiplier (`sim.js`):** Scales score across `1.0x` (`1..2`), `1.5x` (`3..4` `HOT STREAK`), `2.0x` (`5..9` `FLOW STATE`), `3.0x` (`10..14` `10X ENGINEER`), and `4.0x` (`15+` `OVERCLOCK FRENZY`) with live decay progress bar and Hunter aura ring.
+- **5 Stackable Roguelike Office Perks (`HUNT_PERKS`, `maxStacks: 3`, drafted 1-of-3 every 3 waves):**
+  - `overclock_swing` (`+1` smash dmg & `+35%` swing radius/stack)
+  - `caffeine_dash` (`+22%` MS & hold-smash `1.6x` burst dash on `2.2s` CD)
+  - `debugger_nova` (every 4th kill emits an AoE shockwave)
+  - `rubber_duck_shield` (converts Intern Bot debuffs into a `3s` `+15%` speed boost, `+450 ms` combo window, `+5s` wave time)
+  - `turbo_coffee` (`-18%` pickup spawn cadence, `+65 px` pickup magnet, `+0.25x` kill score multiplier)
+- **Endless Waves (`endless: true`):** Infinite wave progression awarding `150 * wave` bonus score and `+22s` (`+5s` per `rubber_duck_shield` stack, capped at `65s`) deadline extension per cleared wave, triggering `perk_pick` every 3 cleared waves alongside the existing 12-level campaign.

@@ -1,4 +1,5 @@
-// Entry for the 3D SP campaign. launchHunt({levelIndex, canvas?, onExit}) -> Promise<{stop(), view, sim}>.
+// Entry for the 3D SP campaign & Endless Waves mode. launchHunt({levelIndex, endless?, canvas?, onExit}) -> Promise<{stop(), view, sim}>.
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
 // Persistence mirrors HuntScene._commitWin (stars + dailies + hats, level best, high score, unlock next).
 // Hook (coordinator adds to main.js / select.js, NOT here):
 //   const { launchHunt } = await import('./three/hunt/launch.js'); launchHunt({ levelIndex, onExit: () => /* back to menu */ });
@@ -6,6 +7,7 @@ import { ensureImportMap } from '../vendor/importmap.js';
 import { LEVELS, TOTAL_LEVELS } from '../../data/levels.js';
 import { SaveManager } from '../../core/SaveManager.js';
 import { Progress } from '../../core/Progress.js';
+import { AudioManager } from '../../core/AudioManager.js';
 
 function makeCanvas() {
   const c = document.createElement('canvas'); c.id = 'bs3d-hunt';
@@ -13,13 +15,28 @@ function makeCanvas() {
   c.oncontextmenu = (e) => e.preventDefault(); document.body.appendChild(c); return c;
 }
 
-export async function launchHunt({ levelIndex, canvas, onExit } = {}) {
+export async function launchHunt({ levelIndex, endless = false, canvas, onExit } = {}) {
   ensureImportMap();
-  const [{ HuntSim }, { createHuntView }] = await Promise.all([import('./sim.js'), import('./view.js')]);
+  const [{ HuntSim, HUNT_PERKS, HUNT_PERK_IDS }, { createHuntView }] = await Promise.all([import('./sim.js'), import('./view.js')]);
   const own = !canvas; canvas = canvas || makeCanvas();
-  let idx = levelIndex ?? SaveManager.getUnlockedIndex?.() ?? 0, view = null, dead = false;
+  let idx = levelIndex ?? SaveManager.getUnlockedIndex?.() ?? 0, modeEndless = !!endless, view = null, dead = false;
+  const runState = { wavesCleared: 0, perks: {} };
   const flags = { get: (k) => SaveManager.getFlag?.(k), set: (k, v) => SaveManager.setFlag?.(k, v) };
   const touch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+
+  function rollCampaignPerkChoices() {
+    const eligible = HUNT_PERK_IDS.filter((id) => (runState.perks[id] || 0) < HUNT_PERKS[id].maxStacks);
+    if (!eligible.length) return null;
+    for (let i = eligible.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = eligible[i]; eligible[i] = eligible[j]; eligible[j] = tmp;
+    }
+    return eligible.slice(0, Math.min(3, eligible.length)).map((id) => ({
+      ...HUNT_PERKS[id],
+      stacks: runState.perks[id] || 0,
+      nextStacks: (runState.perks[id] || 0) + 1,
+    }));
+  }
 
   function commitWin(sim, r) {
     const lvl = sim.level, prevBest = SaveManager.getLevelBest(lvl.id);
@@ -30,18 +47,54 @@ export async function launchHunt({ levelIndex, canvas, onExit } = {}) {
     const next = sim.levelIndex + 1;
     SaveManager.setUnlockedIndex(next);
     if (next >= TOTAL_LEVELS) SaveManager.setCampaignCleared();
+    runState.wavesCleared++;
     return { stars: r.stars, firstClear: !(res.prev > 0) && !(prevBest > 0), newBest: (!!res.improved && res.prev > 0) || (beat && prevBest > 0), missions: res.missions || [], hats: res.hats || [] };
   }
-  function boot(i) {
+
+  function advanceCampaign() {
+    const nextIdx = idx + 1;
+    if (nextIdx >= TOTAL_LEVELS) {
+      runState.wavesCleared = 0; runState.perks = {};
+      boot(0, false);
+      return;
+    }
+    if ((idx + 1) % 3 === 0) {
+      const choices = rollCampaignPerkChoices();
+      if (choices && view && view.openPerkPicker) {
+        const worldNum = Math.floor((idx + 1) / 3);
+        view.openPerkPicker(idx + 1, choices, (perkId) => {
+          runState.perks[perkId] = (runState.perks[perkId] || 0) + 1;
+          try { AudioManager.reward(); } catch (_) { /* optional */ }
+          boot(nextIdx, false);
+        }, { banner: `WORLD ${worldNum} CLEARED · BONUS PERK` });
+        return;
+      }
+    }
+    boot(nextIdx, false);
+  }
+
+  function boot(i, isEndless = modeEndless) {
     return (async () => {
       if (view) view.stop();
+      modeEndless = !!isEndless;
       idx = Math.max(0, Math.min(TOTAL_LEVELS - 1, i | 0));
-      const sim = new HuntSim({ levelIndex: idx, flags, touch });
+      const sim = new HuntSim({
+        levelIndex: idx, flags, touch, endless: modeEndless,
+        initialPerks: modeEndless ? null : runState.perks,
+      });
       view = await createHuntView({
         canvas, sim,
         hooks: {
           onWin: (r) => commitWin(sim, r),
-          retry: () => boot(idx), next: () => boot(idx + 1), again: () => boot(0),
+          onLose: (r) => { if (r && r.endless) SaveManager.setHighScore(r.score); },
+          retry: () => {
+            if (modeEndless) { runState.wavesCleared = 0; runState.perks = {}; boot(0, true); }
+            else boot(idx, false);
+          },
+          next: () => advanceCampaign(),
+          again: () => { runState.wavesCleared = 0; runState.perks = {}; boot(0, false); },
+          endless: () => { runState.wavesCleared = 0; runState.perks = {}; boot(0, true); },
+          campaign: () => { runState.wavesCleared = 0; runState.perks = {}; boot(idx, false); },
           menu: () => { stop(); if (onExit) onExit(); },
         },
       });
@@ -50,6 +103,6 @@ export async function launchHunt({ levelIndex, canvas, onExit } = {}) {
     })();
   }
   function stop() { if (dead) return; dead = true; if (view) view.stop(); if (own) canvas.remove(); window.__huntView = null; }
-  await boot(idx);
+  await boot(idx, modeEndless);
   return { stop, get view() { return view; }, get sim() { return view && view.sim; }, levels: LEVELS.length };
 }

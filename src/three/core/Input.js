@@ -179,6 +179,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
   let attackMoveArmed = false;
   let targetChampsActive = false;
   let pingSess = null; // { trigger: 'alt'|'key', keyCode, sx0, sy0, wx0, wy0, targetId, targetIsEnemyThreat, mouseUsed }
+  let emoteSess = null; // { keyCode, sx0, sy0 }
 
   function rebuildKeybindMap() {
     const map = Object.create(null);
@@ -523,7 +524,9 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
       level = 1;
     }
     level = Math.max(1, Math.min(7, Math.floor(level) || 1));
-    send('emote', { kind: kind === 'mastery' ? 'mastery' : 'mastery', level });
+    const kinds = Array.isArray(R.EMOTE_KINDS) && R.EMOTE_KINDS.length ? R.EMOTE_KINDS : ['mastery'];
+    const validKind = (typeof kind === 'string' && kinds.includes(kind)) ? kind : 'mastery';
+    send('emote', { kind: validKind, level });
     try { if (hooks.onEmoteSent) hooks.onEmoteSent(R.EMOTE_COOLDOWN_MS || 4000); } catch (_) { /* ignore */ }
     return true;
   }
@@ -993,6 +996,50 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     return true;
   }
 
+  function resolveEmoteKindFallback(dx, dy) {
+    if (Math.hypot(dx, dy) < 28) return 'mastery';
+    const adx = Math.abs(dx), ady = Math.abs(dy);
+    if (dy < 0 && ady >= adx) return 'lgtm';
+    if (dx > 0 && adx >= ady) return 'shipit';
+    if (dy > 0 && ady >= adx) return 'coffee';
+    return 'hotfix';
+  }
+
+  function openEmoteWheel(clientX, clientY, keyCode) {
+    if (mode === 'story' || isSpectator() || !canAct()) return false;
+    const m = me();
+    if (!m || m.dead) return false;
+    if (now() - lastEmoteAt < EMOTE_CLIENT_THROTTLE_MS) return false;
+    if (pingSess) cancelPingWheel();
+    emoteSess = { keyCode: keyCode || null, sx0: clientX, sy0: clientY };
+    const ew = hooks.emoteWheel;
+    if (ew && typeof ew.open === 'function') ew.open(clientX, clientY, { allowCancel: false });
+    return true;
+  }
+
+  function commitEmoteWheel(clientX, clientY) {
+    const s = emoteSess;
+    if (!s) return;
+    emoteSess = null;
+    const ew = hooks.emoteWheel;
+    let kind;
+    if (ew && typeof ew.update === 'function') {
+      kind = ew.update(clientX, clientY, { allowCancel: false });
+      if (typeof ew.close === 'function') ew.close();
+    } else {
+      kind = resolveEmoteKindFallback(clientX - s.sx0, clientY - s.sy0);
+    }
+    if (kind && kind !== 'cancel') triggerEmote(kind);
+  }
+
+  function cancelEmoteWheel() {
+    if (!emoteSess) return false;
+    emoteSess = null;
+    const ew = hooks.emoteWheel;
+    if (ew && typeof ew.close === 'function') ew.close();
+    return true;
+  }
+
   // ---------------- pointer ----------------
   function setPtr(ev) {
     rawClientX = ev.clientX;
@@ -1016,6 +1063,20 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     if (disposed) return;
     rawClientX = ev.clientX;
     rawClientY = ev.clientY;
+    if (emoteSess) {
+      if (ev.button === 2) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancelEmoteWheel();
+        return;
+      }
+      if (ev.button === 0) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        commitEmoteWheel(ev.clientX, ev.clientY);
+        return;
+      }
+    }
     if (pingSess) {
       if (ev.button === 2) {
         ev.preventDefault();
@@ -1047,7 +1108,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     primeAudio();
     setPtr(ev); refreshMouse();
     if (ev.button === 1) return; // middle: camera drag handled by Camera.js
-    if (pingSess) return;
+    if (pingSess || emoteSess) return;
 
     const right = ev.button === 2, touch = ev.pointerType === 'touch' || ev.pointerType === 'pen';
 
@@ -1124,6 +1185,11 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
   const onMove = (ev) => {
     if (disposed) return;
     setPtr(ev);
+    if (emoteSess) {
+      const ew = hooks.emoteWheel;
+      if (ew && typeof ew.update === 'function') ew.update(ev.clientX, ev.clientY, { allowCancel: false });
+      return;
+    }
     if (pingSess) {
       const pw = hooks.pingWheel;
       if (pw && typeof pw.update === 'function') pw.update(ev.clientX, ev.clientY);
@@ -1167,6 +1233,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     keys.add(code);
 
     if (code === 'Escape') {
+      if (cancelEmoteWheel()) return;
       if (cancelPingWheel()) return;
       if (attackMoveArmed) { setAttackMoveArmed(false); return; }
       if (clearArmed()) return;
@@ -1243,6 +1310,9 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
       case 'ping':
         if (!pingSess) openPingWheel('key', rawClientX, rawClientY, code);
         break;
+      case 'emote':
+        if (mode !== 'story' && !emoteSess && !pingSess) openEmoteWheel(rawClientX, rawClientY, code);
+        break;
       case 'camLock':
         if (!(voteOpen && code === 'KeyY')) toggleCamLock();
         break;
@@ -1262,6 +1332,9 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     const code = ev.code;
     keys.delete(code);
     if (code === 'Tab') { ev.preventDefault(); hooks.scoreboard && hooks.scoreboard(false); }
+    if (emoteSess && code === emoteSess.keyCode) {
+      commitEmoteWheel(rawClientX, rawClientY);
+    }
     if (pingSess && pingSess.trigger === 'key' && code === pingSess.keyCode) {
       commitPingWheel(rawClientX, rawClientY);
     }
@@ -1282,6 +1355,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
   };
 
   const onBlur = () => {
+    cancelEmoteWheel();
     cancelPingWheel();
     clearArmed();
     setAttackMoveArmed(false);
@@ -1458,6 +1532,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
       if (attackMoveArmed) setAttackMoveArmed(false);
     }
     if (isSpectator() && targetChampsActive) setTargetChampsActive(false);
+    if (emoteSess && (isSpectator() || blocked() || !m || m.dead)) cancelEmoteWheel();
     if (pingSess && (isSpectator() || blocked())) cancelPingWheel();
     if (held && (!m || m.dead || (m.stunnedUntil || 0) > srvNow() || ccForced(m) || blocked())) {
       cancelHeld(!(m && (m.dead || (m.stunnedUntil || 0) > srvNow())));
@@ -1523,6 +1598,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
 
   input.dispose = function dispose() {
     if (disposed) return; disposed = true;
+    cancelEmoteWheel();
     cancelPingWheel();
     clearArmed();
     if (attackMoveArmed) { attackMoveArmed = false; }

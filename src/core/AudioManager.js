@@ -237,11 +237,14 @@ const ANN_PRIORITY = {
   deadline: 9,
   release_soul: 8,
   crunch: 7,
+  inhib_down: 7,
   shutdown: 6,
   herald: 5,
   double: 4,
   golden: 3,
+  inhib_respawn: 3,
   plates_fall: 2,
+  inhib_soon: 2,
   tower_down: 1,
 };
 
@@ -433,6 +436,32 @@ function playAnnouncerCue(cue, opts = {}) {
       S.powerSwell({ f0: 196, f1: 784, durMs: 380, gain: 0.082, bus: B });
       S.digital({ notes: [523.3, 659.3, 784, 1046.5, 1318.5], stepMs: 46, durMs: 210, type: 'triangle', gain: 0.064, delayMs: 120, bus: B });
       S.shimmerChord({ notes: [523.3, 784.0, 1046.5, 1568.0], durMs: 520, gain: 0.062, delayMs: 300, bus: B });
+      return true;
+
+    case 'inhib_down':
+      S.duckMusic(0.45, 980);
+      // Deploy Gate destroyed: heavy server power-down sweep + metallic crack + urgent triad
+      S.heavySlam({ subF0: 118, subF1: 38, durMs: 300, gain: 0.088, bus: B });
+      S.sweep(640, 140, 280, 'sawtooth', 0.068, null, 20, 6, B);
+      S.metallicCrack({ f0: 2200, f1: 720, durMs: 85, gain: 0.062, delayMs: 40, bus: B });
+      filteredTone({ freq: 293.7, durMs: 185, type: 'sawtooth', gain: 0.068, cutoff: 1800, cutoffEnd: 880, delayMs: 140, bus: B });
+      filteredTone({ freq: 349.2, durMs: 185, type: 'sawtooth', gain: 0.066, cutoff: 1900, cutoffEnd: 920, delayMs: 265, bus: B });
+      filteredTone({ freq: 440.0, durMs: 340, type: 'triangle', gain: 0.072, cutoff: 2600, delayMs: 390, bus: B });
+      return true;
+
+    case 'inhib_soon':
+      S.duckMusic(0.72, 480);
+      // Deploy Gate 15s reboot warning: crisp 2-note system-boot ping
+      S.tone(784.0, 110, 'triangle', 0.056, 3, null, 0, B);
+      S.tone(1046.5, 165, 'sine', 0.062, 3, null, 120, B);
+      return true;
+
+    case 'inhib_respawn':
+      S.duckMusic(0.56, 760);
+      // Deploy Gate restored: ascending harmonic server-boot chime
+      S.powerSwell({ f0: 220, f1: 660, durMs: 240, gain: 0.064, bus: B });
+      S.digital({ notes: [523.3, 659.3, 784.0, 1046.5], stepMs: 48, durMs: 185, type: 'triangle', gain: 0.060, delayMs: 70, bus: B });
+      S.shimmerChord({ notes: [523.3, 784.0, 1046.5], durMs: 360, gain: 0.052, delayMs: 240, bus: B });
       return true;
 
     default:
@@ -1247,6 +1276,44 @@ export const AudioManager = {
     S.shimmerChord({ notes: [523.3, 784.0, 1046.5, 1568.0], durMs: 360, gain: 0.052, detuneCents: 8, spatial, delayMs: 130, bus: B });
     S.tone(2093.0, 260, 'sine', 0.036, 6, spatial, 175, B);
   },
+  /**
+   * 5-sticker Office Emote SFX dispatcher ('mastery', 'lgtm', 'shipit', 'coffee', 'hotfix').
+   * Delegates 'mastery' to masteryEmote(level) and synthesizes distinct programmer-office cues for stickers.
+   */
+  officeEmote(kind = 'mastery', level = 1, spatial = null) {
+    if (kind === 'mastery') {
+      this.masteryEmote(level, spatial);
+      return;
+    }
+    if (!isAudible(spatial) || throttled('emote', 150)) return;
+    const B = 'sfx';
+    switch (kind) {
+      case 'lgtm':
+        // Crisp pneumatic rubber-stamp thump + bright emerald PR-approved triad
+        S.sweep(190, 72, 65, 'triangle', 0.085, spatial, 0, 2, B);
+        S.digital({ notes: [523.3, 784.0, 1046.5], stepMs: 42, durMs: 145, type: 'triangle', gain: 0.055, delayMs: 36, spatial, bus: B });
+        break;
+      case 'shipit':
+        // Ascending filtered rocket whoosh + celebratory deploy triad
+        S.whoosh({ f0: 420, f1: 3100, q: 2.6, durMs: 250, gain: 0.048, pink: true, spatial, bus: B });
+        S.digital({ notes: [587.3, 880.0, 1174.7, 1568.0], stepMs: 38, durMs: 180, type: 'triangle', gain: 0.056, delayMs: 28, spatial, bus: B });
+        break;
+      case 'coffee':
+        // Ceramic mug clink + soft rising steam hiss + cozy fifth
+        S.tone(1520, 95, 'sine', 0.052, 2, spatial, 0, B);
+        S.whoosh({ f0: 1800, f1: 3400, q: 1.8, durMs: 220, gain: 0.026, pink: true, spatial, bus: B });
+        S.digital({ notes: [440.0, 659.3], stepMs: 65, durMs: 170, type: 'sine', gain: 0.048, delayMs: 52, spatial, bus: B });
+        break;
+      case 'hotfix':
+        // Metallic wrench clank + urgent pager double-chirp
+        S.metallicCrack({ f0: 2150, f1: 820, durMs: 70, gain: 0.085, spatial, bus: B });
+        S.digital({ notes: [880.0, 1318.5, 880.0], stepMs: 48, durMs: 130, type: 'square', gain: 0.036, delayMs: 32, spatial, bus: B });
+        break;
+      default:
+        this.masteryEmote(level, spatial);
+        break;
+    }
+  },
   /** Outer tower Firewall Plate shatter: metallic armor-plate crack + bright gold coin clink. */
   plateBreak(spatial = null) {
     if (!isAudible(spatial) || throttled('plateBreak', 120)) return;
@@ -1282,5 +1349,49 @@ export const AudioManager = {
     S.whoosh({ f0: 260, f1: 3150, q: 2.8, durMs: 240, gain: 0.075, pink: true, spatial });
     S.sweep(280, 940, 215, 'sine', 0.055, spatial, 14, 8);
     S.tone(1174.7, 165, 'triangle', 0.042, 12, spatial, 92);
+  },
+  /** Freeze Frame (stasis) active: crystalline high-Q shimmer chord. */
+  itemStasis(spatial = null) {
+    if (!isAudible(spatial) || throttled('itemStasis', 200)) return;
+    const B = 'sfx';
+    S.noiseBurst({ durMs: 140, gain: 0.045, filterType: 'bandpass', f0: 2600, f1: 3800, q: 7.5, pink: false, attackMs: 4, spatial, bus: B });
+    S.sweep(1760, 2637, 260, 'triangle', 0.082, spatial, 0, 5, B);
+    S.tone(2637, 240, 'sine', 0.058, 6, spatial, 22, B);
+  },
+  /** Git Revert (cleanse) active: upward reverse-sweep rollback chime. */
+  itemCleanse(spatial = null) {
+    if (!isAudible(spatial) || throttled('itemCleanse', 200)) return;
+    const B = 'sfx';
+    S.whoosh({ f0: 520, f1: 2800, q: 3.2, durMs: 165, gain: 0.042, pink: false, spatial, bus: B });
+    S.digital({ notes: [440, 880, 1320], stepMs: 52, durMs: 120, type: 'triangle', gain: 0.078, spatial, bus: B });
+  },
+  /** Shadow Proxy (veil) active: filtered digital stealth cloak whoosh. */
+  itemVeil(spatial = null) {
+    if (!isAudible(spatial) || throttled('itemVeil', 200)) return;
+    const B = 'sfx';
+    S.noiseBurst({ durMs: 180, gain: 0.072, filterType: 'bandpass', f0: 900, f1: 320, q: 2.8, pink: true, attackMs: 6, spatial, bus: B });
+    S.sweep(640, 260, 155, 'sine', 0.042, spatial, 10, 6, B);
+  },
+  /** Precision / JIT Compiler critical hit: crisp transient crack + metallic punch. */
+  critHit(spatial = null) {
+    if (!isAudible(spatial) || throttled('critHit', 110)) return;
+    const B = 'sfx';
+    const j = jitter(0.05);
+    S.noiseBurst({ durMs: 35, gain: 0.088, filterType: 'bandpass', f0: 3200 * j, f1: 1800, q: 4.0, pink: false, attackMs: 1, spatial, bus: B });
+    S.sweep(520 * j, 180, 75, 'sawtooth', 0.078, spatial, 0, 2, B);
+  },
+  /** Anti-shield shatter break: high glass-crack burst + descending tone. */
+  shieldBreak(spatial = null) {
+    if (!isAudible(spatial) || throttled('shieldBreak', 160)) return;
+    const B = 'sfx';
+    S.noiseBurst({ durMs: 95, gain: 0.092, filterType: 'bandpass', f0: 2800, f1: 1200, q: 5.0, pink: false, attackMs: 1, spatial, bus: B });
+    S.sweep(780, 310, 130, 'triangle', 0.076, spatial, 12, 3, B);
+  },
+  /** 3D gold coin collection arrival ping: bright dual-note metallic coin chime. */
+  coinCollect(spatial = null) {
+    if (!isAudible(spatial) || throttled('coinCollect', 180)) return;
+    const B = 'sfx';
+    S.tone(1318.5, 45, 'sine', 0.068, 2, spatial, 0, B);
+    S.tone(1760.0, 95, 'triangle', 0.074, 2, spatial, 38, B);
   },
 };

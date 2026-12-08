@@ -1062,7 +1062,8 @@ function evalDeath(p, s) {
 
 function parseCCFromBuffs(buffs) {
   if (!buffs || typeof buffs !== 'string') return '';
-  if (buffs.includes('cc:airborne') || buffs.includes('cc:knockup')) return 'knockup';
+  const hasAir = buffs === 'cc:air' || buffs.startsWith('cc:air,') || buffs.endsWith(',cc:air') || buffs.includes(',cc:air,');
+  if (hasAir || buffs.includes('cc:airborne') || buffs.includes('cc:knockup')) return 'knockup';
   if (buffs.includes('cc:stun') || buffs.includes('cc:suppress')) return 'stun';
   if (buffs.includes('cc:fear')) return 'fear';
   if (buffs.includes('cc:charm')) return 'charm';

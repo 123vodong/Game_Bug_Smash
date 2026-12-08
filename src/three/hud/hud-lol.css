@@ -3121,3 +3121,233 @@ body.bs-low-fx #bsh-root .bsh-bar.mp,
 #bsh-root.bsh-low-fx .bsh-bar.mp {
   border-color: var(--steel-line);
 }
+
+/* ======================= Custom Saved Item Sets Editor ======================= */
+#bsh-root .bsx-rec-acts {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#bsh-root .bsx-cset-tag {
+  padding: 1px 6px;
+  font: 800 9px/1.25 Consolas, monospace;
+  letter-spacing: 0.08em;
+  color: #fde68a;
+  background: rgba(200, 155, 60, 0.24);
+  border: 1px solid rgba(240, 213, 138, 0.65);
+  border-radius: 2px;
+}
+#bsh-root .bsx-cset-btn,
+#bsh-root .bsx-cset-rst,
+#bsh-root .bsx-cset-done {
+  min-height: 24px;
+  padding: 3px 8px;
+  font: 700 10px/1 Consolas, monospace;
+  letter-spacing: 0.06em;
+  border-radius: 3px;
+  cursor: pointer;
+  pointer-events: auto;
+  border: 1px solid rgba(200, 155, 60, 0.55);
+  background: rgba(12, 24, 36, 0.92);
+  color: var(--gold-hi);
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+#bsh-root .bsx-cset-btn:hover,
+#bsh-root .bsx-cset-done:hover {
+  border-color: var(--gold-hi);
+  background: rgba(24, 42, 58, 0.96);
+}
+#bsh-root .bsx-cset-btn.on,
+#bsh-root .bsx-cset-done {
+  color: var(--ink-0);
+  background: linear-gradient(180deg, var(--gold-hi), var(--gold));
+  border-color: #fff6d6;
+}
+#bsh-root .bsx-cset-rst {
+  border-color: rgba(255, 94, 94, 0.52);
+  color: #fca5a5;
+  background: rgba(44, 14, 18, 0.88);
+}
+#bsh-root .bsx-cset-rst:hover {
+  border-color: #ff6b6b;
+  background: rgba(74, 20, 26, 0.94);
+}
+#bsh-root .bsx-cset-editor {
+  margin-bottom: 10px;
+  padding: 8px 9px;
+  background: linear-gradient(160deg, rgba(16, 30, 44, 0.95), rgba(7, 13, 21, 0.98));
+  border: 1px solid rgba(200, 155, 60, 0.5);
+  border-radius: 5px;
+}
+#bsh-root .bsx-cset-ehd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+  font: 700 10.5px/1.2 Consolas, monospace;
+  letter-spacing: 0.07em;
+  color: var(--gold-hi);
+}
+#bsh-root .bsx-cset-ehd small {
+  color: var(--text-dim);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+#bsh-root .bsx-cset-eacts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+#bsh-root .bsx-cset-slots {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+}
+#bsh-root .bsx-cset-slot {
+  position: relative;
+  min-height: 76px;
+  padding: 5px 4px 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  background: rgba(7, 14, 22, 0.94);
+  border: 1px solid rgba(90, 132, 152, 0.55);
+  border-radius: 4px;
+  text-align: center;
+}
+#bsh-root .bsx-cset-slot.empty {
+  border-style: dashed;
+  border-color: rgba(90, 132, 152, 0.34);
+  background: rgba(6, 11, 18, 0.62);
+  justify-content: center;
+}
+#bsh-root .bsx-cset-idx {
+  position: absolute;
+  top: 2px;
+  left: 4px;
+  font: 800 8.5px/1 Consolas, monospace;
+  color: #7c94a6;
+}
+#bsh-root .bsx-cset-ico {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  background: radial-gradient(circle at 50% 35%, #162838, #060b12 85%);
+  border: 1px solid rgba(200, 155, 60, 0.45);
+}
+#bsh-root .bsx-cset-nm {
+  max-width: 100%;
+  font: 600 9.5px/1.15 "Segoe UI", system-ui, sans-serif;
+  color: #e2edf5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#bsh-root .bsx-cset-slot.empty .bsx-cset-nm {
+  color: #6b8192;
+  font: 600 9px/1.15 Consolas, monospace;
+}
+#bsh-root .bsx-cset-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+#bsh-root .bsx-cset-mv,
+#bsh-root .bsx-cset-rm {
+  min-width: 18px;
+  height: 16px;
+  padding: 0 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font: 800 9px/1 Consolas, monospace;
+  border-radius: 2px;
+  cursor: pointer;
+  pointer-events: auto;
+  background: rgba(15, 31, 46, 0.94);
+  border: 1px solid rgba(90, 132, 152, 0.55);
+  color: #cde0ec;
+}
+#bsh-root .bsx-cset-mv:hover {
+  border-color: var(--cyan);
+  color: #ffffff;
+}
+#bsh-root .bsx-cset-mv:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+#bsh-root .bsx-cset-rm {
+  border-color: rgba(255, 94, 94, 0.55);
+  color: #fca5a5;
+  background: rgba(48, 12, 18, 0.92);
+}
+#bsh-root .bsx-cset-rm:hover {
+  border-color: #ff6b6b;
+  color: #ffffff;
+}
+#bsh-root .bsx-hero-btns {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  flex-shrink: 0;
+}
+#bsh-root .bsx-cset-add {
+  min-height: 24px;
+  padding: 3px 8px;
+  font: 700 9.5px/1 Consolas, monospace;
+  letter-spacing: 0.05em;
+  border-radius: 3px;
+  cursor: pointer;
+  pointer-events: auto;
+  color: #a5f3fc;
+  background: rgba(8, 36, 48, 0.92);
+  border: 1px solid rgba(10, 200, 185, 0.62);
+}
+#bsh-root .bsx-cset-add:hover {
+  border-color: #5eead4;
+  background: rgba(12, 54, 68, 0.96);
+}
+#bsh-root .bsx-cset-add.on {
+  color: #fde68a;
+  background: rgba(66, 48, 12, 0.92);
+  border-color: rgba(240, 213, 138, 0.72);
+}
+#bsh-root .bsx-cset-add:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+@media (max-width: 760px) {
+  #bsh-root .bsx-cset-slots {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* ======================= Touch Emote Wheel Drag States ======================= */
+#bsh-root.bsx-touch .bsx-umastery.is-drag {
+  border-color: #facc15;
+  box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.48), 0 0 16px rgba(250, 204, 21, 0.52);
+}
+#bsh-root.bsx-touch .bsx-umastery.is-cancel {
+  border-color: #ff5e5e;
+  background: radial-gradient(circle at 50% 30%, rgba(112, 20, 30, 0.96), rgba(34, 8, 12, 0.98));
+}
+
+/* ======================= Low-FX Overrides for Emote & Bounty Widgets ======================= */
+body.bs-low-fx #bsh-root .bs-ew-slot,
+#bsh-root.bsh-low-fx .bs-ew-slot,
+body.bs-low-fx #bsh-root .bs-ew-cancel,
+#bsh-root.bsh-low-fx .bs-ew-cancel,
+body.bs-low-fx #bsh-root #bs-dps-meter,
+#bsh-root.bsh-low-fx #bs-dps-meter {
+  transition: none !important;
+  box-shadow: none !important;
+}

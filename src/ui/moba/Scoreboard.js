@@ -11,13 +11,13 @@
 // Two team columns (🚀 Startup | 🏢 MegaCorp) — rows ordered top → jungle → mid →
 // bot → support; the local player's row is gold, bots get 🤖, the dead are dimmed.
 // Not interactive (clicks pass through to the battlefield). Screen-pinned, depth 88.
-import { CHAMPIONS } from '../../../shared/moba/champions.js';
+import { CHAMPIONS, parseKitTags } from '../../../shared/moba/champions.js';
 import { SPELLS } from '../../../shared/moba/spells.js';
 import { portraitKey } from '../../entities/moba/looks.js';
 import { ITEMS } from '../../../shared/moba/items.js';
 import { AUGMENTS } from '../../../shared/moba/augments.js';
 import { t } from '../../core/I18n.js';
-import { TEAM_INFO, TEAM_SIZE, INVENTORY_SLOTS } from '../../../shared/moba/rules.js';
+import { TEAM_INFO, TEAM_SIZE, INVENTORY_SLOTS, parseBounties } from '../../../shared/moba/rules.js';
 import {
   FONT_TITLE, FONT_MONO, FONT_UI, pin, drawPanel, fillRR, strokeRR, slotAt, fmtGold, laneRank, clipName,
 } from './uiKit.js';
@@ -153,6 +153,10 @@ export class Scoreboard {
     const name = s.add.text(C.name, 16, '', {
       fontFamily: FONT_UI, fontSize: 14, fontStyle: 'bold', color: '#ffffff', padding: { y: 2 },
     }).setOrigin(0, 0.5);
+    const bounty = s.add.text(C.name + 112, 16, '', {
+      fontFamily: FONT_MONO, fontSize: 10, fontStyle: 'bold', color: '#ffd23f',
+      backgroundColor: '#3a2906', padding: { x: 4, y: 1 },
+    }).setOrigin(0, 0.5).setVisible(false);
     const sub = s.add.text(C.name, 35, '', { fontFamily: FONT_MONO, fontSize: 11, color: '#8fa3bf' }).setOrigin(0, 0.5);
     const lv = s.add.text(C.lv, mid, '', { fontFamily: FONT_TITLE, fontSize: 16, color: '#ffffff' }).setOrigin(0.5);
     const kda = s.add.text(C.kda, mid, '', {
@@ -176,9 +180,9 @@ export class Scoreboard {
       fontFamily: FONT_MONO, fontSize: 12, color: '#4a5a72',
     }).setOrigin(0, 0.5);
     const cells = [portrait, emoji, name, sub, lv, kda, cs, gold, ig];
-    c.add([bg, ...cells, ...itemObjs, pimg, dead, empty]);
+    c.add([bg, ...cells, bounty, ...itemObjs, pimg, dead, empty]);
     this._body.add(c);
-    return { c, bg, emoji, pimg, pkey: null, dead, name, sub, lv, kda, cs, gold, items, cells, empty, look: '' };
+    return { c, bg, emoji, pimg, pkey: null, dead, name, bounty, sub, lv, kda, cs, gold, items, cells, empty, look: '' };
   }
 
   // ───────────────────────── render ─────────────────────────
@@ -191,6 +195,7 @@ export class Scoreboard {
     if (st) {
       // v4 §3.2b: rows come from the never-view-filtered `scores` (enemies hidden in bushes are
       // REMOVED from `champions`); fall back to champions (offline sim / older server).
+      const bounties = parseBounties(st);
       const scores = st.scores, champs = st.champions;
       if (scores && typeof scores.forEach === 'function' && (scores.size ?? 1) > 0) {
         const goldSeen = this._goldSeen || (this._goldSeen = new Map());
@@ -198,17 +203,24 @@ export class Scoreboard {
           if (!sc || !teams[sc.team]) return;
           const live = champs?.get?.(key);
           if (live && Number.isFinite(live.gold)) goldSeen.set(key, live.gold);   // gold is not in scores
+          const kitBounty = live?.buffs ? (Number(parseKitTags(live.buffs).bounty) || 0) : 0;
           teams[sc.team].push({
             key, ch: {
               team: sc.team, champ: sc.champ, name: sc.name, isBot: sc.isBot, level: sc.level, kills: sc.kills,
               deaths: sc.deaths, assists: sc.assists, cs: sc.cs, items: sc.items, dead: sc.dead,
               spellD: sc.spellD, spellF: sc.spellF, gold: goldSeen.has(key) ? goldSeen.get(key) : null, rank: sc.rank || '',
               augments: typeof sc.augmentsCsv === 'string' ? (sc.augmentsCsv ? sc.augmentsCsv.split(',') : []) : sc.augments,
+              bounty: bounties[key] || kitBounty || 0,
             }
           });
         });
       } else {
-        champs?.forEach?.((ch, key) => { if (ch && teams[ch.team]) teams[ch.team].push({ key, ch }); });
+        champs?.forEach?.((ch, key) => {
+          if (ch && teams[ch.team]) {
+            const kitBounty = ch.buffs ? (Number(parseKitTags(ch.buffs).bounty) || 0) : 0;
+            teams[ch.team].push({ key, ch: { ...ch, bounty: bounties[key] || kitBounty || 0 } });
+          }
+        });
       }
       st.structures?.forEach?.((s) => {
         if (s && s.kind === 'tower' && s.alive && towers[s.team] !== undefined) towers[s.team]++;
@@ -250,6 +262,7 @@ export class Scoreboard {
       for (const o of r.cells) o.setVisible(!!ch);
       if (!ch) {
         r.pimg.setVisible(false);
+        if (r.bounty) r.bounty.setVisible(false);
         for (let k = 0; k < r.items.length; k++) {
           r.items[k].img.setVisible(false);
           r.items[k].txt.setVisible(false);
@@ -267,6 +280,14 @@ export class Scoreboard {
     r.pimg.setVisible(!!pk);
     r.emoji.setVisible(!pk);
     r.name.setText(`${ch.isBot ? '🤖 ' : ''}${clipName(ch.name || '?', 14)}`).setColor(isMe ? '#ffd23f' : '#ffffff');
+    if (r.bounty) {
+      const bGold = Number(ch.bounty) || 0;
+      if (bGold > 0) {
+        r.bounty.setText(`+${bGold}g`).setX(Math.min(C.lv - 44, C.name + Math.min(116, (r.name.width || 80) + 6))).setVisible(true);
+      } else {
+        r.bounty.setVisible(false);
+      }
+    }
     const sp = [ch.spellD, ch.spellF].map((id) => SPELLS[id]?.icon || '').join('');   // v3 summoner spells
     // Pass 2 RP-13: rank badge (humans) after the champion line
     const rk = !ch.isBot && ch.rank ? `  ·  ${ch.rank}` : '';

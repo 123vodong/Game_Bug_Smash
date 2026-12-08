@@ -141,7 +141,12 @@ export class ChampionView {
     this._hat = null;
     this.hatT = scene.add.text(0, BAR_Y - 40, '', { fontSize: 20, padding: { y: 4 } }).setOrigin(0.5).setVisible(false);
     this._setHat(ch.hat);
-    over.push(this.lvBg, this.lvText, this.name, this.status, this.stunFx, this.hatT, this.ccIcon);
+    this._bounty = 0;
+    this.bountyBadge = scene.add.text(BAR_W / 2 + 12, BAR_Y - 17, '', {
+      fontFamily: FONT, fontSize: 10, fontStyle: 'bold', color: '#ffd23f',
+      backgroundColor: '#2a1d04', padding: { x: 4, y: 1 }, stroke: '#000', strokeThickness: 2,
+    }).setOrigin(0, 0.5).setVisible(false);
+    over.push(this.lvBg, this.lvText, this.name, this.bountyBadge, this.status, this.stunFx, this.hatT, this.ccIcon);
     c.add(parts);
     this.ov = scene.add.container(ch.x, ch.y, over).setDepth(OVERLAY_DEPTH);
     this._setPose('idle');
@@ -187,6 +192,13 @@ export class ChampionView {
   _applyKit(tags) {
     const k = parseKitTags(this._buffs);
     this._kit = k;
+    const bounty = Number(k.bounty) || 0;
+    if (bounty !== this._bounty) {
+      this._bounty = bounty;
+      if (this.bountyBadge) {
+        this.bountyBadge.setText(bounty > 0 ? `+${bounty}g` : '').setVisible(bounty > 0);
+      }
+    }
     const st = this.def.kit?.stance?.affectsSkills || this.def.kit?.stance?.forced ? (STANCE_TINT[k.stance] ?? null) : null;
     this._b2?.apply(k);
     this._b3?.apply(k);
@@ -531,9 +543,9 @@ export class ChampionView {
     tw.add({ targets: this.ov, alpha: aOv, duration: ms, ease: 'Sine.easeOut' });
   }
 
-  /** Body tint: slow (blue) beats bush (leaf); none otherwise. */
+  /** Body tint: stasis (gold) > CC > slow (blue) > bush (leaf) > stance. */
   _applyTint() {
-    const t = this._ccTint ?? (this.slowed ? SLOW_TINT : (this.hidden ? LEAF_TINT : this._stanceTint));
+    const t = this._stasis ? 0xffd23f : (this._ccTint ?? (this.slowed ? SLOW_TINT : (this.hidden ? LEAF_TINT : this._stanceTint)));
     for (const o of [this.sprite, ...this._costumeImgs]) { if (t != null) o.setTint(t); else o.clearTint(); }
     this.light.setAlpha(this.hidden ? 0.1 : 0.26);
   }
@@ -624,6 +636,25 @@ export class ChampionView {
     this.spellBubble?.setVisible(tags.includes('spellshield'));
     this.silenceFx?.setVisible(tags.includes('silenced'));
     this._stealth = tags.includes('stealth');
+    const nextStasis = tags.includes('stasis');
+    const nextGrievous = tags.includes('grievous');
+    const nextLastStand = tags.includes('lastStand');
+    if (nextStasis !== !!this._stasis) {
+      this._stasis = nextStasis;
+      this._applyTint();
+    }
+    this._grievous = nextGrievous;
+    if (nextGrievous && !this._grievousMark && this.scene?.add) {
+      const gm = this.scene.add.text(0, -148, '-HEAL', {
+        fontFamily: FONT, fontSize: '11px', fontStyle: 'bold',
+        color: '#ff4d6a', backgroundColor: '#1c060c', padding: { x: 4, y: 1 },
+        stroke: '#000000', strokeThickness: 2,
+      }).setOrigin(0.5);
+      this.ov?.add?.(gm);
+      this._grievousMark = gm;
+    }
+    if (this._grievousMark) this._grievousMark.setVisible(nextGrievous);
+    this._lastStand = nextLastStand;
     this._bodyA = -1; // body alpha (stealth / untargetable / ghost dash) is re-applied in update()
     this._applyCc(parseCcTags(str));
     applyB1(this, this._kit, this._ccList);
@@ -633,6 +664,8 @@ export class ChampionView {
       color = t === 'deadline' ? 0xff5a2a : (resolveSkill(this.def, t, parseKitTags(str).stance)?.color ?? 0xffffff);
       break;
     }
+    if (color == null && nextStasis) color = 0xffd23f;
+    else if (color == null && nextLastStand) color = 0xff9800;
     this._auraColor = color;
     if (color == null) { this.aura.setVisible(false); return; }
     this.aura.setStrokeStyle(4, color, 0.95).setFillStyle(color, 0.12).setVisible(true);

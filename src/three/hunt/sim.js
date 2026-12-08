@@ -1,9 +1,12 @@
 // HuntSim — Phaser-free port of the SP campaign (HuntScene + Hunter + Bug + BugSpawner + SkillManager).
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
 // Injected clock: the sim owns `now` (ms) and advances it only in update(dtMs). Injected rng for tests.
 // Playfield is the classic 1280x720 px space (mirrors Phaser scale; the view maps px -> world).
-// Events (sim.on(name, fn)): smash{bug,killed,dmg}, kill{bug,score,combo,tier,tierUp}, combo{combo,tier,mult},
-//   comboEnd, pickupSpawn{pickup}, pickup{pickup,def}, pickupExpire{pickup}, skillEnd{id}, bugHide{bug}, bugRespawn{bug},
-//   glitch{bug,from,to}, extraBug{bug}, coach{step,line}, coachEnd, clockRelease, tick{sec}, warn{sec}, win{...}, lose{...}.
+// Events (sim.on(name, fn)): smash{bug,killed,dmg,fromNova}, kill{bug,score,gain,combo,mult,tier,tierUp,fromNova},
+//   combo{combo,tier,mult,x,y}, comboEnd, pickupSpawn{pickup}, pickup{pickup,def,blocked}, pickupExpire{pickup},
+//   skillEnd{id}, bugHide{bug}, bugRespawn{bug}, glitch{bug,from,to}, extraBug{bug}, coach{step,line}, coachEnd,
+//   clockRelease, tick{sec}, warn{sec}, win{...}, lose{...}, perkOffer{wave,choices}, perkPicked{perk,id,stacks},
+//   perkProc{perk,...}, waveClear{wave,wavesCleared,waveBonus,timeAdd}, waveStart{wave,totalBugs}.
 import { BUGS } from '../../data/bugs.js';
 import { SKILLS, SKILL_IDS } from '../../data/skills.js';
 import { LEVELS, TOTAL_LEVELS, starsFor } from '../../data/levels.js';
@@ -20,6 +23,54 @@ const FLEE_RADIUS = 260, PANIC_RADIUS = 110, WANDER_MS = 1500, SMASH_COOLDOWN_MS
 const BASE_HIDDEN_MS = 3500, MIN_HIDDEN_MS = 1100;
 const PICKUP_LIFE_MS = 12000, PICKUP_RADIUS = 20;
 const COMBO_WINDOW_MS = 1500, CLOCK_HOLD_MAX_MS = 6000;
+const ENDLESS_START_MS = 45000, ENDLESS_CAP_MS = 65000, ENDLESS_WAVE_ADD_MS = 22000;
+const DASH_DUR_MS = 260, DASH_CD_MS = 2200, DASH_SPEED_MUL = 1.6;
+const DUCK_SHIELD_MS = 3000, DUCK_SHIELD_SPEED = 1.15;
+const MAGNET_PULL_SPEED = 420;
+
+export const HUNT_PERKS = {
+  overclock_swing: {
+    id: 'overclock_swing',
+    name: 'Overclock Swing',
+    tag: '+DAMAGE & REACH',
+    color: 0xff9800,
+    maxStacks: 3,
+    desc: '+1 smash damage and +35% laptop swing radius per stack.',
+  },
+  caffeine_dash: {
+    id: 'caffeine_dash',
+    name: 'Caffeine Dash',
+    tag: 'SPEED & BURST DASH',
+    color: 0x22d3ee,
+    maxStacks: 3,
+    desc: '+22% move speed and holding smash triggers a burst dash (2.2s CD).',
+  },
+  debugger_nova: {
+    id: 'debugger_nova',
+    name: 'Debugger Nova',
+    tag: 'AOE SHOCKWAVE',
+    color: 0xb084ff,
+    maxStacks: 3,
+    desc: 'Every 4th bug kill triggers a violet shockwave damaging nearby bugs.',
+  },
+  rubber_duck_shield: {
+    id: 'rubber_duck_shield',
+    name: 'Rubber Duck Shield',
+    tag: 'DEBUFF BLOCK & COMBO+',
+    color: 0xffd23f,
+    maxStacks: 3,
+    desc: 'Blocks Intern Bot debuffs into a speed boost, +450ms combo window, +5s wave bonus.',
+  },
+  turbo_coffee: {
+    id: 'turbo_coffee',
+    name: 'Turbo Coffee',
+    tag: 'LOOT MAGNET & SCORE+',
+    color: 0x7ed957,
+    maxStacks: 3,
+    desc: '-18% pickup spawn time, +65px pickup magnet range, and +0.25x score multiplier.',
+  },
+};
+export const HUNT_PERK_IDS = Object.keys(HUNT_PERKS);
 
 export class Emitter {
   constructor() { this._h = {}; }
@@ -28,56 +79,169 @@ export class Emitter {
   emit(n, p) { const a = this._h[n]; if (a) for (const f of a.slice()) f(p); }
 }
 
-export function comboMult(c) { return c >= 10 ? 3 : c >= 5 ? 2 : c >= 3 ? 1.5 : 1; }
-export function comboTier(c) { return c >= 10 ? 3 : c >= 5 ? 2 : c >= 3 ? 1 : 0; }
-export function comboColor(c) { return c >= 10 ? '#ff5252' : c >= 5 ? '#ff9800' : c >= 3 ? '#ffd23f' : '#ffffff'; }
+export function comboMult(c) { return c >= 15 ? 4 : c >= 10 ? 3 : c >= 5 ? 2 : c >= 3 ? 1.5 : 1; }
+export function comboTier(c) { return c >= 15 ? 4 : c >= 10 ? 3 : c >= 5 ? 2 : c >= 3 ? 1 : 0; }
+export function comboColor(c) { return c >= 15 ? '#e879f9' : c >= 10 ? '#ff5252' : c >= 5 ? '#ff9800' : c >= 3 ? '#ffd23f' : '#ffffff'; }
+export function comboLabel(c) { return c >= 15 ? 'OVERCLOCK FRENZY' : c >= 10 ? '10X ENGINEER' : c >= 5 ? 'FLOW STATE' : c >= 3 ? 'HOT STREAK' : ''; }
 
 export class HuntSim extends Emitter {
-  /** @param {{levelIndex?:number, rng?:()=>number, flags?:{get(k):any,set(k,v):void}, touch?:boolean}} o */
+  /** @param {{levelIndex?:number, rng?:()=>number, flags?:{get(k):any,set(k,v):void}, touch?:boolean, endless?:boolean, initialPerks?:Record<string,number>|null, waveOffset?:number}} o */
   constructor(o = {}) {
     super();
+    this.endless = !!o.endless;
     let idx = o.levelIndex ?? 0;
     idx = Math.max(0, Math.min(TOTAL_LEVELS - 1, idx | 0));
     this.levelIndex = idx;
-    this.level = LEVELS[idx];
     this.rng = o.rng || Math.random;
     this.flags = o.flags || null;
     this.touch = !!o.touch;
     this.now = 0;
-    this.state = 'playing'; // 'playing' | 'won' | 'lost'
+    this.state = 'playing'; // 'playing' | 'perk_pick' | 'won' | 'lost'
     this.score = 0;
-    this.timeLeftMs = this.level.timeLimitMs;
-    this.deadlineProgress = 0;
-    this.combo = 0; this.comboTimeoutMs = 0;
-    this.hunter = { x: W / 2, y: H / 2, vx: 0, vy: 0, tx: W / 2, ty: H / 2, speedMul: 1, facingLeft: false, pose: 'idle', smashUntil: 0 };
+    this.wave = 1 + Math.max(0, o.waveOffset | 0);
+    this.wavesCleared = 0;
+    this.waveBugs = 0;
+    this.perks = {};
+    if (o.initialPerks && typeof o.initialPerks === 'object') {
+      for (const [id, raw] of Object.entries(o.initialPerks)) {
+        const def = HUNT_PERKS[id];
+        if (!def) continue;
+        const n = Math.max(0, Math.min(def.maxStacks, raw | 0));
+        if (n > 0) this.perks[id] = n;
+      }
+    }
+    this.pendingPerkOffer = null;
+    this._novaKillCount = 0;
+    this._dashReadyAt = 0;
+    this._dashUntil = 0;
+
+    this.combo = 0; this.bestCombo = 0; this.comboTimeoutMs = 0; this.comboWindowMs = COMBO_WINDOW_MS;
+    this.smashReach = PLAYER_RADIUS;
+    this.hunter = { x: W / 2, y: H / 2, vx: 0, vy: 0, tx: W / 2, ty: H / 2, speedMul: 1, facingLeft: false, pose: 'idle', smashUntil: 0, dashing: false };
     this.hold = false; this._pressAt = 0;
-    this.bugs = []; this.totalSpawned = 0; this.totalKilled = 0;
+    this.bugs = []; this.totalSpawned = 0; this.totalKilled = 0; this.totalBugs = 0;
     this.pickups = []; this.effects = {}; this._extraBugOnHit = 0; this._nid = 1;
     this.result = null; this.failMessage = null; this.talk = null;
+    this.deadlineProgress = 0;
 
-    this.totalBugs = Object.values(this.level.wave).reduce((s, n) => s + n, 0);
-    this._spawnWave(this.level.wave);
-    const tut = this.level.tutorialBugs;
-    if (tut && tut.count > 0) for (const b of this.bugs.slice(0, tut.count)) if (b.maxHp < tut.hp) { b.maxHp = tut.hp; b.hp = tut.hp; }
-
-    // Timers (Phaser time events): skills every N ms starting at (N - 5000); glitch every 12 s starting at 6 s.
-    const sk = this.level.skillSpawnEveryMs ?? 8000;
-    this._skillEvery = sk; this._nextSkillAt = Math.max(0, sk - 5000);
-    this._glitch = this.level.gimmick === 'glitchRelocate'; this._nextGlitchAt = 6000;
+    if (this.endless) {
+      this.level = {
+        id: 'endless', world: 0, name: `Endless · Wave ${this.wave}`,
+        timeLimitMs: ENDLESS_START_MS, bugHpMul: 1, bugSpeedMul: 1, skillSpawnEveryMs: 7200, wave: {},
+      };
+      this.timeLeftMs = ENDLESS_START_MS;
+      this._baseSkillEvery = this.level.skillSpawnEveryMs;
+      this._glitch = false;
+      this._nextGlitchAt = 6000;
+      this._recalcPerkMods();
+      this._nextSkillAt = Math.max(0, this._skillEvery - 5000);
+      this._spawnEndlessWave(this.wave);
+    } else {
+      this.level = LEVELS[idx];
+      this.timeLeftMs = this.level.timeLimitMs;
+      this.totalBugs = Object.values(this.level.wave).reduce((s, n) => s + n, 0);
+      this.waveBugs = this.totalBugs;
+      this._spawnWave(this.level.wave);
+      const tut = this.level.tutorialBugs;
+      if (tut && tut.count > 0) for (const b of this.bugs.slice(0, tut.count)) if (b.maxHp < tut.hp) { b.maxHp = tut.hp; b.hp = tut.hp; }
+      this._baseSkillEvery = this.level.skillSpawnEveryMs ?? 8000;
+      this._recalcPerkMods();
+      this._nextSkillAt = Math.max(0, this._skillEvery - 5000);
+      this._glitch = this.level.gimmick === 'glitchRelocate';
+      this._nextGlitchAt = 6000;
+    }
 
     // Coach (1-1): move -> HOLD -> AI tools; the clock waits for the first kill (or 6 s).
     this.coach = null; this.clockHeld = false; this._heldMs = 0; this._lastKey = null;
-    if (idx === 0 && !(this.flags && this.flags.get('coachCampaign'))) this._startCoach();
+    if (!this.endless && idx === 0 && !(this.flags && this.flags.get('coachCampaign'))) this._startCoach();
     this._lastSecond = Math.ceil(this.timeLeftMs / 1000); this._warned = new Set();
     this.lastKill = null;
+  }
+
+  // ------------------------------------------------------------ perks & combo helpers
+  perkStacks(id) { return this.perks[id] || 0; }
+  comboProgress() {
+    if (this.combo <= 0) return 0;
+    return Math.max(0, Math.min(1, this.comboTimeoutMs / Math.max(1, this.comboWindowMs)));
+  }
+  effectiveComboMult() {
+    return comboMult(this.combo) + 0.25 * this.perkStacks('turbo_coffee');
+  }
+  _recalcSpeedMul() {
+    let mul = 1 + 0.22 * this.perkStacks('caffeine_dash');
+    for (const id of Object.keys(this.effects)) {
+      const m = this.effects[id].modifiers;
+      if (m.speedBoost) mul *= m.speedBoost;
+      if (m.slowPlayer) mul *= m.slowPlayer;
+    }
+    this.hunter.speedMul = mul;
+  }
+  _recalcPerkMods() {
+    this.smashReach = PLAYER_RADIUS * (1 + 0.35 * this.perkStacks('overclock_swing'));
+    this.comboWindowMs = COMBO_WINDOW_MS + 450 * this.perkStacks('rubber_duck_shield');
+    const tc = this.perkStacks('turbo_coffee');
+    this._skillEvery = Math.round(this._baseSkillEvery * Math.max(0.45, 1 - 0.18 * tc));
+    if (typeof this._nextSkillAt === 'number' && this._nextSkillAt > this.now + this._skillEvery) {
+      this._nextSkillAt = this.now + this._skillEvery;
+    }
+    this._recalcSpeedMul();
+  }
+  _eligiblePerks() {
+    return HUNT_PERK_IDS.filter((id) => this.perkStacks(id) < HUNT_PERKS[id].maxStacks);
+  }
+  triggerPerkOffer() {
+    const pool = this._eligiblePerks();
+    if (!pool.length) return null;
+    const shuffled = pool.slice();
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rng() * (i + 1));
+      const tmp = shuffled[i]; shuffled[i] = shuffled[j]; shuffled[j] = tmp;
+    }
+    const choices = shuffled.slice(0, Math.min(3, shuffled.length)).map((id) => ({
+      ...HUNT_PERKS[id],
+      stacks: this.perkStacks(id),
+      nextStacks: this.perkStacks(id) + 1,
+    }));
+    this.state = 'perk_pick';
+    this.hold = false;
+    this.pendingPerkOffer = choices;
+    const waveNum = this.endless ? this.wavesCleared : (this.levelIndex + 1);
+    this.emit('perkOffer', { wave: waveNum, choices });
+    return choices;
+  }
+  pickPerk(perkId) {
+    if (this.state !== 'perk_pick') return false;
+    const def = HUNT_PERKS[perkId];
+    if (!def || this.perkStacks(perkId) >= def.maxStacks) return false;
+    this.perks[perkId] = this.perkStacks(perkId) + 1;
+    const stacks = this.perks[perkId];
+    this._recalcPerkMods();
+    this.pendingPerkOffer = null;
+    this.state = 'playing';
+    this.emit('perkPicked', { perk: def, id: perkId, stacks });
+    if (this.endless && this.totalKilled >= this.totalBugs) {
+      const count = this._spawnEndlessWave(this.wave + 1);
+      this.emit('waveStart', { wave: this.wave, totalBugs: count });
+    }
+    return true;
   }
 
   // ------------------------------------------------------------ input
   setTarget(x, y) { if (this.state !== 'playing') return; this.hunter.tx = x; this.hunter.ty = y; }
   setHold(on) {
-    if (on && !this.hold) this._pressAt = this.now;
-    if (!on && this.hold) this._onRelease();
-    this.hold = !!on;
+    const want = !!on;
+    if (want && !this.hold) {
+      this._pressAt = this.now;
+      const dashStacks = this.perkStacks('caffeine_dash');
+      if (this.state === 'playing' && dashStacks > 0 && this.now >= this._dashReadyAt) {
+        this._dashUntil = this.now + DASH_DUR_MS;
+        this._dashReadyAt = this.now + DASH_CD_MS;
+        this.hunter.dashing = true;
+        this.emit('perkProc', { perk: 'caffeine_dash', x: this.hunter.x, y: this.hunter.y, stacks: dashStacks });
+      }
+    }
+    if (!want && this.hold) this._onRelease();
+    this.hold = want;
   }
 
   // ------------------------------------------------------------ spawning
@@ -91,6 +255,33 @@ export class HuntSim extends Emitter {
   _spawnWave(cfg) {
     for (const [id, n] of Object.entries(cfg)) for (let i = 0; i < n; i++) { const [x, y] = this._edgePos(); this.spawnBug(id, x, y); }
   }
+  _spawnEndlessWave(waveNum) {
+    this.bugs = this.bugs.filter((b) => b.alive);
+    this.wave = waveNum;
+    this.level.name = `Endless · Wave ${waveNum}`;
+    this.level.bugHpMul = 1 + Math.max(0, waveNum - 3) * 0.12;
+    this.level.bugSpeedMul = 1 + Math.min(0.65, (waveNum - 1) * 0.05);
+    this._glitch = waveNum >= 4;
+    this._baseSkillEvery = Math.max(3800, 7200 - (waveNum - 1) * 280);
+    this._recalcPerkMods();
+
+    const pool = ['bug-null', 'bug-ladybug', 'bug-beetle'];
+    if (waveNum >= 2) pool.push('bug-race');
+    if (waveNum >= 3) pool.push('bug-toxic');
+    if (waveNum >= 4) pool.push('bug-scarab');
+    if (waveNum >= 5) pool.push('bug-robot');
+
+    const count = Math.min(26, 4 + waveNum * 2);
+    const cfg = {};
+    for (let i = 0; i < count; i++) {
+      const id = pool[Math.floor(this.rng() * pool.length)];
+      cfg[id] = (cfg[id] || 0) + 1;
+    }
+    this.totalBugs += count;
+    this.waveBugs = count;
+    this._spawnWave(cfg);
+    return count;
+  }
   spawnBug(id, x, y) {
     const d = BUGS[id]; if (!d) throw new Error('Unknown bug id: ' + id);
     const m = this.level;
@@ -99,7 +290,7 @@ export class HuntSim extends Emitter {
     const b = {
       uid: this._nid++, id, maxHp: hp, hp, baseSpeed: d.speed * (m.bugSpeedMul ?? 1), lifetimeMs: d.lifetimeMs,
       score: d.score, radius: d.radius, panic: d.panic, x, y, vx: 0, vy: 0, alive: true, visible: true,
-      diesAt: this.now + d.lifetimeMs, nextWanderAt: this.now + 600, burstUntil: 0, lastSmashAt: 0, respawnAt: 0, flashUntil: 0, fading: false,
+      diesAt: this.now + d.lifetimeMs, nextWanderAt: this.now + 600, burstUntil: 0, lastSmashAt: -SMASH_COOLDOWN_MS, respawnAt: 0, flashUntil: 0, fading: false,
     };
     this.bugs.push(b); this.totalSpawned++;
     return b;
@@ -144,7 +335,7 @@ export class HuntSim extends Emitter {
     if (!b.alive) return;
     const [x, y] = this._edgePos();
     b.x = x; b.y = y; b.vx = 0; b.vy = 0; b.diesAt = this.now + b.lifetimeMs; b.nextWanderAt = this.now + 600;
-    b.lastSmashAt = 0; b.visible = true; b.blink = false; b.respawnAt = 0;
+    b.lastSmashAt = -SMASH_COOLDOWN_MS; b.visible = true; b.blink = false; b.respawnAt = 0;
     this.emit('bugRespawn', { bug: b });
   }
   _trySmash(b, dmg) {
@@ -154,13 +345,56 @@ export class HuntSim extends Emitter {
     if (b.hp <= 0) { b.alive = false; b.visible = false; this.totalKilled++; return { hit: true, killed: true }; }
     return { hit: true, killed: false };
   }
+  _handleBugKill(b, { fromNova = false } = {}) {
+    this._releaseClock();
+    if (this.coach && this.coach.step === 1) this._coachStep(2);
+    this.lastKill = { x: b.x, y: b.y, id: b.id };
+    const prevTier = comboTier(this.combo);
+    this.combo++;
+    if (this.combo > this.bestCombo) this.bestCombo = this.combo;
+    this.comboTimeoutMs = this.comboWindowMs;
+    const mult = this.effectiveComboMult(), gain = Math.round(b.score * mult);
+    this.score += gain;
+    const tier = comboTier(this.combo);
+    this.emit('kill', { bug: b, score: b.score, gain, combo: this.combo, mult, tier, tierUp: tier > prevTier, fromNova });
+    if (this.combo >= 3) this.emit('combo', { combo: this.combo, tier, mult, x: b.x, y: b.y });
+
+    if (!fromNova) {
+      const novaStacks = this.perkStacks('debugger_nova');
+      if (novaStacks > 0) {
+        this._novaKillCount++;
+        if (this._novaKillCount % 4 === 0) this._triggerDebuggerNova(b.x, b.y, novaStacks);
+      }
+    }
+  }
+  _triggerDebuggerNova(x, y, stacks) {
+    const r = 160 + 35 * (stacks - 1);
+    const dmg = stacks >= 3 ? 2 : 1;
+    let hits = 0;
+    for (const nb of this.bugs.slice()) {
+      if (!nb.alive || !nb.visible) continue;
+      if (Math.hypot(nb.x - x, nb.y - y) > r) continue;
+      nb.hp -= dmg;
+      nb.flashUntil = this.now + 90;
+      hits++;
+      const killed = nb.hp <= 0;
+      if (killed) { nb.alive = false; nb.visible = false; this.totalKilled++; }
+      this.emit('smash', { bug: nb, killed, dmg, fromNova: true });
+      if (killed) this._handleBugKill(nb, { fromNova: true });
+    }
+    this.emit('perkProc', { perk: 'debugger_nova', x, y, r, dmg, hits, stacks });
+  }
 
   // ------------------------------------------------------------ hunter
   _hunterUpdate(dtMs) {
     const h = this.hunter, dt = dtMs / 1000;
+    const dashing = this.now < this._dashUntil;
+    h.dashing = dashing;
+    const dashMul = dashing ? DASH_SPEED_MUL : 1;
+    const accel = dashing ? ACCEL * 2.2 : ACCEL;
     const dx = h.tx - h.x, dy = h.ty - h.y, dist = Math.hypot(dx, dy);
-    if (dist > STOP_RADIUS) { h.vx += (dx / dist) * ACCEL * dt; h.vy += (dy / dist) * ACCEL * dt; } else { h.vx *= 0.82; h.vy *= 0.82; }
-    const sp = Math.hypot(h.vx, h.vy), maxV = MAX_SPEED * h.speedMul;
+    if (dist > STOP_RADIUS) { h.vx += (dx / dist) * accel * dt; h.vy += (dy / dist) * accel * dt; } else { h.vx *= 0.82; h.vy *= 0.82; }
+    const sp = Math.hypot(h.vx, h.vy), maxV = MAX_SPEED * h.speedMul * dashMul;
     if (sp > maxV) { const k = maxV / sp; h.vx *= k; h.vy *= k; }
     h.x += h.vx * dt; h.y += h.vy * dt;
     if (h.x < 30) { h.x = 30; h.vx = 0; } if (h.x > W - 30) { h.x = W - 30; h.vx = 0; }
@@ -187,30 +421,39 @@ export class HuntSim extends Emitter {
     return this.spawnPickup(this._rollSkill(), m + this.rng() * (W - m * 2), m + 60 + this.rng() * (H - m * 2 - 60));
   }
   _collect(p) {
-    p.alive = false; this.emit('pickup', { pickup: p, def: p.def });
+    p.alive = false;
     const e = p.def.effect, h = this.hunter;
+    const shieldStacks = this.perkStacks('rubber_duck_shield');
+    if (p.def.category === 'debuff' && shieldStacks > 0) {
+      this.emit('pickup', { pickup: p, def: p.def, blocked: true });
+      const shieldDef = { ...p.def, durationMs: DUCK_SHIELD_MS, color: HUNT_PERKS.rubber_duck_shield.color };
+      this._activate(shieldDef, { speedBoost: DUCK_SHIELD_SPEED, _label: 'DUCK SHIELD' });
+      this.emit('perkProc', { perk: 'rubber_duck_shield', x: h.x, y: h.y, stacks: shieldStacks });
+      return;
+    }
+    this.emit('pickup', { pickup: p, def: p.def, blocked: false });
     if (e.teleportToBug) { const t = this._nearestBug(); if (t) this.teleportTo(t.x, t.y); }
     if (e.respawnAllBugs) for (const b of this.bugs) if (b.alive && !b.visible) this._respawn(b);
-    if (e.speedBoost) { this._activate(p.def, { speedBoost: e.speedBoost }); h.speedMul *= e.speedBoost; }
+    if (e.speedBoost) { this._activate(p.def, { speedBoost: e.speedBoost }); }
     if (e.oneShotSmash) this._activate(p.def, { oneShotSmash: true });
     if (e.random) {
       const pick = e.random[Math.floor(this.rng() * e.random.length)];
       const [kind, vs] = pick.split(':'); const v = parseFloat(vs);
-      if (kind === 'slowPlayer') { this._activate(p.def, { slowPlayer: v, _label: 'SLOWED' }); h.speedMul *= v; }
+      if (kind === 'slowPlayer') { this._activate(p.def, { slowPlayer: v, _label: 'SLOWED' }); }
       else if (kind === 'extraBugOnHit') { this._activate(p.def, { extraBugOnHit: v, _label: 'BUGS PER HIT' }); this._extraBugOnHit += v; }
     }
   }
   _activate(def, mods) {
     if (this.effects[def.id]) this._deactivate(def.id, true);
     this.effects[def.id] = { def, modifiers: mods, startedAt: this.now, endsAt: this.now + def.durationMs };
+    this._recalcSpeedMul();
   }
   _deactivate(id, silent) {
     const a = this.effects[id]; if (!a) return;
     const m = a.modifiers;
-    if (m.speedBoost) this.hunter.speedMul /= m.speedBoost;
-    if (m.slowPlayer) this.hunter.speedMul /= m.slowPlayer;
     if (m.extraBugOnHit) this._extraBugOnHit -= m.extraBugOnHit;
     delete this.effects[id];
+    this._recalcSpeedMul();
     if (!silent) this.emit('skillEnd', { id });
   }
   isActive(id) { return !!this.effects[id]; }
@@ -292,46 +535,48 @@ export class HuntSim extends Emitter {
       if (!b.alive) continue;
       if (b.visible) this._bugUpdate(b, dtMs); else if (b.respawnAt && now >= b.respawnAt) this._respawn(b);
     }
-    // pickups: lifetime + collection, then effect expiry
+    // pickups: lifetime + turbo_coffee magnet pull + collection, then effect expiry
+    const tcStacks = this.perkStacks('turbo_coffee');
+    const magnetR = tcStacks > 0 ? (PICKUP_RADIUS + PLAYER_RADIUS + 65 * tcStacks) : 0;
+    const dtSec = dtMs / 1000;
     for (const p of this.pickups) {
       if (!p.alive) continue;
       if (now > p.diesAt) { p.alive = false; this.emit('pickupExpire', { pickup: p }); continue; }
+      const dx = h.x - p.x, dy = h.y - p.y, dist = Math.hypot(dx, dy);
+      if (magnetR > 0 && dist > 1 && dist < magnetR && dist >= p.radius + PLAYER_RADIUS) {
+        const pull = Math.min(dist, MAGNET_PULL_SPEED * dtSec);
+        p.x += (dx / dist) * pull;
+        p.y += (dy / dist) * pull;
+      }
       if (Math.hypot(p.x - h.x, p.y - h.y) < p.radius + PLAYER_RADIUS) this._collect(p);
     }
     if (this.pickups.length > 24) this.pickups = this.pickups.filter((p) => p.alive);
     for (const id of Object.keys(this.effects)) if (now > this.effects[id].endsAt) this._deactivate(id);
 
     // combo timeout
-    if (this.combo > 0) { this.comboTimeoutMs -= dtMs; if (this.comboTimeoutMs <= 0) { this.combo = 0; this.emit('comboEnd', {}); } }
+    if (this.combo > 0) { this.comboTimeoutMs -= dtMs; if (this.comboTimeoutMs <= 0) { this.combo = 0; this.comboTimeoutMs = 0; this.emit('comboEnd', {}); } }
 
     // hold-to-smash
     if (this.hold) {
-      const dmg = this.isActive('opus') ? 999 : 1;
+      const ocStacks = this.perkStacks('overclock_swing');
+      const dmg = this.isActive('opus') ? 999 : (1 + ocStacks);
+      const reach = this.smashReach;
       for (const b of this.bugs.slice()) {
         if (!b.alive || !b.visible) continue;
-        if (Math.hypot(b.x - h.x, b.y - h.y) >= PLAYER_RADIUS + b.radius) continue;
+        if (Math.hypot(b.x - h.x, b.y - h.y) >= reach + b.radius) continue;
         const res = this._trySmash(b, dmg);
         if (!res.hit) continue;
         h.smashUntil = now + SMASH_POSE_MS;
-        this.emit('smash', { bug: b, killed: res.killed, dmg });
-        if (res.killed) {
-          this._releaseClock();
-          if (this.coach && this.coach.step === 1) this._coachStep(2);
-          this.lastKill = { x: b.x, y: b.y, id: b.id };
-          const prevTier = comboTier(this.combo);
-          this.combo++; this.comboTimeoutMs = COMBO_WINDOW_MS;
-          const mult = comboMult(this.combo), gain = Math.round(b.score * mult);
-          this.score += gain;
-          const tier = comboTier(this.combo);
-          this.emit('kill', { bug: b, score: b.score, gain, combo: this.combo, mult, tier, tierUp: tier > prevTier });
-          if (this.combo >= 3) this.emit('combo', { combo: this.combo, tier, mult, x: b.x, y: b.y });
-        }
+        this.emit('smash', { bug: b, killed: res.killed, dmg, fromNova: false });
+        if (res.killed) this._handleBugKill(b, { fromNova: false });
         const extra = this._extraBugOnHit;
         if (extra > 0) {
           const types = ['bug-null', 'bug-ladybug', 'bug-beetle', 'bug-race'];
           for (let i = 0; i < extra; i++) {
             const nb = this.spawnBug(types[Math.floor(this.rng() * types.length)], b.x + (this.rng() - 0.5) * 60, b.y + (this.rng() - 0.5) * 60);
-            this.totalBugs++; this.emit('extraBug', { bug: nb });
+            this.totalBugs++;
+            if (this.endless) this.waveBugs++;
+            this.emit('extraBug', { bug: nb });
           }
         }
       }
@@ -348,15 +593,40 @@ export class HuntSim extends Emitter {
     }
     if (this.timeLeftMs <= 0) {
       this.timeLeftMs = 0;
-      if (this.totalKilled >= this.totalBugs) this._win(); else this._lose();
+      if (this.totalKilled >= this.totalBugs) {
+        if (this.endless) this._onEndlessWaveCleared(); else this._win();
+      } else this._lose();
     }
-    if (this.state === 'playing' && this.totalKilled >= this.totalBugs) this._win();
+    if (this.state === 'playing' && this.totalKilled >= this.totalBugs) {
+      if (this.endless) this._onEndlessWaveCleared(); else this._win();
+    }
   }
 
   counts() {
     let visible = 0, hidden = 0;
     for (const b of this.bugs) { if (!b.alive) continue; if (b.visible) visible++; else hidden++; }
     return { visible, hidden, alive: visible + hidden, killed: this.totalKilled, remaining: this.totalBugs - this.totalKilled };
+  }
+
+  _onEndlessWaveCleared() {
+    if (this.state !== 'playing') return;
+    const clearedWave = this.wave;
+    this.wavesCleared++;
+    const waveBonus = 150 * clearedWave;
+    this.score += waveBonus;
+    const timeAdd = ENDLESS_WAVE_ADD_MS + 5000 * this.perkStacks('rubber_duck_shield');
+    this.timeLeftMs = Math.min(ENDLESS_CAP_MS, this.timeLeftMs + timeAdd);
+    this.level.timeLimitMs = Math.max(this.level.timeLimitMs, this.timeLeftMs);
+    this._warned.clear();
+    this._lastSecond = Math.ceil(this.timeLeftMs / 1000);
+    this.emit('waveClear', { wave: clearedWave, wavesCleared: this.wavesCleared, waveBonus, timeAdd });
+
+    if (this.wavesCleared % 3 === 0 && this._eligiblePerks().length > 0) {
+      this.triggerPerkOffer();
+      return;
+    }
+    const count = this._spawnEndlessWave(clearedWave + 1);
+    this.emit('waveStart', { wave: this.wave, totalBugs: count, waveBonus, timeAdd });
   }
 
   _win() {
@@ -371,6 +641,7 @@ export class HuntSim extends Emitter {
     const hasNext = this.levelIndex + 1 < TOTAL_LEVELS;
     this.result = {
       won: true, stars, timeBonus, baseScore: base, score: this.score, timeLeftMs: this.timeLeftMs, hasNext,
+      bestCombo: this.bestCombo, endless: false,
       title: hasNext ? 'BUGS FIXED!' : 'ALL DEADLINES MET!',
       subtitle: hasNext ? 'DEPLOY SUCCESSFUL. NEXT TICKET READY.' : 'YOU CONQUERED THE BACKLOG.', talk: this.talk,
     };
@@ -381,8 +652,11 @@ export class HuntSim extends Emitter {
     this.state = 'lost';
     const c = this.counts();
     this.failMessage = FAIL_MESSAGES[Math.floor(this.rng() * FAIL_MESSAGES.length)];
-    this.talk = TALK.lose[pickLoseCategory(c.killed, this.totalBugs)] || [];
-    this.result = { won: false, score: this.score, unfixed: c.alive, hiding: c.hidden, failMessage: this.failMessage, talk: this.talk };
+    this.talk = TALK.lose[pickLoseCategory(c.killed, Math.max(1, this.totalBugs))] || [];
+    this.result = {
+      won: false, score: this.score, unfixed: c.alive, hiding: c.hidden, failMessage: this.failMessage, talk: this.talk,
+      bestCombo: this.bestCombo, endless: this.endless, wave: this.wave, wavesCleared: this.wavesCleared, totalKilled: this.totalKilled,
+    };
     this.emit('lose', this.result);
   }
 }

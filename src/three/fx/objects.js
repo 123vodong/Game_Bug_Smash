@@ -496,7 +496,7 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
     const mine = myTeam(), srvNow = (source.srvNow && source.srvNow()) || Date.now();
     st.champions.forEach((c, key) => {
       if (!fin(c.x, c.y)) return; const id = c.id || key; let r = crec.get(id);
-      const hid = c.dead || (c.stealthed && c.team !== mine);
+      const hid = c.dead || ((c.stealthed || hasBuff(c.buffs, 'stealth')) && c.team !== mine);
       if (!r) { if (!c.champ) return; r = { id, bub: null, sh: null, ssBub: null, st: '', stH: null, stS: null, silS: null, spRing: null, spCross: null, haloH: null, recRing: null, recHex: null, pkgMesh: null, orbs: [], mixOrbs: [], mixStr: '', orbN: 0, hasPkg: false, silenced: false, spellshield: false, spotted: false, revive: false, buffs: null, gen: 0 }; crec.set(id, r); }
       r.gen = gen; const wx = c.x * S, wz = c.y * S;
       // shield bubble
@@ -617,7 +617,7 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
       edge.style.transition = 'none'; edge.style.opacity = '0.9'; void edge.offsetWidth; edge.style.transition = 'opacity .5s ease-out'; edge.style.opacity = '0'; edgeT = 1;
     } catch (_) { /* no DOM */ }
   }
-  const NO_CAST = new Set(['hit', 'shot', 'petatk', 'obj', 'objEnd', 'objHeat', 'objUpd', 'pinBoom', 'trapEnd', 'shadow', 'shadowEnd', 'tether', 'tetherEnd', 'link', 'linkEnd', 'linkShare', 'timebox', 'timeboxEnd', 'echo', 'echoFire', 'charge', 'chargeEnd', 'pkg', 'reload', 'reloadEnd', 'cc', 'ccBlock', 'ccBreak', 'miss', 'suppress', 'suppressEnd', 'gping', 'stance', 'spell']);
+  const NO_CAST = new Set(['hit', 'shot', 'petatk', 'obj', 'objEnd', 'objHeat', 'objUpd', 'pinBoom', 'trapEnd', 'shadow', 'shadowEnd', 'tether', 'tetherEnd', 'link', 'linkEnd', 'linkShare', 'timebox', 'timeboxEnd', 'echo', 'echoFire', 'charge', 'chargeEnd', 'pkg', 'reload', 'reloadEnd', 'cc', 'ccBlock', 'ccBreak', 'miss', 'suppress', 'suppressEnd', 'gping', 'stance', 'spell', 'itemAct', 'itemProc', 'augProc']);
   /** every skill cast: unmistakable moment (feet ring in champion colour + 1-frame flash + icon glyph + shake by power; ult = big + edge flash). */
   function cast(m, col, skipGenericBurst = false) {
     if (!m || !m.sid || !m.slot || NO_CAST.has(m.k)) return;

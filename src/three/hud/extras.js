@@ -20,6 +20,7 @@ import { hudIconHtml, statIconHtml } from './shop.js';
 import { champCrestSvg } from './select-icons.js';
 import { skillIconHtml } from './skill-icons.js';
 import { spellIconRichHtml } from './augment-spell-icons.js';
+import { resolveEmoteKind } from './emotewheel.js';
 
 const el = (parent, tag, cls, html) => {
   const e = document.createElement(tag);
@@ -118,6 +119,7 @@ const KEYBIND_META = [
   { action: 'info', label: 'Champion Info' },
   { action: 'itemActive', label: 'Active Item' },
   { action: 'ward', label: 'Place CCTV Ward' },
+  { action: 'emote', label: 'Emote Wheel' },
 ];
 
 const KEYBIND_LABELS = Object.fromEntries(KEYBIND_META.map((m) => [m.action, m.label]));
@@ -346,6 +348,69 @@ const EXTRAS_CSS = `
 }
 #bsh-root .bsx-ren-acts{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
 #bsh-root .bsx-ren-acts .bsh-btn{min-height:28px;padding:3px 10px;font:800 11px/1 Consolas,monospace}
+#bsh-root .bsx-sbx-hd{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#bsh-root .bsx-sbx-tog{display:none;min-height:20px;padding:1px 7px;font:700 9.5px/1.2 Consolas,monospace;letter-spacing:.05em}
+#bsh-root .bsx-sbx-row2{margin-top:4px}
+#bsh-root .bsx-sbx.is-collapsed .bsx-sbx-row{display:none}
+#bsh-root .bsx-sb.on{background:rgba(62,51,24,.88);border-color:#f0d58a;color:#fff3c4}
+#bs-dps-meter{
+  position:fixed;
+  left:calc(8px + var(--sa-l, env(safe-area-inset-left, 0px)));
+  bottom:calc(272px + var(--sa-b, env(safe-area-inset-bottom, 0px)));
+  z-index:9380;
+  width:236px;
+  padding:8px 10px;
+  border-radius:5px;
+  background:rgba(7,13,20,.92);
+  border:1px solid rgba(200,155,60,.72);
+  box-shadow:0 8px 24px rgba(0,0,0,.62),inset 0 0 0 1px rgba(240,213,138,.08);
+  color:#e6ecf4;
+  font:600 11px/1.3 Consolas,"Courier New",monospace;
+  font-variant-numeric:tabular-nums;
+  user-select:none;
+  pointer-events:auto;
+  box-sizing:border-box;
+}
+#bs-dps-meter[hidden]{display:none !important}
+#bs-dps-meter .dps-hd{
+  display:flex;align-items:center;justify-content:space-between;gap:6px;
+  padding-bottom:5px;margin-bottom:6px;
+  border-bottom:1px solid rgba(200,155,60,.35);
+  color:#f0d58a;letter-spacing:.08em;font-size:10px;
+}
+#bs-dps-meter .dps-hacts{display:inline-flex;gap:4px}
+#bs-dps-meter .dps-hbtn{
+  border:1px solid rgba(114,158,182,.42);background:#0d1824;color:#b7ccd9;
+  border-radius:3px;padding:1px 6px;font:700 9.5px/1.3 Consolas,monospace;letter-spacing:.04em;cursor:pointer;
+}
+#bs-dps-meter .dps-hbtn:hover{border-color:#f0d58a;color:#fff}
+#bs-dps-meter .dps-kpi{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px}
+#bs-dps-meter .dps-card{
+  padding:4px 6px;border-radius:3px;background:rgba(12,23,36,.85);border:1px solid rgba(72,114,132,.34);
+}
+#bs-dps-meter .dps-lbl{display:block;font-size:9px;color:#8ea5b8;letter-spacing:.06em}
+#bs-dps-meter .dps-big{display:block;font-size:15px;font-weight:800;color:#5fe07a;line-height:1.2}
+#bs-dps-meter .dps-big.peak{color:#f5b841}
+#bs-dps-meter .dps-sub{display:grid;grid-template-columns:1fr 1fr;gap:4px 8px;margin-bottom:6px;font-size:10.5px}
+#bs-dps-meter .dps-v{display:block;font-weight:700;color:#eef4fa}
+#bs-dps-meter .dps-tag{font-size:9px;margin-left:3px;opacity:.85}
+#bs-dps-meter .dps-mix{
+  display:flex;width:100%;height:4px;border-radius:2px;overflow:hidden;background:rgba(255,255,255,.08);
+}
+#bs-dps-meter .dps-mix > i{display:block;height:100%}
+#bs-dps-meter .dps-mix .m-phys{background:#f59e0b}
+#bs-dps-meter .dps-mix .m-mag{background:#a78bfa}
+#bs-dps-meter .dps-mix .m-true{background:#e9f1f5}
+#bs-dps-meter .dps-leg{display:flex;justify-content:space-between;margin-top:3px;font-size:9px;color:#8ea5b8}
+@media (max-width:900px),(pointer:coarse){
+  #bsh-root .bsx-sbx-tog{display:inline-flex}
+  #bs-dps-meter{
+    width:196px;
+    top:calc(108px + var(--sa-t, env(safe-area-inset-top, 0px)));
+    right:calc(8px + var(--sa-r, env(safe-area-inset-right, 0px)));
+    left:auto;bottom:auto;
+  }
+}
 @media (max-width:640px){
   #bsh-root .bsx-kb-grid{grid-template-columns:1fr}
   #bsh-root .bsx-srow{flex-direction:column;align-items:stretch}
@@ -406,49 +471,206 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
     try { input?.applySettings?.(settings); } catch (_) { /* ignore */ }
   }
 
-  // ---------- sandbox toolbar ----------
-  let sbx = null, sbxTitle = null; const sbxBtns = {};
+  // ---------- sandbox toolbar & Practice Tool 2.0 Combat Telemetry ----------
+  let sbx = null, sbxTitle = null, dpsEl = null;
+  const sbxBtns = {};
+  let sbxCollapsed = false;
+  let dpsOpen = false;
+  let dpsSessionTotal = 0, dpsPeakBurst = 0, dpsHits = 0;
+  let dDps = null, dPeak = null, dLast = null, dTot = null;
+  let dMixP = null, dMixM = null, dMixT = null, dLegP = null, dLegM = null, dLegT = null;
+  const DPS_FMT = (n) => Math.max(0, Math.round(Number(n) || 0)).toLocaleString('en-US');
+  const DPS_COLORS = { physical: '#f59e0b', magic: '#a78bfa', true: '#ffffff' };
+  const DPS_TAGS = { physical: 'PHYS', magic: 'MAG', true: 'TRUE' };
+
+  function paintDps(m) {
+    if (!m || !dpsEl) return;
+    const dmg = Math.max(0, Math.round(Number(m.dmg) || 0));
+    const total3s = Math.max(0, Math.round(Number(m.total) || 0));
+    const dps = Math.max(0, Math.round(Number(m.dps) || 0));
+    if (dmg > 0) {
+      dpsSessionTotal += dmg;
+      dpsHits += 1;
+      dpsPeakBurst = Math.max(dpsPeakBurst, total3s);
+    } else if (m.hits === 0) {
+      dpsSessionTotal = 0;
+      dpsHits = 0;
+      dpsPeakBurst = 0;
+    }
+    const peak = Number.isFinite(m.peakBurst) ? m.peakBurst : dpsPeakBurst;
+    const sess = Number.isFinite(m.sessionTotal) ? m.sessionTotal : dpsSessionTotal;
+    const hits = Number.isFinite(m.hits) ? m.hits : dpsHits;
+    const dtKey = DPS_COLORS[m.dmgType] ? m.dmgType : 'physical';
+    const hasMix = Number.isFinite(m.physPct) || Number.isFinite(m.magicPct) || Number.isFinite(m.truePct);
+    const pPct = hasMix ? Math.max(0, Math.min(100, m.physPct | 0)) : (sess > 0 ? 100 : 0);
+    const mPct = hasMix ? Math.max(0, Math.min(100, m.magicPct | 0)) : 0;
+    const tPct = hasMix ? Math.max(0, Math.min(100, m.truePct | 0)) : 0;
+
+    setText(dDps, `${DPS_FMT(dps)} /s`);
+    setText(dPeak, DPS_FMT(peak));
+    if (dLast) {
+      dLast.style.color = DPS_COLORS[dtKey];
+      setHtml(dLast, `${DPS_FMT(dmg)}<span class="dps-tag">[${DPS_TAGS[dtKey]}]</span>`);
+    }
+    setText(dTot, `${DPS_FMT(sess)} (${hits} hits)`);
+    if (dMixP) dMixP.style.width = `${pPct}%`;
+    if (dMixM) dMixM.style.width = `${mPct}%`;
+    if (dMixT) dMixT.style.width = `${tPct}%`;
+    setText(dLegP, `P ${pPct}%`);
+    setText(dLegM, `M ${mPct}%`);
+    setText(dLegT, `T ${tPct}%`);
+  }
+
+  function setDpsOpen(next) {
+    dpsOpen = !!next;
+    if (dpsEl) dpsEl.hidden = !dpsOpen;
+    if (sbxBtns.dps) {
+      const lbl = tr('prac.dps', 'DPS');
+      setText(sbxBtns.dps, dpsOpen ? `${lbl}: ON` : lbl);
+      sbxBtns.dps.classList.toggle('on', dpsOpen);
+    }
+  }
+
+  function resetDpsTelemetry(notifySim = true) {
+    dpsSessionTotal = 0;
+    dpsPeakBurst = 0;
+    dpsHits = 0;
+    paintDps({ dmg: 0, total: 0, dps: 0, peakBurst: 0, sessionTotal: 0, hits: 0, dmgType: 'physical', physPct: 0, magicPct: 0, truePct: 0 });
+    if (notifySim) send('resetDps', {});
+  }
+
   function syncSandboxUi() {
     if (!sbx) return;
     setText(sbxTitle, t('prac.status'));
     setText(sbxBtns.swap, t('prac.swap'));
+    setText(sbxBtns.resetCd, tr('prac.resetCd', 'RESET CD'));
     setText(sbxBtns.lv, t('prac.lvUp'));
     setText(sbxBtns.gold, t('prac.gold'));
+    setText(sbxBtns.spawnWave, tr('prac.spawnWave', 'SPAWN WAVE'));
+    setText(sbxBtns.golden, tr('prac.golden', 'GOLDEN BUG'));
+    setText(sbxBtns.herald, tr('prac.herald', 'CI RUNNER'));
+    setText(sbxBtns.deadline, tr('prac.deadline', 'DEADLINE'));
     setText(sbxBtns.dummy, t('prac.dummy'));
     setText(sbxBtns.clear, t('prac.clearDummy'));
+    if (sbxBtns.dps) {
+      const lbl = tr('prac.dps', 'DPS');
+      setText(sbxBtns.dps, dpsOpen ? `${lbl}: ON` : lbl);
+      sbxBtns.dps.classList.toggle('on', dpsOpen);
+    }
     if (sim) {
       setText(sbxBtns.cd, `${t('prac.noCd')}: ${sim.noCd ? 'ON' : 'OFF'}`);
       setText(sbxBtns.mana, `${t('prac.noMana')}: ${sim.noMana ? 'ON' : 'OFF'}`);
       setText(sbxBtns.god, `${t('prac.noDmg')}: ${sim.godMode ? 'ON' : 'OFF'}`);
+      if (sbxBtns.towers) {
+        const inv = !!sim.towersInvuln;
+        setText(sbxBtns.towers, inv ? tr('prac.towersInvuln', 'TOWERS: INVULN') : tr('prac.towersLive', 'TOWERS: LIVE'));
+        sbxBtns.towers.classList.toggle('on', inv);
+      }
     }
   }
   if (sandbox) {
     root.classList.add('bsx-sandbox');
     sbx = el(root, 'div', 'bsx-sbx bsh-pop');
-    sbxTitle = el(sbx, 'div', 'bsx-sbx-t', t('prac.status'));
-    const row = el(sbx, 'div', 'bsx-sbx-row');
-    const mk = (k, label, color, fn) => {
-      const b = el(row, 'button', 'bsh-btn bsx-sb', label);
+    const sbxHd = el(sbx, 'div', 'bsx-sbx-hd');
+    sbxTitle = el(sbxHd, 'div', 'bsx-sbx-t', t('prac.status'));
+    const togBtn = el(sbxHd, 'button', 'bsh-btn bsx-sbx-tog', 'HIDE');
+    togBtn.type = 'button';
+    togBtn.onclick = () => {
+      sbxCollapsed = !sbxCollapsed;
+      sbx.classList.toggle('is-collapsed', sbxCollapsed);
+      setText(togBtn, sbxCollapsed ? 'TOOLS' : 'HIDE');
+    };
+    const row1 = el(sbx, 'div', 'bsx-sbx-row');
+    const row2 = el(sbx, 'div', 'bsx-sbx-row bsx-sbx-row2');
+    row2.dataset.prac2 = '1';
+    const mk = (parentRow, k, label, color, fn, prac2 = false) => {
+      const b = el(parentRow, 'button', 'bsh-btn bsx-sb', label);
+      b.type = 'button';
+      if (prac2) b.dataset.prac2 = '1';
       b.style.setProperty('--c', color);
       b.onclick = () => { fn(); };
       sbxBtns[k] = b;
       return b;
     };
-    mk('swap', t('prac.swap'), '#ffb347', () => { AudioManager.uiClick?.(); openSwap(); });
-    mk('cd', `${t('prac.noCd')}: ON`, '#39c2ff', () => { send('setNoCd', { enabled: !sim.noCd }); });
-    mk('mana', `${t('prac.noMana')}: ON`, '#7ec8ff', () => { send('setNoMana', { enabled: !sim.noMana }); });
-    mk('god', `${t('prac.noDmg')}: ON`, '#7ed957', () => { send('setGodMode', { enabled: !sim.godMode }); });
-    mk('lv', t('prac.lvUp'), '#ffd23f', () => {
+    // Row 1: Champion controls
+    mk(row1, 'swap', t('prac.swap'), '#ffb347', () => { AudioManager.uiClick?.(); openSwap(); });
+    mk(row1, 'cd', `${t('prac.noCd')}: ON`, '#39c2ff', () => { send('setNoCd', { enabled: !sim.noCd }); });
+    mk(row1, 'resetCd', tr('prac.resetCd', 'RESET CD'), '#38e8ff', () => {
+      send('resetCd', {});
+      try { if (source.debug) source.debug('ready'); } catch (_) { /* sandbox only */ }
+    }, true);
+    mk(row1, 'mana', `${t('prac.noMana')}: ON`, '#7ec8ff', () => { send('setNoMana', { enabled: !sim.noMana }); });
+    mk(row1, 'god', `${t('prac.noDmg')}: ON`, '#7ed957', () => { send('setGodMode', { enabled: !sim.godMode }); });
+    mk(row1, 'lv', t('prac.lvUp'), '#ffd23f', () => {
       const m = meRef;
       if (m && source.debug) {
         source.debug('level', (m.level || 1) + 1);
         try { if (sim && sim._checkAugmentOffer) sim._checkAugmentOffer(m); } catch (_) { /* sandbox only */ }
       }
     });
-    mk('gold', t('prac.gold'), '#ffd23f', () => { if (source.debug) source.debug('gold', 5000); });
-    mk('wave', '+30s', '#b084ff', () => { for (let i = 0; i < 300; i++) sim.update(100); });
-    mk('dummy', t('prac.dummy'), '#ff8a8a', () => send('spawnDummy', {}));
-    mk('clear', t('prac.clearDummy'), '#ff5e5e', () => send('clearDummies', {}));
+    mk(row1, 'gold', t('prac.gold'), '#ffd23f', () => { if (source.debug) source.debug('gold', 5000); });
+    mk(row1, 'dps', tr('prac.dps', 'DPS'), '#5fe07a', () => setDpsOpen(!dpsOpen), true);
+
+    // Row 2: World & Objectives controls
+    mk(row2, 'towers', tr('prac.towersLive', 'TOWERS: LIVE'), '#f5b841', () => {
+      const next = !(sim && sim.towersInvuln);
+      send('setTowerInvuln', { enabled: next });
+      if (sim) sim.towersInvuln = next;
+      syncSandboxUi();
+    }, true);
+    mk(row2, 'spawnWave', tr('prac.spawnWave', 'SPAWN WAVE'), '#39c2ff', () => send('spawnWave', {}), true);
+    mk(row2, 'wave', '+30s', '#b084ff', () => { for (let i = 0; i < 300; i++) sim.update(100); });
+    mk(row2, 'golden', tr('prac.golden', 'GOLDEN BUG'), '#ffd23f', () => send('spawnEpic', { kind: 'golden' }), true);
+    mk(row2, 'herald', tr('prac.herald', 'CI RUNNER'), '#ff9800', () => send('spawnEpic', { kind: 'herald' }), true);
+    mk(row2, 'deadline', tr('prac.deadline', 'DEADLINE'), '#ff5e5e', () => send('spawnEpic', { kind: 'deadline' }), true);
+    mk(row2, 'dummy', t('prac.dummy'), '#ff8a8a', () => send('spawnDummy', {}));
+    mk(row2, 'clear', t('prac.clearDummy'), '#ff5e5e', () => { send('clearDummies', {}); resetDpsTelemetry(false); });
+
+    // Live Combat Telemetry / DPS Meter widget (#bs-dps-meter)
+    const isCompactVp = (typeof window !== 'undefined' && (window.innerWidth <= 900 || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches)));
+    const isPracticeGround = !!(opts.practiceGround || (source.world && source.world.id === 'practice'));
+    dpsOpen = !isCompactVp && isPracticeGround;
+    dpsEl = el(root, 'aside', 'bsh-pop');
+    dpsEl.id = 'bs-dps-meter';
+    dpsEl.setAttribute('aria-label', 'Combat Telemetry');
+    dpsEl.hidden = !dpsOpen;
+    dpsEl.innerHTML =
+      `<div class="dps-hd"><span>COMBAT TELEMETRY</span><span class="dps-hacts">`
+      + `<button type="button" class="dps-hbtn" data-d="rst">${esc(tr('prac.resetDps', 'RESET'))}</button>`
+      + `<button type="button" class="dps-hbtn" data-d="cls" title="Collapse">x</button>`
+      + `</span></div>`
+      + `<div class="dps-kpi">`
+      + `<div class="dps-card"><span class="dps-lbl">DPS</span><span class="dps-big" data-d="dps">0 /s</span></div>`
+      + `<div class="dps-card"><span class="dps-lbl">3S PEAK</span><span class="dps-big peak" data-d="peak">0</span></div>`
+      + `</div>`
+      + `<div class="dps-sub">`
+      + `<div><span class="dps-lbl">LAST HIT</span><span class="dps-v" data-d="last">0<span class="dps-tag">[PHYS]</span></span></div>`
+      + `<div><span class="dps-lbl">TOTAL DMG</span><span class="dps-v" data-d="tot">0 (0 hits)</span></div>`
+      + `</div>`
+      + `<div class="dps-mix"><i class="m-phys" style="width:0%"></i><i class="m-mag" style="width:0%"></i><i class="m-true" style="width:0%"></i></div>`
+      + `<div class="dps-leg"><span data-d="lp">P 0%</span><span data-d="lm">M 0%</span><span data-d="lt">T 0%</span></div>`;
+    dDps = dpsEl.querySelector('[data-d="dps"]');
+    dPeak = dpsEl.querySelector('[data-d="peak"]');
+    dLast = dpsEl.querySelector('[data-d="last"]');
+    dTot = dpsEl.querySelector('[data-d="tot"]');
+    dMixP = dpsEl.querySelector('.m-phys');
+    dMixM = dpsEl.querySelector('.m-mag');
+    dMixT = dpsEl.querySelector('.m-true');
+    dLegP = dpsEl.querySelector('[data-d="lp"]');
+    dLegM = dpsEl.querySelector('[data-d="lm"]');
+    dLegT = dpsEl.querySelector('[data-d="lt"]');
+    const dBtnRst = dpsEl.querySelector('[data-d="rst"]');
+    const dBtnCls = dpsEl.querySelector('[data-d="cls"]');
+    if (dBtnRst) on(dBtnRst, 'click', (e) => { e.stopPropagation(); resetDpsTelemetry(true); });
+    if (dBtnCls) on(dBtnCls, 'click', (e) => { e.stopPropagation(); setDpsOpen(false); });
+    if (source && typeof source.on === 'function') {
+      const offDps = source.on('dummyDps', (m) => {
+        if (disposed || !m) return;
+        if (!dpsOpen && (m.dmg > 0 || m.hits > 0)) setDpsOpen(true);
+        paintDps(m);
+      });
+      if (typeof offDps === 'function') cleanup.push(offDps);
+    }
     syncSandboxUi();
   }
 
@@ -922,7 +1144,7 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
       tpingBtn.title = lbl;
     }
     if (tpingCancelEl) setText(tpingCancelEl.querySelector('span'), tr('touch.cancel', 'CANCEL'));
-    if (uMasteryBtn) uMasteryBtn.title = `${tr('touch.mastery', 'MASTERY')} (Ctrl+6)`;
+    if (uMasteryBtn) uMasteryBtn.title = `${tr('touch.mastery', 'EMOTE')} (Hold T / Ctrl+6)`;
     if (tobjBtn) tobjStruct = null;
   }));
   cleanup.push(SaveManager.onSettingsChange?.(() => {
@@ -1045,7 +1267,7 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
         + `<div class="bsx-info-grid">${statsHtml}<div class="bsx-info-kit">${skillsHtml}`
         + (spellsHtml ? `<div class="st-h" style="margin-top:8px">SUMMONER SPELLS</div>${spellsHtml}` : '')
         + `</div></div>`
-        + '<div class="bsx-blurb">Keys: Q W E R skills · D F spells · right-click move · A attack-move · G ping · Ctrl+6 mastery emote · SPACE attack · B recall · P shop · C info · TAB scoreboard · ESC settings</div>';
+        + '<div class="bsx-blurb">Keys: Q W E R skills · D F spells · right-click move · A attack-move · G ping · T emote wheel · Ctrl+6 mastery · SPACE attack · B recall · P shop · C info · TAB scoreboard · ESC settings</div>';
     }
   }
 
@@ -1055,6 +1277,7 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
   let tchampBtn = null, tobjBtn = null, tobjIc = null, tobjLbl = null, tobjStruct = null;
   let uRecallBtn = null, uWardBtn = null, uWardCd = null, uMasteryBtn = null, uMasteryCd = null, uShopBtn = null, uShopGold = null;
   let tpingBtn = null, tpingCancelEl = null, tpingSess = null;
+  let temoteSess = null;
   let lastTouchEmoteAt = -1e9;
   const touchBtns = {};
 
@@ -1069,6 +1292,21 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
 
   function getPingWheel() {
     return hudApi.pingWheel || input?.hooks?.pingWheel || null;
+  }
+
+  function getEmoteWheel() {
+    return hudApi.emoteWheel || input?.hooks?.emoteWheel || null;
+  }
+
+  function clearTouchEmote() {
+    if (!temoteSess) return;
+    temoteSess = null;
+    const ew = getEmoteWheel();
+    if (ew && typeof ew.close === 'function') ew.close();
+    const ewEl = root.querySelector('.bsh-emotewheel');
+    if (ewEl) ewEl.classList.remove('is-cancel');
+    if (uMasteryBtn) uMasteryBtn.classList.remove('is-drag', 'is-cancel');
+    if (tpingCancelEl && !tpingSess) tpingCancelEl.hidden = true;
   }
 
   function clearTouchPing() {
@@ -1216,22 +1454,68 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
       else if (meRef) send('ward', { x: Math.round(meRef.x), y: Math.round(meRef.y) });
     });
 
-    uMasteryBtn = el(util, 'button', 'bsx-ubtn bsx-umastery bsh-pop', `${hudIconHtml('medal', 17, '#f0d58a')}<small class="bsx-uk">M</small><i></i>`);
+    uMasteryBtn = el(util, 'button', 'bsx-ubtn bsx-umastery bsh-pop', `${hudIconHtml('medal', 17, '#f0d58a')}<small class="bsx-uk">T</small><i></i>`);
     uMasteryBtn.type = 'button';
-    uMasteryBtn.title = `${tr('touch.mastery', 'MASTERY')} (Ctrl+6)`;
+    uMasteryBtn.title = `${tr('touch.mastery', 'EMOTE')} (Hold T / Ctrl+6)`;
     uMasteryCd = uMasteryBtn.querySelector('i');
-    press(uMasteryBtn, () => {
+    on(uMasteryBtn, 'pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (isSpectator() || !meRef || meRef.dead) return;
+      const cdLeft = input && typeof input.getEmoteCooldownMs === 'function'
+        ? input.getEmoteCooldownMs()
+        : Math.max(0, (EMOTE_COOLDOWN_MS || 4000) - (performance.now() - lastTouchEmoteAt));
+      if (cdLeft > 0) return;
       AudioManager.uiClick?.();
-      if (input && typeof input.triggerEmote === 'function') {
-        if (input.triggerEmote('mastery')) lastTouchEmoteAt = performance.now();
-      } else if (meRef && !meRef.dead) {
-        const tNow = performance.now();
-        if (tNow - lastTouchEmoteAt >= 3500) {
-          lastTouchEmoteAt = tNow;
-          const lv = SaveManager.getChampMastery?.(meRef.champ)?.level || 1;
-          send('emote', { kind: 'mastery', level: lv });
+      try { uMasteryBtn.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+      temoteSess = { id: e.pointerId, x0: e.clientX, y0: e.clientY };
+      uMasteryBtn.classList.add('is-drag');
+      uMasteryBtn.classList.remove('is-cancel');
+      if (tpingCancelEl) tpingCancelEl.hidden = true;
+      const ew = getEmoteWheel();
+      if (ew && typeof ew.open === 'function') ew.open(e.clientX, e.clientY, { allowCancel: true });
+    });
+    on(uMasteryBtn, 'pointermove', (e) => {
+      if (!temoteSess || e.pointerId !== temoteSess.id) return;
+      e.preventDefault();
+      const dx = e.clientX - temoteSess.x0;
+      const dy = e.clientY - temoteSess.y0;
+      const localKind = resolveEmoteKind(dx, dy, { allowCancel: true });
+      const ew = getEmoteWheel();
+      if (ew && typeof ew.update === 'function') ew.update(e.clientX, e.clientY, { allowCancel: true });
+      const isCancel = localKind === 'cancel';
+      uMasteryBtn.classList.toggle('is-cancel', isCancel);
+      if (tpingCancelEl) tpingCancelEl.hidden = !isCancel;
+    });
+    on(uMasteryBtn, 'pointerup', (e) => {
+      if (!temoteSess || e.pointerId !== temoteSess.id) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const sess = temoteSess;
+      const dx = e.clientX - sess.x0;
+      const dy = e.clientY - sess.y0;
+      const localKind = resolveEmoteKind(dx, dy, { allowCancel: true });
+      const ew = getEmoteWheel();
+      let ewKind = null;
+      if (ew && typeof ew.update === 'function') ewKind = ew.update(e.clientX, e.clientY, { allowCancel: true });
+      clearTouchEmote();
+      const finalKind = (localKind === 'cancel' || ewKind === 'cancel') ? 'cancel' : localKind;
+      if (finalKind !== 'cancel') {
+        if (input && typeof input.triggerEmote === 'function') {
+          if (input.triggerEmote(finalKind)) lastTouchEmoteAt = performance.now();
+        } else if (meRef && !meRef.dead) {
+          const tNow = performance.now();
+          if (tNow - lastTouchEmoteAt >= 3500) {
+            lastTouchEmoteAt = tNow;
+            const lv = SaveManager.getChampMastery?.(meRef.champ)?.level || 1;
+            send('emote', { kind: finalKind, level: lv });
+          }
         }
       }
+    });
+    on(uMasteryBtn, 'pointercancel', (e) => {
+      if (!temoteSess || e.pointerId !== temoteSess.id) return;
+      clearTouchEmote();
     });
 
     uShopBtn = el(util, 'button', 'bsx-ubtn bsx-ushop bsh-pop', `${hudIconHtml('shop', 15, '#f0d58a')}<span class="bsx-ugold">0g</span>`);
@@ -1331,12 +1615,18 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
       const spec = isSpectator();
       touch.hidden = spec;
       if (spec && tpingSess) clearTouchPing();
+      if (spec && temoteSess) clearTouchEmote();
     }
     if (touchTick && !isSpectator()) touchTick(nowMs);
     if (sbx && sim) {
       setText(sbxBtns.cd, `${t('prac.noCd')}: ${sim.noCd ? 'ON' : 'OFF'}`);
       setText(sbxBtns.mana, `${t('prac.noMana')}: ${sim.noMana ? 'ON' : 'OFF'}`);
       setText(sbxBtns.god, `${t('prac.noDmg')}: ${sim.godMode ? 'ON' : 'OFF'}`);
+      if (sbxBtns.towers) {
+        const inv = !!sim.towersInvuln;
+        setText(sbxBtns.towers, inv ? tr('prac.towersInvuln', 'TOWERS: INVULN') : tr('prac.towersLive', 'TOWERS: LIVE'));
+        sbxBtns.towers.classList.toggle('on', inv);
+      }
     }
     if (me && touchBtns.q) {
       const sr = srvNowMs;
@@ -1434,8 +1724,9 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
       disposed = true;
       capturingAction = null;
       clearTouchPing();
+      clearTouchEmote();
       cleanup.forEach((f) => { try { f(); } catch (_) { /* ignore */ } });
-      for (const n of [sbx, panel, pauseEl, touch]) if (n) n.remove();
+      for (const n of [sbx, dpsEl, panel, pauseEl, touch]) if (n) n.remove();
     },
   };
 }

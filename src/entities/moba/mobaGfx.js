@@ -296,6 +296,109 @@ function drawCore(ctx, w, h, color) {
 }
 export const CORE_TEX_W = 220, CORE_TEX_H = 248;
 export const CORE_BAYS = 6, CORE_BAY_Y0 = 120, CORE_BAY_STEP = 16;
+export const INHIB_TEX_W = 128, INHIB_TEX_H = 140;
+
+/** 2.5D Oblique Armored Deploy Gate Inhibitor (128x140): octagonal dais, twin conduit pylons, commit prism. */
+function drawInhibitor(ctx, w, h, color) {
+  const cx = w / 2, by = h - 18;
+  const col = css(color);
+  const light = css(shade(color, 0.48));
+  const mid = css(shade(color, -0.22));
+
+  // 1. Directional cast shadow (top-left light -> bottom-right shadow)
+  ctx.save();
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+  ctx.beginPath();
+  ctx.ellipse(cx + 16, by + 4, 48, 16, 0.16, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // 2. Stepped 2.5D Octagonal Server-Gate Dais
+  const oct = (y, rx, ry, fill, stroke, lw = 2) => {
+    ctx.beginPath();
+    ctx.moveTo(cx - rx, y - ry * 0.34);
+    ctx.lineTo(cx - rx * 0.56, y - ry);
+    ctx.lineTo(cx + rx * 0.56, y - ry);
+    ctx.lineTo(cx + rx, y - ry * 0.34);
+    ctx.lineTo(cx + rx, y + ry * 0.34);
+    ctx.lineTo(cx + rx * 0.56, y + ry);
+    ctx.lineTo(cx - rx * 0.56, y + ry);
+    ctx.lineTo(cx - rx, y + ry * 0.34);
+    ctx.closePath();
+    ctx.fillStyle = fill; ctx.fill();
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
+  };
+  oct(by, 50, 18, '#121824', '#06080d', 2.5);
+  oct(by - 10, 45, 16, '#26334a', col, 2);
+  oct(by - 16, 30, 10, '#0d1422', mid, 1.5);
+
+  // Inner deck emitter glow well
+  ctx.save();
+  ctx.shadowColor = col; ctx.shadowBlur = 10;
+  ctx.fillStyle = col;
+  ctx.globalAlpha = 0.55;
+  ctx.beginPath();
+  ctx.ellipse(cx, by - 16, 18, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // 3. Twin Armored Data-Conduit Gate Pylons flanking the core chamber
+  const topY = 48, botY = by - 12;
+  // Left lit pylon
+  const gL = ctx.createLinearGradient(cx - 42, topY, cx - 18, botY);
+  gL.addColorStop(0, '#4a5d80'); gL.addColorStop(1, '#243046');
+  ctx.fillStyle = gL;
+  ctx.beginPath();
+  ctx.moveTo(cx - 34, topY + 6); ctx.lineTo(cx - 22, topY - 4);
+  ctx.lineTo(cx - 18, botY); ctx.lineTo(cx - 38, botY - 4);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#070a10'; ctx.lineWidth = 2; ctx.stroke();
+
+  // Right shaded pylon
+  const gR = ctx.createLinearGradient(cx + 18, topY, cx + 42, botY);
+  gR.addColorStop(0, '#27344b'); gR.addColorStop(1, '#121926');
+  ctx.fillStyle = gR;
+  ctx.beginPath();
+  ctx.moveTo(cx + 22, topY - 4); ctx.lineTo(cx + 34, topY + 6);
+  ctx.lineTo(cx + 38, botY - 4); ctx.lineTo(cx + 18, botY);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#070a10'; ctx.lineWidth = 2; ctx.stroke();
+
+  // Pylon armor ribs + glowing inner conduit strips
+  for (const ry of [topY + 18, topY + 38]) {
+    ctx.strokeStyle = '#0b101a'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(cx - 36, ry); ctx.lineTo(cx - 20, ry + 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx + 20, ry + 2); ctx.lineTo(cx + 36, ry); ctx.stroke();
+  }
+  ctx.save();
+  ctx.shadowColor = col; ctx.shadowBlur = 8;
+  ctx.strokeStyle = light; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(cx - 21, topY + 4); ctx.lineTo(cx - 20, botY - 6); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(cx + 21, topY + 4); ctx.lineTo(cx + 20, botY - 6); ctx.stroke();
+  ctx.restore();
+
+  // 4. Containment ring + Floating Commit Prism Crystal (aligned with StructureView crystalGlow)
+  const cy = 40;
+  ctx.save();
+  ctx.strokeStyle = col; ctx.lineWidth = 2.4; ctx.globalAlpha = 0.72;
+  ctx.beginPath(); ctx.ellipse(cx, cy + 12, 26, 8, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+
+  ctx.save();
+  ctx.shadowColor = col; ctx.shadowBlur = 16;
+  ctx.fillStyle = light;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - 22); ctx.lineTo(cx + 14, cy); ctx.lineTo(cx, cy + 18); ctx.lineTo(cx - 14, cy);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = col;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - 22); ctx.lineTo(cx + 14, cy); ctx.lineTo(cx, cy + 18); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(cx - 2, cy - 14); ctx.lineTo(cx - 8, cy - 1); ctx.lineTo(cx - 1, cy + 5);
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
 
 /** Generates every texture the Team Mode views use (idempotent). */
 export function ensureMobaTextures(scene) {
@@ -354,6 +457,7 @@ export function ensureMobaTextures(scene) {
   for (const team of ['blue', 'red']) {
     const col = TEAM_INFO[team].color;
     canvasTex(scene, `moba-tower-${team}`, 128, 196, (ctx, w, h) => drawTower(ctx, w, h, col));
+    canvasTex(scene, `moba-inhib-${team}`, INHIB_TEX_W, INHIB_TEX_H, (ctx, w, h) => drawInhibitor(ctx, w, h, col));
     canvasTex(scene, `moba-core-${team}`, CORE_TEX_W, CORE_TEX_H, (ctx, w, h) => drawCore(ctx, w, h, col));
   }
 }

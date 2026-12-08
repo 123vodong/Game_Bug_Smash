@@ -1,8 +1,23 @@
 // Target frame (C6): live stats of the selected champion / unit / structure, dirty-checked (no DOM writes when unchanged).
 // Mirrors TeamModeScene._updateTargetPanel + MobaHud.setTarget.
-import { CHAMPIONS } from '../../../shared/moba/champions.js';
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
+import { CHAMPIONS, parseKitTags } from '../../../shared/moba/champions.js';
+import { INHIBITOR } from '../../../shared/moba/rules.js';
 
-const UNIT_NAMES = { melee: 'Intern Bug', ranged: 'Spam Bug', siege: 'Legacy Code', small: 'Stray Bug', medium: 'Stubborn Bug', big: 'Memory Leak', golden: 'Golden Bug', deadline: 'The Deadline', pet: 'Pet' };
+const UNIT_NAMES = {
+  melee: 'Intern Bug',
+  ranged: 'Spam Bug',
+  siege: 'Legacy Code',
+  super: 'Production Mech',
+  siege_bot: 'CI Siege Bot',
+  small: 'Stray Bug',
+  medium: 'Stubborn Bug',
+  big: 'Memory Leak',
+  golden: 'Golden Bug',
+  herald: 'CI Runner',
+  deadline: 'The Deadline',
+  pet: 'Pet',
+};
 
 export function createTarget({ parent }) {
   const el = document.createElement('div'); el.className = 'bsh-target'; el.hidden = true;
@@ -36,8 +51,15 @@ export function createTarget({ parent }) {
     if (c) {
       if (c.dead) { set(null); return false; }
       const def = CHAMPIONS[c.champ];
-      set({ name: c.name || (def && def.name) || 'Champion', sub: `Lv.${c.level || 1} · ${(def && def.role) || ''}`, rel: c.team === myTeam ? 'ally' : 'enemy', hp: c.hp, maxHp: c.maxHp, mana: c.mana, maxMana: c.maxMana,
-        stats: `AD ${Math.round(c.ad || 0)} · AP ${Math.round(c.ap || 0)} · ARM ${Math.round(c.armor || 0)} · MS ${Math.round(c.ms || 0)}` });
+      const bounty = Number(parseKitTags(c.buffs).bounty) || 0;
+      const subBase = `Lv.${c.level || 1} · ${(def && def.role) || ''}`;
+      set({
+        name: c.name || (def && def.name) || 'Champion',
+        sub: bounty > 0 ? `${subBase} · BOUNTY +${bounty}g` : subBase,
+        rel: c.team === myTeam ? 'ally' : 'enemy',
+        hp: c.hp, maxHp: c.maxHp, mana: c.mana, maxMana: c.maxMana,
+        stats: `AD ${Math.round(c.ad || 0)} · AP ${Math.round(c.ap || 0)} · ARM ${Math.round(c.armor || 0)} · MS ${Math.round(c.ms || 0)}`,
+      });
       return true;
     }
     const u = st.units && st.units.get && st.units.get(id);
@@ -51,10 +73,16 @@ export function createTarget({ parent }) {
     if (s) {
       if (!s.alive) { set(null); return false; }
       const rel = s.team === myTeam ? 'ally' : 'enemy';
-      const towerStats = `ATK ${Math.round(s.atk || 120)} · RNG ${Math.round(s.range || 600)}${s.invulnerable ? ' · 🛡️ INVULNERABLE' : ''}`;
-      const coreStats = s.invulnerable ? 'Core Objective · 🛡️ INVULNERABLE' : 'Core Objective · Destroy to win';
-      set({ name: s.kind === 'core' ? 'Production Server' : 'Firewall Tower', sub: s.invulnerable ? '🛡️ INVULNERABLE' : rel.toUpperCase(), rel, hp: s.hp, maxHp: s.maxHp, mana: 0, maxMana: 0,
-        stats: s.kind === 'core' ? coreStats : towerStats });
+      const isCore = s.kind === 'core';
+      const isInhib = s.kind === 'inhibitor';
+      const name = isCore ? 'Production Server' : isInhib ? 'Deploy Gate' : 'Firewall Tower';
+      const sub = s.invulnerable ? 'INVULNERABLE' : rel.toUpperCase();
+      const stats = isCore
+        ? (s.invulnerable ? 'Core Objective · INVULNERABLE' : 'Core Objective · Destroy to win')
+        : isInhib
+          ? `Deploy Gate · ARM ${Math.round(INHIBITOR.armor || 20)} · ${s.invulnerable ? 'INVULNERABLE' : 'Blocks Super Minions'}`
+          : `ATK ${Math.round(s.atk || 120)} · RNG ${Math.round(s.range || 600)}${s.invulnerable ? ' · INVULNERABLE' : ''}`;
+      set({ name, sub, rel, hp: s.hp, maxHp: s.maxHp, mana: 0, maxMana: 0, stats });
       return true;
     }
     set(null); return false;

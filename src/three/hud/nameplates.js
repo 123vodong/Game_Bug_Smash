@@ -4,16 +4,75 @@
 // deterministic z-ordering, and single-pass champion separation. Zero raw emojis.
 // Author: Duke Nguyen <duc.nguyen@onethesis.com>
 import { CHAMPIONS, parseCcTags, parseKitTags, CC_TYPES } from '../../../shared/moba/champions.js';
-import { RECALL_MS } from '../../../shared/moba/rules.js';
+import { RECALL_MS, INHIBITOR, parseInhibitorRespawns, parseBounties } from '../../../shared/moba/rules.js';
 import { hatById } from '../../data/cosmetics.js';
 import { hudIconHtml, iconHtml } from './shop.js';
 import { IS_MOBILE } from '../core/Quality.js';
 
 const UNIT_NAMES = {
   dummy: 'Training Dummy', big: 'Memory Leak', medium: 'Stubborn Bug',
-  small: 'Stray Bug', golden: 'Golden Bug', deadline: 'THE DEADLINE',
-  siege: 'Legacy Code', pet: 'Rubber Duck', ward: 'CCTV',
+  small: 'Stray Bug', golden: 'Golden Bug', herald: 'CI Runner', deadline: 'THE DEADLINE',
+  siege: 'Legacy Code', super: 'Production Mech', siege_bot: 'CI Siege Bot',
+  pet: 'Rubber Duck', ward: 'CCTV',
 };
+
+const NP_EXT_CSS_ID = 'bsx-np-bounty-css';
+const NP_EXT_CSS = `
+#bsh-root .bsh-np.champ .np-bounty {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 4px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #4a3408, #241703);
+  border: 1px solid #f0d58a;
+  color: #ffe89e;
+  font: 800 9.5px/1 Consolas, "Courier New", monospace;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+}
+#bsh-root .bsh-np.champ .np-bounty[hidden] { display: none !important; }
+#bsh-root .bsh-np.reboot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: rgba(7, 13, 20, 0.90);
+  border: 1px solid rgba(57, 194, 255, 0.72);
+  color: #dff3ff;
+  font: 800 10px/1.15 Consolas, "Courier New", monospace;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+}
+#bsh-root .bsh-np.reboot.foe { border-color: rgba(255, 94, 94, 0.72); color: #ffe0e0; }
+#bsh-root .bsh-np.reboot.soon { border-color: #ffcf40; color: #ffe89e; background: rgba(46, 32, 6, 0.92); }
+`;
+
+function ensureNpExtCss() {
+  if (typeof document === 'undefined' || document.getElementById(NP_EXT_CSS_ID)) return;
+  const st = document.createElement('style');
+  st.id = NP_EXT_CSS_ID;
+  st.textContent = NP_EXT_CSS;
+  document.head.appendChild(st);
+}
+
+function hasBuffTag(buffs, tag) {
+  if (!buffs || typeof buffs !== 'string') return false;
+  return buffs === tag || buffs.startsWith(tag + ',') || buffs.endsWith(',' + tag) || buffs.includes(',' + tag + ',');
+}
+
+function fmtReboot(ms) {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `REBOOT ${m}:${r < 10 ? '0' : ''}${r}`;
+}
 
 const HARD_CC_PRIORITY = ['suppress', 'airborne', 'stun', 'charm', 'fear', 'taunt', 'root', 'silence'];
 
@@ -103,6 +162,7 @@ const sPct = (e, prop, f) => {
 };
 
 export function createNameplates({ source, project, root }) {
+  ensureNpExtCss();
   const layer = mk(root, 'div', 'bsh-np-layer');
   const plates = new Map(), free = [], objHeat = new Map(), ccFxByChamp = new Map();
 
@@ -136,12 +196,16 @@ export function createNameplates({ source, project, root }) {
   const worldHeightFor = (kind, e) => {
     if (kind === 'champ') return 2.10;
     if (kind === 'obj') return 1.22;
-    if (kind === 'struct') return e && e.kind === 'core' ? 3.55 : 3.75;
+    if (kind === 'reboot') return 1.35;
+    if (kind === 'struct') return e && e.kind === 'core' ? 3.55 : e && e.kind === 'inhibitor' ? 2.85 : 3.75;
     const k = e && e.kind;
     if (k === 'deadline') return 3.50;
+    if (k === 'herald') return 2.25;
     if (k === 'golden') return 2.15;
     if (k === 'big') return 2.20;
+    if (k === 'siege_bot') return 1.95;
     if (k === 'dummy') return 1.95;
+    if (k === 'super') return 1.65;
     if (k === 'siege') return 1.35;
     return 1.15;
   };
@@ -156,7 +220,7 @@ export function createNameplates({ source, project, root }) {
     if (kind === 'champ') {
       el.innerHTML = '<div class="lv"></div><div class="col">'
         + '<div class="cc-bar" hidden><span class="ccb-ic"></span><span class="ccb-lb"></span><span class="ccb-tm"></span><i class="ccb-fill"></i></div>'
-        + '<div class="nm"><span class="tg"></span><span class="nt"></span></div>'
+        + '<div class="nm"><span class="tg"></span><span class="nt"></span><span class="np-bounty" hidden></span></div>'
         + '<div class="hb"><i class="lag"></i><i class="hp"></i><i class="sh"></i><u></u></div>'
         + '<div class="mb"><i></i></div>'
         + '<div class="cs"><i></i><b></b></div>'
@@ -169,6 +233,7 @@ export function createNameplates({ source, project, root }) {
       p.ccBarFill = el.querySelector('.ccb-fill');
       p.tg = el.querySelector('.tg');
       p.nt = el.querySelector('.nt');
+      p.bounty = el.querySelector('.np-bounty');
       p.hb = el.querySelector('.hb');
       p.lag = p.hb.children[0];
       p.hp = p.hb.children[1];
@@ -186,6 +251,10 @@ export function createNameplates({ source, project, root }) {
         c.hidden = true;
         p.chips.push(c);
       }
+    } else if (kind === 'reboot') {
+      el.innerHTML = '<span class="rb-ic"></span><span class="rb-tx"></span>';
+      p.rbIc = el.children[0];
+      p.rbTx = el.children[1];
     } else if (kind === 'obj') {
       el.innerHTML = '<div class="nt"></div><div class="hb"><i class="lag"></i><i class="hp"></i></div><div class="heat"><i style="display:block;height:100%;width:0%;background:#ffd23f;"></i></div>';
       p.nt = el.children[0];
@@ -293,7 +362,7 @@ export function createNameplates({ source, project, root }) {
   const visibleChamps = [];
   const minionQueue = [];
 
-  function champPlate(c, id, myId, myTeam, srvNow, nowMs, tick) {
+  function champPlate(c, id, myId, myTeam, srvNow, nowMs, tick, bountiesMap) {
     const sx = (id === myId && mePos) ? mePos.x : c.x;
     const sy = (id === myId && mePos) ? mePos.y : c.y;
     const wy3 = worldHeightFor('champ', c);
@@ -327,6 +396,20 @@ export function createNameplates({ source, project, root }) {
       sHid(p.tg, !tgHtml);
     }
     sText(p.nt, c.name || (def && def.name) || '?');
+
+    // Shutdown bounty pill (+300g..+700g) from kit:bounty:<gold> tag or objectivesJson.bounties
+    const tags = c.buffs || '';
+    const kt = tags ? parseKitTags(tags) : null;
+    const bounty = (kt && Number(kt.bounty)) || (bountiesMap && bountiesMap[id]) || 0;
+    if (p._bounty !== bounty) {
+      p._bounty = bounty;
+      if (bounty > 0) {
+        sHtml(p.bounty, `${hudIconHtml('gold', 10, '#ffd23f')}+${bounty}g`);
+        sHid(p.bounty, false);
+      } else {
+        sHid(p.bounty, true);
+      }
+    }
 
     // Segmented HP + damage trail lag + overflow-safe shield
     const mhp = Math.max(1, c.maxHp || 1);
@@ -363,7 +446,6 @@ export function createNameplates({ source, project, root }) {
     if (showMp) sPct(p.mp, 'width', frac(c.mana || 0, c.maxMana));
 
     // Dedicated Hard-CC status banner + duration bar
-    const tags = c.buffs || '';
     const ccs = tags ? parseCcTags(tags) : [];
     const fxMap = ccFxByChamp.get(id) || null;
     let activeHardCc = null;
@@ -427,22 +509,23 @@ export function createNameplates({ source, project, root }) {
         if (k === 'silenced' && ccs.includes('silence')) continue;
         if (tags.indexOf(k) >= 0) add(BUFF_META[k][0], BUFF_META[k][1], 0, BUFF_META[k][2]);
       }
-      const kt = parseKitTags(tags);
-      if (kt.bleed) add('bleed', `Bleed x${kt.bleed}`, 0, '#ff5a5a');
-      if (kt.tracked) add('spotted', 'Tracked', 0, '#ff8a1f');
-      if (kt.budget && +kt.budget >= 0) add('budget', `Budget ${kt.budget}%`, 0, '#f4e04d');
-      if (kt.growth && +kt.growth > 0) add('growth', `Growth ${kt.growth}`, 0, '#5fd35f');
-      if (kt.cv && +kt.cv > 0) add('cv', `CV x${kt.cv}`, 0, '#ff7eb6');
-      if (kt.dashchain) add('dashchain', `Chain ${kt.dashchain}`, 0, '#1fb5a8');
-      if (kt.crunch && +kt.crunch > 0) add('crunch', `Crunch ${kt.crunch}/3`, 0, '#9b6bff');
-      if (kt.tumble) add('tumble', 'Tumble ready', 0, '#9b6bff');
-      if (kt.charge) add('charge', 'Unstoppable', 0, '#ff5252');
-      if (kt.ricochet) add('ricochet', 'Ricochet', 0, '#ff4f8b');
-      if (kt.arena) add('arena', 'Duel ring', 0, '#4a7bd0');
-      if (kt.attach) add('attach', 'Riding a host', 0, '#b39ddb');
-      if (kt.hosted) add('attach', 'Hosting Aide', 0, '#b39ddb');
-      if (kt.grapple) add('grapple', `Grapple x${kt.grapple}`, 0, '#f2a900');
-      if (kt.live) add('live', 'LIVE', 0, '#ff2d2d');
+      if (kt) {
+        if (kt.bleed) add('bleed', `Bleed x${kt.bleed}`, 0, '#ff5a5a');
+        if (kt.tracked) add('spotted', 'Tracked', 0, '#ff8a1f');
+        if (kt.budget && +kt.budget >= 0) add('budget', `Budget ${kt.budget}%`, 0, '#f4e04d');
+        if (kt.growth && +kt.growth > 0) add('growth', `Growth ${kt.growth}`, 0, '#5fd35f');
+        if (kt.cv && +kt.cv > 0) add('cv', `CV x${kt.cv}`, 0, '#ff7eb6');
+        if (kt.dashchain) add('dashchain', `Chain ${kt.dashchain}`, 0, '#1fb5a8');
+        if (kt.crunch && +kt.crunch > 0) add('crunch', `Crunch ${kt.crunch}/3`, 0, '#9b6bff');
+        if (kt.tumble) add('tumble', 'Tumble ready', 0, '#9b6bff');
+        if (kt.charge) add('charge', 'Unstoppable', 0, '#ff5252');
+        if (kt.ricochet) add('ricochet', 'Ricochet', 0, '#ff4f8b');
+        if (kt.arena) add('arena', 'Duel ring', 0, '#4a7bd0');
+        if (kt.attach) add('attach', 'Riding a host', 0, '#b39ddb');
+        if (kt.hosted) add('attach', 'Hosting Aide', 0, '#b39ddb');
+        if (kt.grapple) add('grapple', `Grapple x${kt.grapple}`, 0, '#f2a900');
+        if (kt.live) add('live', 'LIVE', 0, '#ff2d2d');
+      }
     }
     if (c.stealthed) add('bush', 'Hidden', 0, '#52e07a');
     if (c.inBush && !c.stealthed) add('bush', 'In bush', 0, '#52e07a');
@@ -485,10 +568,10 @@ export function createNameplates({ source, project, root }) {
     p.worldY = wy3;
     if (!p.hasWPos) { p.wx = wx; p.wy = wy; p.hasWPos = true; }
     const isStruct = kind === 'struct', k = e.kind;
-    const isEpic = k === 'deadline' || k === 'golden';
-    const big = isStruct || isEpic || k === 'big' || k === 'dummy';
+    const isEpic = k === 'deadline' || k === 'golden' || k === 'herald';
+    const big = isStruct || isEpic || k === 'big' || k === 'dummy' || k === 'super' || k === 'siege_bot';
     const rel = e.team === 'neutral' || !e.team ? 'neu' : e.team === myTeam ? 'ally' : 'foe';
-    const lastHit = !isStruct && e.team !== myTeam && (k === 'melee' || k === 'ranged' || k === 'siege') && myAd > 0 && e.hp > 0 && e.hp <= myAd;
+    const lastHit = !isStruct && e.team !== myTeam && (k === 'melee' || k === 'ranged' || k === 'siege' || k === 'super') && myAd > 0 && e.hp > 0 && e.hp <= myAd;
     sCls(p.el, `bsh-np small ${rel}${big ? ' big' : ''}${isEpic ? ' epic' : ''}${isStruct ? ' struct' : ''}${lastHit ? ' exec' : ''}`);
 
     if (isStruct) {
@@ -497,7 +580,7 @@ export function createNameplates({ source, project, root }) {
         p._stSig = stSig;
         p.nt._v = undefined;
         const lockIcon = e.invulnerable ? hudIconHtml('shieldLock', 12, '#0ac8b9') : '';
-        const label = k === 'core' ? 'Production Server' : 'Server Rack';
+        const label = k === 'core' ? 'Production Server' : k === 'inhibitor' ? 'Deploy Gate' : 'Server Rack';
         sHtml(p.nt, `${lockIcon}<span>${label}</span>`);
       }
       sHid(p.nt, false);
@@ -514,15 +597,41 @@ export function createNameplates({ source, project, root }) {
     sPct(p.hp, 'width', f);
     sPct(p.lag, 'width', lag);
     sHid(p.ticks, !big);
-    if (big) applyTicks(p.ticks, isEpic ? 150 : isStruct ? 100 : 84, mhp);
+    if (big) applyTicks(p.ticks, isEpic ? 150 : (isStruct && k === 'inhibitor') ? 104 : isStruct ? 100 : k === 'super' ? 86 : 84, mhp);
 
-    const showHpText = isStruct && k === 'core';
+    const showHpText = isStruct && (k === 'core' || k === 'inhibitor');
     sHid(p.hpt, !showHpText);
     if (showHpText) sText(p.hpt, `${Math.max(0, Math.round(e.hp || 0))} / ${Math.round(mhp)}`);
 
     const yTie = Math.max(0, Math.min(30, Math.round(pr.y * 0.03)));
     const zIndex = isEpic ? 170 + yTie : isStruct ? 140 + yTie : big ? 110 + yTie : 60 + yTie;
     place(p, pr.x, pr.y, zIndex);
+  }
+
+  function rebootPlate(key, s, remMs, myTeam, tick) {
+    const wy3 = worldHeightFor('reboot', s);
+    const pr = project(s.x, s.y, wy3, _pr);
+    if (!isOnScreen(pr, vw, vh)) return;
+    const p = getPlate(key, 'reboot');
+    if (!p) return;
+    p.seen = tick;
+    p.ent = s;
+    p.isMyChamp = false;
+    p.isUnit = false;
+    p.worldY = wy3;
+    p.wx = s.x;
+    p.wy = s.y;
+    p.hasWPos = true;
+    const soon = remMs <= (INHIBITOR.warnBeforeMs || 15000);
+    const rel = s.team === myTeam ? 'ally' : 'foe';
+    sCls(p.el, `bsh-np reboot ${rel}${soon ? ' soon' : ''}`);
+    const icCol = soon ? '#ffcf40' : (rel === 'ally' ? '#39c2ff' : '#ff5e5e');
+    if (p._rbCol !== icCol) {
+      p._rbCol = icCol;
+      sHtml(p.rbIc, hudIconHtml('hourglass', 11, icCol));
+    }
+    sText(p.rbTx, fmtReboot(remMs));
+    place(p, pr.x, pr.y, 130);
   }
 
   function objPlate(key, id, u, st, myTeam, tick) {
@@ -592,7 +701,10 @@ export function createNameplates({ source, project, root }) {
     visibleChamps.length = 0;
     for (const p of plates.values()) {
       const e = p.ent;
-      if (!e || e.dead || e.alive === false) { sHid(p.el, true); continue; }
+      if (!e || (p.kind !== 'reboot' && (e.dead || e.alive === false)) || (p.kind === 'reboot' && e.alive !== false)) {
+        sHid(p.el, true);
+        continue;
+      }
       const tx = (p.isMyChamp && mePos) ? mePos.x : e.x;
       const ty = (p.isMyChamp && mePos) ? mePos.y : e.y;
       if (!Number.isFinite(tx) || !Number.isFinite(ty)) { sHid(p.el, true); continue; }
@@ -611,20 +723,30 @@ export function createNameplates({ source, project, root }) {
     const me = st.champions && st.champions.get ? st.champions.get(myId) : null;
     const myTeam = me ? me.team : 'blue';
     const tick = ++tickN, myAd = (me && me.ad) || 0;
+    const inhibRespawns = parseInhibitorRespawns(st.objectivesJson);
+    const bountiesMap = parseBounties(st.objectivesJson);
 
     visibleChamps.length = 0;
     if (st.champions) {
       st.champions.forEach((c, key) => {
         const id = c.id || key;
-        if (c.dead || (c.stealthed && c.team !== myTeam)) return;
-        champPlate(c, id, myId, myTeam, srvNow, nowMs, tick);
+        const hiddenStealth = (c.stealthed || hasBuffTag(c.buffs, 'stealth')) && c.team !== myTeam;
+        if (c.dead || hiddenStealth) return;
+        champPlate(c, id, myId, myTeam, srvNow, nowMs, tick, bountiesMap);
       });
     }
     separateChampions();
 
     if (st.structures) {
       st.structures.forEach((s, key) => {
-        if (s.alive === false || !(s.maxHp > 0)) return;
+        const sid = s.id || key;
+        if (s.alive === false) {
+          if (s.kind === 'inhibitor' && inhibRespawns[sid] > srvNow) {
+            rebootPlate('r' + key, s, inhibRespawns[sid] - srvNow, myTeam, tick);
+          }
+          return;
+        }
+        if (!(s.maxHp > 0)) return;
         smallPlate('s' + key, s, 'struct', myTeam, tick, 0, null, dtSec);
       });
     }
@@ -636,7 +758,7 @@ export function createNameplates({ source, project, root }) {
         if (u.alive === false || u.kind === 'pet' || u.kind === 'ward' || !(u.maxHp > 0)) return;
         if (u.kind === 'obj') { objPlate('u' + key, u.id || key, u, st, myTeam, tick); return; }
         const k = u.kind;
-        const isPriority = k === 'deadline' || k === 'golden' || k === 'big' || k === 'dummy';
+        const isPriority = k === 'deadline' || k === 'golden' || k === 'herald' || k === 'big' || k === 'dummy' || k === 'super' || k === 'siege_bot';
         if (!lowFx || isPriority) {
           smallPlate('u' + key, u, 'unit', myTeam, tick, myAd, null, dtSec);
           return;

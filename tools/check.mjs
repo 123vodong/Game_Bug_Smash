@@ -14,6 +14,10 @@ const SMOKE = [
   'node server/tests/objectives_ai_smoke.mjs',
   'node server/tests/progression_draft_smoke.mjs',
   'node server/tests/renderer_touch_smoke.mjs',
+  'node server/tests/nav_passability_smoke.mjs',
+  'node server/tests/vfx_overhaul_smoke.mjs',
+  'node server/tests/endgame_practice_smoke.mjs',
+  'node server/tests/content_solo_smoke.mjs',
 ];
 
 const changedOnly = process.argv.includes('--changed');

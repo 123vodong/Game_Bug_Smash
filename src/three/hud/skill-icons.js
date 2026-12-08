@@ -8,6 +8,7 @@ import { SKILL_ICONS_B3 } from './skill-icons-b3.js';
 import { SKILL_ICONS_B4 } from './skill-icons-b4.js';
 import { SKILL_ICONS_B5 } from './skill-icons-b5.js';
 import { SKILL_ICONS_B6 } from './skill-icons-b6.js';
+import { SKILL_STANCE_ICONS } from './skill-icons-stances.js';
 import { skillFallbackSvg } from './shop.js';
 
 export const SKILL_ICONS = {
@@ -19,8 +20,8 @@ export const SKILL_ICONS = {
   ...SKILL_ICONS_B6,
 };
 
-// Reserved extension map for optional stance-specific icon overrides (`${champId}.${slot}.${stance}`).
-export const SKILL_STANCE_ICONS = {};
+// Painted stance-variant skill overrides (`${champId}.${slot}.${stance}` across cleaner, dev, ledger, arch, cloudy).
+export { SKILL_STANCE_ICONS };
 
 const _resizeCache = new Map();
 

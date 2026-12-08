@@ -7,10 +7,13 @@ import { createObjects } from './objects.js'; // persistent kit objects + signat
 import { createSprites } from './sprites.js'; // per-skill 2D-parity flipbook sprites (gated off for upgraded skills)
 import { createKit, resolveSkill, resolveSpell, preloadSkills } from './skills/index.js'; // per-skill themed VFX
 import { CHAMPIONS, parseKitTags } from '../../../shared/moba/champions.js'; // read-only: skill.pierce / champ colour / stance tags
+import { EMOTE_KINDS, EMOTE_META } from '../../../shared/moba/rules.js';
 import { getSkillIdentity } from './identity.js';
 import { createTurretBurst } from './turret-burst.js';
 import { createSkillPresentation } from './skill-presentation.js';
-import { createStatusFx } from './statusfx.js'; // roster-expansion event kinds (bleed, firewall, duel ring, grapple, ...)
+import { createStatusFx } from './statusfx.js'; // roster-expansion event kinds (bleed, firewall, duel ring, grapple, ...) + item/augment/CC overlays
+import { createBattlefieldFx } from './battlefield.js'; // pooled melee trails, scorch decals, fountain heal stream, 3D gold coin arcs
+import { terrainHeight } from '../world/ground.js';
 import { createSeededRng, createVfxTextureAtlas, createVfxPoolRegistry } from './vfx-kit/index.js';
 import { AudioManager } from '../../core/AudioManager.js';
 import { flashStructurePlate } from '../units/structures.js';
@@ -100,7 +103,7 @@ const NEAR_ULT_SHAKE_DIST = 750; // non-local ultimate micro-shake radius (sim p
 const SCREEN_FX_COOLDOWN_MS = 550; // prevents full-screen post-FX stacking during rapid combos
 const QUIET = new Set(['chargeEnd', 'shadowEnd', 'objHeat', 'linkShare', 'ccBlock', 'ccBreak', 'pkg', 'tetherEnd', 'linkEnd', 'objEnd', 'pinBoom']);
 const STANCE_COL = { main: 0x5c7cfa, hotfix: 0xff4f8b, feature: 0x39ff9a, mop: 0x39c2ff, bucket: 0xffd23f };
-const CC_COL = { charm: 0xff6ec7, fear: 0x9b59b6, taunt: 0xff3b3b, blind: 0x22283a, disarm: 0xff8c42, stun: 0xffe14a, root: 0xffe14a, airborne: 0xffe14a };
+const CC_COL = { charm: 0xff6ec7, fear: 0x9b59b6, taunt: 0xff3b3b, blind: 0x22283a, disarm: 0xff8c42, stun: 0xffe14a, root: 0xffe14a, airborne: 0xffe14a, poly: 0x35e0c0, ground: 0x9aa7b8 };
 const STYLE_PASSTHROUGH = new Set(['obj', 'tether', 'link', 'shadow', 'echo', 'timebox', 'pkg', 'stance', 'reload', 'deliver', 'pinBoom']);
 const SKIP_UNIT_DEATH_KINDS = new Set(['pet', 'obj', 'ward']);
 const MAX_RECALLS = 10;
@@ -124,6 +127,9 @@ function hasBuffTag(buffs, tok) {
   if (!buffs) return false;
   const s = String(buffs);
   return s === tok || s.startsWith(tok + ',') || s.endsWith(',' + tok) || s.includes(',' + tok + ',');
+}
+function isStealthed(c) {
+  return !!(c && (c.stealthed || hasBuffTag(c.buffs, 'stealth')));
 }
 const RECALL_BEAM_ALLY = {
   dark: '#042530', mid: '#0ac8b9', core: '#e8ffff',
@@ -220,6 +226,7 @@ export function createFx({
     return want <= 2 ? want : Math.max(2, Math.round(want / Math.max(0.1, particleScale)));
   };
   let shake = 0, disposed = false, pausedForScreenshot = false, reducedMotion = false;
+  const _camPos = new THREE.Vector3(30, 18, 42);
   const _arcStart = new THREE.Vector3();
   const _arcEnd = new THREE.Vector3();
   const _coreWorldPos = new THREE.Vector3();
@@ -512,7 +519,48 @@ export function createFx({
     getFxScope: () => _fxScope,
     withFxScope,
   });
-  const statusFx = createStatusFx({ pos, kit });
+  const critSuppressUntil = new Map();
+  function suppressHpNum(id, ms = 180) {
+    if (id == null) return;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (critSuppressUntil.size >= 16) critSuppressUntil.clear();
+    critSuppressUntil.set(id, nowMs + Math.max(40, ms));
+  }
+  const battlefield = createBattlefieldFx({
+    THREE,
+    root,
+    atlas,
+    parts,
+    sh,
+    SH,
+    units: units || null,
+    source,
+    ent,
+    isNearCam: isNearCamSim,
+    terrainHeight,
+    rng,
+    rnd,
+    quality: Q,
+  });
+  const statusFx = createStatusFx({
+    THREE,
+    root,
+    pos,
+    ent,
+    kit,
+    vfxPool,
+    parts,
+    sh,
+    SH,
+    floatNumber,
+    suppressHpNum,
+    units: units || null,
+    source,
+    isNearCam: isNearCamSim,
+    onMeleeCrit: (sid) => battlefield.boostMeleeTrailCrit(sid),
+    onScorch: (x, y, rW, cHex, styleId, dedupKey) => battlefield.spawnScorch(x, y, rW, cHex, styleId, dedupKey),
+    quality: Q,
+  });
   const spr = createSprites({ THREE, scene: vfxTarget, S, lite: isLite, ent, pos, source });
   const objects = createObjects({ THREE, scene: vfxTarget, source, sh, SH, tg, S, ent, CHAMPIONS, addShake, isNearCam: isNearCamSim, flair: (sid) => flairOf(sid).c2, depthShared: depthShared || null, atlas, rng, isLite });
   const styleOf = (m) => { if (!m || !m.sid || !m.slot) return null; const c = ent(m.sid); return (c && c.champ && resolveSkill(c.champ, m.slot)) || null; };
@@ -590,34 +638,62 @@ export function createFx({
   }
 
   // floating numbers & world labels (sprite pool, cached text textures)
-  function numberTex(txt, color) {
-    const key = txt + color; let t = numTex.get(key);
+  function numberTex(txt, color, style = null) {
+    const isCrit = style === 'crit';
+    const key = isCrit ? ('crit:' + txt) : (txt + color);
+    let t = numTex.get(key);
     if (!t) {
-      const wide = txt.length > 5;
-      const w = wide ? 256 : 128, h = 64;
-      const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const g = cv.getContext('2d');
-      g.font = (wide ? 'bold 30px ' : 'bold 44px ') + '"Segoe UI", Arial, "Segoe UI Emoji"';
-      g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = wide ? 6 : 7; g.strokeStyle = '#000';
-      g.strokeText(txt, w / 2, 34); g.fillStyle = color; g.fillText(txt, w / 2, 34);
-      t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
+      if (isCrit) {
+        const w = 192, h = 84;
+        const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const g = cv.getContext('2d');
+        g.font = '900 54px "Segoe UI", Arial, sans-serif';
+        g.textAlign = 'center'; g.textBaseline = 'middle';
+        g.lineWidth = 9; g.lineJoin = 'round'; g.strokeStyle = '#1a0400';
+        g.strokeText(txt, w / 2, h / 2 + 2);
+        const grad = g.createLinearGradient(0, 12, 0, h - 10);
+        grad.addColorStop(0.0, '#fff8cc');
+        grad.addColorStop(0.45, '#ff9800');
+        grad.addColorStop(1.0, '#ff2e1a');
+        g.fillStyle = grad;
+        g.fillText(txt, w / 2, h / 2 + 2);
+        t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
+      } else {
+        const wide = txt.length > 5;
+        const w = wide ? 256 : 128, h = 64;
+        const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const g = cv.getContext('2d');
+        g.font = (wide ? 'bold 30px ' : 'bold 44px ') + '"Segoe UI", Arial, sans-serif';
+        g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = wide ? 6 : 7; g.strokeStyle = '#000';
+        g.strokeText(txt, w / 2, 34); g.fillStyle = color; g.fillText(txt, w / 2, 34);
+        t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
+      }
       if (numTex.size > 120) { for (const o of numTex.values()) o.dispose(); numTex.clear(); for (const n of nums) n.sp.material.map = null; }
       numTex.set(key, t);
     }
     return t;
   }
-  function floatNumber(x, y, z, txt, color) {
+  function floatNumber(x, y, z, txt, color, opts = null) {
     if (nums.length >= maxNums) return;
+    const isCrit = !!(opts && opts.style === 'crit');
     const sp = numFree.pop() || (() => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: false, toneMapped: false })); s.renderOrder = 60; return s; })();
-    const bw = txt.length > 5 ? 1.85 : 0.9;
-    sp.material.map = numberTex(txt, color); sp.material.needsUpdate = true; sp.material.opacity = 1; sp.scale.set(bw, 0.45, 1); sp.position.set(x, z, y); root.add(sp);
-    nums.push({ sp, t: 0, vx: rnd(-0.3, 0.3), bw });
+    const bw = isCrit ? 1.45 : (txt.length > 5 ? 1.85 : 0.9);
+    const bh = isCrit ? 0.72 : 0.45;
+    sp.renderOrder = isCrit ? 64 : 60;
+    sp.material.map = numberTex(txt, color, isCrit ? 'crit' : null); sp.material.needsUpdate = true; sp.material.opacity = 1; sp.scale.set(bw, bh, 1); sp.position.set(x, z, y); root.add(sp);
+    nums.push({ sp, t: 0, dur: isCrit ? 1.15 : 1.0, vx: rnd(-0.3, 0.3), bw, bh, crit: isCrit });
   }
   function stepNums(dt) {
     for (let i = nums.length - 1; i >= 0; i--) {
       const n = nums[i]; n.t += dt;
-      if (n.t >= 1) { root.remove(n.sp); numFree.push(n.sp); nums[i] = nums[nums.length - 1]; nums.pop(); continue; }
-      n.sp.position.y += dt * 1.1 * (1 - n.t); n.sp.position.x += n.vx * dt; n.sp.material.opacity = 1 - Math.max(0, (n.t - 0.55) / 0.45);
-      const s = 1 + Math.max(0, 0.35 - n.t) * 2; n.sp.scale.set((n.bw || 0.9) * s, 0.45 * s, 1);
+      const dur = n.dur || 1;
+      if (n.t >= dur) { root.remove(n.sp); numFree.push(n.sp); nums[i] = nums[nums.length - 1]; nums.pop(); continue; }
+      const u = n.t / dur;
+      n.sp.position.y += dt * (n.crit ? 1.35 : 1.1) * (1 - u);
+      n.sp.position.x += n.vx * dt;
+      n.sp.material.opacity = 1 - Math.max(0, (u - 0.58) / 0.42);
+      const s = n.crit
+        ? (n.t < 0.18 ? (1.75 - (n.t / 0.18) * 0.63) : 1.12)
+        : (1 + Math.max(0, 0.35 - n.t) * 2);
+      n.sp.scale.set((n.bw || 0.9) * s, (n.bh || 0.45) * s, 1);
     }
   }
 
@@ -673,9 +749,18 @@ export function createFx({
     light(wx, 1.2, wz, col, 12, 0.3); addShake(R > 1.4 ? 0.12 : 0.05);
   }
 
+  function stampUltScorch(m, sx, sy, col) {
+    if (!m || m.slot !== 'r' || !fin(sx, sy)) return;
+    const rawR = Number.isFinite(m.r) ? m.r : (Number.isFinite(m.width) ? m.width : 150);
+    const rW = Math.max(1.2, Math.min(2.9, rawR * S * 0.95));
+    const dedup = m.sid != null ? ('ult:' + m.sid) : null;
+    battlefield.spawnScorch(sx, sy, rW, col, 0, dedup);
+  }
+
   // 'fx' kinds
   function onFx(m) {
     if (disposed || !m || typeof m !== 'object') return;
+    if (m.k === 'ccBreak') statusFx.onCcBreak(m);
     const scope = resolveMsgScope(m);
     // Off-screen camera culling: never burn VFX pool slots or trigger flashes from other lanes.
     // Persistent world objects (walls/portals/pins/shadows/tethers/zones) still sync state quietly
@@ -714,20 +799,27 @@ export function createFx({
     if (m.k === 'spell') { if (sp && fin(m.x0, m.y0) && castStyle(sp, m)) return; }
     else if (st && m.k !== 'cc') {
       if (objHandled) { if (STYLE_PASSTHROUGH.has(m.k)) castStyle(st, m); return; }
-      if (castStyle(st, m)) return;
+      if (castStyle(st, m)) {
+        if (m.slot === 'r' && (m.k === 'circle' || m.k === 'area' || m.k === 'tgt' || m.k === 'dash')) {
+          const sx = fin(m.x1) ? m.x1 : m.x;
+          const sy = fin(m.y1) ? m.y1 : m.y;
+          stampUltScorch(m, sx, sy, col);
+        }
+        return;
+      }
     }
     if (objHandled) return;
     switch (m.k) {
       case 'proj': {
         if (!fin(m.x, m.y, m.dx, m.dy)) return;
         const c = ent(m.sid), sk = c && CHAMPIONS[c.champ] && CHAMPIONS[c.champ].skills && CHAMPIONS[c.champ].skills[m.slot];
-        bolt({ x: m.x, y: m.y, dx: m.dx, dy: m.dy, speed: m.speed || 1200, range: m.range || 800, color: col, size: Math.max(0.28, Math.min(0.6, (m.width || 60) * S * 0.55)), pierce: !!(sk && sk.pierce), sid: m.sid, fl, sprM: (!isUpgraded && m.slot) ? m : null, headType: fl.head, headCol: fl.c2, tailLen: fl.identity && fl.identity.tailLength, tailW: (fl.identity && fl.identity.tailWidth) || 0.8, spin: fl.identity ? fl.identity.spin : 6, onEnd: (x, y) => { if (!isUpgraded) { impact(x, y, col, 0.9, false, fl); if (m.slot) spr.hit(x, y, col, false); } landStyle(st, m, x, y); } });
+        bolt({ x: m.x, y: m.y, dx: m.dx, dy: m.dy, speed: m.speed || 1200, range: m.range || 800, color: col, size: Math.max(0.28, Math.min(0.6, (m.width || 60) * S * 0.55)), pierce: !!(sk && sk.pierce), sid: m.sid, fl, sprM: (!isUpgraded && m.slot) ? m : null, headType: fl.head, headCol: fl.c2, tailLen: fl.identity && fl.identity.tailLength, tailW: (fl.identity && fl.identity.tailWidth) || 0.8, spin: fl.identity ? fl.identity.spin : 6, onEnd: (x, y) => { if (!isUpgraded) { impact(x, y, col, 0.9, false, fl); if (m.slot) spr.hit(x, y, col, false); } landStyle(st, m, x, y); stampUltScorch(m, x, y, col); } });
         if (m.slot && m.range) kit.line(m.x, m.y, m.dx, m.dy, m.range, m.width || 60, col); // true range/width flash
         if (!isUpgraded) { ringAt(m.x, m.y, col, 0.7, 0.25); light(m.x * S, 1, m.y * S, col, 5, 0.2); } break;
       }
       case 'circle': {
         if (!fin(m.x, m.y)) return; const R = (m.r || 100) * S, delay = (m.delay || 0) / 1000;
-        if (delay > 0.04) tg.tele({ x: m.x, y: m.y, mode: 0, a: R, ext: R * 1.1, color: col, delay, onEnd: () => { if (!isUpgraded) circleBurst(m.x, m.y, R, col, fl); landStyle(st, m, m.x, m.y); } }); else { if (!isUpgraded) circleBurst(m.x, m.y, R, col, fl); landStyle(st, m, m.x, m.y); } break;
+        if (delay > 0.04) tg.tele({ x: m.x, y: m.y, mode: 0, a: R, ext: R * 1.1, color: col, delay, onEnd: () => { if (!isUpgraded) circleBurst(m.x, m.y, R, col, fl); landStyle(st, m, m.x, m.y); stampUltScorch(m, m.x, m.y, col); } }); else { if (!isUpgraded) circleBurst(m.x, m.y, R, col, fl); landStyle(st, m, m.x, m.y); stampUltScorch(m, m.x, m.y, col); } break;
       }
       case 'zone': {
         if (!fin(m.x, m.y)) return; const R = (m.r || 100) * S, life = (m.ms || 3000) / 1000;
@@ -739,6 +831,8 @@ export function createFx({
         const len = (m.len || 600) * S, ang = Number.isFinite(m.a) ? m.a : 0, wd = ((m.w || m.width || m.thick || 140) * S) / 2, half = Math.min(Math.PI, Number.isFinite(m.ang) ? m.ang * 0.5 : (m.half ?? m.arc ?? 0.55));
         const cone = m.shape === 'cone' || m.shape === 'arc';
         tg.tele({ x: m.x, y: m.y, mode: cone ? 3 : 2, a: len, b: cone ? half : wd, ext: len * 1.05, rot: -ang, color: col, delay: Math.max(0.15, (m.delay || 0) / 1000), onEnd: () => {
+          const midX = m.x + Math.cos(ang) * len / S * 0.5;
+          const midY = m.y + Math.sin(ang) * len / S * 0.5;
           if (!isUpgraded) {
             const ox = m.x * S, oz = m.y * S, cx = Math.cos(ang), cz = Math.sin(ang);
             const tw = fl.identity ? fl.identity.tailWidth : 1;
@@ -748,10 +842,11 @@ export function createFx({
             for (let i = 0, n = scaleCount(20, 5); i < n; i++) { const t = rng(); parts.puff(ox + cx * len * t + rnd(-wd, wd) * 0.6, 0.4, oz + cz * len * t + rnd(-wd, wd) * 0.6, cx * 3, rnd(0.3, 1.5), cz * 3, 0.5, 0.16 * fl.sz, mix(col, fl.c2), 1, fl.g, 1); }
             light(ox + cx * len * 0.5, 1, oz + cz * len * 0.5, col, 10, 0.25); addShake(0.08);
           }
-          landStyle(st, m, m.x + Math.cos(ang) * len / S * 0.5, m.y + Math.sin(ang) * len / S * 0.5);
+          landStyle(st, m, midX, midY);
+          stampUltScorch(m, midX, midY, col);
         } }); break;
       }
-      case 'dash': if (fin(m.x0, m.y0, m.x1, m.y1)) { dashTrail(m.x0, m.y0, m.x1, m.y1, col, fl); ringAt(m.x1, m.y1, col, 1.4, 0.4); sh.add({ type: fl.head || SH.RAYS, x: m.x1 * S, y: m.y1 * S, z: 0.5, sx: 1.1, dur: 0.3, color: fl.c2 }); addShake(0.03); } break;
+      case 'dash': if (fin(m.x0, m.y0, m.x1, m.y1)) { dashTrail(m.x0, m.y0, m.x1, m.y1, col, fl); ringAt(m.x1, m.y1, col, 1.4, 0.4); sh.add({ type: fl.head || SH.RAYS, x: m.x1 * S, y: m.y1 * S, z: 0.5, sx: 1.1, dur: 0.3, color: fl.c2 }); addShake(0.03); stampUltScorch(m, m.x1, m.y1, col); } break;
       case 'blink': case 'tp': {
         if (fin(m.x0, m.y0)) teleport(m.x0, m.y0, col); if (fin(m.x1, m.y1)) teleport(m.x1, m.y1, col); break;
       }
@@ -773,7 +868,7 @@ export function createFx({
         }
         for (let i = 0; i < bolts.length; i++) { const o = bolts[i]; if (!o.pierce && o.sid && o.tx === undefined && Math.hypot(o.x - p.x, o.y - p.y) < 90 && o.color === col) { o.onEnd = null; o.T = 0; break; } } break;
       }
-      case 'tgt': if (fin(m.x0, m.y0, m.x1, m.y1)) { if (!isUpgraded) { beam(m.x0, m.y0, m.x1, m.y1, col, 0.9, 20, 0.06, fl); impact(m.x1, m.y1, col, 1.1, true, fl); } landStyle(st, m, m.x1, m.y1); } break;
+      case 'tgt': if (fin(m.x0, m.y0, m.x1, m.y1)) { if (!isUpgraded) { beam(m.x0, m.y0, m.x1, m.y1, col, 0.9, 20, 0.06, fl); impact(m.x1, m.y1, col, 1.1, true, fl); } landStyle(st, m, m.x1, m.y1); stampUltScorch(m, m.x1, m.y1, col); } break;
       case 'zap': if (fin(m.x0, m.y0, m.x1, m.y1)) { beam(m.x0, m.y0, m.x1, m.y1, col, 1.0, 16, 0.12, fl); impact(m.x1, m.y1, col, 0.6, false, fl); } break;
       case 'buff': case 'heal': {
         const id = m.sid || m.id, p = pos(id) || (fin(m.x, m.y) ? { x: m.x, y: m.y } : null); if (!p) return;
@@ -783,6 +878,7 @@ export function createFx({
         for (let i = 0, n = scaleCount(12, 4); i < n; i++) { const a = rnd(6.283), r = rnd(0.2, 0.55); parts.puff(p.x * S + Math.cos(a) * r, 0.1, p.y * S + Math.sin(a) * r, 0, rnd(0.8, 1.8), 0, rnd(0.6, 1), 0.12, heal ? c : mix(c, fl.c2), 1, 0, 0.3); } break;
       }
       case 'cc': {
+        if (statusFx.onCc(m)) break;
         const ms = Math.min(1.8, (m.ms || 800) / 1000), ty = m.type || 'stun', ccCol = CC_COL[ty] ?? 0xffe14a; let o = null; for (const k of ccs) if (k.id === m.id) { o = k; break; }
         if (o) { o.left = Math.max(o.left, ms); o.col = ccCol; o.type = ty; } else if (ccs.length < 12) ccs.push({ id: m.id, left: ms, ph: rnd(6), col: ccCol, type: ty });
         const vp = pos(m.id);
@@ -1029,6 +1125,7 @@ export function createFx({
           parts.puff(wx, 0.95 + rnd(0.8), wz, Math.cos(a) * spd, rnd(1.8, 4.4), Math.sin(a) * spd, rnd(0.38, 0.65), 0.15, mix(0xffb833, 0x72f6ff), 0.96, -7.5, 1.3);
         }
         light(wx, 1.9, wz, 0xff9800, 18, 0.42);
+        battlefield.spawnScorch(ix, iy, 2.45, 0xff9800, 1);
         addLocalTrauma(0.22, ix, iy, 1600);
         if (typeof AudioManager.siegeRam === 'function') AudioManager.siegeRam();
         else AudioManager.heraldSlam?.();
@@ -1518,6 +1615,7 @@ export function createFx({
     if (!isNearCamSim(simX, simY, TOWER_COLLAPSE_CULL_DIST)) return;
     const wx = simX * S, wz = simY * S;
     const teamCol = team === 'blue' ? 0x39c2ff : 0xff5a6e;
+    battlefield.spawnScorch(simX, simY, 2.65, teamCol, 2);
 
     // Beat 1 (0.00-0.12 s): Rack overload flash + 1-2 fractal electrical arcs (high/med).
     sh.add({ type: SH.FLASH, x: wx, y: wz, z: 2.6, sx: 1.8, dur: 0.22, color: 0xffffff, alpha: 0.98, prio: 1 });
@@ -1604,6 +1702,7 @@ export function createFx({
     coreCollapseFired = true;
     const wx = simX * S, wz = simY * S;
     const winCol = winner === 'blue' ? 0x39c2ff : (winner === 'red' ? 0xff5a6e : 0xffd23f);
+    battlefield.spawnScorch(simX, simY, 4.20, winCol, 2);
     const winHex = winner === 'blue' ? '#39c2ff' : (winner === 'red' ? '#ff5a6e' : '#ffd23f');
 
     const camApi = getCamApi();
@@ -1881,6 +1980,14 @@ export function createFx({
           } else {
             triggerTowerCollapse(s.x, s.y, s.team);
           }
+        } else if (wasAlive === false && alive && s.kind === 'inhibitor' && fin(s.x, s.y)) {
+          const wx = s.x * S, wz = s.y * S;
+          const col = s.team === 'blue' ? 0x39c2ff : 0xff5a6e;
+          sh.add({ type: SH.RING, x: wx, y: wz, z: 0.14, sx: 2.6, dur: 0.52, color: 0x38e8ff, alpha: 0.92, prio: 1 });
+          sh.add({ type: SH.HEX, x: wx, y: wz, z: 0.16, sx: 1.9, dur: 0.44, color: col, alpha: 0.85, prio: 1 });
+          parts.burst(wx, 0.9, wz, col, scaleCount(18, 6), 3.2, 0.16, 0.56);
+          parts.burst(wx, 1.3, wz, 0x38e8ff, scaleCount(10, 4), 2.2, 0.12, 0.44);
+          light(wx, 1.8, wz, 0x38e8ff, 14, 0.42);
         }
       });
       if (st.phase === 'playing' && coreCount > 0 && allCoresAlive && coreCollapseFired) {
@@ -1915,7 +2022,8 @@ export function createFx({
       const near = isLocal || isNearCamSim(e.x, e.y);
       if (prev !== undefined && near) {
         const d = prev - e.hp;
-        if (d >= 1 && d < 5000) floatNumber(e.x * S, e.y * S, isLocal ? 1.9 : 1.7, String(Math.round(d)), isLocal ? '#ff5a5a' : (d > 150 ? '#ffb347' : '#ffffff'));
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (d >= 1 && d < 5000 && nowMs >= (critSuppressUntil.get(id) || 0)) floatNumber(e.x * S, e.y * S, isLocal ? 1.9 : 1.7, String(Math.round(d)), isLocal ? '#ff5a5a' : (d > 150 ? '#ffb347' : '#ffffff'));
         else if (d <= -20 && e.champ) floatNumber(e.x * S, e.y * S, 1.9, '+' + Math.round(-d), '#7ed957');
       }
       if (e.champ) {
@@ -2051,6 +2159,10 @@ export function createFx({
       // ── 0. Upgraded AAA Champion Basic Attacks (from skills/<id>.js atk handler) ──
       // fromPos: world Vector3 (attacker weapon_tip socket); toPos / hitPos: world Vector3 (target chest socket)
       const champAtk = f.champ ? resolveSkill(f.champ, 'atk') : null;
+      if (f.champ && !a.r && !(champAtk && champAtk.upgraded && champAtk.hasWeaponTrail === true)) {
+        const meleeStance = (f.champ === 'dev' || f.champ === 'cleaner') && f.buffs ? (parseKitTags(f.buffs).stance || '') : '';
+        battlefield.onMeleeAttack(a.f, f.champ, meleeStance, false);
+      }
       if (champAtk && champAtk.upgraded) {
         kit.socketPos(a.f, 'weapon_tip', _atkFrom);
         kit.socketPos(a.t, 'chest', _atkTo);
@@ -2191,6 +2303,7 @@ export function createFx({
     if (disposed || !m || !fin(m.n, m.x, m.y)) return;
     if (m.id !== source.localId && !isNearCamSim(m.x, m.y)) return;
     floatNumber(m.x * S, m.y * S, 1.4, '+' + Math.round(m.n), '#ffd23f');
+    battlefield.onGoldCoin(m);
   }
 
   function clickMark(x, y, attackOrColor) {
@@ -2685,9 +2798,301 @@ export function createFx({
     return slot;
   }
 
-  function playMasteryEmote(m) {
+  function drawStickerPlate(ctx, cx, y, label, rimCol, bgCol, textCol) {
+    ctx.save();
+    ctx.font = '900 22px Consolas, "Courier New", monospace';
+    const w = Math.max(106, Math.min(204, Math.ceil(ctx.measureText(label).width) + 28));
+    const h = 34;
+    const x = cx - w / 2;
+    const r = 8;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+    ctx.fillStyle = bgCol;
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = rimCol;
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = textCol;
+    ctx.fillText(label, cx, y + h / 2 + 1);
+    ctx.restore();
+  }
+
+  function getOfficeStickerTex(kind) {
+    const key = `sticker:${kind}`;
+    let tex = masteryTexMap.get(key);
+    if (tex) return tex;
+    if (typeof document === 'undefined') return null;
+    const size = 256;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d');
+    if (!ctx) return null;
+    const cx = size / 2;
+    const cy = 112;
+
+    if (kind === 'lgtm') {
+      const grd = ctx.createRadialGradient(cx, cy, 12, cx, cy, 98);
+      grd.addColorStop(0, 'rgba(74,222,128,0.52)');
+      grd.addColorStop(0.6, 'rgba(34,197,94,0.18)');
+      grd.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grd;
+      ctx.fillRect(0, 0, size, size);
+
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(-0.08);
+      ctx.fillStyle = '#062617';
+      ctx.strokeStyle = '#4ade80';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.roundRect(-72, -60, 144, 114, 18);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(134,239,172,0.55)';
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([8, 5]);
+      ctx.beginPath();
+      ctx.roundRect(-60, -48, 120, 90, 12);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = '#4ade80';
+      ctx.lineWidth = 16;
+      ctx.beginPath();
+      ctx.moveTo(-36, 2);
+      ctx.lineTo(-10, 28);
+      ctx.lineTo(40, -26);
+      ctx.stroke();
+      ctx.strokeStyle = '#ecfdf5';
+      ctx.lineWidth = 6;
+      ctx.stroke();
+      ctx.restore();
+      drawStickerPlate(ctx, cx, 188, 'LGTM', '#4ade80', 'rgba(5,28,16,0.96)', '#dcfce7');
+    } else if (kind === 'shipit') {
+      const grd = ctx.createRadialGradient(cx, cy, 14, cx, cy, 102);
+      grd.addColorStop(0, 'rgba(34,211,238,0.54)');
+      grd.addColorStop(0.62, 'rgba(14,165,233,0.18)');
+      grd.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grd;
+      ctx.fillRect(0, 0, size, size);
+
+      ctx.strokeStyle = 'rgba(34,211,238,0.75)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 74, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(7,28,44,0.92)';
+      ctx.fill();
+
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(Math.PI / 4);
+      // Exhaust flame
+      ctx.fillStyle = '#fde047';
+      ctx.beginPath();
+      ctx.moveTo(-12, 34);
+      ctx.lineTo(0, 68);
+      ctx.lineTo(12, 34);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.moveTo(-7, 34);
+      ctx.lineTo(0, 52);
+      ctx.lineTo(7, 34);
+      ctx.closePath();
+      ctx.fill();
+      // Fins
+      ctx.fillStyle = '#0ea5e9';
+      ctx.strokeStyle = '#bae6fd';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(-22, 16);
+      ctx.lineTo(-42, 40);
+      ctx.lineTo(-18, 36);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(22, 16);
+      ctx.lineTo(42, 40);
+      ctx.lineTo(18, 36);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Rocket hull
+      const hullGrd = ctx.createLinearGradient(-22, -52, 22, 34);
+      hullGrd.addColorStop(0, '#ffffff');
+      hullGrd.addColorStop(0.5, '#bae6fd');
+      hullGrd.addColorStop(1, '#0284c7');
+      ctx.fillStyle = hullGrd;
+      ctx.strokeStyle = '#082f49';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(0, -56);
+      ctx.quadraticCurveTo(26, -24, 20, 34);
+      ctx.lineTo(-20, 34);
+      ctx.quadraticCurveTo(-26, -24, 0, -56);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Cockpit porthole
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = '#22d3ee';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(0, -10, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#e0f2fe';
+      ctx.beginPath();
+      ctx.arc(-4, -14, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      drawStickerPlate(ctx, cx, 188, 'SHIP IT', '#22d3ee', 'rgba(6,24,38,0.96)', '#cffafe');
+    } else if (kind === 'coffee') {
+      const grd = ctx.createRadialGradient(cx, cy, 12, cx, cy, 100);
+      grd.addColorStop(0, 'rgba(245,158,11,0.52)');
+      grd.addColorStop(0.62, 'rgba(217,119,6,0.18)');
+      grd.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grd;
+      ctx.fillRect(0, 0, size, size);
+
+      ctx.fillStyle = 'rgba(34,18,6,0.92)';
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 74, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Rising steam ribbons
+      ctx.strokeStyle = '#fef3c7';
+      ctx.lineWidth = 5;
+      ctx.lineCap = 'round';
+      for (const sx of [-24, -4, 16]) {
+        ctx.beginPath();
+        ctx.moveTo(cx + sx, cy - 22);
+        ctx.bezierCurveTo(cx + sx - 10, cy - 38, cx + sx + 10, cy - 48, cx + sx, cy - 62);
+        ctx.stroke();
+      }
+      // Mug handle
+      ctx.strokeStyle = '#fde68a';
+      ctx.lineWidth = 9;
+      ctx.beginPath();
+      ctx.arc(cx + 34, cy + 12, 20, -Math.PI * 0.45, Math.PI * 0.45);
+      ctx.stroke();
+      // Mug body
+      const mugGrd = ctx.createLinearGradient(cx - 40, cy - 16, cx + 36, cy + 48);
+      mugGrd.addColorStop(0, '#fffbeb');
+      mugGrd.addColorStop(0.55, '#fde68a');
+      mugGrd.addColorStop(1, '#d97706');
+      ctx.fillStyle = mugGrd;
+      ctx.strokeStyle = '#451a03';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.roundRect(cx - 44, cy - 14, 78, 62, [6, 6, 20, 20]);
+      ctx.fill();
+      ctx.stroke();
+      // Espresso top & gold stripe
+      ctx.fillStyle = '#451a03';
+      ctx.fillRect(cx - 38, cy - 10, 66, 10);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(cx - 34, cy + 16, 58, 8);
+      drawStickerPlate(ctx, cx, 188, 'NEED COFFEE', '#f59e0b', 'rgba(38,18,4,0.96)', '#fef3c7');
+    } else {
+      // 'hotfix' — crimson fire-wrench alert octagon
+      const grd = ctx.createRadialGradient(cx, cy, 14, cx, cy, 104);
+      grd.addColorStop(0, 'rgba(255,71,87,0.58)');
+      grd.addColorStop(0.62, 'rgba(249,115,22,0.22)');
+      grd.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grd;
+      ctx.fillRect(0, 0, size, size);
+
+      // Alert octagon
+      ctx.fillStyle = '#2a070d';
+      ctx.strokeStyle = '#ff4757';
+      ctx.lineWidth = 5.5;
+      ctx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const a = (i * Math.PI) / 4 + Math.PI / 8;
+        const px = cx + Math.cos(a) * 74;
+        const py = cy + Math.sin(a) * 74;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Layered flame silhouette
+      const flGrd = ctx.createLinearGradient(cx, cy - 58, cx, cy + 44);
+      flGrd.addColorStop(0, '#fef08a');
+      flGrd.addColorStop(0.45, '#f97316');
+      flGrd.addColorStop(1, '#dc2626');
+      ctx.fillStyle = flGrd;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 58);
+      ctx.bezierCurveTo(cx + 38, cy - 26, cx + 48, cy + 16, cx + 14, cy + 44);
+      ctx.quadraticCurveTo(cx, cy + 52, cx - 14, cy + 44);
+      ctx.bezierCurveTo(cx - 48, cy + 16, cx - 38, cy - 26, cx, cy - 58);
+      ctx.closePath();
+      ctx.fill();
+
+      // Steel engineer wrench across the flames
+      ctx.save();
+      ctx.translate(cx, cy + 2);
+      ctx.rotate(-Math.PI / 4);
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.roundRect(-48, -9, 96, 18, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(42, 0, 20, 0.55, Math.PI * 2 - 0.55);
+      ctx.lineTo(34, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(-42, 0, 14, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath();
+      ctx.arc(-42, 0, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      drawStickerPlate(ctx, cx, 188, 'HOTFIX', '#ff4757', 'rgba(42,7,13,0.96)', '#ffe4e6');
+    }
+
+    tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = false;
+    masteryTexMap.set(key, tex);
+    return tex;
+  }
+
+  function playEmote(m) {
     if (disposed || !m || m.denied === true) return;
-    if (m.kind && m.kind !== 'mastery') return;
+    const kind = (typeof m.kind === 'string' && EMOTE_KINDS.includes(m.kind)) ? m.kind : 'mastery';
     const p = m.sid != null ? pos(m.sid) : null;
     const simX = fin(m.x) ? m.x : (p ? p.x : NaN);
     const simY = fin(m.y) ? m.y : (p ? p.y : NaN);
@@ -2695,9 +3100,11 @@ export function createFx({
     const isLocal = m.sid != null && m.sid === source.localId;
     if (!isLocal && !isNearCamSim(simX, simY)) return;
 
+    const isMastery = kind === 'mastery';
     const level = Math.max(1, Math.min(7, Math.floor(Number(m.level) || 1)));
     const tier = MASTERY_TIERS[level] || MASTERY_TIERS[1];
-    const tex = getMasteryCrestTex(level);
+    const meta = EMOTE_META[kind] || EMOTE_META.mastery;
+    const tex = isMastery ? getMasteryCrestTex(level) : getOfficeStickerTex(kind);
     const slot = acquireMasterySlot(m.sid);
 
     let wx = simX * S;
@@ -2711,9 +3118,10 @@ export function createFx({
 
     slot.active = true;
     slot.age = 0;
-    slot.dur = MASTERY_LIFETIME;
+    slot.dur = isMastery ? MASTERY_LIFETIME : 1.9;
     slot.sid = m.sid != null ? m.sid : null;
-    slot.level = level;
+    slot.kind = kind;
+    slot.level = isMastery ? level : 5;
     slot.wx = wx;
     slot.wy = wy;
     slot.wz = wz;
@@ -2722,30 +3130,34 @@ export function createFx({
     slot.sprite.material.needsUpdate = true;
     slot.sprite.material.opacity = 1;
     slot.sprite.position.set(wx, wy + (reducedMotion ? 0.78 : 0.52), wz);
-    const baseSc = level >= 6 ? 1.38 : (level >= 4 ? 1.24 : 1.12);
+    const baseSc = isMastery ? (level >= 6 ? 1.38 : (level >= 4 ? 1.24 : 1.12)) : 1.28;
     slot.sprite.scale.set(baseSc * 0.25, baseSc * 0.25, 1);
     slot.sprite.visible = !!tex;
 
     if (!reducedMotion) {
-      const burstN = level >= 6 ? 20 : (level >= 4 ? 13 : 8);
+      const sparkA = isMastery ? tier.sparkA : meta.hex;
+      const sparkB = isMastery ? tier.sparkB : 0xffffff;
+      const ringCol = isMastery ? tier.ring : meta.hex;
+      const burstN = isMastery ? (level >= 6 ? 20 : (level >= 4 ? 13 : 8)) : 12;
       for (let i = 0, n = scaleCount(burstN, 3); i < n; i++) {
         const a = rnd(6.283), spd = rnd(0.9, 2.5);
         parts.puff(
           wx, wy + 0.58, wz,
           Math.cos(a) * spd, rnd(0.8, 2.2), Math.sin(a) * spd,
-          rnd(0.36, 0.62), 0.11 + (level >= 6 ? 0.03 : 0),
-          mix(tier.sparkA, tier.sparkB), 0.95, -1.2, 0.8,
+          rnd(0.36, 0.62), 0.11 + (isMastery && level >= 6 ? 0.03 : 0),
+          mix(sparkA, sparkB), 0.95, -1.2, 0.8,
         );
       }
-      sh.add({ type: SH.RING, x: wx, y: wz, z: 0.14, sx: level >= 6 ? 1.75 : 1.35, dur: 0.50, color: tier.ring, alpha: 0.88, prio: 1 });
-      if (level >= 4) {
-        sh.add({ type: SH.RAYS, x: wx, y: wz, z: wy + 0.55, rot: rnd(3.14), sx: level >= 6 ? 1.55 : 1.20, dur: 0.42, color: tier.sparkB, alpha: 0.90, prio: 1 });
+      sh.add({ type: SH.RING, x: wx, y: wz, z: 0.14, sx: isMastery && level >= 6 ? 1.75 : 1.4, dur: 0.50, color: ringCol, alpha: 0.88, prio: 1 });
+      if (!isMastery || level >= 4) {
+        sh.add({ type: SH.RAYS, x: wx, y: wz, z: wy + 0.55, rot: rnd(3.14), sx: isMastery && level >= 6 ? 1.55 : 1.22, dur: 0.42, color: sparkB, alpha: 0.86, prio: 1 });
       }
-      if (level >= 6) {
+      if (isMastery && level >= 6) {
         sh.add({ type: SH.RING, x: wx, y: wz, z: 0.16, sx: 2.25, dur: 0.58, delay: 0.08, color: tier.sparkA, alpha: 0.82, prio: 1 });
       }
     }
-    AudioManager.masteryEmote?.(level);
+    if (AudioManager.officeEmote) AudioManager.officeEmote(kind, level);
+    else AudioManager.masteryEmote?.(level);
   }
 
   function stepMasteryEmotes(dt) {
@@ -2837,7 +3249,7 @@ export function createFx({
     st.champions.forEach((ch, key) => {
       if (!ch || !fin(ch.x, ch.y)) return;
       const id = ch.id || key;
-      const hidden = ch.dead || (ch.stealthed && myTeam !== 'all' && ch.team !== myTeam);
+      const hidden = ch.dead || (isStealthed(ch) && myTeam !== 'all' && ch.team !== myTeam);
       const hasSoul = !hidden && hasBuffTag(ch.buffs, 'releaseSoul') && isNearCamSim(ch.x, ch.y);
       if (!hasSoul) return;
       soulSeenIds.add(id);
@@ -2906,7 +3318,7 @@ export function createFx({
     source.on('fx', onFx),
     source.on('atk', onAtk),
     source.on('gold', onGold),
-    source.on('emote', playMasteryEmote),
+    source.on('emote', playEmote),
   ].filter((o) => typeof o === 'function');
 
   function seed(n) {
@@ -2931,6 +3343,8 @@ export function createFx({
     if (impactController && typeof impactController.setReducedMotion === 'function') {
       impactController.setReducedMotion(reducedMotion);
     }
+    statusFx.setReducedMotion(reducedMotion);
+    battlefield.setReducedMotion(reducedMotion);
     if (typeof setReducedMotion === 'function') setReducedMotion(reducedMotion);
   }
   function setBloomEnabledFn(flag) {
@@ -2955,6 +3369,8 @@ export function createFx({
     kit.lite = isLite;
     vfxPool.setQuality(settings);
     parts.setQuality(settings);
+    statusFx.setQuality(settings);
+    battlefield.setQuality(settings);
     if (objects && typeof objects.setQuality === 'function') objects.setQuality(settings);
     if (turretBurst && typeof turretBurst.setQuality === 'function') turretBurst.setQuality(settings);
     if (tg && typeof tg.setQuality === 'function') tg.setQuality(settings);
@@ -2969,6 +3385,7 @@ export function createFx({
       turretBursts: turretBurst.count,
       presentation: presentation?.stats(),
       vfxPool: vfxPool.stats(),
+      battlefield: battlefield.stats(),
     };
   }
   const fxDebug = {
@@ -3005,7 +3422,9 @@ export function createFx({
       vfxPool.setCamera(cameraRef);
       if (pausedForScreenshot) return;
       dtSec = Math.min(0.1, dtSec || 0);
-      tg.update(dtSec); stepBolts(dtSec); stepAtkHits(dtSec); stepZones(dtSec); stepCC(dtSec); stepNums(dtSec); stepObjs(dtSec); stepRecalls(dtSec); stepPingBeacons(dtSec); stepMasteryEmotes(dtSec); stepReleaseSouls(dtSec); objects.update(dtSec); pollHp(dtSec); stepStructures(); spr.update(dtSec); parts.step(dtSec); sh.update(dtSec);
+      const st = source && typeof source.state === 'function' ? source.state() : null;
+      if (cameraRef) cameraRef.getWorldPosition(_camPos);
+      tg.update(dtSec); stepBolts(dtSec); stepAtkHits(dtSec); stepZones(dtSec); stepCC(dtSec); stepNums(dtSec); stepObjs(dtSec); stepRecalls(dtSec); stepPingBeacons(dtSec); stepMasteryEmotes(dtSec); stepReleaseSouls(dtSec); statusFx.update(dtSec, st); battlefield.update(dtSec, st, _camPos); objects.update(dtSec); pollHp(dtSec); stepStructures(); spr.update(dtSec); parts.step(dtSec); sh.update(dtSec);
       vfxPool.update(dtSec, cameraRef);
       turretBurst.update(dtSec);
       presentation?.update(dtSec);
@@ -3017,6 +3436,7 @@ export function createFx({
       shake *= Math.max(0, 1 - dtSec * 9);
     },
     preloadSkills: preloadSkillsList,
+    vfxPool,
     warmup,
     clickMark,
     pingWorld,
@@ -3036,10 +3456,11 @@ export function createFx({
       disposed = true; preloadedSkills.clear(); for (const o of offs) { try { o(); } catch (_) { /* ignore */ } }
       for (let i = 0; i < MAX_ATK_HITS; i++) { atkHits[i].active = false; atkHits[i].handler = null; atkHits[i].a = null; }
       clearRecalls(); clearReleaseSouls(); clearUnitSeen(); structAliveSeen.clear(); coreCollapseFired = false; disposePingBeacons(); disposeMasteryEmotes();
-      bolts.length = 0; objs.length = 0; hpSeen.clear(); lvSeen.clear(); deadSeen.clear(); zones.length = 0; ccs.length = 0;
+      bolts.length = 0; objs.length = 0; hpSeen.clear(); lvSeen.clear(); deadSeen.clear(); critSuppressUntil.clear(); zones.length = 0; ccs.length = 0;
       for (const n of nums) root.remove(n.sp); for (const s of [...nums.map((n) => n.sp), ...numFree]) s.material.dispose(); nums.length = 0; numFree.length = 0;
       for (const t of numTex.values()) t.dispose(); numTex.clear();
       if (impactController && typeof impactController.reset === 'function') impactController.reset();
+      statusFx.dispose(); battlefield.dispose();
       vfxPool.dispose(); atlas.dispose();
       objects.dispose(); spr.dispose(); parts.dispose(); sh.dispose(); tg.dispose(); vfxTarget.remove(root);
       turretBurst.dispose(); themedTurrets.clear(); presentation?.dispose();

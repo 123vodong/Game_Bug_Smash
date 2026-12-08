@@ -321,7 +321,42 @@ export function minionGeos() {
     ...[-1, 1].flatMap((s) => [-0.05, 0, 0.05].map((z) => limb(s * 0.05, 0.64 + z, 0.22, s * 0.13, 0.64 + z * 1.6, 0.22, 0.007, 0x266326))),
   ]), 0, 1.12, 0.62);
 
-  return { melee, ranged, siege, monster, misc, duck, ward, dummy, ...bestiaryGeos() };
+  // Production Super Minion ("Production Mech"): heavy armored cyber-office beetle-golem with
+  // broad team-tinted server-armor pauldrons, glowing gold chest reactor, dual piston-gauntlet crushers,
+  // dorsal exhaust fins, and armored visor optics.
+  const superMinion = bakeAO(merge([
+    // Heavy quad-tracked lower armored chassis & dark steel treads
+    chamferBox(0.62, 0.20, 0.72, 0, 0.16, 0, 0x262d3d, 0.05),
+    chamferBox(0.14, 0.16, 0.76, 0.34, 0.10, 0, INK, 0.03),
+    chamferBox(0.14, 0.16, 0.76, -0.34, 0.10, 0, INK, 0.03),
+    // Broad sculpted bipedal/mech torso hull with server-blade ribbing
+    chamferBox(0.68, 0.44, 0.56, 0, 0.48, -0.02, 0x333c4f, 0.07),
+    chamferBox(0.56, 0.10, 0.50, 0, 0.74, -0.04, 0x454f66, 0.04),
+    // Broad chamfered team-tinted armor pauldrons (white -> team instanceColor)
+    chamferBox(0.28, 0.30, 0.44, 0.44, 0.62, -0.02, 0xffffff, 0.05),
+    chamferBox(0.28, 0.30, 0.44, -0.44, 0.62, -0.02, 0xffffff, 0.05),
+    bx(0.06, 0.24, 0.36, 0.58, 0.62, -0.02, 0xf0d58a), // gold pauldron trim
+    bx(0.06, 0.24, 0.36, -0.58, 0.62, -0.02, 0xf0d58a),
+    // Reinforced gold-trimmed chest reactor core (1.35x selective bloom)
+    chamferBox(0.32, 0.26, 0.12, 0, 0.50, 0.26, 0x1b202b, 0.03),
+    torus(0.115, 0.022, 0, 0.50, 0.32, 0xf0d58a, 6, 12),
+    oct(0.088, 1.0, 1.12, 0.85, 0, 0.50, 0.33, 0xffe46b, 0, 1.35),
+    // Armored angular head cowl & glowing visor optics
+    chamferBox(0.34, 0.20, 0.30, 0, 0.86, 0.08, 0x252c3a, 0.04),
+    chamferBox(0.26, 0.055, 0.06, 0, 0.86, 0.23, 0x72f6ff, 0.014, 0, 1.25),
+    // Dorsal cooling exhaust fins + upright team-tinted antenna crest
+    ...[-0.14, 0, 0.14].map((rx) => bx(0.045, 0.24, 0.22, rx, 0.82, -0.26, COPPER)),
+    cone(0.055, 0.22, 0, 1.05, 0.02, 0xffffff, 4, -0.22, 0, 0),
+    // Dual heavy forward hydraulic piston-gauntlet crushers
+    limb(0.42, 0.56, 0.04, 0.46, 0.38, 0.34, 0.052, STEEL),
+    limb(-0.42, 0.56, 0.04, -0.46, 0.38, 0.34, 0.052, STEEL),
+    chamferBox(0.22, 0.22, 0.32, 0.46, 0.34, 0.48, 0xffffff, 0.04),
+    chamferBox(0.22, 0.22, 0.32, -0.46, 0.34, 0.48, 0xffffff, 0.04),
+    bx(0.16, 0.16, 0.08, 0.46, 0.34, 0.65, 0xffc633, 0, 0.95),
+    bx(0.16, 0.16, 0.08, -0.46, 0.34, 0.65, 0xffc633, 0, 0.95),
+  ]), 0, 1.18, 0.54);
+
+  return { melee, ranged, siege, superMinion, monster, misc, duck, ward, dummy, ...bestiaryGeos() };
 }
 
 /** Build one face (+z) of recessed 42U server blades (structural chassis only; LEDs live in ledBay). */
@@ -509,7 +544,71 @@ export function towerGeos() {
     }),
   ]);
 
-  // 8. Destroyed Ruined-Server Rubble (cracked plinth, toppled bent 42U rack frame, copper coils, ember sparks)
+  // 8. Deploy Gate Inhibitor (beveled octagonal armored gate plinth R=0.62, central data-conduit housing,
+  // twin inward-leaning deployment pylons, recessed drive-vent louvres, team-colored collar trim)
+  const inhibPylons = [];
+  for (const sx of [-1, 1]) {
+    // Flanking angled deployment pylon leaning inward toward the commit-prism
+    inhibPylons.push(
+      paint(
+        new THREE.BoxGeometry(0.22, 1.48, 0.30).rotateZ(sx * 0.22).translate(sx * 0.46, 0.96, 0),
+        0x323b4e,
+      ),
+    );
+    inhibPylons.push(
+      paint(
+        new THREE.BoxGeometry(0.09, 1.24, 0.16).rotateZ(sx * 0.22).translate(sx * 0.36, 0.98, 0),
+        0xffffff,
+      ),
+    );
+    // Pylon outer steel brace fin
+    inhibPylons.push(
+      paint(
+        new THREE.BoxGeometry(0.08, 0.72, 0.20).rotateZ(sx * 0.34).translate(sx * 0.60, 0.56, 0),
+        STEEL,
+      ),
+    );
+  }
+  const ibody = bakeAO(merge([
+    // Beveled octagonal armored gate plinth (matches STRUCTURE_RADIUS.inhibitor = 62 -> 0.62 world units)
+    cyl(0.64, 0.72, 0.14, 0, 0.07, 0, 0x2f3747, 8, 0, Math.PI / 8, 0),
+    cyl(0.54, 0.62, 0.16, 0, 0.22, 0, 0x454f64, 8, 0, Math.PI / 8, 0),
+    // Team-tinted base collar trim (white -> team instanceColor)
+    cyl(0.58, 0.60, 0.08, 0, 0.33, 0, 0xffffff, 8, 0, Math.PI / 8, 0),
+    // Low-profile central data-conduit housing with recessed drive-vent louvres
+    chamferBox(0.58, 0.82, 0.54, 0, 0.76, 0, 0x283040, 0.06),
+    bx(0.42, 0.05, 0.04, 0, 0.58, 0.27, INK),
+    bx(0.42, 0.05, 0.04, 0, 0.74, 0.27, INK),
+    bx(0.42, 0.05, 0.04, 0, 0.90, 0.27, INK),
+    bx(0.42, 0.05, 0.04, 0, 0.58, -0.27, INK),
+    bx(0.42, 0.05, 0.04, 0, 0.74, -0.27, INK),
+    bx(0.42, 0.05, 0.04, 0, 0.90, -0.27, INK),
+    // Central emitter containment collar at top of housing
+    cyl(0.24, 0.30, 0.14, 0, 1.24, 0, STEEL, 8, 0, Math.PI / 8, 0),
+    torus(0.25, 0.025, 0, 1.32, 0, 0xffffff, 6, 12, Math.PI / 2, 0, 0),
+    ...inhibPylons,
+  ]), 0, 1.72, 0.54);
+
+  // 9. Deploy Gate Floating Commit-Prism (hexagonal crystal + metallic retaining clips suspended at y = 1.65)
+  const icrystal = merge([
+    oct(0.24, 0.85, 1.36, 0.85, 0, 1.65, 0, 0xffffff, 0, 1.25),
+    oct(0.14, 1.12, 0.72, 1.12, 0, 1.65, 0, 0xffffff, 0, 1.38),
+    ...[0, 1, 2, 3].map((i) => {
+      const a = (i * Math.PI) * 0.5 + Math.PI / 4;
+      return paint(new THREE.BoxGeometry(0.04, 0.28, 0.04).rotateY(a).translate(Math.sin(a) * 0.23, 1.65, Math.cos(a) * 0.23), STEEL);
+    }),
+  ]);
+
+  // 10. Deploy Gate Holographic Deployment Ring (centered at origin for living rotation & dead reboot hologram)
+  const iRings = merge([
+    torus(0.62, 0.024, 0, 0, 0, 0xffffff, 5, 20, Math.PI / 2, 0, 0),
+    ...[0, 1, 2, 3].map((i) => {
+      const a = (i * Math.PI) * 0.5;
+      return paint(new THREE.BoxGeometry(0.16, 0.042, 0.065).rotateY(a).translate(Math.sin(a) * 0.62, 0, Math.cos(a) * 0.62), 0xffffff);
+    }),
+  ]);
+
+  // 11. Destroyed Ruined-Server Rubble (cracked plinth, toppled bent 42U rack frame, copper coils, ember sparks)
   const rubble = bakeAO(merge([
     // Scorched cracked octagonal plinth base
     cyl(0.76, 0.82, 0.10, 0, 0.05, 0, 0x22252e, 8, 0, Math.PI / 8, 0),
@@ -528,13 +627,13 @@ export function towerGeos() {
     sp(0.04, -0.18, 0.22, -0.10, 0xff8c2b, 0, -1.15, 0, 3.8),
   ]), 0, 0.52, 0.55);
 
-  // 9. Multi-lobe faceted smoke puff (reads softer and fuller than a single icosahedron)
+  // 12. Multi-lobe faceted smoke puff (reads softer and fuller than a single icosahedron)
   const smoke = merge([
     paint(new THREE.IcosahedronGeometry(0.22, 0), 0x626773),
     paint(new THREE.IcosahedronGeometry(0.16, 0).translate(0.11, 0.08, 0.06), 0x545966),
   ]);
 
-  return { body, ledBay, crystal, ring, cbody, ccrystal, cRings, rubble, smoke };
+  return { body, ledBay, crystal, ring, cbody, ccrystal, cRings, ibody, icrystal, iRings, rubble, smoke };
 }
 
 /**

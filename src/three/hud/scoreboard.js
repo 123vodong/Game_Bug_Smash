@@ -3,11 +3,11 @@
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 //
 // createScoreboard({root, source}) -> {set(on), isOpen(), update(now) (<= 4 Hz repaint while open), dispose()}
-import { CHAMPIONS } from '../../../shared/moba/champions.js';
+import { CHAMPIONS, parseKitTags } from '../../../shared/moba/champions.js';
 import { ITEMS } from '../../../shared/moba/items.js';
 import { SPELLS } from '../../../shared/moba/spells.js';
 import { AUGMENTS, RARITY_COLOR } from '../../../shared/moba/augments.js';
-import { TEAM_INFO, TEAM_SIZE, INVENTORY_SLOTS, STATS_REQ_COOLDOWN_MS } from '../../../shared/moba/rules.js';
+import { TEAM_INFO, TEAM_SIZE, INVENTORY_SLOTS, STATS_REQ_COOLDOWN_MS, parseBounties } from '../../../shared/moba/rules.js';
 import { t, onLangChange } from '../../core/I18n.js';
 import { esc } from './tooltip.js';
 import { hudIconHtml, statIconHtml, itemIconHtml, teamIconHtml } from './shop.js';
@@ -48,6 +48,14 @@ const BOARD_CSS = `
 }
 #bsh-root .sbr .nm b { display: inline-flex; max-width: 100%; }
 #bsh-root .sbr .nm .sbr-name-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#bsh-root .sbr .nm .sbr-bounty {
+  display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0;
+  margin-left: 3px; padding: 1px 5px; border-radius: 3px;
+  background: linear-gradient(180deg, #4a3408, #241703);
+  border: 1px solid #f0d58a; color: #ffe89e;
+  font: 800 9.5px/1 Consolas, "Courier New", monospace;
+  font-variant-numeric: tabular-nums; letter-spacing: 0.02em;
+}
 #bsh-root .sbr .nm .sub { gap: 3px; flex-wrap: nowrap; }
 #bsh-root .sbr-sp { display: inline-flex; align-items: center; vertical-align: middle; line-height: 0; border-radius: 3px; overflow: hidden; }
 #bsh-root .sbr-aug {
@@ -166,6 +174,7 @@ export function createScoreboard({ root, source }) {
     }
     const blueInfo = TEAM_INFO.blue || { name: 'Startup' };
     const redInfo = TEAM_INFO.red || { name: 'MegaCorp' };
+    const bounties = parseBounties(st);
     const bk = st.blueKills | 0, rk = st.redKills | 0;
     const order = (a, b) => (laneRank(a.c.champ) - laneRank(b.c.champ)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
@@ -226,8 +235,13 @@ export function createScoreboard({ root, source }) {
             : '<i class="e"></i>';
         }
         const avatarHtml = d ? champCrestSvg(c.champ, 22) : hudIconHtml('bug', 20, '#8ea3b0');
+        const kitBounty = (!hiddenRow && c.buffs) ? (Number(parseKitTags(c.buffs).bounty) || 0) : 0;
+        const bounty = bounties[id] || kitBounty || 0;
+        const bountyHtml = bounty > 0
+          ? `<span class="sbr-bounty" title="Shutdown Bounty (+${bounty}g)">${hudIconHtml('gold', 11, '#ffd23f')}+${bounty}g</span>`
+          : '';
         rowsHtml += `<div class="sbr${id === me ? ' me' : ''}${c.dead ? ' dead' : ''}" style="--tc:${tcss(team)}">`
-          + `<span class="nm"><em>${avatarHtml}${c.dead ? `<sub>${hudIconHtml('skull', 10, '#ff5e5e')}</sub>` : ''}</em><span><b>${botBadge}<span class="sbr-name-txt">${esc(c.name || id)}</span></b><small class="sub">${subLine}</small></span></span>`
+          + `<span class="nm"><em>${avatarHtml}${c.dead ? `<sub>${hudIconHtml('skull', 10, '#ff5e5e')}</sub>` : ''}</em><span><b>${botBadge}<span class="sbr-name-txt">${esc(c.name || id)}</span>${bountyHtml}</b><small class="sub">${subLine}</small></span></span>`
           + `<span class="lv">${c.level | 0}</span>`
           + `<span class="kda">${c.kills | 0} / ${c.deaths | 0} / ${c.assists | 0}</span>`
           + `<span class="cs">${c.cs | 0}</span>`

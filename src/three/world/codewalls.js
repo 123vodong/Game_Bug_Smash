@@ -264,8 +264,8 @@ export function makeCodeWalls(world, lite = false) {
 
     if (w.kind === 'seg') {
       const dx = (w.x2 - w.x1) * S, dz = (w.y2 - w.y1) * S, L = Math.hypot(dx, dz);
-      const len = L + (w.w || 30) * S * 0.5;
-      const th = (w.w || 30) * S * 0.5;
+      const th = (w.w || 30) * S;
+      const len = L + th;
       if (len < 0.9 || L < 1e-4) continue;
       const ux = dx / L, uz = dz / L;
       const mx = (w.x1 + w.x2) * 0.5 * S, mz = (w.y1 + w.y2) * 0.5 * S;

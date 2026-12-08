@@ -1,0 +1,683 @@
+// server/tests/content_solo_smoke.mjs — automated headless smoke checks for Spec D:
+//   1. 18 Stance-Variant Full-Color Skill SVG Icons (SKILL_STANCE_ICONS, global ID uniqueness, 2D key resolution)
+//   2. Per-Champion Custom Saved Item Sets (sanitizeItemSet, resolveBuildOrder, SaveManager API, HUD_ICONS.inhibitor)
+//   3. 5-Sticker Office Emote Wheel & Parity (EMOTE_KINDS/META, resolveEmoteKind, AudioManager.officeEmote, TeamRoom + OfflineSim FoW parity)
+//   4. 3D Story Mode 2.0 Multi-Phase Office Bosses & Zero-Emoji Hygiene
+//   5. 3D Bug Hunt 4-Tier Combo Multiplier & 5 Stackable Roguelike Office Perks
+// Run: node server/tests/content_solo_smoke.mjs
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CHAMPIONS, CHAMPION_IDS } from '../../shared/moba/champions.js';
+import {
+  ITEMS,
+  MAX_ITEM_SET_SLOTS,
+  sanitizeItemSet,
+  resolveBuildOrder,
+} from '../../shared/moba/items.js';
+import {
+  EMOTE_KINDS,
+  EMOTE_META,
+  EMOTE_COOLDOWN_MS,
+} from '../../shared/moba/rules.js';
+import { BUSHES } from '../../shared/moba/map.js';
+import {
+  AUGMENT_ICONS,
+  AUGMENT_FALLBACK_SVG,
+  SPELL_ICONS_FULL,
+  SPELL_FALLBACK_SVG,
+} from '../../src/three/hud/augment-spell-icons.js';
+import { ITEM_ICONS_A } from '../../src/three/hud/item-icons-a.js';
+import { ITEM_ICONS_B, ITEM_FALLBACK_SVG } from '../../src/three/hud/item-icons-b.js';
+import {
+  EMOTE_WHEEL_SIZE,
+  EMOTE_WHEEL_DEADZONE_PX,
+  EMOTE_TOUCH_CANCEL_PX,
+  resolveEmoteKind,
+} from '../../src/three/hud/emotewheel.js';
+import {
+  HuntSim,
+  PLAYER_RADIUS,
+  HUNT_PERKS,
+  HUNT_PERK_IDS,
+  comboMult,
+  comboTier,
+  comboLabel,
+} from '../../src/three/hunt/sim.js';
+import { TeamRoom } from '../rooms/TeamRoom.js';
+import { OfflineSim } from '../../src/entities/moba/OfflineSim.js';
+import { makeWorld } from '../../src/entities/moba/world.js';
+import { STORY_BUGS } from '../../src/story2/bugs.js';
+import { StorySim } from '../../src/story2/StorySim.js';
+import F1 from '../../src/story2/floors/f1.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '../..');
+
+// In-memory localStorage stub installed before importing client modules that touch storage.
+const _memStore = new Map();
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true,
+  writable: true,
+  value: {
+    getItem(k) { return _memStore.has(k) ? _memStore.get(k) : null; },
+    setItem(k, v) { _memStore.set(k, String(v)); },
+    removeItem(k) { _memStore.delete(k); },
+    clear() { _memStore.clear(); },
+  },
+});
+
+const {
+  SKILL_ICONS,
+  SKILL_STANCE_ICONS,
+  hasSkillIcon,
+  getSkillSvg,
+  skillIconHtml,
+} = await import('../../src/three/hud/skill-icons.js');
+const skillIcons2d = await import('../../src/ui/moba/skillIcons2d.js');
+const { SaveManager, DEFAULT_KEYBINDS } = await import('../../src/core/SaveManager.js');
+const { HUD_ICONS } = await import('../../src/three/hud/shop.js');
+const { AudioManager } = await import('../../src/core/AudioManager.js');
+
+const SLOTS = ['q', 'w', 'e', 'r'];
+const EMOJI_RE = /\p{Extended_Pictographic}/u;
+
+const REAL_DATE_NOW = Date.now;
+let fakeNow = 1_760_500_000_000;
+Date.now = () => fakeNow;
+const advance = (ms) => { fakeNow += ms; return fakeNow; };
+
+const origLog = console.log;
+console.log = (...args) => {
+  if (typeof args[0] === 'string' && args[0].startsWith('[TeamRoom]')) return;
+  origLog(...args);
+};
+
+function makeSeededRng(seed = 424242) {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+function makeHeadlessRoom(options = {}) {
+  const room = new TeamRoom();
+  const broadcasts = [];
+  room.roomId = `content_${Math.floor(Math.random() * 1e6)}`;
+  room.clients = [];
+  room.broadcast = (type, payload) => broadcasts.push({ ts: fakeNow, type, payload });
+  room.setSimulationInterval = () => {};
+  room.lock = async () => {};
+  room.unlock = async () => {};
+  room.disconnect = async () => {};
+  room.setMetadata = async () => {};
+  room.onMessage = () => () => {};
+  room.allowReconnection = () => ({ then() { return this; }, catch() { return this; }, reject() {} });
+  room.onCreate(options);
+
+  function addClient(sessionId, joinOpts = {}) {
+    const auth = room.onAuth(null, joinOpts);
+    if (auth === false) return { allowed: false, client: null };
+    const sent = [];
+    const client = {
+      sessionId,
+      auth,
+      userData: {},
+      view: null,
+      sent,
+      send(type, payload) { sent.push({ ts: fakeNow, type, payload }); },
+    };
+    room.clients.push(client);
+    room.onJoin(client, joinOpts);
+    return { allowed: true, client };
+  }
+
+  function startPlaying(now = fakeNow) {
+    if (room.state.phase === 'room' || room.state.phase === 'lobby') room._startSelect(now);
+    if (room.state.phase === 'select') room._startLoading(now);
+    if (room.state.phase === 'loading') room._startPlaying();
+    room.bots.paused = true;
+  }
+
+  return { room, broadcasts, addClient, startPlaying };
+}
+
+function makeOfflineSim(opts = {}) {
+  const emitted = [];
+  const sim = new OfflineSim({
+    champ: opts.champ || 'dev',
+    name: opts.name || 'Tester',
+    enemies: opts.enemies || null,
+    emit: (type, payload) => emitted.push({ ts: fakeNow, type, payload }),
+    lobbyMs: 0,
+    sandbox: !!opts.sandbox,
+    botLevel: opts.botLevel || 'standard',
+  });
+  sim.receive('startNow');
+  assert.equal(sim.state.phase, 'playing', 'OfflineSim enters playing phase');
+  return { sim, emitted };
+}
+
+try {
+  // =========================================================================
+  // 1. Stance-Variant Skill Icons (18/18) + Global 238-SVG Integrity
+  // =========================================================================
+  {
+    const expectedEntries = [];
+    const perChamp = {};
+    for (const champId of CHAMPION_IDS) {
+      const def = CHAMPIONS[champId];
+      for (const slot of SLOTS) {
+        const sk = def?.skills?.[slot];
+        if (!sk?.stances || typeof sk.stances !== 'object') continue;
+        for (const stance of Object.keys(sk.stances)) {
+          expectedEntries.push({ champId, slot, stance, key: `${champId}.${slot}.${stance}` });
+          perChamp[champId] = (perChamp[champId] || 0) + 1;
+        }
+      }
+    }
+
+    assert.equal(expectedEntries.length, 18, `expected 18 stance variants in CHAMPIONS, got ${expectedEntries.length}`);
+    assert.deepEqual(perChamp, { cleaner: 3, dev: 6, ledger: 3, arch: 4, cloudy: 2 }, 'exact per-champion stance icon counts');
+    assert.equal(Object.keys(SKILL_STANCE_ICONS).length, 18, 'SKILL_STANCE_ICONS must contain exactly 18 entries');
+
+    for (const { champId, slot, stance, key } of expectedEntries) {
+      const svg = SKILL_STANCE_ICONS[key];
+      assert.equal(typeof svg, 'string', `SKILL_STANCE_ICONS missing ${key}`);
+      assert.notEqual(svg, SKILL_ICONS[`${champId}.${slot}`], `stance icon ${key} must differ from base ${champId}.${slot}`);
+      assert.equal(hasSkillIcon(champId, slot, stance), true, `hasSkillIcon(${champId}, ${slot}, ${stance})`);
+      assert.equal(getSkillSvg(champId, slot, stance), svg, `getSkillSvg(${champId}, ${slot}, ${stance})`);
+      assert.ok(svg.includes('viewBox="0 0 48 48"'), `${key}: expected viewBox="0 0 48 48"`);
+      assert.equal(/<filter\b/i.test(svg), false, `${key}: must not use <filter>`);
+      assert.equal(EMOJI_RE.test(svg), false, `${key}: must not contain raw emoji`);
+
+      const prefix = `bsks-${champId}-${slot}-${stance}-`;
+      const ids = [...svg.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]);
+      assert.ok(ids.length > 0, `${key}: expected painted <defs> IDs with prefix ${prefix}`);
+      for (const id of ids) {
+        assert.ok(id.startsWith(prefix), `${key}: ID "${id}" must start with "${prefix}"`);
+      }
+
+      const html = skillIconHtml(champId, slot, CHAMPIONS[champId].skills[slot], 36, stance);
+      assert.ok(html.includes('bsi-skill') && html.includes('width="36"') && html.includes(prefix), `skillIconHtml(${key}) renders stance SVG`);
+
+      // 2D texture bridge key check
+      assert.equal(
+        skillIcons2d.skillTexKey(champId, slot, stance),
+        `bs_sk_${champId}_${slot}_${stance}`,
+        `skillTexKey(${champId}, ${slot}, ${stance}) resolves stance texture key`,
+      );
+    }
+
+    // stack has affectsSkills: false -> stance keys cleanly fall back to base icon
+    assert.equal(getSkillSvg('stack', 'w', 'allies'), SKILL_ICONS['stack.w'], 'stack.w.allies falls back to base stack.w');
+    assert.equal(skillIcons2d.skillTexKey('stack', 'w', 'allies'), 'bs_sk_stack_w', '2D stack.w.allies falls back to bs_sk_stack_w');
+    assert.equal(skillIcons2d.skillTexKey('stack', 'w', 'open'), 'bs_sk_stack_w', '2D stack.w.open falls back to bs_sk_stack_w');
+
+    // Global 238-SVG ID uniqueness & zero broken url(#...) across all catalogs
+    const catalog = [
+      ...Object.entries(SKILL_ICONS).map(([k, s]) => [`skill:${k}`, s]),
+      ...Object.entries(SKILL_STANCE_ICONS).map(([k, s]) => [`stance:${k}`, s]),
+      ...Object.entries(AUGMENT_ICONS).map(([k, s]) => [`augment:${k}`, s]),
+      ...Object.entries(SPELL_ICONS_FULL).map(([k, s]) => [`spell:${k}`, s]),
+      ...Object.entries(ITEM_ICONS_A).map(([k, s]) => [`itemA:${k}`, s]),
+      ...Object.entries(ITEM_ICONS_B).map(([k, s]) => [`itemB:${k}`, s]),
+      ['fallback:augment', AUGMENT_FALLBACK_SVG],
+      ['fallback:spell', SPELL_FALLBACK_SVG],
+      ['fallback:item', ITEM_FALLBACK_SVG],
+    ];
+    assert.equal(catalog.length, 238, `expected 238 total catalog SVGs, got ${catalog.length}`);
+
+    const seenIds = new Map();
+    for (const [label, svg] of catalog) {
+      assert.equal(EMOJI_RE.test(svg), false, `${label}: zero raw emojis`);
+      assert.equal(/<filter\b/i.test(svg), false, `${label}: zero <filter>`);
+      const localIds = new Set();
+      for (const m of svg.matchAll(/\bid="([^"]+)"/g)) {
+        const id = m[1];
+        assert.ok(!seenIds.has(id), `duplicate SVG ID "${id}" in ${label} and ${seenIds.get(id)}`);
+        seenIds.set(id, label);
+        localIds.add(id);
+      }
+      for (const m of svg.matchAll(/url\(#([^)]+)\)/g)) {
+        assert.ok(localIds.has(m[1]), `${label}: broken url(#${m[1]}) reference`);
+      }
+    }
+  }
+
+  // =========================================================================
+  // 2. Custom Saved Item Sets + SaveManager + HUD_ICONS Carry-Forward
+  // =========================================================================
+  {
+    assert.equal(MAX_ITEM_SET_SLOTS, 6, 'MAX_ITEM_SET_SLOTS === 6');
+    assert.equal(DEFAULT_KEYBINDS.emote, 'KeyT', 'DEFAULT_KEYBINDS.emote defaults to KeyT');
+    assert.equal(typeof HUD_ICONS.inhibitor, 'string', 'HUD_ICONS.inhibitor exists for Spec C');
+    assert.equal(EMOJI_RE.test(HUD_ICONS.inhibitor), false, 'HUD_ICONS.inhibitor has zero emojis');
+
+    // sanitizeItemSet: rejects consumables, unknown, dupes, 2nd boots, 2nd active, >6 truncation
+    const dirty = [
+      'coffee',          // consumable -> rejected
+      'not_an_item',     // unknown -> rejected
+      'jetpack',         // boots #1 -> kept
+      'slippers',        // boots #2 -> rejected
+      'freeze_frame',    // active #1 -> kept
+      'git_revert',      // active #2 -> rejected
+      'rgb_keyboard',    // kept
+      'rgb_keyboard',    // dupe -> rejected
+      'ultrawide',       // kept
+      'crit_compiler',   // kept
+      'grievous_linter', // kept (slot 6)
+      'rubber_duck',     // slot 7 -> truncated
+    ];
+    const clean = sanitizeItemSet(dirty);
+    assert.deepEqual(
+      clean,
+      ['jetpack', 'freeze_frame', 'rgb_keyboard', 'ultrawide', 'crit_compiler', 'grievous_linter'],
+      'sanitizeItemSet enforces all uniqueness/boots/active/consumable/6-slot constraints',
+    );
+
+    // SaveManager persistence, reorder, listener, reset, resolveBuildOrder
+    _memStore.clear();
+    SaveManager.resetItemSet('dev');
+    assert.equal(SaveManager.getItemSet('dev'), null, 'dev has no custom set initially');
+    assert.deepEqual(
+      resolveBuildOrder(CHAMPIONS.dev.build, SaveManager.getItemSet('dev')),
+      CHAMPIONS.dev.build,
+      'resolveBuildOrder falls back to CHAMPIONS.dev.build when unset',
+    );
+
+    const events = [];
+    const unsub = SaveManager.onItemSetChange((cid, ids) => events.push({ cid, ids }));
+    const saved = SaveManager.setItemSet('dev', ['ultrawide', 'jetpack', 'coffee', 'freeze_frame', 'git_revert']);
+    assert.deepEqual(saved, ['ultrawide', 'jetpack', 'freeze_frame'], 'SaveManager.setItemSet sanitizes and persists');
+    assert.deepEqual(SaveManager.getItemSet('dev'), ['ultrawide', 'jetpack', 'freeze_frame'], 'SaveManager.getItemSet returns persisted build');
+    assert.deepEqual(resolveBuildOrder(CHAMPIONS.dev.build, SaveManager.getItemSet('dev')), ['ultrawide', 'jetpack', 'freeze_frame'], 'resolveBuildOrder returns custom set');
+
+    // Reorder persistence
+    SaveManager.setItemSet('dev', ['jetpack', 'ultrawide', 'freeze_frame']);
+    assert.deepEqual(SaveManager.getItemSet('dev'), ['jetpack', 'ultrawide', 'freeze_frame'], 'reorder persists cleanly');
+
+    // Reset reverts to champion default
+    SaveManager.resetItemSet('dev');
+    assert.equal(SaveManager.getItemSet('dev'), null, 'resetItemSet clears custom build');
+    assert.deepEqual(resolveBuildOrder(CHAMPIONS.dev.build, SaveManager.getItemSet('dev')), CHAMPIONS.dev.build, 'resolveBuildOrder reverts to default after reset');
+    assert.equal(events.length, 3, 'onItemSetChange fires on set, reorder, and reset');
+    assert.equal(events[2].cid, 'dev');
+    assert.equal(events[2].ids, null);
+    unsub();
+  }
+
+  // =========================================================================
+  // 3. 5-Sticker Office Emote Wheel & TeamRoom / OfflineSim Parity
+  // =========================================================================
+  {
+    assert.deepEqual(EMOTE_KINDS, ['mastery', 'lgtm', 'shipit', 'coffee', 'hotfix'], 'EMOTE_KINDS matches exact 5 office kinds');
+    for (const k of EMOTE_KINDS) {
+      const m = EMOTE_META[k];
+      assert.ok(m && m.label && m.color, `EMOTE_META.${k} has label and color`);
+      assert.equal(EMOJI_RE.test(m.label), false, `EMOTE_META.${k}.label has zero emojis`);
+    }
+
+    assert.equal(EMOTE_WHEEL_SIZE, 204, 'EMOTE_WHEEL_SIZE === 204');
+    assert.equal(EMOTE_WHEEL_DEADZONE_PX, 28, 'EMOTE_WHEEL_DEADZONE_PX === 28');
+    assert.equal(EMOTE_TOUCH_CANCEL_PX, 128, 'EMOTE_TOUCH_CANCEL_PX === 128');
+
+    // resolveEmoteKind direction mapping
+    assert.equal(resolveEmoteKind(0, 0), 'mastery', 'center deadzone -> mastery');
+    assert.equal(resolveEmoteKind(10, -15), 'mastery', 'within deadzone -> mastery');
+    assert.equal(resolveEmoteKind(0, -64), 'lgtm', 'North -> lgtm');
+    assert.equal(resolveEmoteKind(68, 0), 'shipit', 'East -> shipit');
+    assert.equal(resolveEmoteKind(0, 68), 'coffee', 'South -> coffee');
+    assert.equal(resolveEmoteKind(-68, 0), 'hotfix', 'West -> hotfix');
+    assert.equal(resolveEmoteKind(0, -140, { allowCancel: true }), 'cancel', 'touch cancel ring -> cancel');
+    assert.equal(resolveEmoteKind(0, -140, { allowCancel: false }), 'lgtm', 'desktop beyond 128px still selects direction');
+
+    // AudioManager.officeEmote headless safety for all 5 kinds
+    assert.equal(typeof AudioManager.officeEmote, 'function', 'AudioManager.officeEmote is defined');
+    for (const k of EMOTE_KINDS) {
+      assert.doesNotThrow(() => AudioManager.officeEmote(k, 5, { dist: 0 }), `AudioManager.officeEmote(${k}) safe headless`);
+    }
+
+    // TeamRoom 5-kind parity, cooldown, invalid/dead/spectator rejection, and bush FoW isolation
+    const { room, addClient, startPlaying } = makeHeadlessRoom({ custom: true });
+    const { client: cBlue1 } = addClient('b1', { name: 'BlueOne', champ: 'dev' });
+    const { client: cBlue2 } = addClient('b2', { name: 'BlueTwo', champ: 'pixel' });
+    const { client: cRed1 } = addClient('r1', { name: 'RedOne', champ: 'ops' });
+    const { client: cSpec } = addClient('sp1', { name: 'Watcher', spectate: true });
+    assert.equal(room._doSide(cRed1, { team: 'red' }), true, 'move r1 to red team in custom room');
+    startPlaying(fakeNow);
+
+    const blue1 = room.champs.get('b1');
+    const blue2 = room.champs.get('b2');
+    const red1 = room.champs.get('r1');
+    assert.ok(blue1 && blue2 && red1, 'blue1, blue2, and red1 human champions exist');
+    assert.equal(blue1.team, 'blue', 'b1 on blue team');
+    assert.equal(blue2.team, 'blue', 'b2 on blue team');
+    assert.equal(red1.team, 'red', 'r1 on red team');
+
+    // Place both in open lane sight near mid
+    blue1.x = 2400; blue1.y = 2400;
+    red1.x = 2520; red1.y = 2400;
+    room._updateBushes();
+
+    // Test all 5 kinds across TeamRoom & OfflineSim
+    const { sim, emitted } = makeOfflineSim({ champ: 'dev' });
+    for (const kind of EMOTE_KINDS) {
+      advance(EMOTE_COOLDOWN_MS + 100);
+      cBlue1.sent.length = 0;
+      cBlue2.sent.length = 0;
+      cRed1.sent.length = 0;
+      cSpec.sent.length = 0;
+
+      const okSrv = room._doEmote('b1', { kind, level: 5 });
+      assert.equal(okSrv, true, `TeamRoom accepts emote kind "${kind}"`);
+      const srvMsg = cBlue1.sent.find((m) => m.type === 'emote')?.payload;
+      assert.equal(srvMsg?.kind, kind, `TeamRoom echoes kind "${kind}"`);
+      assert.equal(srvMsg?.level, 5, `TeamRoom echoes level 5 for "${kind}"`);
+      assert.ok(cBlue2.sent.some((m) => m.type === 'emote' && m.payload?.kind === kind), `ally receives "${kind}"`);
+      assert.ok(cRed1.sent.some((m) => m.type === 'emote' && m.payload?.kind === kind), `visible enemy receives "${kind}"`);
+      assert.ok(cSpec.sent.some((m) => m.type === 'emote' && m.payload?.kind === kind), `spectator receives "${kind}"`);
+
+      emitted.length = 0;
+      sim.t = fakeNow;
+      sim.receive('emote', { kind, level: 5 });
+      const offMsg = emitted.find((e) => e.type === 'emote')?.payload;
+      assert.equal(offMsg?.kind, kind, `OfflineSim echoes kind "${kind}"`);
+      assert.equal(offMsg?.tier, srvMsg.tier, `OfflineSim & TeamRoom tier parity for "${kind}"`);
+    }
+
+    // Rate-limit rejection within EMOTE_COOLDOWN_MS
+    cBlue1.sent.length = 0;
+    assert.equal(room._doEmote('b1', { kind: 'lgtm', level: 5 }), false, 'TeamRoom rejects emote during cooldown');
+    assert.equal(cBlue1.sent.find((m) => m.type === 'emote')?.payload?.reason, 'cooldown', 'TeamRoom sends cooldown denial');
+
+    // Invalid kind, spectator, and dead rejection
+    advance(EMOTE_COOLDOWN_MS + 100);
+    assert.equal(room._doEmote('b1', { kind: 'invalid_sticker', level: 5 }), false, 'TeamRoom rejects unknown emote kind');
+    assert.equal(room._doEmote('sp1', { kind: 'lgtm', level: 5 }), false, 'TeamRoom rejects spectator emote');
+    blue1.dead = true;
+    assert.equal(room._doEmote('b1', { kind: 'lgtm', level: 5 }), false, 'TeamRoom rejects dead champion emote');
+    blue1.dead = false;
+
+    // OfflineSim rejects unknown kind
+    emitted.length = 0;
+    advance(EMOTE_COOLDOWN_MS + 100);
+    sim.t = fakeNow;
+    sim.receive('emote', { kind: 'invalid_sticker', level: 5 });
+    assert.equal(emitted.some((e) => e.type === 'emote'), false, 'OfflineSim ignores unknown emote kind');
+
+    // Fog-of-War bush isolation: blue1 hides in a bush far from all red units/structs
+    const bush = BUSHES[0];
+    const bx = bush.kind === 'circle' ? bush.x : (bush.x1 + bush.x2) / 2;
+    const by = bush.kind === 'circle' ? bush.y : (bush.y1 + bush.y2) / 2;
+    blue1.x = bx; blue1.y = by;
+    // Move all red champions and units far away so red has zero sight into the bush
+    for (const c of room.champs.values()) {
+      if (c.team === 'red') { c.x = 4600; c.y = 400; }
+    }
+    for (const u of room.units.values()) {
+      if (u.team === 'red') { u.x = 4600; u.y = 400; }
+    }
+    room._updateBushes();
+    assert.equal(room.canSee('red', blue1, fakeNow), false, 'blue1 inside bush is hidden from red team');
+
+    advance(EMOTE_COOLDOWN_MS + 100);
+    cBlue2.sent.length = 0;
+    cRed1.sent.length = 0;
+    assert.equal(room._doEmote('b1', { kind: 'coffee', level: 3 }), true, 'bush emote accepted');
+    assert.ok(cBlue2.sent.some((m) => m.type === 'emote' && m.payload?.kind === 'coffee'), 'ally sees bush emote');
+    assert.equal(cRed1.sent.some((m) => m.type === 'emote'), false, 'enemy in FoW does NOT receive bush emote');
+  }
+
+  // =========================================================================
+  // 4. 3D Story Mode 2.0 Multi-Phase Bosses & Zero-Emoji Hygiene
+  // =========================================================================
+  {
+    // Verify 3 boss definitions in STORY_BUGS
+    for (const kind of ['boss_pm', 'boss_legacy', 'boss_deadline']) {
+      const def = STORY_BUGS[kind];
+      assert.ok(def && def.boss === true, `STORY_BUGS.${kind} has boss: true`);
+      assert.equal(def.phase2Pct, 0.5, `STORY_BUGS.${kind}.phase2Pct === 0.5`);
+      assert.ok(def.phase2Label && def.phase2Color, `STORY_BUGS.${kind} defines phase2Label and phase2Color`);
+    }
+    assert.equal(F1.nests?.[0]?.spawnsBoss?.kind, 'boss_legacy', 'F1 server nest spawns boss_legacy');
+    assert.equal(F1.nests?.[0]?.spawnsBoss?.drops?.key, 'blue', 'F1 boss_legacy drops blue keycard');
+    assert.ok(F1.bosses?.some((b) => b.kind === 'boss_pm' && b.room === 'office'), 'F1 defines boss_pm in office');
+    assert.ok(F1.bosses?.some((b) => b.kind === 'boss_deadline' && b.room === 'records'), 'F1 defines boss_deadline in records');
+
+    // Instantiate headless StorySim on F1 and verify boss lifecycle
+    const storyEvents = [];
+    const world = makeWorld({
+      id: F1.id, w: F1.w, h: F1.h, bushes: F1.bushes, doors: F1.doors || [],
+      fountain: { blue: F1.breakRoom },
+      walls: F1.walls.map((w, i) => ({ ...w, id: w.id || `${F1.id}_w${i}` })),
+    });
+    const storySim = new StorySim({
+      floor: F1,
+      world,
+      champ: 'dev',
+      name: 'Intern',
+      emit: (type, m) => storyEvents.push({ type, m }),
+    });
+    storySim.receive('hello');
+    storySim.update(50);
+
+    const me = storySim.state.champions.get(storySim.localId);
+    const pmBoss = [...storySim.state.units.values()].find((u) => u.alive && u.kind === 'boss_pm');
+    assert.ok(pmBoss, 'StorySim spawns boss_pm on Floor 1 start');
+
+    // Position player within aggro range of boss_pm and tick until bossTelegraph -> bossSlam
+    me.x = pmBoss.x; me.y = pmBoss.y + 180;
+    me.hp = 9999; me.maxHp = 9999;
+    let sawTelegraph = false, sawSlam = false;
+    for (let i = 0; i < 140; i++) {
+      advance(50);
+      storySim.update(50);
+      if (storyEvents.some((e) => e.type === 'story' && e.m?.k === 'bossTelegraph' && e.m?.kind === 'boss_pm')) sawTelegraph = true;
+      if (storyEvents.some((e) => e.type === 'story' && e.m?.k === 'bossSlam' && e.m?.kind === 'boss_pm')) { sawSlam = true; break; }
+    }
+    assert.equal(sawTelegraph, true, 'boss_pm emits story bossTelegraph when engaged');
+    assert.equal(sawSlam, true, 'boss_pm emits story bossSlam after telegraph delay');
+
+    // Drop HP below 50% -> assert bossPhase (phase: 2)
+    pmBoss.hp = Math.floor(pmBoss.maxHp * 0.42);
+    advance(50);
+    storySim.update(50);
+    const p2Evt = storyEvents.find((e) => e.type === 'story' && e.m?.k === 'bossPhase' && e.m?.kind === 'boss_pm');
+    assert.ok(p2Evt && p2Evt.m.phase === 2, 'boss_pm emits bossPhase phase: 2 below 50% HP');
+
+    // Kill boss_pm -> assert bossDown
+    storySim._kill(pmBoss, me);
+    assert.ok(
+      storyEvents.some((e) => e.type === 'story' && e.m?.k === 'bossDown' && e.m?.kind === 'boss_pm'),
+      'killing boss_pm emits bossDown',
+    );
+
+    // Destroy Server Room nest -> boss_legacy spawns -> kill boss_legacy -> blue keycard drops
+    const nest = [...storySim.state.units.values()].find((u) => u.alive && u.kind === 'nest');
+    assert.ok(nest, 'Server Room bug nest exists');
+    storySim._kill(nest, me);
+    const legacyBoss = [...storySim.state.units.values()].find((u) => u.alive && u.kind === 'boss_legacy');
+    assert.ok(legacyBoss, 'destroying n_server spawns boss_legacy');
+    storySim._kill(legacyBoss, me);
+    assert.ok(
+      storyEvents.some((e) => e.type === 'story' && e.m?.k === 'bossDown' && e.m?.kind === 'boss_legacy'),
+      'killing boss_legacy emits bossDown',
+    );
+    assert.ok(
+      storySim.story.pickups.some((p) => !p.taken && p.kind === 'keycard' && p.key === 'blue'),
+      'boss_legacy drops the blue keycard pickup',
+    );
+
+    // Zero raw Unicode emojis across all Spec D 3D Story, Hunt, Emote, Shop & VFX files
+    const cleanFiles = [
+      'src/three/story/ui.js',
+      'src/three/story/launch.js',
+      'src/three/story/bugs.js',
+      'src/three/story/floor.js',
+      'src/three/story/pickups.js',
+      'src/three/hud/emotewheel.js',
+      'src/three/hud/skill-icons-stances.js',
+      'src/three/hud/shop.js',
+      'src/three/hud/hud-lol.css',
+      'src/three/fx/router.js',
+      'src/three/hunt/hud.js',
+      'src/three/hunt/view.js',
+      'src/three/hunt/fx.js',
+      'src/three/hunt/sim.js',
+    ];
+    for (const rel of cleanFiles) {
+      const txt = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      assert.equal(EMOJI_RE.test(txt), false, `${rel} must contain zero raw Unicode emojis`);
+    }
+  }
+
+  // =========================================================================
+  // 5. 3D Bug Hunt 4-Tier Combo Multiplier & 5 Stackable Roguelike Perks
+  // =========================================================================
+  {
+    const expectedPerks = [
+      'overclock_swing',
+      'caffeine_dash',
+      'debugger_nova',
+      'rubber_duck_shield',
+      'turbo_coffee',
+    ];
+    assert.deepEqual(HUNT_PERK_IDS, expectedPerks, 'HUNT_PERK_IDS contains all 5 office perks');
+    for (const id of expectedPerks) {
+      const p = HUNT_PERKS[id];
+      assert.equal(p.maxStacks, 3, `HUNT_PERKS.${id}.maxStacks === 3`);
+      assert.equal(EMOJI_RE.test(`${p.name} ${p.tag} ${p.desc}`), false, `HUNT_PERKS.${id} has zero emojis`);
+    }
+
+    // Combo multiplier tiers & labels
+    assert.equal(comboMult(0), 1);
+    assert.equal(comboMult(3), 1.5);
+    assert.equal(comboMult(5), 2);
+    assert.equal(comboMult(10), 3);
+    assert.equal(comboMult(15), 4);
+    assert.equal(comboTier(15), 4);
+    assert.equal(comboLabel(15), 'OVERCLOCK FRENZY');
+
+    // Endless 3-wave progression -> perk_pick with 3 unique choices -> pickPerk resumes wave 4
+    const endless = new HuntSim({ endless: true, rng: makeSeededRng(1337) });
+    let offers = [];
+    let waveStarts = [];
+    endless.on('perkOffer', (e) => offers.push(e));
+    endless.on('waveStart', (e) => waveStarts.push(e));
+
+    // Clear 3 waves cleanly via smash loop
+    for (let w = 0; w < 3; w++) {
+      assert.equal(endless.state, 'playing', `wave ${w + 1} is playing`);
+      for (const b of endless.bugs) {
+        if (!b.alive) continue;
+        b.visible = true;
+        b.hp = 1;
+        b.x = endless.hunter.x;
+        b.y = endless.hunter.y;
+        b.lastSmashAt = -1000;
+      }
+      endless.setHold(true);
+      endless.update(50);
+      endless.setHold(false);
+    }
+    assert.equal(endless.wavesCleared, 3, '3 endless waves cleared');
+    assert.equal(endless.state, 'perk_pick', 'enters perk_pick state after wave 3');
+    assert.equal(offers.length, 1, 'emitted 1 perkOffer after wave 3');
+    assert.equal(offers[0].choices.length, 3, 'perkOffer provides 3 choices');
+    assert.equal(new Set(offers[0].choices.map((c) => c.id)).size, 3, 'perkOffer choices are 3 distinct perks');
+
+    // Verify comboProgress decays smoothly once resumed
+    const pickedId = offers[0].choices[0].id;
+    assert.equal(endless.pickPerk(pickedId), true, 'pickPerk succeeds');
+    assert.equal(endless.perkStacks(pickedId), 1, 'picked perk stack incremented to 1');
+    assert.equal(endless.state, 'playing', 'resumes playing after pickPerk');
+    assert.equal(endless.wave, 4, 'wave 4 spawns after pickPerk');
+    assert.ok(waveStarts.some((ws) => ws.wave === 4), 'waveStart emitted for wave 4');
+
+    const pBefore = endless.comboProgress();
+    assert.ok(pBefore > 0 && pBefore <= 1, 'comboProgress active after kills');
+    endless.update(100);
+    assert.ok(endless.comboProgress() < pBefore, 'comboProgress decays over time');
+
+    // Concrete mechanical check for all 5 perks:
+    // (a) overclock_swing: wider smashReach & 2 dmg per hit at 1 stack
+    {
+      const s = new HuntSim({ endless: true, initialPerks: { overclock_swing: 1 }, rng: makeSeededRng(101) });
+      assert.ok(s.smashReach > PLAYER_RADIUS, 'overclock_swing expands smashReach');
+      const b = s.bugs[0];
+      b.visible = true; b.hp = 2; b.maxHp = 2;
+      b.x = s.hunter.x; b.y = s.hunter.y; b.lastSmashAt = -1000;
+      s.setHold(true);
+      s.update(50);
+      assert.equal(b.alive, false, 'overclock_swing (1 stack) deals 2 dmg and 1-shots a 2-HP bug');
+    }
+
+    // (b) caffeine_dash: faster base speedMul & burst dash proc on hold
+    {
+      const base = new HuntSim({ endless: true, rng: makeSeededRng(102) });
+      const fast = new HuntSim({ endless: true, initialPerks: { caffeine_dash: 1 }, rng: makeSeededRng(102) });
+      assert.ok(fast.hunter.speedMul > base.hunter.speedMul, 'caffeine_dash increases base hunter.speedMul');
+      let dashed = false;
+      fast.on('perkProc', (e) => { if (e.perk === 'caffeine_dash') dashed = true; });
+      fast.setHold(true);
+      fast.update(50);
+      assert.equal(dashed, true, 'caffeine_dash emits perkProc on hold');
+      assert.equal(fast.hunter.dashing, true, 'caffeine_dash sets hunter.dashing during burst');
+    }
+
+    // (c) debugger_nova: 4th manual kill fires violet AoE shockwave hitting nearby bug
+    {
+      const s = new HuntSim({ endless: true, initialPerks: { debugger_nova: 1 }, rng: makeSeededRng(103) });
+      let novaEvt = null;
+      s.on('perkProc', (e) => { if (e.perk === 'debugger_nova') novaEvt = e; });
+      // Ensure at least 5 bugs: 4 stacked on hunter + 1 nearby bystander within 160px
+      while (s.bugs.length < 5) s.spawnBug('bug-null', s.hunter.x + 90, s.hunter.y);
+      for (let i = 0; i < 4; i++) {
+        const b = s.bugs[i];
+        b.visible = true; b.hp = 1; b.x = s.hunter.x; b.y = s.hunter.y; b.lastSmashAt = -1000;
+      }
+      const bystander = s.bugs[4];
+      bystander.visible = true; bystander.hp = 3; bystander.maxHp = 3;
+      bystander.x = s.hunter.x + 110; bystander.y = s.hunter.y;
+      s.setHold(true);
+      s.update(50);
+      assert.ok(novaEvt && novaEvt.hits >= 1, 'debugger_nova triggers on 4th kill and hits nearby bug');
+      assert.equal(bystander.hp, 2, 'debugger_nova dealt 1 AoE damage to nearby bystander');
+    }
+
+    // (d) rubber_duck_shield: extended combo window + blocks Intern Bot (haiku) debuff into speed buff
+    {
+      const s = new HuntSim({ endless: true, initialPerks: { rubber_duck_shield: 1 }, rng: makeSeededRng(104) });
+      assert.equal(s.comboWindowMs, 1500 + 450, 'rubber_duck_shield extends comboWindowMs by +450ms per stack');
+      let blockedPickup = false, shieldProc = false;
+      s.on('pickup', (e) => { if (e.blocked) blockedPickup = true; });
+      s.on('perkProc', (e) => { if (e.perk === 'rubber_duck_shield') shieldProc = true; });
+      s.spawnPickup('haiku', s.hunter.x, s.hunter.y);
+      s.update(50);
+      assert.equal(blockedPickup, true, 'rubber_duck_shield blocks Intern Bot (haiku) debuff');
+      assert.equal(shieldProc, true, 'rubber_duck_shield emits perkProc');
+      assert.ok(s.effects.haiku?.modifiers?._label === 'DUCK SHIELD', 'converted debuff grants DUCK SHIELD buff');
+    }
+
+    // (e) turbo_coffee: faster skill cadence, +0.25x score mult per stack, and pickup magnet pull
+    {
+      const base = new HuntSim({ endless: true, rng: makeSeededRng(105) });
+      const tc = new HuntSim({ endless: true, initialPerks: { turbo_coffee: 2 }, rng: makeSeededRng(105) });
+      assert.ok(tc._skillEvery < base._skillEvery, 'turbo_coffee reduces pickup spawn interval');
+      assert.equal(tc.effectiveComboMult() - base.effectiveComboMult(), 0.5, 'turbo_coffee adds +0.25x multiplier per stack');
+      const p = tc.spawnPickup('opus', tc.hunter.x + 120, tc.hunter.y);
+      const startX = p.x;
+      tc.update(80);
+      assert.ok(p.x < startX, 'turbo_coffee magnetically pulls nearby pickup toward hunter');
+    }
+  }
+
+  origLog('content_solo_smoke: all checks passed');
+} finally {
+  Date.now = REAL_DATE_NOW;
+  console.log = origLog;
+}

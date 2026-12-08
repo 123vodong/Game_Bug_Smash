@@ -15,16 +15,20 @@
 import {
   ITEMS,
   SHOP_ORDER,
+  MAX_ITEM_SET_SLOTS,
   buyBlocker,
   recipePlan,
   missingComponents,
   smartBuyPlan,
   itemMatchesFilter,
   situationalCountersFor,
+  sanitizeItemSet,
+  resolveBuildOrder,
 } from '../../../shared/moba/items.js';
 import { CHAMPIONS } from '../../../shared/moba/champions.js';
 import { INVENTORY_SLOTS, sellValue } from '../../../shared/moba/rules.js';
 import { AudioManager } from '../../core/AudioManager.js';
+import { SaveManager } from '../../core/SaveManager.js';
 import { t, tText, onLangChange } from '../../core/I18n.js';
 import { ensureItemTextures, applyItemIcon } from './itemIcons2d.js';
 import {
@@ -129,6 +133,11 @@ export class ShopPanel {
     this._sel = null;
     this._hover = null;
     this._build = [];
+    this._isCustomBuild = false;
+    this._editBuild = false;
+    this._editSelIdx = -1;
+    this._customHover = false;
+    this._resetHover = false;
     this._champ = null;
     this._filter = 'rec';
     this._pinned = '';
@@ -180,6 +189,13 @@ export class ShopPanel {
     this._unsubTex = ensureItemTextures(scene, () => {
       this._dirty = true;
       if (this._open) this._render();
+    });
+    this._unsubItemSet = SaveManager.onItemSetChange((cid) => {
+      if (this._champ?.id === cid) {
+        this._reloadBuild();
+        this._dirty = true;
+        if (this._open) this._render();
+      }
     });
     scene.events.once('shutdown', () => this.destroy());
   }
@@ -242,6 +258,10 @@ export class ShopPanel {
     this._intoHover = -1;
     this._pinHover = false;
     this._undoHover = false;
+    this._editBuild = false;
+    this._editSelIdx = -1;
+    this._customHover = false;
+    this._resetHover = false;
     this._flashReason = null;
     const r = this.root;
     if (!r.scene) return;
@@ -282,14 +302,28 @@ export class ShopPanel {
     if (this._open && this._dirty) this._render();
   }
 
-  /** Optional: drive Recommended view and strip from CHAMPIONS[champId].build. */
+  /** Optional: drive Recommended view and strip from SaveManager custom set or CHAMPIONS[champId].build. */
   setChampion(champId) {
     const c = CHAMPIONS[champId] || null;
     this._champ = c;
-    this._build = c && Array.isArray(c.build) ? c.build.filter((id) => ITEMS[id]).slice(0, 6) : [];
+    this._editBuild = false;
+    this._editSelIdx = -1;
+    this._reloadBuild();
     if (!this._sel) this._sel = this._defaultSelection();
     this._dirty = true;
     if (this._open) this._render();
+  }
+
+  _reloadBuild() {
+    const custom = this._champ ? SaveManager.getItemSet(this._champ.id) : null;
+    this._isCustomBuild = !!(custom && custom.length);
+    this._build = resolveBuildOrder(this._champ?.build, custom);
+    if (this._editSelIdx >= this._build.length) this._editSelIdx = this._build.length - 1;
+  }
+
+  /** Active 6-slot build order (custom set override or champion default). */
+  getBuild() {
+    return this._build.slice();
   }
 
   /** True while open and the screen point (x, y) is over the panel. */
@@ -302,6 +336,7 @@ export class ShopPanel {
     this.scene?.input?.off('wheel', this._onWheel);
     if (this._unsubLang) { this._unsubLang(); this._unsubLang = null; }
     if (this._unsubTex) { this._unsubTex(); this._unsubTex = null; }
+    if (this._unsubItemSet) { this._unsubItemSet(); this._unsubItemSet = null; }
     if (this.root && this.root.scene) this.root.destroy();
     this._open = false;
   }
@@ -777,10 +812,78 @@ export class ShopPanel {
     this._recNext = s.add.text(RX + RW / 2, y0 + 66, '', {
       fontFamily: FONT_MONO, fontSize: 10.5, color: '#cfe3f5', padding: { y: 2 },
     }).setOrigin(0.5);
+
+    const makeMiniPill = (cx, cy, w, h, label, color, onClick, hoverFlag = null) => {
+      const c = s.add.container(cx, cy);
+      const bg = s.add.graphics();
+      const txt = s.add.text(0, 0, label, {
+        fontFamily: FONT_TITLE, fontSize: 9, color,
+      }).setOrigin(0.5);
+      const hit = s.add.rectangle(0, 0, w, h, 0xffffff, 0).setInteractive({ useHandCursor: true });
+      const pill = { c, bg, txt, hit, w, h, hovered: false, dimmed: false };
+      hit.on('pointerover', () => {
+        pill.hovered = true;
+        if (hoverFlag) this[hoverFlag] = true;
+        this._dirty = true;
+        if (this._open) this._renderRecommended();
+      });
+      hit.on('pointerout', () => {
+        pill.hovered = false;
+        if (hoverFlag) this[hoverFlag] = false;
+        this._dirty = true;
+        if (this._open) this._renderRecommended();
+      });
+      hit.on('pointerdown', swallow);
+      hit.on('pointerup', (p, lx, ly, ev) => {
+        ev?.stopPropagation?.();
+        if (!this._open || pill.dimmed) return;
+        onClick(p);
+      });
+      c.add([bg, txt, hit]);
+      return pill;
+    };
+
+    // Compact [CUSTOM]/[DONE] and [RESET] header pills right-aligned on REC_Y
+    this._customBtn = makeMiniPill(RX + RW - 29, y0, 58, 18, 'CUSTOM', '#00e5ff', () => {
+      if (!this._champ) return;
+      this._editBuild = !this._editBuild;
+      if (this._editBuild) {
+        this._editSelIdx = this._build.length > 0 ? Math.max(0, Math.min(this._editSelIdx, this._build.length - 1)) : -1;
+      } else {
+        this._editSelIdx = -1;
+      }
+      AudioManager.uiClick();
+      this._dirty = true;
+      this._render();
+    }, '_customHover');
+
+    this._resetBuildBtn = makeMiniPill(RX + RW - 86, y0, 50, 18, 'RESET', '#ffb347', () => {
+      if (!this._champ || !this._isCustomBuild) return;
+      SaveManager.resetItemSet(this._champ.id);
+      this._reloadBuild();
+      AudioManager.uiClick();
+      this._flashFeedback(this._sel, `Restored default build for ${this._champ.name}`, '#7ed957', 2000);
+      this._dirty = true;
+      this._render();
+    }, '_resetHover');
+    this._resetBuildBtn.c.setVisible(false);
+
+    // Inline 6-slot custom build control bar (replaces _recNext row while editing)
+    const barY = y0 + 66;
+    this._editBar = s.add.container(0, 0).setVisible(false);
+    this._editMoveL = makeMiniPill(RX + 18, barY, 34, 18, '<', '#7ec8ff', () => this._moveCustomSlot(-1));
+    this._editMoveR = makeMiniPill(RX + 56, barY, 34, 18, '>', '#7ec8ff', () => this._moveCustomSlot(1));
+    this._editDelBtn = makeMiniPill(RX + 101, barY, 46, 18, 'DEL', '#ff8a8a', () => this._removeCustomSlot(this._editSelIdx));
+    this._editAddBtn = makeMiniPill(RX + 195, barY, 134, 18, '+ ADD', '#7ed957', () => this._addItemToCustomBuild(this._sel));
+    this._editBar.add([this._editMoveL.c, this._editMoveR.c, this._editDelBtn.c, this._editAddBtn.c]);
+
     const hint = this._hintText = s.add.text(RX + RW / 2, PH - 16, t('shop.hint'), {
       fontFamily: FONT_MONO, fontSize: 10, color: '#8fa4c4',
     }).setOrigin(0.5);
-    B.add([this._recLabel, this._recG, this._recRing, this._recNext, hint]);
+    B.add([
+      this._recLabel, this._recG, this._recRing, this._recNext,
+      this._customBtn.c, this._resetBuildBtn.c, this._editBar, hint,
+    ]);
     const size = 40, gap = (RW - size * 6) / 5;
     for (let i = 0; i < 6; i++) {
       const x = RX + i * (size + gap), y = y0 + 12;
@@ -796,13 +899,99 @@ export class ShopPanel {
       hit.on('pointerdown', swallow);
       hit.on('pointerup', (p, lx, ly, ev) => {
         ev?.stopPropagation?.();
+        if (!this._open) return;
         const id = this._build[i];
-        if (id && this._open) this._clickItem(id, p);
+        if (this._editBuild) {
+          if (id) {
+            if (p && p.button === 2) {
+              this._removeCustomSlot(i);
+            } else {
+              this._editSelIdx = i;
+              this._select(id);
+              AudioManager.uiClick();
+            }
+          } else if (this._sel && ITEMS[this._sel] && !ITEMS[this._sel].consumable) {
+            this._addItemToCustomBuild(this._sel);
+          }
+          return;
+        }
+        if (id) this._clickItem(id, p);
       });
       B.add([img, tTxt, check, hit]);
       this._rec.push({ x, y, size, img, t: tTxt, check, hit });
     }
     s.tweens.add({ targets: this._recRing, alpha: { from: 0.3, to: 1 }, duration: 650, yoyo: true, repeat: -1 });
+  }
+
+  _saveCustomBuild(nextIds) {
+    if (!this._champ) return;
+    const clean = sanitizeItemSet(nextIds);
+    SaveManager.setItemSet(this._champ.id, clean);
+    this._reloadBuild();
+    this._dirty = true;
+    if (this._open) this._render();
+  }
+
+  _addItemToCustomBuild(id) {
+    const it = id ? ITEMS[id] : null;
+    if (!this._champ || !it || it.consumable) {
+      if (it?.consumable) this._flashFeedback(this._sel, 'Consumables cannot be added to build sets', '#ff9e9e', 1800);
+      return false;
+    }
+    const next = this._build.slice();
+    const existing = next.indexOf(id);
+    if (existing >= 0) {
+      this._editSelIdx = existing;
+      this._flashFeedback(this._sel, `${it.name} is already in your build`, '#9fb6d4', 1600);
+      AudioManager.uiClick();
+      this._dirty = true;
+      if (this._open) this._render();
+      return false;
+    }
+    if (it.group === 'boots' || it.group === 'active') {
+      const repIdx = next.findIndex((x) => ITEMS[x]?.group === it.group);
+      if (repIdx >= 0) {
+        next[repIdx] = id;
+        this._editSelIdx = repIdx;
+        this._saveCustomBuild(next);
+        AudioManager.uiClick();
+        this._flashFeedback(this._sel, `Replaced ${it.group} slot with ${it.name}`, '#5be9ff', 2000);
+        return true;
+      }
+    }
+    if (next.length >= MAX_ITEM_SET_SLOTS) {
+      AudioManager.failure?.() ?? AudioManager.skillExpire?.();
+      this._flashFeedback(this._sel, `Custom build full (${MAX_ITEM_SET_SLOTS}/${MAX_ITEM_SET_SLOTS}) - remove a slot first`, '#ff8a8a', 2000);
+      return false;
+    }
+    next.push(id);
+    this._editSelIdx = next.length - 1;
+    this._saveCustomBuild(next);
+    AudioManager.uiClick();
+    this._flashFeedback(this._sel, `Added ${it.name} to custom build`, '#7ed957', 1800);
+    return true;
+  }
+
+  _moveCustomSlot(dir) {
+    if (!this._champ || this._editSelIdx < 0 || this._editSelIdx >= this._build.length) return;
+    const to = this._editSelIdx + dir;
+    if (to < 0 || to >= this._build.length) return;
+    const next = this._build.slice();
+    const tmp = next[this._editSelIdx];
+    next[this._editSelIdx] = next[to];
+    next[to] = tmp;
+    this._editSelIdx = to;
+    this._saveCustomBuild(next);
+    AudioManager.uiClick();
+  }
+
+  _removeCustomSlot(idx) {
+    if (!this._champ || idx < 0 || idx >= this._build.length) return;
+    const next = this._build.slice();
+    next.splice(idx, 1);
+    if (this._editSelIdx >= next.length) this._editSelIdx = next.length - 1;
+    this._saveCustomBuild(next);
+    AudioManager.uiClick();
   }
 
   // ───────────────────────── interaction ─────────────────────────
@@ -853,6 +1042,11 @@ export class ShopPanel {
     this._last.id = id;
     this._last.at = now;
     this._select(id);
+    if (this._editBuild && dbl) {
+      this._last.id = null;
+      this._addItemToCustomBuild(id);
+      return;
+    }
     if ((p && p.button === 2) || dbl) {
       this._last.id = null;
       this._trySmartBuy(id, false);
@@ -1140,13 +1334,16 @@ export class ShopPanel {
       const bW = GRID_W - 14;
       this._recBannerG.fillStyle(0x101c31, 0.92);
       fillRR(this._recBannerG, GRID_X, CATALOG_TOP, bW, REC_BANNER_H, 6);
-      this._recBannerG.lineStyle(1, NEON.yellow, 0.35);
+      this._recBannerG.lineStyle(1, this._isCustomBuild ? NEON.cyan : NEON.yellow, this._isCustomBuild ? 0.55 : 0.35);
       strokeRR(this._recBannerG, GRID_X, CATALOG_TOP, bW, REC_BANNER_H, 6);
+      const customTag = this._isCustomBuild ? ` · ${tr('shop.customBuild', 'CUSTOM BUILD').toUpperCase()}` : '';
       const chLabel = c
-        ? `${c.emoji || '⭐'} ${c.name.toUpperCase()}${c.role ? ` · ${c.role.toUpperCase()}` : ''}`
-        : `⭐ ${t('shop.recommended')}`;
+        ? `${c.emoji || '⭐'} ${c.name.toUpperCase()}${c.role ? ` · ${c.role.toUpperCase()}` : ''}${customTag}`
+        : `⭐ ${t('shop.recommended')}${customTag}`;
       this._recBannerTitle.setText(chLabel);
-      this._recBannerTip.setText(tr('shop.recTip', 'R-click / Dbl-click to smart-buy parts'));
+      this._recBannerTip.setText(this._editBuild
+        ? 'Dbl-click an item or use + ADD to customize build'
+        : tr('shop.recTip', 'R-click / Dbl-click to smart-buy parts'));
     }
 
     // Section headers + horizontal accent lines
@@ -1523,19 +1720,78 @@ export class ShopPanel {
     if (ub.hit.input?.hitArea) ub.hit.input.hitArea.setSize(w, h);
   }
 
+  _paintMiniPill(pill, { label, borderCol, fillCol, textCol, dimmed = false }) {
+    pill.dimmed = !!dimmed;
+    pill.txt.setText(label).setColor(dimmed ? '#5a6f8c' : textCol);
+    const w = pill.w, h = pill.h;
+    pill.bg.clear();
+    pill.bg.fillStyle(dimmed ? 0x0c1322 : (pill.hovered ? fillCol : 0x101c31), dimmed ? 0.65 : 0.96);
+    fillRR(pill.bg, -w / 2, -h / 2, w, h, 5);
+    pill.bg.lineStyle(1.2, dimmed ? 0x2c3c55 : borderCol, dimmed ? 0.5 : (pill.hovered ? 1 : 0.85));
+    strokeRR(pill.bg, -w / 2, -h / 2, w, h, 5);
+  }
+
   _renderRecommended() {
     const g = this._recG, ring = this._recRing;
     g.clear();
     ring.clear();
     const c = this._champ;
-    this._recLabel.setText(c ? `⭐ ${t('shop.recommended')} · ${c.name.toUpperCase()}` : `⭐ ${t('shop.recommended')}`);
+    const labelBase = this._isCustomBuild
+      ? tr('shop.customBuild', 'CUSTOM')
+      : (c ? clipName(c.name.toUpperCase(), 11) : t('shop.recommended'));
+    this._recLabel.setText(this._editBuild ? 'EDIT BUILD' : `⭐ ${labelBase}`)
+      .setColor(this._editBuild ? '#00e5ff' : (this._isCustomBuild ? '#7ec8ff' : '#ffd23f'));
+
+    this._customBtn.c.setVisible(!!c);
+    if (c) {
+      this._paintMiniPill(this._customBtn, {
+        label: this._editBuild ? tr('shop.customDone', 'DONE') : 'CUSTOM',
+        borderCol: this._editBuild ? NEON.cyan : 0xffd23f,
+        fillCol: this._editBuild ? 0x0f3244 : 0x2a230d,
+        textCol: this._editBuild ? '#00e5ff' : '#ffd23f',
+      });
+    }
+    const showReset = !!(c && this._isCustomBuild);
+    this._resetBuildBtn.c.setVisible(showReset);
+    if (showReset) {
+      this._paintMiniPill(this._resetBuildBtn, {
+        label: 'RESET',
+        borderCol: 0xffb347,
+        fillCol: 0x33200a,
+        textCol: '#ffb347',
+      });
+    }
+
     let next = null;
     this._rec.forEach((r, i) => {
       const it = ITEMS[this._build[i]];
+      if (this._editBuild) {
+        r.hit.setVisible(true);
+        const sel = i === this._editSelIdx;
+        g.fillStyle(sel ? 0x162b44 : 0x0e1829, 1);
+        fillRR(g, r.x, r.y, r.size, r.size, 7);
+        g.lineStyle(sel ? 2 : 1.3, sel ? NEON.yellow : NEON.cyan, sel ? 1 : (it ? 0.72 : 0.35));
+        strokeRR(g, r.x, r.y, r.size, r.size, 7);
+        if (it) {
+          applyItemIcon(this.scene, r.img, r.t, it.id, 30, it.emoji || '');
+          r.img.setAlpha(1);
+          r.t.setAlpha(1);
+          r.check.setText(String(i + 1)).setColor(sel ? '#ffd23f' : '#7ec8ff');
+          r.id = it.id;
+        } else {
+          applyItemIcon(this.scene, r.img, r.t, '', 30, '');
+          r.t.setText('+').setColor('#4d6b8a').setAlpha(0.9).setVisible(true);
+          r.check.setText('');
+          r.id = '';
+        }
+        return;
+      }
+
       r.hit.setVisible(!!it);
       if (!it) {
         applyItemIcon(this.scene, r.img, r.t, '', 30, '');
         r.check.setText('');
+        r.id = '';
         return;
       }
       const have = this._ownedCount(it.id) > 0;
@@ -1553,6 +1809,22 @@ export class ShopPanel {
       r.id = it.id;
     });
 
+    if (this._editBuild) {
+      this._recNext.setVisible(false);
+      this._editBar.setVisible(true);
+      const hasSel = this._editSelIdx >= 0 && this._editSelIdx < this._build.length;
+      const selIt = this._sel ? ITEMS[this._sel] : null;
+      const canAdd = !!(selIt && !selIt.consumable && !this._build.includes(selIt.id));
+      const addLabel = canAdd ? `+ ADD ${clipName(selIt.name.toUpperCase(), 11)}` : '+ PICK ITEM';
+      this._paintMiniPill(this._editMoveL, { label: '<', borderCol: 0x7ec8ff, fillCol: 0x17314a, textCol: '#7ec8ff', dimmed: !hasSel || this._editSelIdx <= 0 });
+      this._paintMiniPill(this._editMoveR, { label: '>', borderCol: 0x7ec8ff, fillCol: 0x17314a, textCol: '#7ec8ff', dimmed: !hasSel || this._editSelIdx >= this._build.length - 1 });
+      this._paintMiniPill(this._editDelBtn, { label: 'DEL', borderCol: 0xff6b6b, fillCol: 0x3b131c, textCol: '#ff8a8a', dimmed: !hasSel });
+      this._paintMiniPill(this._editAddBtn, { label: addLabel, borderCol: 0x7ed957, fillCol: 0x13361c, textCol: '#7ed957', dimmed: !canAdd });
+      return;
+    }
+
+    this._editBar.setVisible(false);
+    this._recNext.setVisible(true);
     if (this._pinned && ITEMS[this._pinned]) {
       const pit = ITEMS[this._pinned];
       const pCost = pit.consumable ? pit.cost : recipePlan(this._slots, pit.id).cost;

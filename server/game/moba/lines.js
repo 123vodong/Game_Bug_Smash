@@ -21,6 +21,7 @@ export const KILL_LINES = [
 export const EXECUTE_LINES = {
   tower:    ['{b} got blocked by the Firewall', '{b} failed the security audit'],
   minion:   ['{b} got swarmed by a bug wave', '{b} drowned in tickets'],
+  super:    ['{b} got steamrolled by a Production Mech', '{b} was deprecated by Production Mechs'],
   monster:  ['{b} touched legacy code and regretted it', '{b} got eaten by legacy code'],
   epic:     ['{b} was crushed by THE DEADLINE', "{b} got distracted by the CEO's bug"],
   fountain: ["{b} tried to deploy straight to the enemy's prod"],
@@ -35,10 +36,23 @@ export const STREAKS = {
   10: { icon: '🤖', label: 'replaced the whole team with AI' },
 };
 export const SHUTDOWN_MIN_STREAK = 3;
+export const SHUTDOWN_BOUNTY_TAG = '[SHUTDOWN +{n}g]';
 
 /** Structure display names. */
 export const TOWER_NAMES = { 1: 'outer Firewall', 2: 'inner Firewall', 3: 'Core Firewall' };
+export const INHIBITOR_NAME = 'Deploy Gate';
+export const SUPER_MINION_NAME = 'Production Mech';
 export const CORE_NAME = 'Production Server';
+
+/** Deploy Gate Inhibitor announcer and feed copy templates. */
+export const INHIBITOR_COPY = {
+  downTitle: 'DEPLOY GATE DESTROYED',
+  downSub: "{owner}'s {lane} Deploy Gate is down - Production Mechs deploying (rebuilds in {s}s)",
+  soonTitle: 'DEPLOY GATE REBOOTING SOON',
+  soonSub: "{owner}'s {lane} Deploy Gate restores in {s} seconds",
+  respawnTitle: 'DEPLOY GATE RESTORED',
+  respawnSub: "{owner}'s {lane} Deploy Gate is back online - Production Mech waves halted",
+};
 
 /** Bot chat by trigger (kept short — chat is a sidebar). */
 export const BOT_TEAM_LINES = {
@@ -48,6 +62,9 @@ export const BOT_TEAM_LINES = {
   death: ['lag', 'who put a firewall there', 'my bad', 'it works on my machine!!', 'Code chạy trên máy em mà!'],
   towerWon: ['firewall down 🔥', 'push push push', 'their prod is next', 'deploying to their server rn'],
   towerLost: ['they took our firewall 😭', 'defend!!', 'who was on call??'],
+  inhibWon: ['deploy gate down! production mechs rolling in', 'super wave unlocked, group and end', 'their deploy gate is offline - push!', 'deploy gate breached, prod server is exposed'],
+  inhibLost: ['our deploy gate is down, clear the super wave!', 'defend base! production mechs incoming', 'hold the line until deploy gate reboots', 'clear supers before they reach prod server'],
+  shutdown: ['huge shutdown bonus secured', 'bounty collected, back to the sprint', 'that streak is finally closed as resolved'],
   epicWon: ['CEO bug fixed 💰', 'deadline met. barely.', 'gg objective', 'bonus secured'],
   epicSpawn: ['group for the objective!', 'river, now', 'who wants overtime?'],
   win: ['gg ez', 'gg wp', 'shipped 🚀', 'GG', 'prod is down, not our problem anymore'],
@@ -87,5 +104,6 @@ export const BOT_TEAM_REPLIES = [
   { re: /\b(noob|ez|trash|bad)\b/i, lines: ['skill issue tbh', "that's going in your perf review", "calm down, it's just a sprint"] },
   { re: /\b(coffee|cafe)\b|cà phê/i, lines: ['☕☕☕', 'coffee is a dependency', 'buy a coffee in the shop, it heals'] },
   { re: /\b(hi|hello|hey|yo|sup)\b|chào|hế lô/i, lines: ['hey 👋', 'morning ☕', 'chào bạn 👋', 'welcome to the sprint'] },
+  { re: /\b(inhib|inhibitor|deploy gate|super|mech)\b/i, lines: ['break a Deploy Gate to spawn Production Mechs in that lane', 'Deploy Gates reboot after 5 minutes - defend base until it comes back online'] },
 ];
 

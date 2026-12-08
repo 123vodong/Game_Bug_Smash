@@ -7,15 +7,19 @@ import { CHAMPIONS } from '../../../shared/moba/champions.js';
 import {
   ITEMS,
   SHOP_ORDER,
+  MAX_ITEM_SET_SLOTS,
   recipePlan,
   buyBlocker,
   missingComponents,
   smartBuyPlan,
   itemMatchesFilter,
   situationalCountersFor,
+  sanitizeItemSet,
+  resolveBuildOrder,
 } from '../../../shared/moba/items.js';
 import { sellValue, INVENTORY_SLOTS, SELL_REFUND_PCT } from '../../../shared/moba/rules.js';
 import { AudioManager } from '../../core/AudioManager.js';
+import { SaveManager } from '../../core/SaveManager.js';
 import { t, tText, getLang, onLangChange } from '../../core/I18n.js';
 import { esc, TIER_CSS, buildsInto } from './tooltip.js';
 import { UI_ICONS, champCrestSvg } from './select-icons.js';
@@ -146,6 +150,9 @@ export const HUD_ICONS = {
   pin: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M12.4 3.2L16.8 7.6L14.4 9.2L12.8 13L11.6 14.2L8.6 11.2L4 16L8.8 11.4L5.8 8.4L7 7.2L10.8 5.6L12.4 3.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>',
   pinFilled: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M12.4 3.2L16.8 7.6L14.4 9.2L12.8 13L11.6 14.2L8.6 11.2L4 16L8.8 11.4L5.8 8.4L7 7.2L10.8 5.6L12.4 3.2Z" stroke="currentColor" stroke-width="1.4" fill="currentColor" stroke-linejoin="round"/></svg>',
   plus: '<svg viewBox="0 0 20 20" width="14" height="14" fill="none" aria-hidden="true"><path d="M10 4.2V15.8M4.2 10H15.8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>',
+  inhibitor: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><polygon points="6.6,2.4 13.4,2.4 17.6,6.6 17.6,13.4 13.4,17.6 6.6,17.6 2.4,13.4 2.4,6.6" stroke="currentColor" stroke-width="1.7" fill="currentColor" fill-opacity="0.16"/><polygon points="10,5.2 14.2,10 10,14.8 5.8,10" stroke="currentColor" stroke-width="1.5" fill="currentColor" fill-opacity="0.45"/></svg>',
+  chevLeft: '<svg viewBox="0 0 20 20" width="13" height="13" fill="none" aria-hidden="true"><path d="M12.6 4.8L7.4 10L12.6 15.2" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  chevRight: '<svg viewBox="0 0 20 20" width="13" height="13" fill="none" aria-hidden="true"><path d="M7.4 4.8L12.6 10L7.4 15.2" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 };
 HUD_ICONS.mute = HUD_ICONS.soundOff;
 HUD_ICONS.unmute = HUD_ICONS.soundOn;
@@ -448,6 +455,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
 
   let open = false, meRef = null, ctxRef = {}, selItem = '', selSlot = -1;
   let activeTab = 'rec', activeFilter = 'all', searchQuery = '', pinnedItem = '';
+  let editBuildMode = false;
   let sig = '', serverUndoCount = 0, disposed = false;
   let prevChamp = '', lastPointerType = 'mouse', qbarSig = '', lastQbarGold = -1;
   let lastTitleHtml = '', lastUndoHtml = '', lastBrowseKey = '';
@@ -478,9 +486,160 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     return it ? sellValue(it.cost, 0, 0) : 0;
   };
 
+  const tr = (key, fallback, vars = null) => {
+    const out = t(key, vars);
+    if (out !== key) return out;
+    if (!vars) return fallback;
+    let s = fallback;
+    for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, String(v));
+    return s;
+  };
+
+  if (SaveManager && typeof SaveManager.onItemSetChange === 'function') {
+    const offItemSet = SaveManager.onItemSetChange(() => {
+      if (disposed) return;
+      sig = '';
+      qbarSig = '';
+      if (open) render();
+      else updateQuickBar();
+    });
+    if (typeof offItemSet === 'function') cleanup.push(offItemSet);
+  }
+
+  function customSetOf(me) {
+    return me && me.champ && SaveManager.getItemSet ? SaveManager.getItemSet(me.champ) : null;
+  }
+
   function recommended(me) {
     const d = me && CHAMPIONS[me.champ];
-    return d && Array.isArray(d.build) ? d.build.filter((id) => ITEMS[id]) : [];
+    return resolveBuildOrder(d?.build, customSetOf(me));
+  }
+
+  function saveCustomDraft(nextIds) {
+    if (!meRef || !meRef.champ) return null;
+    const saved = SaveManager.setItemSet(meRef.champ, nextIds);
+    sig = '';
+    qbarSig = '';
+    return saved;
+  }
+
+  function addItemToCustomBuild(itemId) {
+    if (!meRef || !meRef.champ) return;
+    const it = ITEMS[itemId];
+    if (!it || it.consumable) {
+      AudioManager.failure?.();
+      toast({ icon: 'shop', text: tr('shop.customNoCons', 'Consumables cannot be added to custom builds') }, '#ff8a8a');
+      return;
+    }
+    const cur = recommended(meRef).slice();
+    if (cur.includes(itemId)) {
+      AudioManager.uiClick?.();
+      toast({ icon: 'check', text: tr('shop.customExists', '{item} is already in your build', { item: it.name }) }, '#8ea3b0');
+      return;
+    }
+    // Enforce unique boots / active item group by replacing in-place cleanly.
+    if (it.group === 'boots') {
+      const bi = cur.findIndex((id) => ITEMS[id]?.group === 'boots');
+      if (bi >= 0) {
+        cur[bi] = itemId;
+        saveCustomDraft(cur);
+        AudioManager.uiClick?.();
+        toast({ icon: 'sliders', text: tr('shop.customReplaced', 'Replaced boots slot with {item}', { item: it.name }) }, '#22d3ee');
+        render();
+        return;
+      }
+    }
+    if (it.group === 'active' || it.active) {
+      const ai = cur.findIndex((id) => ITEMS[id]?.group === 'active' || ITEMS[id]?.active);
+      if (ai >= 0) {
+        cur[ai] = itemId;
+        saveCustomDraft(cur);
+        AudioManager.uiClick?.();
+        toast({ icon: 'sliders', text: tr('shop.customReplacedAct', 'Replaced active slot with {item}', { item: it.name }) }, '#22d3ee');
+        render();
+        return;
+      }
+    }
+    if (cur.length >= MAX_ITEM_SET_SLOTS) {
+      AudioManager.failure?.();
+      toast({ icon: 'warn', text: tr('shop.customFull', 'Custom build full (6/6) - remove a slot first') }, '#ff8a8a');
+      return;
+    }
+    cur.push(itemId);
+    saveCustomDraft(cur);
+    AudioManager.uiClick?.();
+    toast({ icon: 'check', text: tr('shop.customAdded', 'Added {item} to custom build', { item: it.name }) }, '#52e07a');
+    render();
+  }
+
+  function removeItemFromCustomBuild(index) {
+    if (!meRef || !meRef.champ) return;
+    const cur = recommended(meRef).slice();
+    if (index < 0 || index >= cur.length) return;
+    cur.splice(index, 1);
+    if (!cur.length) {
+      SaveManager.resetItemSet(meRef.champ);
+      toast({ icon: 'undo', text: tr('shop.customRestored', 'Custom build empty - restored default') }, '#f0d58a');
+    } else {
+      saveCustomDraft(cur);
+    }
+    AudioManager.uiClick?.();
+    sig = '';
+    qbarSig = '';
+    render();
+  }
+
+  function moveItemInCustomBuild(index, delta) {
+    if (!meRef || !meRef.champ) return;
+    const cur = recommended(meRef).slice();
+    const target = index + delta;
+    if (index < 0 || index >= cur.length || target < 0 || target >= cur.length) return;
+    const tmp = cur[index];
+    cur[index] = cur[target];
+    cur[target] = tmp;
+    saveCustomDraft(cur);
+    AudioManager.uiClick?.();
+    render();
+  }
+
+  function resetCustomBuild() {
+    if (!meRef || !meRef.champ) return;
+    const def = CHAMPIONS[meRef.champ];
+    SaveManager.resetItemSet(meRef.champ);
+    AudioManager.uiClick?.();
+    toast({ icon: 'undo', text: tr('shop.customResetToast', 'Restored default build for {champ}', { champ: def ? def.name : meRef.champ }) }, '#f0d58a');
+    sig = '';
+    qbarSig = '';
+    render();
+  }
+
+  function renderCustomBuildEditorHtml(rec, hasCustom) {
+    if (!editBuildMode) return '';
+    const slotsHtml = Array.from({ length: MAX_ITEM_SET_SLOTS }, (_, i) => {
+      const id = rec[i] || '';
+      const it = id ? ITEMS[id] : null;
+      if (!it) {
+        return `<div class="bsx-cset-slot empty"><span>+ SLOT ${i + 1}</span></div>`;
+      }
+      return `<div class="bsx-cset-slot filled" data-pick="${id}" title="${esc(it.name)}">`
+        + `<span class="bsx-cset-idx">${i + 1}</span>`
+        + `<span class="bsx-cset-ico">${itemIconHtml(id, 30)}</span>`
+        + `<span class="bsx-cset-nm">${esc(it.name)}</span>`
+        + `<div class="bsx-cset-ctl">`
+        + `<button type="button" class="bsx-cset-mv" data-act="csetMove" data-idx="${i}" data-dir="-1" ${i === 0 ? 'disabled' : ''} title="Move left">${hudIconHtml('chevLeft', 11)}</button>`
+        + `<button type="button" class="bsx-cset-mv" data-act="csetMove" data-idx="${i}" data-dir="1" ${i >= rec.length - 1 ? 'disabled' : ''} title="Move right">${hudIconHtml('chevRight', 11)}</button>`
+        + `<button type="button" class="bsx-cset-rm" data-act="csetRemove" data-idx="${i}" title="Remove">${hudIconHtml('close', 10, '#ff8a8a')}</button>`
+        + `</div></div>`;
+    }).join('');
+    return `<div class="bsx-cset-editor">`
+      + `<div class="bsx-cset-ehd">`
+      + `<span>${hudIconHtml('sliders', 13, '#0ac8b9')}<b>${esc(tr('shop.customEditorTitle', 'CUSTOM BUILD PATH'))}</b> <small>${rec.length}/${MAX_ITEM_SET_SLOTS} · ${esc(tr('shop.customEditorHint', 'Click any item + ADD TO BUILD; drives Recommended & Quick-Buy'))}</small></span>`
+      + `<div class="bsx-cset-eacts">`
+      + `<button type="button" class="bsh-btn bsx-cset-rst" data-act="resetItemSet" ${hasCustom ? '' : 'disabled'}>${hudIconHtml('undo', 11)}<span>${esc(tr('shop.resetDefault', 'RESET DEFAULT'))}</span></button>`
+      + `<button type="button" class="bsh-btn bsx-cset-done" data-act="toggleBuildEdit">${hudIconHtml('check', 11, '#52e07a')}<span>${esc(tr('shop.customDone', 'DONE'))}</span></button>`
+      + `</div></div>`
+      + `<div class="bsx-cset-slots">${slotsHtml}</div>`
+      + `</div>`;
   }
 
   function ensureSearchIndex() {
@@ -556,6 +715,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
       pinnedItem = '';
       selItem = '';
       selSlot = -1;
+      editBuildMode = false;
       serverUndoCount = 0;
     }
     prevChamp = me.champ || '';
@@ -806,6 +966,39 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
         sig = '';
         render();
       }
+      return;
+    }
+    const csetToggle = e.target.closest('[data-act="toggleBuildEdit"]');
+    if (csetToggle) {
+      e.stopPropagation();
+      editBuildMode = !editBuildMode;
+      AudioManager.uiClick?.();
+      sig = '';
+      render();
+      return;
+    }
+    const csetReset = e.target.closest('[data-act="resetItemSet"]');
+    if (csetReset && !csetReset.disabled) {
+      e.stopPropagation();
+      resetCustomBuild();
+      return;
+    }
+    const csetAdd = e.target.closest('[data-act="csetAdd"]');
+    if (csetAdd) {
+      e.stopPropagation();
+      addItemToCustomBuild(csetAdd.dataset.v);
+      return;
+    }
+    const csetRm = e.target.closest('[data-act="csetRemove"]');
+    if (csetRm) {
+      e.stopPropagation();
+      removeItemFromCustomBuild(Number(csetRm.dataset.idx));
+      return;
+    }
+    const csetMv = e.target.closest('[data-act="csetMove"]');
+    if (csetMv && !csetMv.disabled) {
+      e.stopPropagation();
+      moveItemInCustomBuild(Number(csetMv.dataset.idx), Number(csetMv.dataset.dir));
       return;
     }
     const qadd = e.target.closest('[data-act="smartbuy"]');
@@ -1391,6 +1584,10 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     const pinHtml = !it.consumable
       ? `<button type="button" class="bsh-btn bsx-pin${isPinned ? ' on' : ''}" data-act="pin" data-v="${showId}" title="${esc(t('shop.pinTitle'))}">${hudIconHtml(isPinned ? 'pinFilled' : 'pin', 13)}<span>${esc(isPinned ? t('shop.queued') : t('shop.queue'))}</span></button>`
       : '';
+    const inCurBuild = !it.consumable && recommended(meRef).includes(showId);
+    const addBuildHtml = editBuildMode && !it.consumable
+      ? `<button type="button" class="bsh-btn bsx-cset-add${inCurBuild ? ' in' : ''}" data-act="csetAdd" data-v="${showId}" ${inCurBuild ? 'disabled' : ''}>${hudIconHtml(inCurBuild ? 'check' : 'plus', 12)}<span>${esc(inCurBuild ? tr('shop.inBuild', 'IN BUILD') : tr('shop.addToBuild', 'ADD TO BUILD'))}</span></button>`
+      : '';
     const statsHtml = it.stats
       ? `<div class="bsx-stat-pills">${Object.entries(it.stats).map(([k, v]) => fmtStatPill(k, v)).join('')}</div>`
       : '';
@@ -1409,7 +1606,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
       + `<div class="bsx-hero-n">${esc(it.name)}</div>`
       + `<div class="bsx-hero-meta">${tierBadge}${groupBadge}<span class="bsx-hero-cost">${statIconHtml('gold', 13, '#f0d58a')}<b>${cost}</b>${plan.discount ? `<s>${it.cost}</s>` : ''}</span></div>`
       + `</div>`
-      + pinHtml
+      + `<div class="bsx-hero-btns">${addBuildHtml}${pinHtml}</div>`
       + `</div>`
       + statsHtml + effHtml + pasHtml
       + (desc ? `<div class="bsx-hero-desc">${esc(desc)}</div>` : '')
@@ -1581,6 +1778,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     const canUndo = serverUndoCount > 0 && canShop;
 
     const def = me && CHAMPIONS[me.champ];
+    const hasCustom = !!(customSetOf(me) && customSetOf(me).length);
     const rec = recommended(me);
     const recSet = new Set(rec);
     const nextRec = rec.find((id) => !owns(id) && !buyBlocker(items, id)) || '';
@@ -1605,6 +1803,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     const s = [
       getLang(), activeTab, activeFilter, searchQuery, pinnedItem, items.join(','), gold,
       canShop ? 1 : 0, selItem, selSlot, serverUndoCount, me && me.champ,
+      editBuildMode ? 1 : 0, hasCustom ? 1 : 0, rec.join(','),
     ].join('|');
     if (s === sig) return;
     sig = s;
@@ -1617,10 +1816,17 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     let h = '';
     if (activeTab === 'rec' && !searchQuery && activeFilter === 'all') {
       const crest = me && me.champ ? champCrestSvg(me.champ, 22) : '';
+      const customBadge = hasCustom
+        ? `<span class="bsx-cset-tag">${esc(tr('shop.customTag', 'CUSTOM'))}</span>`
+        : '';
       h += `<div class="bsx-rec-banner">`
-        + `<span class="bsx-rb-ch">${crest}<b>${esc(def ? def.name : t('shop.tab.rec'))}</b>${def && def.role ? `<small>${esc(def.role.toUpperCase())}</small>` : ''}</span>`
-        + `<span class="bsx-rb-tip">${esc(t('shop.recTip'))}</span>`
+        + `<span class="bsx-rb-ch">${crest}<b>${esc(def ? def.name : t('shop.tab.rec'))}</b>${def && def.role ? `<small>${esc(def.role.toUpperCase())}</small>` : ''}${customBadge}</span>`
+        + `<span class="bsx-rec-acts">`
+        + `<button type="button" class="bsh-btn bsx-cset-btn${editBuildMode ? ' on' : ''}" data-act="toggleBuildEdit">${hudIconHtml('sliders', 12)}<span>${esc(editBuildMode ? tr('shop.customDone', 'DONE') : tr('shop.customBuild', 'CUSTOM BUILD'))}</span></button>`
+        + (hasCustom ? `<button type="button" class="bsh-btn bsx-cset-rst" data-act="resetItemSet">${hudIconHtml('undo', 11)}<span>${esc(tr('shop.resetDefault', 'RESET DEFAULT'))}</span></button>` : '')
+        + `</span>`
         + `</div>`;
+      h += renderCustomBuildEditorHtml(rec, hasCustom);
 
       // 1. STARTER & BOOTS
       const starterList = ['coffee'];
@@ -1657,6 +1863,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
         h += '</div>';
       }
     } else {
+      if (editBuildMode) h += renderCustomBuildEditorHtml(rec, hasCustom);
       const matched = SHOP_ORDER.filter((id) => {
         const it = ITEMS[id];
         if (!it) return false;
@@ -1700,6 +1907,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
   function close() {
     if (!open) return;
     open = false;
+    editBuildMode = false;
     panel.hidden = true;
     searchInput.value = '';
     searchQuery = '';

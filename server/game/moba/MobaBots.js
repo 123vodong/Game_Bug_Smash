@@ -30,7 +30,7 @@
 // snipe, gank or avoid goes through room.canSee(team, e), so an enemy hiding in a bush
 // is invisible to bot decisions too (no wallhack bots).
 import {
-  TOWER, ULT_UNLOCK_LEVEL, WARD, EPICS,
+  TOWER, ULT_UNLOCK_LEVEL, WARD, EPICS, BACKDOOR_RADIUS,
   damageAfterArmor, scaledAmount, parseObjectivesState, parseDraftJson, roleTagToLane,
 } from '../../../shared/moba/rules.js';
 import { FOUNTAIN, CHAMP_RADIUS, EPIC_SPOTS, clampToMap, nearestLane } from '../../../shared/moba/map.js';
@@ -310,6 +310,18 @@ export class MobaBots {
       if (!threats) continue;
       if (s.tier > bestTier) { bestTier = s.tier; plan.defend = s.id; }
     }
+    // Super Minion Base Threat check: recall/rotate to intercept Production Mechs approaching our Core.
+    if (!plan.defend) {
+      const ownCore = room.structs.get(`${team}_core`);
+      if (ownCore && ownCore.alive) {
+        for (const u of room.units.values()) {
+          if (u.alive && u.team !== team && u.kind === 'super' && dist(u, ownCore) <= 1600) {
+            plan.defend = ownCore.id;
+            break;
+          }
+        }
+      }
+    }
 
     // River epics (THE DEADLINE, CI Runner, Golden Bug).
     if (plan.epic && !room._epicUnit(plan.epic)) plan.epic = null;
@@ -370,9 +382,14 @@ export class MobaBots {
     }
   }
 
-  /** Lane with the most enemy towers down (ties: weakest next tower, then mid). */
+  /** Lane with the most enemy structures down (prioritizes exposed Deploy Gates, rotates away from downed gates while others stand). */
   _pushLane(team) {
     const room = this.room;
+    const enemyTeam = otherTeam(team);
+    let aliveInhibs = 0;
+    for (const ln of LANE_IDS) {
+      if (room.structs.get(`${enemyTeam}_${ln}_inhib`)?.alive) aliveInhibs++;
+    }
     let best = 'mid', bestScore = -Infinity;
     for (const lane of LANE_IDS) {
       let score = 0;
@@ -380,8 +397,14 @@ export class MobaBots {
         const s = room.structs.get(t.id);
         if (!s) continue;
         if (!s.alive) score += 10;
-        else { score += 1 - s.hp / s.maxHp; break; }
+        else {
+          score += 1 - s.hp / Math.max(1, s.maxHp);
+          if (s.kind === 'inhibitor' && !s.invulnerable) score += 15;
+          break;
+        }
       }
+      const laneInhib = room.structs.get(`${enemyTeam}_${lane}_inhib`);
+      if (laneInhib && !laneInhib.alive && aliveInhibs > 0) score -= 8;
       if (lane === 'mid') score += 0.5;
       if (score > bestScore) { bestScore = score; best = lane; }
     }
@@ -1465,7 +1488,11 @@ export class MobaBots {
     }
     let targetP = frontP >= 0 ? frontP - (ch.def.ranged ? 240 : 130) : ownP + 700; // no wave yet: walk out past our tower, don't idle behind it (the unsafe check below pulls back if outgunned)
     const tanked = enemyTower && this._towerTanked(enemyTower, team);
-    if (enemyTower && !tanked) targetP = Math.min(targetP, enemyTowerP - (TOWER.range + 90));
+    if (enemyTower && enemyTower.kind === 'inhibitor' && !enemyTower.invulnerable) {
+      if (tanked) targetP = Math.max(targetP, enemyTowerP - ch.range * 0.8);
+    } else if (enemyTower && !tanked) {
+      targetP = Math.min(targetP, enemyTowerP - (TOWER.range + 90));
+    }
     targetP = Math.max(150, targetP);
     let pos = path.pointAt(targetP);
     // Outgunned around the wave? Farm under our own tower instead.
@@ -1525,32 +1552,42 @@ export class MobaBots {
     let best = null;
     for (const { e, d } of ctx.enemyMinions) {
       if (d > ch.range + 420) continue;
-      if (enemyTower && !tanked && dist(e, enemyTower) <= TOWER.range + 40) continue;
+      if (enemyTower && enemyTower.kind === 'tower' && !tanked && dist(e, enemyTower) <= TOWER.range + 40) continue;
       if (e.hp > ch.ad * this.k.readyMul) continue;
       if (!best || e.hp < best.hp) best = e;
     }
     return best;
   }
 
-  /** Enemy minion we can kill with one auto right now. */
+  /** Enemy minion we can kill with one auto right now (prioritizes Production Mechs & CI Siege Bots). */
   _lastHitTarget(ch, ctx, enemyTower, tanked) {
     let best = null;
+    let bestPrio = -1;
     for (const { e, d } of ctx.enemyMinions) {
       if (d > ch.range + 280) continue;
-      if (enemyTower && !tanked && dist(e, enemyTower) <= TOWER.range + 40) continue;
+      if (enemyTower && enemyTower.kind === 'tower' && !tanked && dist(e, enemyTower) <= TOWER.range + 40) continue;
       if (e.hp > ch.ad * 1.02) continue;
-      if (!best || e.hp < best.hp) best = e;
+      const prio = e.kind === 'super' ? 2 : e.kind === 'siege_bot' ? 1 : 0;
+      if (!best || prio > bestPrio || (prio === bestPrio && e.hp < best.hp)) {
+        best = e;
+        bestPrio = prio;
+      }
     }
     return best;
   }
 
-  /** Lowest-HP enemy minion within reach (for pushing). */
+  /** Priority enemy minion within reach (focuses Production Mechs & CI Siege Bots first, then lowest HP). */
   _farmTarget(ch, ctx, enemyTower, tanked) {
     let best = null;
+    let bestPrio = -1;
     for (const { e, d } of ctx.enemyMinions) {
       if (d > ch.range + 300) continue;
-      if (enemyTower && !tanked && dist(e, enemyTower) <= TOWER.range + 40) continue;
-      if (!best || e.hp < best.hp) best = e;
+      if (enemyTower && enemyTower.kind === 'tower' && !tanked && dist(e, enemyTower) <= TOWER.range + 40) continue;
+      const prio = e.kind === 'super' ? 2 : e.kind === 'siege_bot' ? 1 : 0;
+      if (!best || prio > bestPrio || (prio === bestPrio && e.hp < best.hp)) {
+        best = e;
+        bestPrio = prio;
+      }
     }
     return best;
   }
@@ -1907,7 +1944,7 @@ export class MobaBots {
         const own = [], enemy = [];
         for (const s of structs) {
           const onLane = s.lane === lane || s.lane === 'base';
-          if (!onLane || s.kind !== 'tower') continue;
+          if (!onLane || (s.kind !== 'tower' && s.kind !== 'inhibitor')) continue;
           const rec = { id: s.id, p: path.progressOf(s.x, s.y) };
           (s.team === team ? own : enemy).push(rec);
         }
@@ -1934,8 +1971,15 @@ export class MobaBots {
     return n;
   }
 
-  /** Is the tower busy with our minions (≥ 2 in range, or it's hitting a healthy one)? */
+  /** Is the structure safe to siege (tower busy with >= 2 minions, or exposed Deploy Gate Inhibitor)? */
   _towerTanked(tower, team) {
+    if (!tower) return false;
+    if (tower.kind === 'inhibitor') {
+      if (tower.invulnerable) return false;
+      if (this._minionsNear(team, tower, BACKDOOR_RADIUS) > 0 || this.room._crunch) return true;
+      const lp = this._localPowers(team, tower.x, tower.y, 1000);
+      return lp.ally > lp.enemy * 1.3;
+    }
     let n = 0;
     for (const u of this.room.units.values()) {
       if (!u.alive || u.utype !== 'minion' || u.team !== team) continue;
@@ -2089,7 +2133,9 @@ export class MobaBots {
     const b = this._randomBot((x) => !x.silent && this.room.champs.get(x.sid)?.team === (Math.random() < 0.6 ? winner : s.team));
     if (!b) return;
     const ch = this.room.champs.get(b.sid);
-    this._say(b.sid, pick(ch.team === winner ? BOT_TEAM_LINES.towerWon : BOT_TEAM_LINES.towerLost), 0.45);
+    const wonPool = (s.kind === 'inhibitor' && BOT_TEAM_LINES.inhibWon) ? BOT_TEAM_LINES.inhibWon : BOT_TEAM_LINES.towerWon;
+    const lostPool = (s.kind === 'inhibitor' && BOT_TEAM_LINES.inhibLost) ? BOT_TEAM_LINES.inhibLost : BOT_TEAM_LINES.towerLost;
+    this._say(b.sid, pick(ch.team === winner ? wonPool : lostPool), 0.45);
   }
 
   onMatchEnd(winner) {

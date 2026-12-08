@@ -2,5 +2,5 @@
 // Incremented automatically by `node tools/bump-version.mjs` on every `auto : ...` release.
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 
-export const GAME_VERSION = '0.1.4';
+export const GAME_VERSION = '0.1.5';
 export const GAME_VERSION_LABEL = `v${GAME_VERSION}`;
