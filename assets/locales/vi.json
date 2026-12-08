@@ -801,5 +801,14 @@
   "mm.clickPan": "Nh\u1ea5p \u0111\u1ec3 xem - Alt+Nh\u1ea5p \u0111\u1ec3 ping",
   "mm.bossDragon": "B\u1ecd V\u00e0ng CEO",
   "mm.bossBaron": "Tr\u00f9m Deadline",
-  "mm.bossRift": "Bot CI Runner"
+  "mm.bossRift": "Bot CI Runner",
+  "arena.fever": "B\u00d9NG N\u1ed4",
+  "arena.overdrive": "QU\u00c1 T\u1ea2I",
+  "arena.streak": "CHU\u1ed6I H\u1ea0 G\u1ee4C",
+  "arena.pickup.med": "G\u00d3I H\u1ed2I M\u00c1U",
+  "arena.pickup.coffee": "ESPRESSO \u00c9P XUNG",
+  "arena.pickup.duck": "KHI\u00caN V\u1ecaT CAO SU",
+  "arena.pickup.hotfix": "V\u00c1 L\u1ed6I KH\u1ea8N C\u1ea4P",
+  "arena.bossEnraged": "DEADLINE N\u1ed4I \u0110I\u00caN",
+  "arena.slamWarn": "C\u1ea2NH B\u00c1O \u0110\u1eacP S\u00c0N"
 }

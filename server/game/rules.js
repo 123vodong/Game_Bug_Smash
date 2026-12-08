@@ -198,13 +198,83 @@ export const NEW_SESSION_XP_MS  = 180000;
 // so most are near 0 — a new human passes a few of them within a minute.
 export const BOT_WARM_XP_MAX    = 240;
 
-// Health pickups (Personal Mode only — Phase B)
+// Health & Office Power-Up pickups (Personal Mode / Arena 2.0 — zero schema change via id prefix)
 export const PICKUP_TARGET_COUNT  = 5;     // keep this many alive on the map
 export const PICKUP_RESPAWN_MS    = 5000;  // spawn cadence when below target
-export const PICKUP_ENERGY_GAIN   = 40;    // health restored per pickup (name is legacy)
-export const PICKUP_ENERGY_REFILL = 25;    // energy restored per pickup
+export const PICKUP_ENERGY_GAIN   = 40;    // health restored per med pickup (name is legacy)
+export const PICKUP_ENERGY_REFILL = 25;    // energy restored per med pickup
 export const PICKUP_RADIUS        = 26;    // collision radius
 export const PLAYER_PICKUP_RADIUS = 28;    // player half-width for overlap
+
+export const ARENA_POWERUPS = {
+  med: {
+    kind: 'med',
+    prefix: 'med_',
+    weight: 45,
+    hp: PICKUP_ENERGY_GAIN,
+    energy: PICKUP_ENERGY_REFILL,
+    ms: 0,
+    color: '#4ade80',
+    title: 'HEALTH PACK',
+    sub: '+40 HP / +25 Energy',
+  },
+  coffee: {
+    kind: 'coffee',
+    prefix: 'coffee_',
+    weight: 22,
+    hp: 15,
+    energy: 45,
+    ms: 3500,
+    resetCds: true,
+    color: '#f59e0b',
+    title: 'ESPRESSO OVERCLOCK',
+    sub: 'Q/W/E/R Ready / +45 Energy / +15 HP',
+  },
+  duck: {
+    kind: 'duck',
+    prefix: 'duck_',
+    weight: 18,
+    hp: 0,
+    energy: 35,
+    ms: 4000,
+    shieldMs: 4000,
+    invulnMs: 1500,
+    color: '#fde047',
+    title: 'RUBBER DUCK SHIELD',
+    sub: '4s Shield / 1.5s Guard / +35 Energy',
+  },
+  hotfix: {
+    kind: 'hotfix',
+    prefix: 'hotfix_',
+    weight: 15,
+    hp: 65,
+    fullEnergy: true,
+    comboExtendMs: 2000,
+    ms: 2000,
+    color: '#38bdf8',
+    title: 'EMERGENCY HOTFIX',
+    sub: '+65 HP / Full Energy / +2s Combo',
+  },
+};
+
+export function parseArenaPickupKind(id) {
+  const s = String(id || '');
+  if (s.startsWith('coffee_')) return 'coffee';
+  if (s.startsWith('duck_')) return 'duck';
+  if (s.startsWith('hotfix_')) return 'hotfix';
+  return 'med';
+}
+
+export function rollArenaPickupKind(rng = Math.random) {
+  const list = Object.values(ARENA_POWERUPS);
+  const total = list.reduce((sum, p) => sum + (p.weight || 1), 0);
+  let r = (typeof rng === 'function' ? rng() : Math.random()) * total;
+  for (let i = 0; i < list.length; i++) {
+    r -= (list[i].weight || 1);
+    if (r <= 0) return list[i].kind;
+  }
+  return 'med';
+}
 
 export function levelFromXP(xp) {
   let lv = 1;
@@ -348,10 +418,10 @@ export function clampToFreeSpace(state, fromX, fromY, toX, toY, passThrough) {
 // ───── Drama systems (Office Chaos update) ─────
 // PvP kill streaks — announced room-wide at these thresholds.
 export const STREAK_TIERS = [
-  { at: 3,  label: 'ON FIRE',             icon: '🔥' },
-  { at: 5,  label: 'a 10x ENGINEER',      icon: '💻' },
-  { at: 8,  label: 'DEPLOYING TO PROD',   icon: '🚀' },
-  { at: 12, label: 'a PRINCIPAL ENGINEER', icon: '☠️' },
+  { at: 3,  label: 'ON FIRE',              icon: 'FIRE' },
+  { at: 5,  label: 'a 10x ENGINEER',       icon: '10X' },
+  { at: 8,  label: 'DEPLOYING TO PROD',    icon: 'PROD' },
+  { at: 12, label: 'a PRINCIPAL ENGINEER', icon: 'PRINC' },
 ];
 export const SHUTDOWN_MIN_STREAK = 3;    // ending a streak this long is announced
 export const SHUTDOWN_XP_PER_KO  = 40;   // bonus XP per KO in the ended streak

@@ -4,6 +4,7 @@
 //   3. 5-Sticker Office Emote Wheel & Parity (EMOTE_KINDS/META, resolveEmoteKind, AudioManager.officeEmote, TeamRoom + OfflineSim FoW parity)
 //   4. 3D Story Mode 2.0 Multi-Phase Office Bosses & Zero-Emoji Hygiene
 //   5. 3D Bug Hunt 4-Tier Combo Multiplier & 5 Stackable Roguelike Office Perks
+//   6. Arena 2.0 Office Power-Ups (med/coffee/duck/hotfix), Fever Streak Tiers, EN/VI i18n & Zero-Emoji Guard
 // Run: node server/tests/content_solo_smoke.mjs
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import assert from 'node:assert/strict';
@@ -47,6 +48,14 @@ import {
   comboLabel,
 } from '../../src/three/hunt/sim.js';
 import { TeamRoom } from '../rooms/TeamRoom.js';
+import { ArenaRoom } from '../rooms/ArenaRoom.js';
+import {
+  ARENA_POWERUPS,
+  COMBO_TIMEOUT_MS,
+  STREAK_TIERS,
+  parseArenaPickupKind,
+  rollArenaPickupKind,
+} from '../game/rules.js';
 import { OfflineSim } from '../../src/entities/moba/OfflineSim.js';
 import { makeWorld } from '../../src/entities/moba/world.js';
 import { STORY_BUGS } from '../../src/story2/bugs.js';
@@ -85,6 +94,7 @@ const skillIcons2d = await import('../../src/ui/moba/skillIcons2d.js');
 const { SaveManager, DEFAULT_KEYBINDS } = await import('../../src/core/SaveManager.js');
 const { HUD_ICONS } = await import('../../src/three/hud/shop.js');
 const { AudioManager } = await import('../../src/core/AudioManager.js');
+const { t, setLang, registerLocale } = await import('../../src/core/I18n.js');
 
 const SLOTS = ['q', 'w', 'e', 'r'];
 const EMOJI_RE = /\p{Extended_Pictographic}/u;
@@ -1076,6 +1086,167 @@ try {
       const startX = p.x;
       tc.update(80);
       assert.ok(p.x < startX, 'turbo_coffee magnetically pulls nearby pickup toward hunter');
+    }
+  }
+
+  // =========================================================================
+  // 6. Arena 2.0: Office Power-Ups, Fever Streak Tiers, EN/VI i18n & Zero Emojis
+  // =========================================================================
+  {
+    // 6a. Prefix parsing, weighted rolling & emoji-free ASCII STREAK_TIERS
+    assert.deepEqual(Object.keys(ARENA_POWERUPS).sort(), ['coffee', 'duck', 'hotfix', 'med'], 'ARENA_POWERUPS defines all 4 office power-ups');
+    assert.equal(parseArenaPickupKind('med_1'), 'med');
+    assert.equal(parseArenaPickupKind('coffee_2'), 'coffee');
+    assert.equal(parseArenaPickupKind('duck_3'), 'duck');
+    assert.equal(parseArenaPickupKind('hotfix_4'), 'hotfix');
+    assert.equal(parseArenaPickupKind('42'), 'med', 'legacy numeric id falls back to med');
+    assert.equal(parseArenaPickupKind(''), 'med', 'empty id falls back to med');
+
+    assert.equal(rollArenaPickupKind(() => 0.01), 'med');
+    assert.equal(rollArenaPickupKind(() => 0.55), 'coffee');
+    assert.equal(rollArenaPickupKind(() => 0.78), 'duck');
+    assert.equal(rollArenaPickupKind(() => 0.96), 'hotfix');
+
+    assert.deepEqual(STREAK_TIERS.map((st) => st.icon), ['FIRE', '10X', 'PROD', 'PRINC'], 'STREAK_TIERS uses ASCII tags');
+    for (const st of STREAK_TIERS) {
+      assert.equal(EMOJI_RE.test(`${st.icon} ${st.label}`), false, 'STREAK_TIERS has zero raw emojis');
+    }
+
+    // 6b. Headless ArenaRoom power-up collection & kill comboMs/feverTier verification
+    const room = new ArenaRoom();
+    const sent = [];
+    const timeouts = [];
+    room.roomId = 'arena_smoke';
+    room.clients = [{ sessionId: 'h1', userData: {}, send: (type, payload) => sent.push({ type, payload }) }];
+    room.broadcast = () => {};
+    room.onMessage = () => {};
+    room.setPatchRate = () => {};
+    room.setSimulationInterval = () => {};
+    room.setMetadata = async () => {};
+    room.clock = { setTimeout: (fn, ms) => { timeouts.push({ fn, ms }); return { clear() {} }; } };
+    room.onCreate({});
+
+    const p1 = room._addPlayer('h1', { name: 'ArenaTester', x: 3000, y: 1600, startXp: 700 }); // Lv3: maxHealth 130, maxEnergy 120
+    assert.ok(p1.maxHealth >= 130 && p1.maxEnergy >= 120, 'Lv3 test player has headroom for power-up deltas');
+
+    // med_: skipped at full HP/Energy, heals +40 HP / +25 Energy when missing
+    const medId1 = room._spawnPickup({ x: p1.x, y: p1.y }, 'med');
+    assert.ok(medId1.startsWith('med_'), 'med pickup uses med_ prefix');
+    room._tryCollectPickups(p1, 'h1');
+    assert.equal(room.state.pickups.get(medId1).alive, true, 'med pickup stays alive when player is full');
+    p1.health = 50; p1.energy = 40;
+    sent.length = 0;
+    room._tryCollectPickups(p1, 'h1');
+    assert.equal(p1.health, 90, 'med grants +40 HP');
+    assert.equal(p1.energy, 65, 'med grants +25 Energy');
+    const medEv = sent.find((m) => m.type === 'pickup');
+    assert.ok(medEv && medEv.payload.kind === 'med' && medEv.payload.title && medEv.payload.sub, 'med emits pickup metadata');
+    room.state.pickups.delete(medId1);
+
+    // coffee_: resets Q/W/E/R CDs + +45 Energy + +15 HP (collectible even at high HP)
+    p1.health = 100; p1.energy = 50;
+    p1.cdQ = fakeNow + 4000; p1.cdW = fakeNow + 4000; p1.cdE = fakeNow + 4000; p1.cdR = fakeNow + 8000;
+    const cofId = room._spawnPickup({ x: p1.x, y: p1.y }, 'coffee');
+    assert.ok(cofId.startsWith('coffee_'), 'coffee pickup uses coffee_ prefix');
+    sent.length = 0;
+    room._tryCollectPickups(p1, 'h1');
+    assert.equal(p1.cdQ, 0); assert.equal(p1.cdW, 0); assert.equal(p1.cdE, 0); assert.equal(p1.cdR, 0);
+    assert.equal(p1.energy, 95, 'coffee grants +45 Energy');
+    assert.equal(p1.health, 115, 'coffee grants +15 HP');
+    const cofEv = sent.find((m) => m.type === 'pickup');
+    assert.ok(cofEv && cofEv.payload.kind === 'coffee' && cofEv.payload.ms > 0, 'coffee emits pickup metadata');
+    room.state.pickups.delete(cofId);
+
+    // duck_: 4s shield + 1.5s invuln + +35 Energy
+    p1.shielded = false; p1.invulnUntil = 0; p1.energy = 50;
+    const duckId = room._spawnPickup({ x: p1.x, y: p1.y }, 'duck');
+    assert.ok(duckId.startsWith('duck_'), 'duck pickup uses duck_ prefix');
+    sent.length = 0;
+    room._tryCollectPickups(p1, 'h1');
+    assert.equal(p1.shielded, true, 'duck activates Laptop Shield');
+    assert.ok(p1.invulnUntil >= fakeNow + 1500, 'duck grants 1.5s invulnerability');
+    assert.equal(p1.energy, 85, 'duck grants +35 Energy');
+    const duckEv = sent.find((m) => m.type === 'pickup');
+    assert.ok(duckEv && duckEv.payload.kind === 'duck' && duckEv.payload.ms === 4000, 'duck emits pickup metadata');
+    room.state.pickups.delete(duckId);
+
+    // hotfix_: +65 HP, full Energy, +2s combo window extend
+    const firstBugId = room._spawnBugAt(p1.x + 10, p1.y, { kind: 'bug-ladybug', hp: 1, speed: 10 });
+    room._damageBug('h1', p1, firstBugId, room.state.bugs.get(firstBugId), 50);
+    assert.equal(p1.combo, 1, 'initial bug kill sets combo to 1');
+    p1.health = 40; p1.energy = 10;
+    const hfId = room._spawnPickup({ x: p1.x, y: p1.y }, 'hotfix');
+    assert.ok(hfId.startsWith('hotfix_'), 'hotfix pickup uses hotfix_ prefix');
+    sent.length = 0;
+    room._tryCollectPickups(p1, 'h1');
+    assert.equal(p1.health, 105, 'hotfix grants +65 HP');
+    assert.equal(p1.energy, p1.maxEnergy, 'hotfix refills Energy to max');
+    const hfEv = sent.find((m) => m.type === 'pickup');
+    assert.ok(hfEv && hfEv.payload.kind === 'hotfix' && hfEv.payload.ms === 2000, 'hotfix emits pickup metadata');
+    room.state.pickups.delete(hfId);
+
+    // Advance past standard 1500ms COMBO_TIMEOUT_MS (to 2200ms) -> hotfix +2000ms keeps combo alive!
+    advance(2200);
+    room._tick(50);
+    assert.equal(p1.combo, 1, 'hotfix +2s combo extend preserves combo past 1500ms timeout');
+
+    // kill payload carries comboMs and feverTier (0 -> 1 -> 2 -> 3 at combos 1/3/5/10)
+    const tiersSeen = new Map();
+    for (let k = 2; k <= 10; k++) {
+      advance(100);
+      sent.length = 0;
+      const bid = room._spawnBugAt(p1.x + 10, p1.y, { kind: 'bug-ladybug', hp: 1, speed: 10 });
+      room._damageBug('h1', p1, bid, room.state.bugs.get(bid), 50);
+      const kev = sent.find((m) => m.type === 'kill');
+      assert.ok(kev, `kill #${k} emitted`);
+      assert.equal(kev.payload.combo, k);
+      assert.ok(kev.payload.comboMs >= COMBO_TIMEOUT_MS, `kill #${k} includes comboMs >= ${COMBO_TIMEOUT_MS}`);
+      tiersSeen.set(k, kev.payload.feverTier);
+    }
+    assert.equal(tiersSeen.get(2), 0, 'combo 2 -> feverTier 0');
+    assert.equal(tiersSeen.get(3), 1, 'combo 3 -> feverTier 1');
+    assert.equal(tiersSeen.get(5), 2, 'combo 5 -> feverTier 2 (FEVER)');
+    assert.equal(tiersSeen.get(10), 3, 'combo 10 -> feverTier 3 (OVERDRIVE)');
+    room.onDispose();
+
+    // 6c. EN/VI Arena 2.0 i18n keys (9 keys, pure ASCII, distinct VI)
+    const viRaw = fs.readFileSync(path.join(ROOT, 'assets/locales/vi.json'), 'utf8');
+    const i18nRaw = fs.readFileSync(path.join(ROOT, 'src/core/I18n.js'), 'utf8');
+    assert.equal(/[^\x00-\x7f]/.test(viRaw), false, 'vi.json remains pure ASCII');
+    assert.equal(/[^\x00-\x7f]/.test(i18nRaw), false, 'I18n.js remains pure ASCII');
+    registerLocale('vi', JSON.parse(viRaw));
+    const arenaKeys = [
+      'arena.fever', 'arena.overdrive', 'arena.streak',
+      'arena.pickup.med', 'arena.pickup.coffee', 'arena.pickup.duck', 'arena.pickup.hotfix',
+      'arena.bossEnraged', 'arena.slamWarn',
+    ];
+    setLang('en');
+    const enArena = {};
+    for (const key of arenaKeys) {
+      const v = t(key);
+      assert.notEqual(v, key, `EN key ${key} resolves`);
+      enArena[key] = v;
+    }
+    setLang('vi');
+    for (const key of arenaKeys) {
+      const v = t(key);
+      assert.notEqual(v, key, `VI key ${key} resolves`);
+      assert.notEqual(v, enArena[key], `VI key ${key} is localized`);
+    }
+    setLang('en');
+
+    // 6d. Zero raw Unicode emojis across all Arena 2.0 server & client files
+    const arenaEmojiFiles = [
+      'server/game/rules.js',
+      'server/rooms/ArenaRoom.js',
+      'server/game/EventDirector.js',
+      'src/three/arena/view.js',
+      'src/three/arena/hud.js',
+      'src/three/arena/launch.js',
+    ];
+    for (const rel of arenaEmojiFiles) {
+      const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      assert.equal(EMOJI_RE.test(src), false, `Zero raw Unicode emojis in ${rel}`);
     }
   }
 

@@ -23,7 +23,7 @@ import {
   ULT_RADIUS, ULT_KNOCKBACK, ULT_STUN_MS, distToSegment, bugDamage, pvpDamage,
   brokenMsForLevel, SPAWN_PROTECT_MS, RECONNECT_GRACE_S, NEW_SESSION_XP_MUL, NEW_SESSION_XP_MS,
   PICKUP_TARGET_COUNT, PICKUP_RESPAWN_MS, PICKUP_ENERGY_GAIN, PICKUP_ENERGY_REFILL,
-  PICKUP_RADIUS, PLAYER_PICKUP_RADIUS,
+  PICKUP_RADIUS, PLAYER_PICKUP_RADIUS, ARENA_POWERUPS, parseArenaPickupKind, rollArenaPickupKind,
   levelFromXP, maxEnergyForLevel, maxHealthForLevel, levelTitle,
   PALETTE, BUG_KIND_SCORE, BUG_DISPLAY_NAME, rollBugKind,
   OBSTACLE_LAYOUT, OBSTACLE_TARGET, OBSTACLE_RESPAWN_MS, OBSTACLE_VARIANTS,
@@ -209,7 +209,7 @@ export class ArenaRoom extends Room {
     p.invulnUntil = Date.now() + SPAWN_PROTECT_MS;
     this.state.players.set(sid, p);
     // joinedAt = session start (EP-20 new-session XP boost; survives a reconnect).
-    this._playerState.set(sid, { lastKillAt: 0, koStreak: 0, kos: 0, joinedAt: Date.now() });
+    this._playerState.set(sid, { lastKillAt: 0, comboUntil: 0, koStreak: 0, kos: 0, joinedAt: Date.now() });
     return p;
   }
 
@@ -239,7 +239,7 @@ export class ArenaRoom extends Room {
     this._chatLog.push(m);
     if (this._chatLog.length > this._chatLogMax) this._chatLog.shift();
   }
-  _pmSay(text) { this._broadcastChat({ sid: 'pm', name: '📢 PM', text, kind: 'pm' }); }
+  _pmSay(text) { this._broadcastChat({ sid: 'pm', name: '[PA] PM', text, kind: 'pm' }); }
 
   // ───────────────────────── intent handlers ─────────────────────────
   _doMove(sid, msg) {
@@ -515,8 +515,10 @@ export class ArenaRoom extends Room {
     const dtSec = dtMs / 1000;
     this.state.players.forEach((p, sid) => {
       const ps = this._playerState.get(sid);
-      if (p.combo > 0 && ps && (now - ps.lastKillAt) > COMBO_TIMEOUT_MS) {
+      const comboEnd = ps ? Math.max((ps.lastKillAt || 0) + COMBO_TIMEOUT_MS, ps.comboUntil || 0) : 0;
+      if (p.combo > 0 && ps && now > comboEnd) {
         p.combo = 0;
+        ps.comboUntil = 0;
       }
       if (!p.broken && p.energy < p.maxEnergy && ENERGY_REGEN_PER_SEC > 0) {
         p.energy = Math.min(p.maxEnergy, p.energy + ENERGY_REGEN_PER_SEC * dtSec);
@@ -743,7 +745,7 @@ export class ArenaRoom extends Room {
         const bounty = bountyForScore(best.score);
         if (now - this._lastCrownFeedAt > 6000) {
           this._lastCrownFeedAt = now;
-          this._feed({ text: `👑 ${best.name} is the new TECH LEAD · bounty ${bounty} XP`, color: '#ffd700', a: bestSid });
+          this._feed({ text: `[LEAD] ${best.name} is the new TECH LEAD - bounty ${bounty} XP`, color: '#ffd700', a: bestSid });
         }
         // Personal banner at most every 30 s per player.
         if (now - (this._crownedNoticeAt.get(bestSid) || 0) > CROWNED_NOTICE_COOLDOWN_MS) {
@@ -774,12 +776,19 @@ export class ArenaRoom extends Room {
   _awardBugKill(sid, p, bug) {
     const ps = this._playerState.get(sid);
     const now = Date.now();
-    if (ps && (now - ps.lastKillAt) < COMBO_TIMEOUT_MS) {
+    const prevComboEnd = ps ? Math.max((ps.lastKillAt || 0) + COMBO_TIMEOUT_MS, ps.comboUntil || 0) : 0;
+    if (ps && prevComboEnd > 0 && now < prevComboEnd) {
       p.combo = Math.min(99, (p.combo | 0) + 1);
     } else {
       p.combo = 1;
     }
-    if (ps) ps.lastKillAt = now;
+    let comboMs = COMBO_TIMEOUT_MS;
+    if (ps) {
+      ps.lastKillAt = now;
+      ps.comboUntil = Math.max(ps.comboUntil || 0, now + COMBO_TIMEOUT_MS);
+      comboMs = Math.max(COMBO_TIMEOUT_MS, Math.round(ps.comboUntil - now));
+    }
+    const feverTier = p.combo >= 10 ? 3 : (p.combo >= 5 ? 2 : (p.combo >= 3 ? 1 : 0));
     let gain;
     if (bug.kind === GOLDEN_BUG.kind) {
       gain = this.events.onGoldenKilled(sid, p);
@@ -789,9 +798,9 @@ export class ArenaRoom extends Room {
         * this._newSessionXpMul(sid, now));
     }
     this._grantXP(sid, p, gain);
-    this._sendTo(sid, 'kill', { gain, kind: bug.kind, combo: p.combo });
+    this._sendTo(sid, 'kill', { gain, kind: bug.kind, combo: p.combo, comboMs, feverTier });
     if (COMBO_FEED_AT.includes(p.combo)) {
-      this._feed({ text: `⚡ ${p.name} is on a ×${p.combo} combo!`, color: '#ff9800', a: sid });
+      this._feed({ text: `[COMBO] ${p.name} is on a x${p.combo} combo!`, color: '#ff9800', a: sid });
     }
     this.bots.onBugKill(sid, p.combo);
   }
@@ -822,10 +831,10 @@ export class ArenaRoom extends Room {
     p.maxEnergy = newMaxE;
     p.maxHealth = newMaxH;
     if (newLevel >= 3) {
-      this._feed({ text: `⭐ ${p.name} got promoted to ${levelTitle(newLevel)}!`, color: '#ffd23f', a: sid });
+      this._feed({ text: `[PROMO] ${p.name} got promoted to ${levelTitle(newLevel)}!`, color: '#ffd23f', a: sid });
     }
     if (newLevel === LEVEL_TITLES.length && oldLevel < newLevel) {
-      this._announce({ title: `👑 ${p.name} IS A SUPER SENIOR`, sub: 'Max level · now try not to burn out', color: '#ffd700', big: true });
+      this._announce({ title: `[MAX] ${p.name} IS A SUPER SENIOR`, sub: 'Max level - now try not to burn out', color: '#ffd700', big: true });
     }
     this.bots.onLevelUp(sid, newLevel);
   }
@@ -914,7 +923,7 @@ export class ArenaRoom extends Room {
     // ── Drama: kill feed, streaks, shutdowns, bounty ──
     const vps = this._playerState.get(sessionId);
     const victimStreak = vps ? vps.koStreak : 0;
-    if (vps) vps.koStreak = 0;
+    if (vps) { vps.koStreak = 0; vps.comboUntil = 0; }
     const vName = p.name;
     if (killer?.type === 'player') {
       const a = this.state.players.get(killer.sid);
@@ -922,36 +931,36 @@ export class ArenaRoom extends Room {
       if (a && aps) {
         aps.koStreak += 1;
         aps.kos += 1;
-        this._feed({ text: `💻 ${pickLine(KO_LINES, { a: a.name, b: vName })}`, color: '#ff8a8a', a: killer.sid, b: sessionId });
+        this._feed({ text: `[KO] ${pickLine(KO_LINES, { a: a.name, b: vName })}`, color: '#ff8a8a', a: killer.sid, b: sessionId });
         this._sendTo(killer.sid, 'ko', { victim: vName, streak: aps.koStreak });
         this._sendTo(sessionId, 'brokenBy', { by: a.name, ms: brokenMs });
         const tier = STREAK_TIERS.find((t) => t.at === aps.koStreak)
           || (aps.koStreak > 12 && aps.koStreak % 4 === 0
-            ? { icon: '👹', label: 'UNSTOPPABLE — somebody page the CTO' } : null);
+            ? { icon: 'CTO', label: 'UNSTOPPABLE - somebody page the CTO' } : null);
         if (tier) {
-          this._announce({ title: `${tier.icon} ${a.name} is ${tier.label}`, sub: `${aps.koStreak} laptops broken in a row`, color: '#ff9800' });
+          this._announce({ title: `[${tier.icon}] ${a.name} is ${tier.label}`, sub: `${aps.koStreak} laptops broken in a row`, color: '#ff9800' });
         }
         if (victimStreak >= SHUTDOWN_MIN_STREAK) {
           const bonus = SHUTDOWN_XP_PER_KO * victimStreak;
           this._grantXP(killer.sid, a, bonus);
-          this._announce({ title: `💥 SHUTDOWN! ${a.name} ended ${vName}'s streak`, sub: `${victimStreak}-KO streak over · +${bonus} XP`, color: '#ff5e94' });
+          this._announce({ title: `[SHUTDOWN] ${a.name} ended ${vName}'s streak`, sub: `${victimStreak}-KO streak over - +${bonus} XP`, color: '#ff5e94' });
         }
         if (wasCrown && bounty > 0) {
           this._grantXP(killer.sid, a, bounty);
-          this._announce({ title: `💰 ${a.name} CLAIMED THE BOUNTY`, sub: `${vName} lost the Tech Lead crown · +${bounty} XP`, color: '#ffd700', big: true });
+          this._announce({ title: `[BOUNTY] ${a.name} CLAIMED THE BOUNTY`, sub: `${vName} lost the Tech Lead crown - +${bounty} XP`, color: '#ffd700', big: true });
           this._sendTo(killer.sid, 'reward', { kind: 'bounty', xp: bounty });
         }
         this.bots.onPlayerKO(killer.sid, sessionId);
       }
     } else if (killer?.type === 'bug') {
       const bug = BUG_DISPLAY_NAME[killer.kind] || 'bug';
-      this._feed({ text: `🐞 ${pickLine(BUG_KO_LINES, { b: vName, bug })}`, color: '#c9a0ff', b: sessionId });
+      this._feed({ text: `[BUG] ${pickLine(BUG_KO_LINES, { b: vName, bug })}`, color: '#c9a0ff', b: sessionId });
       this._sendTo(sessionId, 'brokenBy', { by: `a ${bug}`, ms: brokenMs });
     } else if (killer?.type === 'cloud') {
       this._feed({ text: pickLine(CLOUD_KO_LINES, { b: vName }), color: '#7ed957', b: sessionId });
       this._sendTo(sessionId, 'brokenBy', { by: 'toxic fumes', ms: brokenMs });
     } else if (killer?.type === 'boss') {
-      this._feed({ text: `⏰ ${pickLine(BOSS_KO_LINES, { b: vName })}`, color: '#ff5252', b: sessionId });
+      this._feed({ text: `[DEADLINE] ${pickLine(BOSS_KO_LINES, { b: vName })}`, color: '#ff5252', b: sessionId });
       this._sendTo(sessionId, 'brokenBy', { by: 'THE DEADLINE', ms: brokenMs, kept: keepCareer });
     }
     this.bots.onBroken(sessionId);
@@ -1081,7 +1090,7 @@ export class ArenaRoom extends Room {
       p.health = p.maxHealth;
       p.broken = false; p.brokenUntil = 0;
     });
-    this._playerState.forEach((ps) => { ps.lastKillAt = 0; });
+    this._playerState.forEach((ps) => { ps.lastKillAt = 0; ps.comboUntil = 0; });
     this.state.bugs.forEach((_, id) => this.state.bugs.delete(id));
     this._bugAI.clear();
     this._lastSpawnAt = 0;
@@ -1101,9 +1110,11 @@ export class ArenaRoom extends Room {
     this._cloudDamageAt.set(id, Date.now() + TOXIC_CLOUD_TICK_MS);
   }
 
-  /** Spawn a health pickup — at `at` ({x,y}) if given, else a random free spot. */
-  _spawnPickup(at = null) {
-    const id = String(this._nextPickupId++);
+  /** Spawn an Arena 2.0 office pickup (prefixed key: med_, coffee_, duck_, hotfix_) at `at` or random free spot. */
+  _spawnPickup(at = null, forcedKind = null) {
+    const kind = (forcedKind && Object.hasOwn(ARENA_POWERUPS, forcedKind)) ? forcedKind : rollArenaPickupKind();
+    const cfg = ARENA_POWERUPS[kind] || ARENA_POWERUPS.med;
+    const id = `${cfg.prefix}${this._nextPickupId++}`;
     const h = new HealthPickup();
     let px = at?.x ?? 0, py = at?.y ?? 0;
     if (!at) {
@@ -1116,21 +1127,48 @@ export class ArenaRoom extends Room {
     h.x = px; h.y = py;
     h.alive = true;
     this.state.pickups.set(id, h);
+    return id;
   }
 
-  /** Check player vs all pickups; collect any within range. Pickups restore HEALTH + ENERGY. */
+  /** Check player vs all pickups; collect any within range and apply Office Power-Up effects. */
   _tryCollectPickups(p, sid) {
-    // Skip if at max on BOTH bars — pickup persists for someone who needs it
-    if (p.health >= p.maxHealth && p.energy >= p.maxEnergy) return;
     const r2 = (PICKUP_RADIUS + PLAYER_PICKUP_RADIUS) ** 2;
+    const now = Date.now();
+    const ps = this._playerState.get(sid);
     this.state.pickups.forEach((h, id) => {
       if (!h.alive) return;
+      const kind = parseArenaPickupKind(id);
+      if (kind === 'med' && p.health >= p.maxHealth && p.energy >= p.maxEnergy) return;
       const dx = p.x - h.x, dy = p.y - h.y;
       if (dx * dx + dy * dy <= r2) {
-        p.health = Math.min(p.maxHealth, p.health + PICKUP_ENERGY_GAIN);
-        p.energy = Math.min(p.maxEnergy, p.energy + PICKUP_ENERGY_REFILL);
+        const cfg = ARENA_POWERUPS[kind] || ARENA_POWERUPS.med;
+        if (kind === 'coffee') {
+          p.cdQ = 0; p.cdW = 0; p.cdE = 0; p.cdR = 0;
+          if (p._castAt) { p._castAt.q = 0; p._castAt.w = 0; p._castAt.e = 0; p._castAt.r = 0; }
+          p.energy = Math.min(p.maxEnergy, p.energy + cfg.energy);
+          p.health = Math.min(p.maxHealth, p.health + cfg.hp);
+        } else if (kind === 'duck') {
+          p.shielded = true;
+          const seq = (p._shieldSeq = (p._shieldSeq || 0) + 1);
+          this.clock.setTimeout(() => {
+            const cur = this.state.players.get(sid);
+            if (cur && cur.shielded && cur._shieldSeq === seq) cur.shielded = false;
+          }, cfg.shieldMs || 4000);
+          p.invulnUntil = Math.max(p.invulnUntil || 0, now + (cfg.invulnMs || 1500));
+          p.energy = Math.min(p.maxEnergy, p.energy + cfg.energy);
+        } else if (kind === 'hotfix') {
+          p.health = Math.min(p.maxHealth, p.health + cfg.hp);
+          p.energy = p.maxEnergy;
+          if (ps) {
+            const baseEnd = Math.max(now, ps.comboUntil || 0, ps.lastKillAt ? ps.lastKillAt + COMBO_TIMEOUT_MS : now);
+            ps.comboUntil = baseEnd + (cfg.comboExtendMs || 2000);
+          }
+        } else {
+          p.health = Math.min(p.maxHealth, p.health + PICKUP_ENERGY_GAIN);
+          p.energy = Math.min(p.maxEnergy, p.energy + PICKUP_ENERGY_REFILL);
+        }
         h.alive = false;
-        this._sendTo(sid, 'pickup', {});
+        this._sendTo(sid, 'pickup', { kind, ms: cfg.ms || 0, title: cfg.title, sub: cfg.sub });
         this.clock.setTimeout(() => this.state.pickups.delete(id), 300);
       }
     });
@@ -1233,7 +1271,7 @@ export class ArenaRoom extends Room {
     const wasEmpty = this.humanCount() === 0;
     const p = this._addPlayer(client.sessionId, { name: options?.name, hat: options?.hat });
     console.log(`[ArenaRoom] +join ${client.sessionId} as "${p.name}" (humans ${this.humanCount()}, bots ${this.bots.count})`);
-    this._feed({ text: `☕ ${pickLine(JOIN_LINES, { a: p.name })}`, color: '#8fd6a0', a: client.sessionId });
+    this._feed({ text: `[JOIN] ${pickLine(JOIN_LINES, { a: p.name })}`, color: '#8fd6a0', a: client.sessionId });
     // First human in: a few coworkers are already at their desks.
     if (wasEmpty && this.bots.count === 0) this.bots.seed(4);
     this._spawnWelcomeBugs(p);
@@ -1273,7 +1311,7 @@ export class ArenaRoom extends Room {
       p.away = true;
       p.action = 'idle';
       p.action_seq = (p.action_seq + 1) >>> 0;
-      this._feed({ text: `📶 ${pickLine(AWAY_LINES, { a: p.name })}`, color: '#8890a0', a: sid });
+      this._feed({ text: `[AWAY] ${pickLine(AWAY_LINES, { a: p.name })}`, color: '#8890a0', a: sid });
       console.log(`[ArenaRoom] ~away ${sid} "${p.name}" (grace ${RECONNECT_GRACE_S}s)`);
       try {
         const wait = this.allowReconnection(client, RECONNECT_GRACE_S);
@@ -1287,7 +1325,7 @@ export class ArenaRoom extends Room {
           cur._lastMoveAt = Date.now(); // first move after the gap gets a fresh step budget
           // A new Client object: answer its `hello` again (userData was copied over).
           newClient.userData = { ...(newClient.userData || {}), helloed: false, historySent: false };
-          this._feed({ text: `🔌 ${pickLine(BACK_LINES, { a: cur.name })}`, color: '#8fd6a0', a: sid });
+          this._feed({ text: `[BACK] ${pickLine(BACK_LINES, { a: cur.name })}`, color: '#8fd6a0', a: sid });
           console.log(`[ArenaRoom] +back ${sid} "${cur.name}" (Lv${cur.level}, score ${cur.score})`);
           return;
         }
@@ -1300,7 +1338,7 @@ export class ArenaRoom extends Room {
     this._pubs?.delete(sid);
     const name = this.state.players.get(sid)?.name;
     this._removePlayer(sid);
-    if (name) this._feed({ text: `🚪 ${pickLine(LEAVE_LINES, { a: name })}`, color: '#8890a0' });
+    if (name) this._feed({ text: `[LEAVE] ${pickLine(LEAVE_LINES, { a: name })}`, color: '#8890a0' });
     console.log(`[ArenaRoom] -leave ${sid} (humans ${this.humanCount()}, bots ${this.bots.count})`);
   }
 

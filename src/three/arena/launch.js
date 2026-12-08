@@ -1,4 +1,5 @@
 // launchArena({canvas?, onExit, params}) -> { source, view, input, hud, dispose() }
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
 // Entry for the 3D Personal arena. Hook (to be added by the router owner, e.g. in screens/select.js or main.js):
 //   const { launchArena } = await import('./arena/launch.js');  await launchArena({ onExit: () => location.reload(), params });
 // params: { name, hat, server (ws url override), q ('low'|'med'|'high') }. Needs window.Colyseus (index.html loads it).
@@ -31,11 +32,24 @@ export async function launchArena({ canvas = null, onExit = null, params = {} } 
   if (hat && !isHatUnlocked(hatById(hat), SaveManager.getCareer?.() || {})) hat = '';
   const source = createArenaSource({ name, hat, url: pServer || '' });
   const view = createArenaView({ canvas, source, quality: pQ || undefined });
+  const applySettings = (s) => {
+    try { view.setReducedMotion?.(!!(s && s.reducedMotion)); } catch (_) { /* ignore */ }
+  };
+  try { applySettings(SaveManager.getSettings?.()); } catch (_) { /* ignore */ }
+  let bgmState = 'skirmish', bgmStarted = false, lastBrokenMuffle = false;
+  const startArenaBgm = () => {
+    if (disposed || bgmStarted) return;
+    bgmStarted = true;
+    try { AudioManager.music?.start?.(bgmState); } catch (_) { /* audio optional */ }
+  };
   let hud = null, raf = 0, disposed = false, lastT = performance.now(), joined = false, recorded = false;
   const offs = [
-    source.on('welcome', () => { joined = true; }),
+    source.on('welcome', () => { joined = true; startArenaBgm(); }),
     source.on('kill', () => { try { Progress.add('bugsSmashed', 1, { daily: 'bugsSmashed' }); } catch (_) { /* ignore */ } }),
   ];
+  const offSettings = SaveManager.onSettingsChange?.((s) => applySettings(s));
+  if (typeof offSettings === 'function') offs.push(offSettings);
+  startArenaBgm();
   function recordSession() {
     if (recorded || !joined) return;
     recorded = true;
@@ -71,7 +85,22 @@ export async function launchArena({ canvas = null, onExit = null, params = {} } 
     raf = requestAnimationFrame(loop);
     if (document.hidden) { lastT = t; return; }
     const dt = Math.min(0.1, (t - lastT) / 1000); lastT = t;
-    try { input.update(dt); view.update(dt, t); hud.update(dt, t); } catch (e) { console.error('[arena] frame', e); }
+    try {
+      input.update(dt);
+      view.update(dt, t);
+      hud.update(dt, t);
+      const nextBgm = (view.boss && view.boss.alive) ? 'boss' : 'skirmish';
+      if (nextBgm !== bgmState) {
+        bgmState = nextBgm;
+        try { AudioManager.music?.setState?.(nextBgm); } catch (_) { /* audio optional */ }
+      }
+      const st = source.state();
+      const brokenNow = !!(st && st.me && st.me.broken);
+      if (brokenNow !== lastBrokenMuffle) {
+        lastBrokenMuffle = brokenNow;
+        try { AudioManager.music?.setDeadMuffle?.(brokenNow); } catch (_) { /* audio optional */ }
+      }
+    } catch (e) { console.error('[arena] frame', e); }
   }
   raf = requestAnimationFrame(loop);
 
@@ -94,6 +123,7 @@ export async function launchArena({ canvas = null, onExit = null, params = {} } 
   function dispose() {
     if (disposed) return; disposed = true; recordSession(); cancelAnimationFrame(raf); window.removeEventListener('resize', onResize);
     offs.forEach((f) => { try { f(); } catch (_) { /* ignore */ } });
+    try { AudioManager.music?.setDeadMuffle?.(false); AudioManager.music?.stop?.(); } catch (_) { /* audio optional */ }
     try { input.dispose(); hud.dispose(); source.dispose(); view.dispose(); } catch (e) { console.error(e); }
     if (own) canvas.remove();
     if (window.__arena === api) window.__arena = null;

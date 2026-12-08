@@ -1,4 +1,5 @@
 // Arena 3D view: VS Code code-file ground, level-scaled stickman devs, bug sprites, code-block obstacles, THE DEADLINE.
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
 // Reads the adapter from arena/source.js each frame (diffing maps; no per-frame allocation in the hot path).
 // World px -> scene units: x*S, y*S (ground is the XZ plane, world y maps to scene z), S = 0.01.
 import * as THREE from 'three';
@@ -11,6 +12,7 @@ const sfx = (fn, ...a) => { try { AudioManager[fn] && AudioManager[fn](...a); } 
 
 export const S = 0.01;
 const WORLD_W = 6000, WORLD_H = 3375;
+const BASE_FOV = 40;
 const LEVEL_SCALES = [0.70, 0.88, 1.05, 1.22, 1.40, 1.58];       // mirrors MultiPlayScene
 const LEVEL_XP = [0, 60, 600, 1800, 4500, 10000];                  // mirrors server XP curve
 export const LEVEL_TITLES = ['Intern', 'Fresher', 'Junior', 'Middle', 'Senior', 'Super Senior'];
@@ -18,6 +20,23 @@ const BUG_SIZE = { 'bug-ladybug': 0.55, 'bug-null': 0.6, 'bug-race': 0.55, 'bug-
 const BUG_TEX = ['bug-beetle', 'bug-dead', 'bug-ladybug', 'bug-null', 'bug-race', 'bug-robot', 'bug-scarab', 'bug-toxic'];
 const EVENT_TINT = { prod_down: 0xff6a6a, hackathon: 0xff7bff, deadline_boss: 0xff5a4a, friday_deploy: 0xffc060 };
 const PRESET = { low: { pr: 0.85, ground: 1024 }, med: { pr: 1, ground: 1024 }, high: { pr: 1.5, ground: 2048 } };
+
+export const ARENA_PICKUP_META = {
+  med:    { color: 0x59e08a, hex: '#59e08a', ring: 0xa7f3d0, tag: 'MED' },
+  coffee: { color: 0xffb347, hex: '#ffb347', ring: 0xffd23f, tag: 'ESPRESSO' },
+  duck:   { color: 0xffd23f, hex: '#ffd23f', ring: 0x39c2ff, tag: 'DUCK' },
+  hotfix: { color: 0x0ac8b9, hex: '#0ac8b9', ring: 0xff4f8b, tag: 'HOTFIX' },
+};
+
+/** Zero-schema pickup kind decoder (mirrors server/game/rules.js parseArenaPickupKind). */
+export function parseArenaPickupKind(id) {
+  const s = String(id || '').toLowerCase();
+  if (s.startsWith('coffee_')) return 'coffee';
+  if (s.startsWith('duck_')) return 'duck';
+  if (s.startsWith('hotfix_')) return 'hotfix';
+  if (s.startsWith('med_')) return 'med';
+  return 'med';
+}
 
 export function levelScale(lv, xp) {
   const i = Math.max(0, Math.min(5, (lv | 0) - 1));
@@ -102,15 +121,39 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
   gl.setClearColor(0x0a0e16, 1);
   const scene = new THREE.Scene();
   scene.fog = new THREE.FogExp2(0x0a0e16, 0.0135);
-  const camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.5, 120);
+  const camera = new THREE.PerspectiveCamera(BASE_FOV, 16 / 9, 0.5, 120);
   const camT = new THREE.Vector3(30, 0, 17), camWant = new THREE.Vector3(), camVel = new THREE.Vector3();
   const PITCH = 1.0;
-  let camDist = 12, camDistCur = 12, shake = 0, vw = 1, vh = 1, tNow = 0, frame = 0, contextLost = false, disposed = false;
+  let camDist = 12, camDistCur = 12, trauma = 0, hitstopLeft = 0, fovKick = 0, reducedMotion = false;
+  let vw = 1, vh = 1, tNow = 0, rawT = 0, frame = 0, contextLost = false, disposed = false;
   const localPos = { x: WORLD_W / 2, y: WORLD_H / 2, has: false };
   const ownedGeos = [], ownedMats = [], ownedTexs = [];
   const trackGeo = (g) => { ownedGeos.push(g); return g; };
   const trackMat = (m) => { ownedMats.push(m); return m; };
   const trackTex = (t) => { ownedTexs.push(t); return t; };
+
+  function addTrauma(amt) {
+    const scaled = reducedMotion ? amt * 0.18 : amt;
+    trauma = Math.min(1, Math.max(trauma, scaled));
+  }
+  function triggerHitstop(ms = 42, fovDeg = 2.0) {
+    if (reducedMotion) return;
+    const sec = Math.max(0.035, Math.min(0.055, (Number(ms) || 42) / 1000));
+    hitstopLeft = Math.max(hitstopLeft, sec);
+    fovKick = Math.max(fovKick, Math.min(4.0, Math.max(0, Number(fovDeg) || 0)));
+  }
+  function setReducedMotion(v) {
+    reducedMotion = !!v;
+    if (reducedMotion) {
+      hitstopLeft = 0;
+      fovKick = 0;
+      trauma = 0;
+      if (Math.abs(camera.fov - BASE_FOV) > 0.01) {
+        camera.fov = BASE_FOV;
+        camera.updateProjectionMatrix();
+      }
+    }
+  }
 
   // ---------- textures ----------
   const loader = new THREE.TextureLoader();
@@ -294,9 +337,78 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
     const spr = new THREE.Sprite(m); spr.center.set(0.5, 0.12); scene.add(spr);
     return { id, spr, m, x: b.x, y: b.y, size: BUG_SIZE[b.kind] || 0.6, hitSeq: b.hit_seq | 0, flash: 0, flip: 1, seen: 0, golden: b.kind === 'bug-golden', ph: (id.length * 7.3) % 6 };
   }
-  // ---------- pickups / clouds ----------
+  // ---------- pickups / clouds (distinct 3D Office Power-Up badges + ground rings) ----------
   const pickups = new Map(), clouds = new Map();
-  const pickTex = trackTex((() => { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); g.fillStyle = 'rgba(89,224,138,0.28)'; g.beginPath(); g.arc(32, 32, 30, 0, 7); g.fill(); g.fillStyle = '#59e08a'; g.fillRect(25, 11, 14, 42); g.fillRect(11, 25, 42, 14); g.strokeStyle = '#eafff1'; g.lineWidth = 3; g.strokeRect(25, 11, 14, 42); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; })());
+  function makePickupTex(kind) {
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const g = c.getContext('2d');
+    g.lineJoin = 'round'; g.lineCap = 'round';
+    const drawHex = (rad, fill, stroke, lw = 3) => {
+      g.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const a = -Math.PI / 2 + (i * Math.PI) / 3;
+        const x = 32 + Math.cos(a) * rad, y = 32 + Math.sin(a) * rad;
+        if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+      }
+      g.closePath();
+      if (fill) { g.fillStyle = fill; g.fill(); }
+      if (stroke) { g.strokeStyle = stroke; g.lineWidth = lw; g.stroke(); }
+    };
+    if (kind === 'coffee') {
+      // Espresso Overclock: dark amber hex + steaming coffee mug + overclock spark
+      drawHex(28, 'rgba(34,20,8,0.88)', '#ffb347', 3);
+      g.fillStyle = '#f5d08a'; g.strokeStyle = '#6b3e10'; g.lineWidth = 2.5;
+      g.beginPath(); g.roundRect(17, 26, 22, 20, 4); g.fill(); g.stroke();
+      g.strokeStyle = '#ffd23f'; g.lineWidth = 3.2;
+      g.beginPath(); g.arc(41, 35, 6, -Math.PI * 0.45, Math.PI * 0.45); g.stroke();
+      g.fillStyle = '#4a250b'; g.fillRect(20, 29, 16, 4);
+      g.strokeStyle = '#fff3c4'; g.lineWidth = 2.4;
+      for (const sx of [23, 29, 35]) {
+        g.beginPath(); g.moveTo(sx, 22); g.quadraticCurveTo(sx - 2, 18, sx + 1, 14); g.stroke();
+      }
+    } else if (kind === 'duck') {
+      // Rubber Duck Debugger Shield: electric cyan hex + yellow rubber duck silhouette
+      drawHex(28, 'rgba(8,26,40,0.88)', '#39c2ff', 3);
+      g.fillStyle = '#ffd23f'; g.strokeStyle = '#7a5200'; g.lineWidth = 2.2;
+      g.beginPath(); g.ellipse(30, 40, 14, 9, 0, 0, Math.PI * 2); g.fill(); g.stroke();
+      g.beginPath(); g.arc(36, 27, 8.5, 0, Math.PI * 2); g.fill(); g.stroke();
+      g.fillStyle = '#ff7a1a';
+      g.beginPath(); g.moveTo(43, 25); g.lineTo(52, 28); g.lineTo(43, 31); g.closePath(); g.fill();
+      g.fillStyle = '#0c1526';
+      g.beginPath(); g.arc(38.5, 25.5, 1.8, 0, Math.PI * 2); g.fill();
+    } else if (kind === 'hotfix') {
+      // Emergency Hotfix: cyber-teal & magenta hex + diagonal dev wrench / lightning bolt
+      drawHex(28, 'rgba(8,28,32,0.88)', '#0ac8b9', 3);
+      drawHex(22, null, '#ff4f8b', 1.8);
+      g.fillStyle = '#e8ffff'; g.strokeStyle = '#0ac8b9'; g.lineWidth = 2;
+      g.beginPath();
+      g.moveTo(35, 13); g.lineTo(20, 34); g.lineTo(31, 34); g.lineTo(27, 51);
+      g.lineTo(44, 29); g.lineTo(33, 29); g.closePath();
+      g.fill(); g.stroke();
+    } else {
+      // Med Patch Kit: emerald hex + glowing first-aid cross
+      drawHex(28, 'rgba(10,32,20,0.86)', '#59e08a', 3);
+      g.fillStyle = '#59e08a';
+      g.fillRect(26, 15, 12, 34); g.fillRect(15, 26, 34, 12);
+      g.strokeStyle = '#eafff1'; g.lineWidth = 2.2;
+      g.strokeRect(26, 15, 12, 34); g.strokeRect(15, 26, 34, 12);
+    }
+    const t = trackTex(new THREE.CanvasTexture(c));
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  }
+  const pickupTexByKind = {
+    med: makePickupTex('med'),
+    coffee: makePickupTex('coffee'),
+    duck: makePickupTex('duck'),
+    hotfix: makePickupTex('hotfix'),
+  };
+  const pickupRingMats = {
+    med: trackMat(new THREE.MeshBasicMaterial({ color: ARENA_PICKUP_META.med.color, transparent: true, opacity: 0.55, depthWrite: false, blending: THREE.AdditiveBlending })),
+    coffee: trackMat(new THREE.MeshBasicMaterial({ color: ARENA_PICKUP_META.coffee.color, transparent: true, opacity: 0.65, depthWrite: false, blending: THREE.AdditiveBlending })),
+    duck: trackMat(new THREE.MeshBasicMaterial({ color: ARENA_PICKUP_META.duck.ring, transparent: true, opacity: 0.68, depthWrite: false, blending: THREE.AdditiveBlending })),
+    hotfix: trackMat(new THREE.MeshBasicMaterial({ color: ARENA_PICKUP_META.hotfix.color, transparent: true, opacity: 0.7, depthWrite: false, blending: THREE.AdditiveBlending })),
+  };
   const cloudMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x6bd45a, transparent: true, opacity: 0.32, depthWrite: false }));
 
   // ---------- obstacles (floating syntax-coloured code on a dark slab) ----------
@@ -334,9 +446,9 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
   const bossSpr = new THREE.Sprite(trackMat(new THREE.SpriteMaterial({ map: bossTex, transparent: true, depthWrite: false }))); bossSpr.center.set(0.5, 0.04); bossSpr.scale.set(2.5, 3.05, 1); bossSpr.visible = false; scene.add(bossSpr);
   const bossAura = new THREE.Mesh(discGeo, trackMat(new THREE.MeshBasicMaterial({ color: 0xff2a2a, transparent: true, opacity: 0.18, depthWrite: false }))); bossAura.scale.setScalar(1.7); bossAura.visible = false; scene.add(bossAura);
 
-  // ---------- pooled effects: rings (telegraph/shockwave), pops (text), splats ----------
+  // ---------- pooled effects: rings (shockwave), Boss Slam clock-crosshairs, 3D sparks, Fever auras, pops ----------
   const rings = [];
-  for (let i = 0; i < 14; i++) {
+  for (let i = 0; i < 20; i++) {
     const fill = new THREE.Mesh(discGeo, trackMat(new THREE.MeshBasicMaterial({ color: 0xff3030, transparent: true, opacity: 0, depthWrite: false })));
     const edge = new THREE.Mesh(ringGeo, trackMat(new THREE.MeshBasicMaterial({ color: 0xff3030, transparent: true, opacity: 0, depthWrite: false })));
     fill.position.y = edge.position.y = 0.05; fill.visible = edge.visible = false; scene.add(fill, edge);
@@ -344,9 +456,137 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
   }
   function ring(xpx, ypx, rpx, ms, mode, color) { // mode 0 = telegraph (fill grows), 1 = expanding wave, 2 = hit flash
     let q = null; for (const c of rings) if (!c.busy) { q = c; break; } if (!q) q = rings[0];
-    q.busy = true; q.t0 = tNow; q.ms = ms / 1000; q.r = rpx * S; q.mode = mode; q.fill.position.x = q.edge.position.x = xpx * S; q.fill.position.z = q.edge.position.z = ypx * S;
+    q.busy = true; q.t0 = tNow; q.ms = Math.max(0.05, ms / 1000); q.r = rpx * S; q.mode = mode;
+    q.fill.position.x = q.edge.position.x = xpx * S; q.fill.position.z = q.edge.position.z = ypx * S;
     q.fill.material.color.setHex(color); q.edge.material.color.setHex(color); q.fill.visible = mode === 0; q.edge.visible = true; return q;
   }
+
+  // Boss Slam 3D Clock-Crosshair Telegraphs (pooled, >78% crimson-gold detonation flash)
+  const slamCrossPts = [];
+  // 4 cardinal crosshair spokes
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2, ca = Math.cos(a), sa = Math.sin(a);
+    slamCrossPts.push(ca * 0.24, 0, sa * 0.24, ca * 1.06, 0, sa * 1.06);
+  }
+  // 12 alarm-clock radial hour ticks around rim
+  for (let i = 0; i < 12; i++) {
+    const a = (i * Math.PI * 2) / 12, ca = Math.cos(a), sa = Math.sin(a), r0 = (i % 3 === 0) ? 0.80 : 0.88;
+    slamCrossPts.push(ca * r0, 0, sa * r0, ca * 1.0, 0, sa * 1.0);
+  }
+  const slamCrossGeo = trackGeo(new THREE.BufferGeometry());
+  slamCrossGeo.setAttribute('position', new THREE.Float32BufferAttribute(slamCrossPts, 3));
+  const clockHandGeo = trackGeo(new THREE.BoxGeometry(0.055, 0.016, 0.88));
+  clockHandGeo.translate(0, 0, -0.44);
+  const slamInnerGeo = trackGeo(new THREE.RingGeometry(0.55, 0.63, 32));
+  slamInnerGeo.rotateX(-Math.PI / 2);
+  const SLAMS = 6, slams = [];
+  for (let i = 0; i < SLAMS; i++) {
+    const grp = new THREE.Group();
+    grp.visible = false;
+    grp.position.y = 0.055;
+    const fill = new THREE.Mesh(discGeo, trackMat(new THREE.MeshBasicMaterial({ color: 0xff2a2a, transparent: true, opacity: 0.22, depthWrite: false })));
+    const outer = new THREE.Mesh(ringGeo, trackMat(new THREE.MeshBasicMaterial({ color: 0xff3b3b, transparent: true, opacity: 0.92, depthWrite: false })));
+    const inner = new THREE.Mesh(slamInnerGeo, trackMat(new THREE.MeshBasicMaterial({ color: 0xff9800, transparent: true, opacity: 0.65, depthWrite: false, blending: THREE.AdditiveBlending })));
+    const cross = new THREE.LineSegments(slamCrossGeo, trackMat(new THREE.LineBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.85 })));
+    const hand = new THREE.Mesh(clockHandGeo, trackMat(new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.95, depthWrite: false })));
+    outer.position.y = 0.004; inner.position.y = 0.006; cross.position.y = 0.01; hand.position.y = 0.014;
+    grp.add(fill, outer, inner, cross, hand);
+    scene.add(grp);
+    slams.push({ grp, fill, outer, inner, cross, hand, xpx: 0, ypx: 0, r: 1, t0: 0, ms: 0.9, busy: false });
+  }
+  function spawnSlamTelegraph(m) {
+    if (!m || !Number.isFinite(m.x) || !Number.isFinite(m.y)) return;
+    let q = null;
+    for (const s of slams) if (!s.busy) { q = s; break; }
+    if (!q) q = slams[0];
+    q.busy = true; q.xpx = m.x; q.ypx = m.y; q.r = Math.max(40, Number(m.r) || 140) * S;
+    q.t0 = tNow; q.ms = Math.max(0.25, (Number(m.ms) || 900) / 1000);
+    q.grp.position.set(m.x * S, 0.055, m.y * S);
+    q.grp.scale.setScalar(q.r);
+    q.grp.visible = true;
+    q.fill.scale.setScalar(0.08);
+    q.hand.rotation.y = 0;
+  }
+
+  // Pooled 3D impact sparks (1 InstancedMesh draw call, zero per-frame alloc)
+  const SPARKS = 48;
+  const sparkGeo = trackGeo(new THREE.OctahedronGeometry(0.085, 0));
+  const sparkMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, depthWrite: false, blending: THREE.AdditiveBlending }));
+  const sparkMesh = new THREE.InstancedMesh(sparkGeo, sparkMat, SPARKS);
+  sparkMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  sparkMesh.frustumCulled = false;
+  const sparkDummy = new THREE.Object3D();
+  const sparkCol = new THREE.Color(0xffffff);
+  const sparks = [];
+  for (let i = 0; i < SPARKS; i++) {
+    sparkDummy.position.set(0, -10, 0);
+    sparkDummy.scale.set(0, 0, 0);
+    sparkDummy.updateMatrix();
+    sparkMesh.setMatrixAt(i, sparkDummy.matrix);
+    sparkMesh.setColorAt(i, sparkCol);
+    sparks.push({ active: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 0, life: 0.4, sz: 1, spin: 0 });
+  }
+  sparkMesh.instanceMatrix.needsUpdate = true;
+  if (sparkMesh.instanceColor) sparkMesh.instanceColor.needsUpdate = true;
+  scene.add(sparkMesh);
+  let sparkCursor = 0;
+  let sparksActiveCount = 0;
+  function emitSparks(xpx, ypx, count, colA, colB = colA, speedMul = 1) {
+    const n = reducedMotion ? Math.max(2, Math.round(count * 0.45)) : count;
+    const bx = xpx * S, bz = ypx * S;
+    for (let i = 0; i < n; i++) {
+      const idx = sparkCursor++ % SPARKS;
+      const sp = sparks[idx];
+      if (!sp.active) sparksActiveCount++;
+      sp.active = true;
+      const a = (Math.PI * 2 * i) / Math.max(1, n) + (Math.random() - 0.5) * 0.55;
+      const spd = (2.2 + Math.random() * 3.4) * speedMul;
+      sp.x = bx + Math.cos(a) * 0.14;
+      sp.y = 0.18 + Math.random() * 0.25;
+      sp.z = bz + Math.sin(a) * 0.14;
+      sp.vx = Math.cos(a) * spd;
+      sp.vy = (2.8 + Math.random() * 3.2) * speedMul;
+      sp.vz = Math.sin(a) * spd;
+      sp.age = 0;
+      sp.life = 0.28 + Math.random() * 0.28;
+      sp.sz = 0.75 + Math.random() * 0.85;
+      sp.spin = (Math.random() - 0.5) * 14;
+      sparkCol.setHex((i & 1) ? colB : colA);
+      sparkMesh.setColorAt(idx, sparkCol);
+    }
+    if (sparkMesh.instanceColor) sparkMesh.instanceColor.needsUpdate = true;
+  }
+
+  // Pooled 3D Fever Overdrive Auras (combo >= 5 amber / >= 10 dual cyan-gold overdrive)
+  const FEVER_SLOTS = 8;
+  const feverHexGeo = trackGeo(new THREE.RingGeometry(0.60, 0.72, 6));
+  feverHexGeo.rotateX(-Math.PI / 2);
+  const feverPipGeo = trackGeo(new THREE.OctahedronGeometry(0.085, 0));
+  const feverPool = [];
+  for (let i = 0; i < FEVER_SLOTS; i++) {
+    const grp = new THREE.Group();
+    grp.visible = false;
+    const outerMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xff9800, transparent: true, opacity: 0.7, depthWrite: false, blending: THREE.AdditiveBlending }));
+    const innerMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.75, depthWrite: false, blending: THREE.AdditiveBlending }));
+    const pipMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.9, depthWrite: false, blending: THREE.AdditiveBlending }));
+    const outer = new THREE.Mesh(ringGeo, outerMat);
+    const inner = new THREE.Mesh(feverHexGeo, innerMat);
+    inner.position.y = 0.008;
+    const orbit = new THREE.Group();
+    const pips = [];
+    for (let k = 0; k < 3; k++) {
+      const pm = new THREE.Mesh(feverPipGeo, pipMat);
+      const a = (k * Math.PI * 2) / 3;
+      pm.position.set(Math.cos(a) * 0.84, 0.28, Math.sin(a) * 0.84);
+      orbit.add(pm);
+      pips.push(pm);
+    }
+    grp.add(outer, inner, orbit);
+    scene.add(grp);
+    feverPool.push({ grp, outer, inner, orbit, pips, outerMat, innerMat, pipMat });
+  }
+  const feverQueue = [];
+
   const POPS = 20, pops = [];
   for (let i = 0; i < POPS; i++) { const cv = document.createElement('canvas'); cv.width = 192; cv.height = 64; const tex = trackTex(new THREE.CanvasTexture(cv)); tex.colorSpace = THREE.SRGBColorSpace; const sp = new THREE.Sprite(trackMat(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }))); sp.scale.set(1.5, 0.5, 1); sp.visible = false; sp.renderOrder = 20; scene.add(sp); pops.push({ sp, cv, tex, t0: 0, life: 0, x: 0, y: 0, busy: false }); }
   let popI = 0;
@@ -355,8 +595,11 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
     g.lineWidth = 6; g.strokeStyle = '#0a0e16'; g.strokeText(text, 96, 32); g.fillStyle = color; g.fillText(text, 96, 32); q.tex.needsUpdate = true;
     q.t0 = tNow; q.life = 1.1; q.x = xpx; q.y = ypx; q.sp.visible = true; q.busy = true;
   }
-  // splat when a bug dies (pooled ring reuse)
-  function splat(xpx, ypx, golden) { ring(xpx, ypx, 46, 380, 1, golden ? 0xffd700 : 0x9be15d); }
+  // splat when a bug dies (pooled ring + sparks)
+  function splat(xpx, ypx, golden) {
+    ring(xpx, ypx, golden ? 72 : 46, golden ? 480 : 380, 1, golden ? 0xffd700 : 0x9be15d);
+    emitSparks(xpx, ypx, golden ? 12 : 5, golden ? 0xffd700 : 0x9be15d, golden ? 0xffffff : 0x59e08a, golden ? 1.15 : 0.72);
+  }
 
   // lock-on ring
   const lockRing = new THREE.Mesh(ringGeo, trackMat(new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.9, depthWrite: false }))); lockRing.visible = false; lockRing.position.y = 0.06; scene.add(lockRing);
@@ -369,7 +612,16 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
   let evTint = 0xffffff; const tintCol = new THREE.Color(0xffffff), tintWant = new THREE.Color(0xffffff);
   const seenMark = (map, id, make, extra) => { let r = map.get(id); if (!r) { r = make(); map.set(id, r); } r.seen = frame; return r; };
   let st = null, dtS = 0.016, meId = '';
-  const fP = (p, sid) => { let r = players.get(sid); if (!r) { r = makePlayer(sid, p); players.set(sid, r); r.x = r.lx = p.x; r.y = r.ly = p.y; } r.seen = frame; updatePlayer(r, p, dtS, sid === meId, st); };
+  const fP = (p, sid) => {
+    let r = players.get(sid);
+    if (!r) { r = makePlayer(sid, p); players.set(sid, r); r.x = r.lx = p.x; r.y = r.ly = p.y; }
+    r.seen = frame;
+    updatePlayer(r, p, dtS, sid === meId, st);
+    const c = p.combo | 0;
+    if (!p.broken && c >= 5) {
+      feverQueue.push({ r, combo: c, isMe: sid === meId });
+    }
+  };
   const fB = (b, id) => {
     let r = bugs.get(id); if (!r) { r = makeBug(id, b); bugs.set(id, r); } r.seen = frame;
     r.lastX = b.x; r.lastY = b.y;
@@ -384,8 +636,30 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
     r.spr.position.set(r.x * S, 0.02 + Math.abs(Math.sin(tNow * 7 + r.ph)) * 0.03, r.y * S);
   };
   const fPick = (p, id) => {
-    let r = pickups.get(id); if (!r) { const s = mkSprite(pickTex, 0.55, 0.5, 0.2); scene.add(s); r = { s, seen: 0 }; pickups.set(id, r); } r.seen = frame;
-    r.s.visible = !!p.alive; r.s.position.set(p.x * S, 0.12 + Math.sin(tNow * 3 + p.x) * 0.06, p.y * S);
+    let r = pickups.get(id);
+    if (!r) {
+      const kind = parseArenaPickupKind(id);
+      const tex = pickupTexByKind[kind] || pickupTexByKind.med;
+      const sz = kind === 'med' ? 0.56 : 0.66;
+      const s = mkSprite(tex, sz, 0.5, 0.18);
+      const ringM = new THREE.Mesh(ringGeo, pickupRingMats[kind] || pickupRingMats.med);
+      ringM.position.y = 0.032;
+      scene.add(s, ringM);
+      r = { s, ring: ringM, kind, x: p.x, y: p.y, seen: 0 };
+      pickups.set(id, r);
+    }
+    r.seen = frame;
+    r.x = p.x; r.y = p.y;
+    const vis = !!p.alive;
+    r.s.visible = vis;
+    r.ring.visible = vis;
+    if (!vis) return;
+    const bobAmp = reducedMotion ? 0.02 : 0.065;
+    const phase = p.x * 0.013 + p.y * 0.009;
+    r.s.position.set(p.x * S, 0.14 + Math.sin(tNow * 3.4 + phase) * bobAmp, p.y * S);
+    const pulse = (r.kind === 'med' ? 0.38 : 0.46) * (1 + Math.sin(tNow * 4.2 + phase) * (reducedMotion ? 0.03 : 0.10));
+    r.ring.position.set(p.x * S, 0.032, p.y * S);
+    r.ring.scale.setScalar(pulse);
   };
   const fCloud = (c, id) => {
     let r = clouds.get(id); if (!r) { const m = new THREE.Mesh(discGeo, cloudMat), sk = mkSprite(badgeTex('toxic'), 0.5, 0.5, 0.1); scene.add(m, sk); r = { m, sk, seen: 0 }; clouds.set(id, r); } r.seen = frame;
@@ -404,19 +678,65 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
   function sync(dt) {
     dtS = dt; st = source.state(); meId = source.localId;
     frame++;
+    feverQueue.length = 0;
     st.players.forEach(fP); st.bugs.forEach(fB); st.pickups.forEach(fPick); st.clouds.forEach(fCloud); st.obstacles.forEach(fObs);
     boss = null; st.bosses.forEach(fBoss);
     sweep(players, (r) => { scene.remove(r.root); r.mat.dispose(); r.ltex.dispose(); r.label.material.dispose(); r.hat.material.dispose(); r.crown.material.dispose(); r.status.material.dispose(); r.hpF.material.dispose(); });
     sweep(bugs, (r) => { scene.remove(r.spr); r.m.dispose(); splat(r.lastX, r.lastY, r.golden); });
-    sweep(pickups, (r) => { scene.remove(r.s); r.s.material.dispose(); });
+    sweep(pickups, (r) => {
+      scene.remove(r.s); scene.remove(r.ring); r.s.material.dispose();
+      const meta = ARENA_PICKUP_META[r.kind] || ARENA_PICKUP_META.med;
+      ring(r.x, r.y, r.kind === 'med' ? 52 : 68, 360, 1, meta.color);
+      emitSparks(r.x, r.y, r.kind === 'med' ? 6 : 10, meta.color, meta.ring, 0.92);
+    });
     sweep(clouds, (r) => { scene.remove(r.m); scene.remove(r.sk); r.sk.material.dispose(); });
     sweep(obstacles, (r) => { scene.remove(r.slab); scene.remove(r.top); r.tex.dispose(); r.mat.dispose(); ring((r.slab.position.x) / S, (r.slab.position.z) / S, 60, 400, 1, 0x569cd6); });
+
+    // Pooled 3D Fever Overdrive auras (local player prioritized, max FEVER_SLOTS)
+    let usedFever = 0;
+    if (feverQueue.length > 0) {
+      for (let pass = 0; pass < 2 && usedFever < FEVER_SLOTS; pass++) {
+        for (let i = 0; i < feverQueue.length && usedFever < FEVER_SLOTS; i++) {
+          const item = feverQueue[i];
+          if ((pass === 0) !== item.isMe) continue;
+          const slot = feverPool[usedFever++];
+          const over = item.combo >= 10;
+          const sc = item.r.scale * (over ? 0.90 : 0.78);
+          const spinMul = reducedMotion ? 0.35 : 1.0;
+          slot.grp.visible = true;
+          slot.grp.position.set(item.r.x * S, 0.036, item.r.y * S);
+          const pulse = 1 + Math.sin(tNow * (over ? 7.5 : 4.8)) * (reducedMotion ? 0.03 : 0.09);
+          slot.outer.scale.setScalar(sc * pulse);
+          slot.outerMat.color.setHex(over ? 0x0ac8b9 : 0xff9800);
+          slot.outerMat.opacity = over ? 0.84 : 0.66;
+          slot.inner.visible = over;
+          if (over) {
+            slot.inner.scale.setScalar(sc * (1.02 - (pulse - 1) * 0.7));
+            slot.inner.rotation.y = -tNow * 2.6 * spinMul;
+            slot.innerMat.color.setHex(0xffd23f);
+            slot.innerMat.opacity = 0.76;
+          }
+          slot.orbit.scale.setScalar(item.r.scale);
+          slot.orbit.rotation.y = tNow * (over ? 3.8 : 2.1) * spinMul;
+          slot.pipMat.color.setHex(over ? 0x5ef2e6 : 0xffb347);
+          const bob = 0.28 + Math.sin(tNow * (over ? 6 : 3.5)) * (reducedMotion ? 0.02 : 0.07);
+          for (let k = 0; k < 3; k++) {
+            slot.pips[k].position.y = bob + (over ? (k * 0.06) : 0);
+            slot.pips[k].rotation.y = tNow * 3.0 * spinMul;
+          }
+        }
+      }
+    }
+    for (let i = usedFever; i < FEVER_SLOTS; i++) feverPool[i].grp.visible = false;
+
     // boss
     if (boss && boss.alive) {
       bossSpr.visible = bossAura.visible = true;
       const bx = boss.x * S, bz = boss.y * S, enr = boss.phase >= 2;
-      bossSpr.position.set(bx, 0.02 + Math.sin(tNow * (enr ? 6 : 3.5)) * 0.06, bz); bossAura.position.set(bx, 0.03, bz);
-      bossSpr.material.color.setHex(enr ? 0xffb0b0 : 0xffffff); bossAura.material.opacity = 0.14 + 0.08 * Math.sin(tNow * (enr ? 8 : 4));
+      bossSpr.position.set(bx, 0.02 + Math.sin(tNow * (enr ? 6 : 3.5)) * (reducedMotion ? 0.02 : 0.06), bz); bossAura.position.set(bx, 0.03, bz);
+      bossAura.material.color.setHex(enr ? 0xff3b3b : 0xff2a2a);
+      bossAura.scale.setScalar(enr ? 1.92 + Math.sin(tNow * 7) * (reducedMotion ? 0.03 : 0.1) : 1.7);
+      bossSpr.material.color.setHex(enr ? 0xffb0b0 : 0xffffff); bossAura.material.opacity = (enr ? 0.22 : 0.14) + 0.08 * Math.sin(tNow * (enr ? 8 : 4));
       if (boss.hitSeq !== (bossSpr.userData.hs | 0)) { bossSpr.userData.hs = boss.hitSeq; bossSpr.userData.flash = 0.12; }
       if (bossSpr.userData.flash > 0) { bossSpr.userData.flash -= dt; bossSpr.material.color.setHex(0xffffff); bossSpr.scale.set(2.65, 3.2, 1); } else bossSpr.scale.set(2.5, 3.05, 1);
     } else { bossSpr.visible = bossAura.visible = false; }
@@ -486,8 +806,15 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
   }
   function update(dt, nowMs) {
     if (disposed) return;
-    tNow = nowMs / 1000; dt = Math.min(dt, 0.1);
-    sync(dt);
+    dt = Math.min(dt, 0.1);
+    rawT = nowMs / 1000;
+    let simDt = dt;
+    if (hitstopLeft > 0) {
+      hitstopLeft = Math.max(0, hitstopLeft - dt);
+      simDt = dt * 0.08;
+    }
+    tNow += simDt;
+    sync(simDt);
     // Critically-damped smooth camera follow clamped to the world
     const wx = Math.max(6, Math.min(WORLD_W * S - 6, (localPos.has ? localPos.x : WORLD_W / 2) * S));
     const wz = Math.max(3, Math.min(WORLD_H * S - 3, (localPos.has ? localPos.y : WORLD_H / 2) * S));
@@ -503,17 +830,76 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
     camVel.x = (camVel.x + hoo * (camWant.x - camT.x)) * detInv;
     camVel.z = (camVel.z + hoo * (camWant.z - camT.z)) * detInv;
     camDistCur += (camDist - camDistCur) * Math.min(1, dt * 8);
-    shake = Math.max(0, shake - dt * 1.6);
-    const sh = shake * shake * 0.5;
-    camera.position.set(camT.x + (Math.random() - 0.5) * sh, Math.sin(PITCH) * camDistCur, camT.z + Math.cos(PITCH) * camDistCur + (Math.random() - 0.5) * sh);
+    // Squared trauma camera shake + brief FOV punch (reducedMotion-safe)
+    trauma = Math.max(0, trauma - dt * 2.1);
+    const shAmp = trauma * trauma * (reducedMotion ? 0.08 : 0.56);
+    const shX = shAmp > 1e-4 ? (Math.sin(rawT * 61.3) * 0.65 + Math.cos(rawT * 97.1) * 0.35) * shAmp : 0;
+    const shZ = shAmp > 1e-4 ? (Math.cos(rawT * 53.7) * 0.65 + Math.sin(rawT * 89.3) * 0.35) * shAmp : 0;
+    fovKick = Math.max(0, fovKick - dt * 13.5);
+    const wantFov = BASE_FOV + (reducedMotion ? 0 : fovKick);
+    if (Math.abs(camera.fov - wantFov) > 0.02) {
+      camera.fov = wantFov;
+      camera.updateProjectionMatrix();
+    }
+    camera.position.set(camT.x + shX, Math.sin(PITCH) * camDistCur, camT.z + Math.cos(PITCH) * camDistCur + shZ);
     camera.lookAt(camT.x, 0, camT.z);
-    // effects
+    // effects: shockwave rings
     for (const q of rings) if (q.busy) {
       const u = (tNow - q.t0) / q.ms;
       if (u >= 1.0 && !(q.mode === 0 && u < 1.25)) { q.busy = false; q.fill.visible = q.edge.visible = false; continue; }
       if (q.mode === 0) { q.edge.scale.setScalar(q.r); q.fill.scale.setScalar(q.r * Math.min(1, u)); q.fill.material.opacity = 0.3; q.edge.material.opacity = 0.9; }
-      else if (q.mode === 1) { q.edge.scale.setScalar(q.r * (0.3 + u)); q.edge.material.opacity = 0.8 * (1 - u); }
-      else { q.edge.scale.setScalar(q.r); q.fill.visible = true; q.fill.scale.setScalar(q.r); q.fill.material.opacity = 0.5 * (1 - u); q.edge.material.opacity = 1 - u; }
+      else if (q.mode === 1) { q.edge.scale.setScalar(q.r * (0.3 + u)); q.edge.material.opacity = 0.85 * (1 - u); }
+      else { q.edge.scale.setScalar(q.r); q.fill.visible = true; q.fill.scale.setScalar(q.r); q.fill.material.opacity = 0.55 * (1 - u); q.edge.material.opacity = 1 - u; }
+    }
+    // effects: Boss Slam clock-crosshair telegraphs (>78% crimson-gold detonation flash)
+    for (const sl of slams) if (sl.busy) {
+      const u = (tNow - sl.t0) / sl.ms;
+      if (u >= 1.15) { sl.busy = false; sl.grp.visible = false; continue; }
+      const c = Math.max(0, Math.min(1, u));
+      const det = c > 0.78;
+      const strobe = det && !reducedMotion && Math.sin(rawT * 46) > 0;
+      sl.fill.scale.setScalar(0.08 + 0.92 * c);
+      sl.fill.material.color.setHex(det ? (strobe ? 0xffd23f : 0xff2438) : 0xff2a2a);
+      sl.fill.material.opacity = det ? (strobe ? 0.48 : 0.38) : (0.14 + 0.22 * c);
+      sl.outer.material.color.setHex(det ? (strobe ? 0xfff1a8 : 0xffd23f) : 0xff3b3b);
+      sl.outer.material.opacity = det ? 1.0 : (0.8 + 0.16 * c);
+      sl.inner.scale.setScalar(1.0 - 0.48 * c);
+      sl.inner.material.color.setHex(det ? 0xffd23f : 0xff7043);
+      sl.inner.material.opacity = det ? 0.9 : 0.55;
+      sl.cross.material.color.setHex(det ? (strobe ? 0xffffff : 0xffd23f) : 0xff8a65);
+      sl.cross.rotation.y = reducedMotion ? 0 : c * 0.35;
+      sl.hand.rotation.y = -c * Math.PI * 2;
+      sl.hand.material.color.setHex(det ? 0xffffff : 0xffd23f);
+    }
+    // effects: pooled 3D impact sparks
+    if (sparksActiveCount > 0) {
+      let dirty = false;
+      for (let i = 0; i < SPARKS; i++) {
+        const sp = sparks[i];
+        if (!sp.active) continue;
+        dirty = true;
+        sp.age += simDt;
+        if (sp.age >= sp.life) {
+          sp.active = false;
+          sparksActiveCount = Math.max(0, sparksActiveCount - 1);
+          sparkDummy.position.set(0, -10, 0);
+          sparkDummy.scale.set(0, 0, 0);
+          sparkDummy.updateMatrix();
+          sparkMesh.setMatrixAt(i, sparkDummy.matrix);
+          continue;
+        }
+        sp.vy -= 14 * simDt;
+        sp.x += sp.vx * simDt;
+        sp.y = Math.max(0.04, sp.y + sp.vy * simDt);
+        sp.z += sp.vz * simDt;
+        const k = 1 - sp.age / sp.life;
+        sparkDummy.position.set(sp.x, sp.y, sp.z);
+        sparkDummy.rotation.set(sp.age * sp.spin, sp.age * sp.spin * 0.7, 0);
+        sparkDummy.scale.setScalar(sp.sz * k);
+        sparkDummy.updateMatrix();
+        sparkMesh.setMatrixAt(i, sparkDummy.matrix);
+      }
+      if (dirty) sparkMesh.instanceMatrix.needsUpdate = true;
     }
     for (const q of pops) if (q.busy) { const u = (tNow - q.t0) / q.life; if (u >= 1) { q.busy = false; q.sp.visible = false; continue; } q.sp.position.set(q.x * S, 0.9 + u * 0.9, q.y * S); q.sp.material.opacity = u < 0.7 ? 1 : (1 - u) / 0.3; }
     // lock ring
@@ -525,19 +911,36 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
     if (!glLost) gl.render(scene, camera);
   }
 
-  // ---------- audio hooks ----------
+  // ---------- audio + impact juice hooks ----------
   const sfxOffs = [
     source.on('kill', (m) => {
       sfx('bugKill');
       const c = m && (m.combo | 0);
+      const tier = m && (m.feverTier | 0);
       if (c === 3 || c === 5 || c === 10) sfx('combo', c >= 10 ? 3 : c >= 5 ? 2 : 1);
+      if (m && (m.kind === 'bug-golden' || c >= 10 || tier >= 3)) {
+        triggerHitstop(38, 1.8);
+        addTrauma(0.36);
+      } else if (c === 5 || (tier === 2 && c === 5)) {
+        triggerHitstop(35, 1.3);
+        addTrauma(0.26);
+      }
     }),
-    source.on('pickup', () => sfx('skillPickup', 'buff')),
+    source.on('pickup', (m) => {
+      const kind = m && m.kind ? String(m.kind) : 'med';
+      sfx('skillPickup', kind === 'coffee' || kind === 'hotfix' ? 'utility' : kind === 'duck' ? 'chaos' : 'buff');
+      const meta = ARENA_PICKUP_META[kind] || ARENA_PICKUP_META.med;
+      if (localPos.has) {
+        ring(localPos.x, localPos.y, kind === 'med' ? 70 : 95, 420, 1, meta.color);
+        emitSparks(localPos.x, localPos.y, 10, meta.color, meta.ring, 1.0);
+      }
+      if (!reducedMotion) fovKick = Math.max(fovKick, 1.15);
+    }),
     source.on('reward', () => sfx('reward')),
-    source.on('bossSlam', () => sfx('bossRoar')),
+    source.on('bossSlam', () => { sfx('bossRoar'); addTrauma(0.24); }),
     source.on('bossSlamHit', () => sfx('slamImpact')),
-    source.on('ko', () => sfx('failure')),
-    source.on('brokenBy', () => sfx('failure')),
+    source.on('ko', () => { sfx('failure'); triggerHitstop(48, 2.8); addTrauma(0.72); }),
+    source.on('brokenBy', () => { sfx('failure'); triggerHitstop(50, 2.6); addTrauma(0.75); }),
     source.on('announce', (m) => {
       if (!m || m.kind !== 'event') return;
       if (m.id === 'deadline_boss') sfx('bossRoar');
@@ -550,11 +953,36 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
     scene, camera, renderer: gl, localPos, lock, update, resize, pickGround, pickTarget, project, entityPos,
     get boss() { return boss; },
     get info() { return gl.info; },
-    shake(a) { shake = Math.min(1.2, Math.max(shake, a)); },
+    get reducedMotion() { return reducedMotion; },
+    setReducedMotion,
+    triggerHitstop,
+    shake(a) { addTrauma(Math.min(1.0, Math.max(0, Number(a) || 0))); },
     pop, ring,
-    telegraph(m) { ring(m.x, m.y, m.r, m.ms || 900, 0, 0xff3030); },
-    slamHit(m) { ring(m.x, m.y, m.r, 450, 2, 0xffffff); shake = Math.max(shake, 0.8); },
-    shockwave(xpx, ypx, rpx, color = 0xffd23f) { ring(xpx, ypx, rpx, 450, 1, color); },
+    telegraph(m) { spawnSlamTelegraph(m); },
+    slamHit(m) {
+      if (!m) return;
+      // Clear matching slam telegraph cleanly on impact
+      for (const sl of slams) {
+        if (sl.busy && Math.hypot(sl.xpx - m.x, sl.ypx - m.y) < 220) {
+          sl.busy = false;
+          sl.grp.visible = false;
+        }
+      }
+      const r = Math.max(50, Number(m.r) || 140);
+      // Dual shockwave (inner bright flash + twin expanding rings) + 3D sparks
+      ring(m.x, m.y, r, 380, 2, 0xfff1a8);
+      ring(m.x, m.y, r, 460, 1, 0xff3b3b);
+      ring(m.x, m.y, r * 1.24, 620, 1, 0xffd23f);
+      emitSparks(m.x, m.y, 18, 0xffd23f, 0xff3b3b, 1.35);
+      const dist = localPos.has ? Math.hypot(m.x - localPos.x, m.y - localPos.y) : 0;
+      const near = dist < 1350;
+      addTrauma(near ? 0.92 : 0.34);
+      if (near) triggerHitstop(52, 3.2);
+    },
+    shockwave(xpx, ypx, rpx, color = 0xffd23f) {
+      ring(xpx, ypx, rpx, 450, 1, color);
+      emitSparks(xpx, ypx, 8, color, 0xffffff, 0.9);
+    },
     moveMarker(x, y) { marker.position.x = x * S; marker.position.z = y * S; markerState.t0 = tNow; },
     /** local swing/skill pose for the local player (server echo only drives REMOTE players). */
     localAct(kind) { const r = players.get(meId); if (r) { r.actKind = kind; r.actT = tNow; } sfx(kind === 'smash' ? 'smashHit' : 'hit'); },
@@ -564,6 +992,9 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
       canvas.removeEventListener('webglcontextlost', onContextLost, false);
       canvas.removeEventListener('webglcontextrestored', onContextRestored, false);
       sfxOffs.forEach((f) => { try { f(); } catch (_) { /* ignore */ } });
+      for (const sl of slams) scene.remove(sl.grp);
+      for (const fv of feverPool) scene.remove(fv.grp);
+      scene.remove(sparkMesh);
       for (const r of players.values()) {
         scene.remove(r.root);
         try { r.mat.dispose(); r.ltex.dispose(); r.label.material.dispose(); r.hat.material.dispose(); r.crown.material.dispose(); r.status.material.dispose(); r.hpF.material.dispose(); } catch (_) { /* ignore */ }
@@ -571,7 +1002,7 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
       players.clear();
       for (const r of bugs.values()) { scene.remove(r.spr); try { r.m.dispose(); } catch (_) { /* ignore */ } }
       bugs.clear();
-      for (const r of pickups.values()) { scene.remove(r.s); try { r.s.material.dispose(); } catch (_) { /* ignore */ } }
+      for (const r of pickups.values()) { scene.remove(r.s); scene.remove(r.ring); try { r.s.material.dispose(); } catch (_) { /* ignore */ } }
       pickups.clear();
       for (const r of clouds.values()) { scene.remove(r.m, r.sk); try { r.sk.material.dispose(); } catch (_) { /* ignore */ } }
       clouds.clear();

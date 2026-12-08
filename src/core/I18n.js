@@ -568,6 +568,15 @@ const EN = {
   'mm.bossDragon': 'Golden Bug',
   'mm.bossBaron': 'THE DEADLINE',
   'mm.bossRift': 'CI Runner',
+  'arena.fever': 'FEVER',
+  'arena.overdrive': 'OVERDRIVE',
+  'arena.streak': 'KO STREAK',
+  'arena.pickup.med': 'HEALTH PACK',
+  'arena.pickup.coffee': 'ESPRESSO OVERCLOCK',
+  'arena.pickup.duck': 'RUBBER DUCK SHIELD',
+  'arena.pickup.hotfix': 'EMERGENCY HOTFIX',
+  'arena.bossEnraged': 'DEADLINE ENRAGED',
+  'arena.slamWarn': 'INCOMING SLAM',
 };
 
 const DICTS = { en: EN, vi: { ...EN } };
