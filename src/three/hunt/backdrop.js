@@ -86,8 +86,69 @@ export function createBackdrop({ scene, glyphCount = 16 }) {
   code.rotation.x = -Math.PI / 2; code.position.set(((x0 + x1) / 2) * S - PW / 2, 0.004, ((y0 + y1) / 2) * S - PH / 2); group.add(code);
   disposables.push(tex, ctex);
 
-  // darken so gameplay reads on top (original used a 42% black veil)
-  const veil = new THREE.Mesh(new THREE.PlaneGeometry(PW, PH), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false }));
+  // Reactive veil + zero-extra-draw-call shader overlay:
+  // base 35% readability veil + Tier-4 combo neon rim + crimson boss-alert scanline + cyan git_revert time-slow tint.
+  const veilMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: {
+      uTime: { value: 0 },
+      uCombo: { value: 0 },
+      uBossAlert: { value: 0 },
+      uTimeSlow: { value: 0 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      varying vec2 vUv;
+      uniform float uTime;
+      uniform float uCombo;
+      uniform float uBossAlert;
+      uniform float uTimeSlow;
+      void main() {
+        vec2 edge = min(vUv, 1.0 - vUv);
+        float rim = smoothstep(0.16, 0.0, min(edge.x, edge.y));
+        vec3 col = vec3(0.0);
+        float alpha = 0.35;
+
+        if (uCombo > 0.01) {
+          float pulse = 0.72 + 0.28 * sin(uTime * 6.5);
+          vec3 neon = mix(vec3(0.91, 0.47, 0.98), vec3(0.13, 0.83, 0.93), 0.5 + 0.5 * sin(uTime * 3.0 + vUv.x * 6.283));
+          float glow = rim * uCombo * pulse * 0.52;
+          col += neon * glow;
+          alpha = max(alpha, 0.35 + glow * 0.45);
+        }
+
+        if (uBossAlert > 0.01) {
+          float sweepY = fract(1.0 - uTime * 0.42);
+          float band = smoothstep(0.08, 0.0, abs(vUv.y - sweepY));
+          float scan = 0.5 + 0.5 * sin(vUv.y * 190.0 - uTime * 14.0);
+          float warnPulse = 0.62 + 0.38 * sin(uTime * 7.5);
+          float bossRim = rim * uBossAlert * warnPulse * 0.55;
+          float bossLine = band * uBossAlert * (0.34 + 0.20 * scan);
+          vec3 crim = vec3(1.0, 0.16, 0.26);
+          col += crim * (bossRim + bossLine);
+          alpha = max(alpha, 0.35 + (bossRim + bossLine) * 0.48);
+        }
+
+        if (uTimeSlow > 0.01) {
+          float grid = smoothstep(0.96, 1.0, max(abs(sin(vUv.x * 48.0)), abs(sin(vUv.y * 28.0))));
+          vec3 cyan = vec3(0.14, 0.84, 0.96);
+          float wash = uTimeSlow * (0.14 + rim * 0.28 + grid * 0.07);
+          col += cyan * wash;
+          alpha = max(alpha, 0.35 + wash * 0.45);
+        }
+
+        gl_FragColor = vec4(col, min(0.82, alpha));
+      }
+    `,
+  });
+  const veil = new THREE.Mesh(new THREE.PlaneGeometry(PW, PH), veilMat);
   veil.rotation.x = -Math.PI / 2; veil.position.y = 0.008; group.add(veil);
 
   const gtex = GLYPHS.map(glyphTexture); disposables.push(...gtex);
@@ -98,15 +159,51 @@ export function createBackdrop({ scene, glyphCount = 16 }) {
     s.userData = { x: (Math.random() - 0.5) * 12, z: (Math.random() - 0.5) * 6.4, sp: 0.15 + Math.random() * 0.3, ph: Math.random() * 6.28 };
     s.position.set(s.userData.x, 0.12, s.userData.z); group.add(s); gl.push(s);
   }
-  let t = 0, comboTier = 0;
+  const bezelBase = new THREE.Color(0x0b0c0f);
+  const bezelTmp = new THREE.Color();
+  const bezelCombo = new THREE.Color(0x3a1454);
+  const bezelBoss = new THREE.Color(0x520b16);
+  const bezelSlow = new THREE.Color(0x0a2c3c);
+  const codeBase = new THREE.Color(0xffffff);
+  const codeTmp = new THREE.Color();
+  const codeSlow = new THREE.Color(0x9eeeff);
+  const codeCombo = new THREE.Color(0xf6d8ff);
+
+  let t = 0, comboTier = 0, bossAlertWant = 0, timeSlowWant = 0;
+  let comboMix = 0, bossMix = 0, slowMix = 0;
   function setComboTier(tier) { comboTier = Math.max(0, Math.min(4, tier | 0)); }
+  function setBossAlert(on) { bossAlertWant = on ? 1 : 0; }
+  function setTimeSlow(on) { timeSlowWant = on ? 1 : 0; }
   function update(dtMs) {
     const dt = Math.min(dtMs, 100) / 1000; t += dt;
-    const scrollPx = 14 + comboTier * 4;
-    ctex.offset.y -= (scrollPx * dt) / TH; // ~14..30 px/s upward scroll reactive to combo tier
-    const glyphOp = 0.22 + comboTier * 0.035;
+    const rate = Math.min(1, dt * 6.5);
+    comboMix += ((comboTier >= 4 ? 1 : 0) - comboMix) * rate;
+    bossMix += (bossAlertWant - bossMix) * rate;
+    slowMix += (timeSlowWant - slowMix) * rate;
+
+    veilMat.uniforms.uTime.value = t;
+    veilMat.uniforms.uCombo.value = comboMix;
+    veilMat.uniforms.uBossAlert.value = bossMix;
+    veilMat.uniforms.uTimeSlow.value = slowMix;
+
+    // Reactive monitor bezel + code editor tint (zero extra draw calls)
+    bezelTmp.copy(bezelBase);
+    if (comboMix > 0.01) bezelTmp.lerp(bezelCombo, comboMix * (0.65 + 0.35 * Math.sin(t * 6)));
+    if (slowMix > 0.01) bezelTmp.lerp(bezelSlow, slowMix * 0.85);
+    if (bossMix > 0.01) bezelTmp.lerp(bezelBoss, bossMix * (0.6 + 0.4 * Math.sin(t * 7.5)));
+    bezel.material.color.copy(bezelTmp);
+
+    codeTmp.copy(codeBase);
+    if (comboMix > 0.01) codeTmp.lerp(codeCombo, comboMix * 0.25);
+    if (slowMix > 0.01) codeTmp.lerp(codeSlow, slowMix * 0.35);
+    code.material.color.copy(codeTmp);
+
+    const slowScale = 1 - 0.72 * slowMix;
+    const scrollPx = (14 + comboTier * 4) * slowScale;
+    ctex.offset.y -= (scrollPx * dt) / TH; // ~14..30 px/s upward scroll reactive to combo tier & git_revert slow
+    const glyphOp = 0.22 + comboTier * 0.035 + slowMix * 0.08;
     for (const s of gl) {
-      const d = s.userData; d.z -= d.sp * (1 + comboTier * 0.14) * dt; if (d.z < -3.5) { d.z = 3.5; d.x = (Math.random() - 0.5) * 12; }
+      const d = s.userData; d.z -= d.sp * (1 + comboTier * 0.14) * slowScale * dt; if (d.z < -3.5) { d.z = 3.5; d.x = (Math.random() - 0.5) * 12; }
       s.position.set(d.x + Math.sin(t * 0.6 + d.ph) * 0.25, 0.12, d.z);
       s.material.opacity = glyphOp;
     }
@@ -116,5 +213,5 @@ export function createBackdrop({ scene, glyphCount = 16 }) {
     group.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
     for (const d of disposables) d.dispose();
   }
-  return { update, setComboTier, dispose };
+  return { update, setComboTier, setBossAlert, setTimeSlow, dispose };
 }

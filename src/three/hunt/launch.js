@@ -15,11 +15,15 @@ function makeCanvas() {
   c.oncontextmenu = (e) => e.preventDefault(); document.body.appendChild(c); return c;
 }
 
-export async function launchHunt({ levelIndex, endless = false, canvas, onExit } = {}) {
+export async function launchHunt({ levelIndex, endless = false, waveOffset = 0, canvas, onExit } = {}) {
   ensureImportMap();
   const [{ HuntSim, HUNT_PERKS, HUNT_PERK_IDS }, { createHuntView }] = await Promise.all([import('./sim.js'), import('./view.js')]);
   const own = !canvas; canvas = canvas || makeCanvas();
-  let idx = levelIndex ?? SaveManager.getUnlockedIndex?.() ?? 0, modeEndless = !!endless, view = null, dead = false;
+  const qs = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
+  const qsEndless = qs ? (qs.get('endless') === '1' || qs.get('endless') === 'true') : false;
+  const rawWave = qs ? Number(qs.get('wave')) : NaN;
+  const initWaveOffset = Number.isFinite(rawWave) && rawWave >= 1 ? Math.floor(rawWave) - 1 : Math.max(0, waveOffset | 0);
+  let idx = levelIndex ?? SaveManager.getUnlockedIndex?.() ?? 0, modeEndless = Boolean(endless || qsEndless), view = null, dead = false;
   const runState = { wavesCleared: 0, perks: {} };
   const flags = { get: (k) => SaveManager.getFlag?.(k), set: (k, v) => SaveManager.setFlag?.(k, v) };
   const touch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
@@ -73,13 +77,14 @@ export async function launchHunt({ levelIndex, endless = false, canvas, onExit }
     boot(nextIdx, false);
   }
 
-  function boot(i, isEndless = modeEndless) {
+  function boot(i, isEndless = modeEndless, nextWaveOffset = 0) {
     return (async () => {
       if (view) view.stop();
       modeEndless = !!isEndless;
       idx = Math.max(0, Math.min(TOTAL_LEVELS - 1, i | 0));
       const sim = new HuntSim({
         levelIndex: idx, flags, touch, endless: modeEndless,
+        waveOffset: modeEndless ? Math.max(0, nextWaveOffset | 0) : 0,
         initialPerks: modeEndless ? null : runState.perks,
       });
       view = await createHuntView({
@@ -88,13 +93,13 @@ export async function launchHunt({ levelIndex, endless = false, canvas, onExit }
           onWin: (r) => commitWin(sim, r),
           onLose: (r) => { if (r && r.endless) SaveManager.setHighScore(r.score); },
           retry: () => {
-            if (modeEndless) { runState.wavesCleared = 0; runState.perks = {}; boot(0, true); }
-            else boot(idx, false);
+            if (modeEndless) { runState.wavesCleared = 0; runState.perks = {}; boot(0, true, 0); }
+            else boot(idx, false, 0);
           },
           next: () => advanceCampaign(),
-          again: () => { runState.wavesCleared = 0; runState.perks = {}; boot(0, false); },
-          endless: () => { runState.wavesCleared = 0; runState.perks = {}; boot(0, true); },
-          campaign: () => { runState.wavesCleared = 0; runState.perks = {}; boot(idx, false); },
+          again: () => { runState.wavesCleared = 0; runState.perks = {}; boot(0, false, 0); },
+          endless: () => { runState.wavesCleared = 0; runState.perks = {}; boot(0, true, 0); },
+          campaign: () => { runState.wavesCleared = 0; runState.perks = {}; boot(idx, false, 0); },
           menu: () => { stop(); if (onExit) onExit(); },
         },
       });
@@ -103,6 +108,6 @@ export async function launchHunt({ levelIndex, endless = false, canvas, onExit }
     })();
   }
   function stop() { if (dead) return; dead = true; if (view) view.stop(); if (own) canvas.remove(); window.__huntView = null; }
-  await boot(idx, modeEndless);
+  await boot(idx, modeEndless, initWaveOffset);
   return { stop, get view() { return view; }, get sim() { return view && view.sim; }, levels: LEVELS.length };
 }

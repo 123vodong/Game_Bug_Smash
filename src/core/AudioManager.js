@@ -1403,4 +1403,20 @@ export const AudioManager = {
     filteredTone({ freq: 66, freqEnd: 46, durMs: 130, type: 'triangle', gain: g1, cutoff: 230, cutoffEnd: 130, q: 1.0, attackMs: 14, delayMs: 0, bus: 'sfx' });
     filteredTone({ freq: 56, freqEnd: 40, durMs: 145, type: 'sine', gain: g2, cutoff: 190, cutoffEnd: 110, q: 0.9, attackMs: 16, delayMs: 175, bus: 'sfx' });
   },
+  /** Bug Hunt 2.0 Rubber Duck desk turret zap: crisp chirped electric arc spark. */
+  huntTurretZap(spatial = null) {
+    if (!isAudible(spatial) || throttled('huntTurretZap', 90)) return;
+    const B = 'sfx';
+    const j = jitter(0.06);
+    S.sweep(1520 * j, 580 * j, 78, 'triangle', 0.068, spatial, 0, 2, B);
+    S.noiseBurst({ durMs: 42, gain: 0.048, filterType: 'bandpass', f0: 2900 * j, f1: 1600, q: 4.5, pink: false, attackMs: 1, spatial, bus: B });
+  },
+  /** Bug Hunt 2.0 Git Revert time-slow cue: tape reverse-rewind downward sweep + cyan sub shimmer. */
+  huntTimeSlow(spatial = null) {
+    if (!isAudible(spatial) || throttled('huntTimeSlow', 350)) return;
+    const B = 'sfx';
+    S.whoosh({ f0: 2400, f1: 360, q: 3.4, durMs: 260, gain: 0.064, pink: true, spatial, bus: B });
+    S.sweep(880, 220, 240, 'sine', 0.072, spatial, 8, 6, B);
+    S.tone(330, 190, 'triangle', 0.046, 12, spatial, 95, B);
+  },
 };

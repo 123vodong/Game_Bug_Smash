@@ -2,11 +2,16 @@
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 // Injected clock: the sim owns `now` (ms) and advances it only in update(dtMs). Injected rng for tests.
 // Playfield is the classic 1280x720 px space (mirrors Phaser scale; the view maps px -> world).
-// Events (sim.on(name, fn)): smash{bug,killed,dmg,fromNova}, kill{bug,score,gain,combo,mult,tier,tierUp,fromNova},
-//   combo{combo,tier,mult,x,y}, comboEnd, pickupSpawn{pickup}, pickup{pickup,def,blocked}, pickupExpire{pickup},
-//   skillEnd{id}, bugHide{bug}, bugRespawn{bug}, glitch{bug,from,to}, extraBug{bug}, coach{step,line}, coachEnd,
+// Events (sim.on(name, fn)): smash{bug,killed,dmg,fromNova,fromTurret,fromFirewall,shieldHit,shieldBroken},
+//   kill{bug,score,gain,combo,mult,tier,tierUp,fromNova}, combo{combo,tier,mult,x,y}, comboEnd,
+//   pickupSpawn{pickup}, pickup{pickup,def,blocked}, pickupExpire{pickup}, skillEnd{id},
+//   bugHide{bug}, bugRespawn{bug}, glitch{bug,from,to,heisen}, extraBug{bug}, coach{step,line}, coachEnd,
 //   clockRelease, tick{sec}, warn{sec}, win{...}, lose{...}, perkOffer{wave,choices}, perkPicked{perk,id,stacks},
-//   perkProc{perk,...}, waveClear{wave,wavesCleared,waveBonus,timeAdd}, waveStart{wave,totalBugs}.
+//   perkProc{perk,...}, waveClear{wave,wavesCleared,waveBonus,timeAdd}, waveStart{wave,totalBugs},
+//   bossSpawn{bug,wave,hp,maxHp,shield,maxShield,name}, bossTelegraph{id,x,y,r,delayMs,bug},
+//   bossSlam{id,x,y,r,hitHunter,bug}, bossShieldBreak{bug,x,y}, bossDown{bug,x,y,wave,score},
+//   turretSpawn{turret,x,y,durationMs}, turretZap{turret,bug,fromX,fromY,toX,toY,dmg,killed,shieldHit},
+//   turretEnd{turret,x,y}, firewallPulse{x,y,r,dmg,hits,clearedDebuffs}, gitRevert{x,y,durationMs,bugSlowMul}.
 import { BUGS } from '../../data/bugs.js';
 import { SKILLS, SKILL_IDS } from '../../data/skills.js';
 import { LEVELS, TOTAL_LEVELS, starsFor } from '../../data/levels.js';
@@ -73,6 +78,100 @@ export const HUNT_PERKS = {
 };
 export const HUNT_PERK_IDS = Object.keys(HUNT_PERKS);
 
+export const HUNT_SPECIAL_BUGS = {
+  'bug-heisen': {
+    id: 'bug-heisen',
+    name: 'Heisenbug',
+    hp: 2,
+    shield: 0,
+    speed: 220,
+    lifetimeMs: 11000,
+    score: 65,
+    radius: 26,
+    panic: 2.2,
+    color: 0x39e8ff,
+    blinkCdMs: 1800,
+    blinkDist: 170,
+    special: 'heisen',
+  },
+  'bug-overflow': {
+    id: 'bug-overflow',
+    name: 'Stack Overflow',
+    hp: 3,
+    shield: 2,
+    speed: 145,
+    lifetimeMs: 15000,
+    score: 90,
+    radius: 32,
+    panic: 0.7,
+    color: 0xff9800,
+    special: 'overflow',
+  },
+  'boss-hotfix': {
+    id: 'boss-hotfix',
+    name: 'HOTFIX EMERGENCY',
+    title: 'P0 Production Outage',
+    hp: 16,
+    shield: 6,
+    speed: 155,
+    lifetimeMs: 1e9,
+    score: 500,
+    radius: 46,
+    panic: 0.5,
+    color: 0xff3b3b,
+    boss: true,
+    telegraphEveryMs: 4200,
+    telegraphDelayMs: 1150,
+    telegraphRadius: 150,
+    special: 'boss',
+  },
+};
+export const HUNT_SPECIAL_BUG_IDS = Object.keys(HUNT_SPECIAL_BUGS);
+
+export const HUNT_DESK_POWERUPS = {
+  espresso: {
+    id: 'espresso',
+    name: 'Espresso Shot',
+    color: 0xffb347,
+    category: 'powerup',
+    durationMs: 6000,
+    spawnWeight: 2,
+    effect: { rapidSmashMs: 90, speedBoost: 1.25 },
+    desc: 'Rapid smash (90ms CD) and +25% move speed for 6s.',
+  },
+  rubber_duck: {
+    id: 'rubber_duck',
+    name: 'Rubber Duck Turret',
+    color: 0xffd23f,
+    category: 'powerup',
+    durationMs: 8000,
+    spawnWeight: 2,
+    effect: { turretMs: 8000, fireEveryMs: 650, range: 460 },
+    desc: 'Deploys a Rubber Duck turret that auto-zaps bugs every 650ms for 8s.',
+  },
+  firewall: {
+    id: 'firewall',
+    name: 'Firewall Pulse',
+    color: 0x38bdf8,
+    category: 'powerup',
+    durationMs: 0,
+    spawnWeight: 2,
+    effect: { firewallRadius: 260, firewallDmg: 2 },
+    desc: '260px shockwave damaging nearby bugs and clearing active debuffs.',
+  },
+  git_revert: {
+    id: 'git_revert',
+    name: 'Git Revert',
+    color: 0x22d3ee,
+    category: 'powerup',
+    durationMs: 4500,
+    spawnWeight: 2,
+    effect: { bugSlowMul: 0.35, freezeDeadline: true },
+    desc: 'Slows all bugs by 65% and freezes the deadline for 4.5s.',
+  },
+};
+export const HUNT_DESK_POWERUP_IDS = Object.keys(HUNT_DESK_POWERUPS);
+
 export class Emitter {
   constructor() { this._h = {}; }
   on(n, f) { (this._h[n] ||= []).push(f); return () => this.off(n, f); }
@@ -99,7 +198,7 @@ export class HuntSim extends Emitter {
     this.now = 0;
     this.state = 'playing'; // 'playing' | 'perk_pick' | 'won' | 'lost'
     this.score = 0;
-    this.wave = 1 + Math.max(0, o.waveOffset | 0);
+    this.wave = Number.isFinite(o.wave) ? Math.max(1, o.wave | 0) : (1 + Math.max(0, o.waveOffset | 0));
     this.wavesCleared = 0;
     this.waveBugs = 0;
     this.perks = {};
@@ -122,7 +221,12 @@ export class HuntSim extends Emitter {
     this.hold = false; this._pressAt = 0;
     this.bugs = []; this.totalSpawned = 0; this.totalKilled = 0; this.totalBugs = 0;
     this.pickups = []; this.effects = {}; this._extraBugOnHit = 0; this._nid = 1;
-    this._smashRes = { hit: false, killed: false };
+    this.turrets = [];
+    this.boss = null;
+    this.bossTelegraphs = [];
+    this.bossAlertActive = false;
+    this.timeSlowUntil = 0;
+    this._smashRes = { hit: false, killed: false, shieldHit: false, shieldBroken: false };
     this._hasLastPos = false; this._lx = 0; this._ly = 0;
     this.result = null; this.failMessage = null; this.talk = null;
     this.deadlineProgress = 0;
@@ -163,6 +267,8 @@ export class HuntSim extends Emitter {
 
   // ------------------------------------------------------------ perks & combo helpers
   perkStacks(id) { return this.perks[id] || 0; }
+  isTimeSlowActive() { return !!(this.effects.git_revert || this.now < this.timeSlowUntil); }
+  activeBoss() { return (this.boss && this.boss.alive) ? this.boss : null; }
   comboProgress() {
     if (this.combo <= 0) return 0;
     return Math.max(0, Math.min(1, this.comboTimeoutMs / Math.max(1, this.comboWindowMs)));
@@ -260,6 +366,7 @@ export class HuntSim extends Emitter {
   }
   _spawnEndlessWave(waveNum) {
     this.bugs = this.bugs.filter((b) => b.alive);
+    this.bossTelegraphs.length = 0;
     this.wave = waveNum;
     this.level.name = `Endless · Wave ${waveNum}`;
     this.level.bugHpMul = 1 + Math.max(0, waveNum - 3) * 0.12;
@@ -271,10 +378,11 @@ export class HuntSim extends Emitter {
     const pool = ['bug-null', 'bug-ladybug', 'bug-beetle'];
     if (waveNum >= 2) pool.push('bug-race');
     if (waveNum >= 3) pool.push('bug-toxic');
-    if (waveNum >= 4) pool.push('bug-scarab');
-    if (waveNum >= 5) pool.push('bug-robot');
+    if (waveNum >= 4) pool.push('bug-scarab', 'bug-heisen', 'bug-overflow');
+    if (waveNum >= 5) pool.push('bug-robot', 'bug-heisen', 'bug-overflow');
 
-    const count = Math.min(26, 4 + waveNum * 2);
+    const isBossWave = waveNum > 0 && waveNum % 5 === 0;
+    const count = isBossWave ? Math.min(14, 4 + Math.floor(waveNum * 0.8)) : Math.min(26, 4 + waveNum * 2);
     const cfg = {};
     for (let i = 0; i < count; i++) {
       const id = pool[Math.floor(this.rng() * pool.length)];
@@ -283,28 +391,156 @@ export class HuntSim extends Emitter {
     this.totalBugs += count;
     this.waveBugs = count;
     this._spawnWave(cfg);
+    if (isBossWave) {
+      this.spawnBossHotfix();
+      return count + 1;
+    }
     return count;
   }
   spawnBug(id, x, y) {
-    const d = BUGS[id]; if (!d) throw new Error('Unknown bug id: ' + id);
+    const d = BUGS[id] || HUNT_SPECIAL_BUGS[id];
+    if (!d) throw new Error('Unknown bug id: ' + id);
     const m = this.level;
     let hp = d.hp;
-    if ((m.bugHpMul ?? 1) !== 1) hp = Math.max(1, Math.ceil(hp * m.bugHpMul));
+    if (!d.boss && (m.bugHpMul ?? 1) !== 1) hp = Math.max(1, Math.ceil(hp * m.bugHpMul));
+    const maxShield = d.shield || 0;
     const b = {
-      uid: this._nid++, id, maxHp: hp, hp, baseSpeed: d.speed * (m.bugSpeedMul ?? 1), lifetimeMs: d.lifetimeMs,
+      uid: this._nid++, id, maxHp: hp, hp, maxShield, shield: maxShield,
+      boss: !!d.boss, special: d.special || '', color: d.color || 0x7ed957,
+      baseSpeed: d.speed * (d.boss ? 1 : (m.bugSpeedMul ?? 1)), lifetimeMs: d.lifetimeMs,
       score: d.score, radius: d.radius, panic: d.panic, x, y, vx: 0, vy: 0, alive: true, visible: true,
-      diesAt: this.now + d.lifetimeMs, nextWanderAt: this.now + 600, burstUntil: 0, lastSmashAt: -SMASH_COOLDOWN_MS, respawnAt: 0, flashUntil: 0, fading: false,
+      diesAt: d.boss ? 1e15 : (this.now + d.lifetimeMs),
+      nextWanderAt: this.now + 600, burstUntil: 0, lastSmashAt: -SMASH_COOLDOWN_MS, respawnAt: 0,
+      flashUntil: 0, fading: false, spawnedAt: this.now,
+      blinkReadyAt: d.special === 'heisen' ? (this.now + 700) : 0,
+      nextTelegraphAt: d.boss ? (this.now + 2400) : 0,
     };
     this.bugs.push(b); this.totalSpawned++;
     return b;
   }
+  spawnBossHotfix(x = W / 2, y = 165) {
+    const b = this.spawnBug('boss-hotfix', x, y);
+    if (this.wave >= 10) {
+      const extraHp = Math.floor((this.wave - 5) / 5) * 4;
+      b.maxHp += extraHp;
+      b.hp = b.maxHp;
+    }
+    this.totalBugs++;
+    if (this.endless) this.waveBugs++;
+    this.boss = b;
+    this.bossAlertActive = true;
+    this.emit('bossSpawn', {
+      bug: b,
+      wave: this.wave,
+      hp: b.hp,
+      maxHp: b.maxHp,
+      shield: b.shield,
+      maxShield: b.maxShield,
+      name: HUNT_SPECIAL_BUGS['boss-hotfix'].name,
+    });
+    return b;
+  }
 
   // ------------------------------------------------------------ bug AI
+  _heisenBlink(b) {
+    const def = HUNT_SPECIAL_BUGS['bug-heisen'];
+    const fromX = b.x, fromY = b.y;
+    const ang = this.rng() * Math.PI * 2;
+    const step = def.blinkDist || 170;
+    let nx = fromX + Math.cos(ang) * step;
+    let ny = fromY + Math.sin(ang) * step;
+    if (nx < 44) nx = 44 + (44 - nx);
+    if (nx > W - 44) nx = (W - 44) - (nx - (W - 44));
+    if (ny < 82) ny = 82 + (82 - ny);
+    if (ny > H - 44) ny = (H - 44) - (ny - (H - 44));
+    b.x = Math.max(40, Math.min(W - 40, nx));
+    b.y = Math.max(80, Math.min(H - 40, ny));
+    b.blinkReadyAt = this.now + (def.blinkCdMs || 1800);
+    this.emit('glitch', { bug: b, from: { x: fromX, y: fromY }, to: { x: b.x, y: b.y }, heisen: true });
+  }
+  _bossUpdate(b, dtMs) {
+    const dt = dtMs / 1000, now = this.now, hx = this.hunter.x, hy = this.hunter.y;
+    const slowMul = this.isTimeSlowActive() ? 0.35 : 1;
+    const speed = b.baseSpeed * slowMul;
+    const dx = hx - b.x, dy = hy - b.y, dist = Math.hypot(dx, dy);
+    if (dist > 260) {
+      b.vx = b.vx * 0.85 + (dx / Math.max(dist, 1)) * speed * 0.15;
+      b.vy = b.vy * 0.85 + (dy / Math.max(dist, 1)) * speed * 0.15;
+    } else if (dist < 140) {
+      b.vx = b.vx * 0.85 - (dx / Math.max(dist, 1)) * speed * 0.18;
+      b.vy = b.vy * 0.85 - (dy / Math.max(dist, 1)) * speed * 0.18;
+    } else if (now > b.nextWanderAt) {
+      const tang = Math.atan2(dy, dx) + (this.rng() < 0.5 ? Math.PI * 0.5 : -Math.PI * 0.5);
+      b.vx = Math.cos(tang) * speed * 0.75;
+      b.vy = Math.sin(tang) * speed * 0.75;
+      b.nextWanderAt = now + 1100;
+    }
+    b.x += b.vx * dt; b.y += b.vy * dt;
+    if (b.x < 56) { b.x = 56; b.vx = Math.abs(b.vx); }
+    if (b.x > W - 56) { b.x = W - 56; b.vx = -Math.abs(b.vx); }
+    if (b.y < 96) { b.y = 96; b.vy = Math.abs(b.vy); }
+    if (b.y > H - 56) { b.y = H - 56; b.vy = -Math.abs(b.vy); }
+    b.blink = false;
+
+    const spec = HUNT_SPECIAL_BUGS['boss-hotfix'];
+    if (now >= b.nextTelegraphAt) {
+      const every = spec.telegraphEveryMs * (this.isTimeSlowActive() ? 1.5 : 1);
+      b.nextTelegraphAt = now + every;
+      const delayMs = spec.telegraphDelayMs || 1150;
+      const r = spec.telegraphRadius || 150;
+      const tg = {
+        uid: this._nid++,
+        bossUid: b.uid,
+        x: Math.max(80, Math.min(W - 80, hx)),
+        y: Math.max(100, Math.min(H - 60, hy)),
+        r,
+        createdAt: now,
+        detAt: now + delayMs,
+        color: spec.color,
+      };
+      this.bossTelegraphs.push(tg);
+      this.emit('bossTelegraph', { id: tg.uid, x: tg.x, y: tg.y, r: tg.r, delayMs, durMs: delayMs, bug: b });
+    }
+  }
+  _updateBossTelegraphs() {
+    const tgs = this.bossTelegraphs;
+    if (!tgs.length) return;
+    const now = this.now, h = this.hunter;
+    let w = 0;
+    for (let i = 0; i < tgs.length; i++) {
+      const tg = tgs[i];
+      if (now < tg.detAt) { tgs[w++] = tg; continue; }
+      const d = Math.hypot(h.x - tg.x, h.y - tg.y);
+      let hitHunter = false;
+      if (d <= tg.r + PLAYER_RADIUS) {
+        const shieldStacks = this.perkStacks('rubber_duck_shield');
+        if (shieldStacks > 0) {
+          this.emit('perkProc', { perk: 'rubber_duck_shield', x: h.x, y: h.y, stacks: shieldStacks });
+        } else {
+          hitHunter = true;
+          const len = Math.max(1, d);
+          h.vx += ((h.x - tg.x) / len) * 260;
+          h.vy += ((h.y - tg.y) / len) * 260;
+          if (!this.isTimeSlowActive()) this.timeLeftMs = Math.max(1000, this.timeLeftMs - 1500);
+          this._activate({ id: 'hotfix_slam', name: 'OUTAGE SLOW', color: 0xff3b3b, category: 'debuff', durationMs: 1200 }, { slowPlayer: 0.65, _label: 'OUTAGE SLOW' });
+        }
+      }
+      this.emit('bossSlam', { id: tg.uid, x: tg.x, y: tg.y, r: tg.r, hitHunter, bug: this.boss });
+    }
+    tgs.length = w;
+  }
   _bugUpdate(b, dtMs) {
+    if (b.boss) { this._bossUpdate(b, dtMs); return; }
     const dt = dtMs / 1000, now = this.now, hx = this.hunter.x, hy = this.hunter.y, rng = this.rng;
     if (now > b.diesAt) { this._hide(b); return; }
     const dx = b.x - hx, dy = b.y - hy, dist = Math.hypot(dx, dy);
-    let speed = b.baseSpeed; if (now < b.burstUntil) speed *= 1.6;
+    if (b.special === 'heisen' && dist < 95 && dist > this.smashReach + b.radius && now >= b.blinkReadyAt && now - b.spawnedAt >= 900 && rng() < 0.08) {
+      this._heisenBlink(b);
+      return;
+    }
+    let speed = b.baseSpeed;
+    if (now < b.burstUntil) speed *= 1.6;
+    if (this.isTimeSlowActive()) speed *= 0.35;
     if (dist < FLEE_RADIUS) {
       const f = 1 - dist / FLEE_RADIUS, sm = 1 + f * 0.6, len = Math.max(dist, 1);
       b.vx = b.vx * 0.78 + (dx / len) * speed * sm * 0.22;
@@ -341,17 +577,46 @@ export class HuntSim extends Emitter {
     b.lastSmashAt = -SMASH_COOLDOWN_MS; b.visible = true; b.blink = false; b.respawnAt = 0;
     this.emit('bugRespawn', { bug: b });
   }
+  _applyBugDamage(b, dmg) {
+    const res = this._smashRes;
+    res.hit = true;
+    res.killed = false;
+    res.shieldHit = false;
+    res.shieldBroken = false;
+    let rem = dmg;
+    if (b.shield > 0) {
+      res.shieldHit = true;
+      const absorbed = Math.min(b.shield, rem);
+      b.shield -= absorbed;
+      rem -= absorbed;
+      if (b.shield <= 0) {
+        b.shield = 0;
+        res.shieldBroken = true;
+        if (b.boss) this.emit('bossShieldBreak', { bug: b, x: b.x, y: b.y });
+      }
+    }
+    if (rem > 0) b.hp -= rem;
+    b.flashUntil = this.now + 60;
+    if (b.hp <= 0) {
+      b.hp = 0;
+      b.alive = false;
+      b.visible = false;
+      this.totalKilled++;
+      res.killed = true;
+    } else if (b.special === 'heisen' && this.now >= b.blinkReadyAt) {
+      this._heisenBlink(b);
+    }
+    return res;
+  }
   _trySmash(b, dmg) {
     const res = this._smashRes;
-    if (!b.alive || !b.visible || this.now - b.lastSmashAt < SMASH_COOLDOWN_MS) {
-      res.hit = false; res.killed = false;
+    const cd = this.effects.espresso ? (this.effects.espresso.modifiers.rapidSmashMs || 90) : SMASH_COOLDOWN_MS;
+    if (!b.alive || !b.visible || this.now - b.lastSmashAt < cd) {
+      res.hit = false; res.killed = false; res.shieldHit = false; res.shieldBroken = false;
       return res;
     }
-    b.lastSmashAt = this.now; b.hp -= dmg; b.flashUntil = this.now + 60;
-    res.hit = true;
-    if (b.hp <= 0) { b.alive = false; b.visible = false; this.totalKilled++; res.killed = true; }
-    else res.killed = false;
-    return res;
+    b.lastSmashAt = this.now;
+    return this._applyBugDamage(b, dmg);
   }
   _handleBugKill(b, { fromNova = false } = {}) {
     this._releaseClock();
@@ -366,6 +631,17 @@ export class HuntSim extends Emitter {
     const tier = comboTier(this.combo);
     this.emit('kill', { bug: b, score: b.score, gain, combo: this.combo, mult, tier, tierUp: tier > prevTier, fromNova });
     if (this.combo >= 3) this.emit('combo', { combo: this.combo, tier, mult, x: b.x, y: b.y });
+
+    if (b.boss) {
+      if (this.boss === b) this.boss = null;
+      this.bossAlertActive = !!(this.boss && this.boss.alive);
+      this.bossTelegraphs.length = 0;
+      if (this.endless) {
+        this.timeLeftMs = Math.min(ENDLESS_CAP_MS, this.timeLeftMs + 6000);
+        this.level.timeLimitMs = Math.max(this.level.timeLimitMs, this.timeLeftMs);
+      }
+      this.emit('bossDown', { bug: b, x: b.x, y: b.y, wave: this.wave, score: b.score });
+    }
 
     if (!fromNova) {
       const novaStacks = this.perkStacks('debugger_nova');
@@ -384,13 +660,11 @@ export class HuntSim extends Emitter {
       const nb = this.bugs[i];
       if (!nb.alive || !nb.visible) continue;
       if (Math.hypot(nb.x - x, nb.y - y) > r) continue;
-      nb.hp -= dmg;
+      const res = this._applyBugDamage(nb, dmg);
       nb.flashUntil = this.now + 90;
       hits++;
-      const killed = nb.hp <= 0;
-      if (killed) { nb.alive = false; nb.visible = false; this.totalKilled++; }
-      this.emit('smash', { bug: nb, killed, dmg, fromNova: true });
-      if (killed) this._handleBugKill(nb, { fromNova: true });
+      this.emit('smash', { bug: nb, killed: res.killed, dmg, fromNova: true, shieldHit: res.shieldHit, shieldBroken: res.shieldBroken });
+      if (res.killed) this._handleBugKill(nb, { fromNova: true });
     }
     this.emit('perkProc', { perk: 'debugger_nova', x, y, r, dmg, hits, stacks });
   }
@@ -415,17 +689,28 @@ export class HuntSim extends Emitter {
   }
   teleportTo(x, y) { const h = this.hunter; h.x = x; h.y = y; h.vx = 0; h.vy = 0; h.tx = x; h.ty = y; this.emit('teleport', { x, y }); }
 
-  // ------------------------------------------------------------ skills
+  // ------------------------------------------------------------ skills & desk power-ups
   _rollSkill() {
     const bag = [];
     for (const id of SKILL_IDS) for (let i = 0; i < (SKILLS[id].spawnWeight ?? 1); i++) bag.push(id);
+    if (this.endless) {
+      for (const id of HUNT_DESK_POWERUP_IDS) {
+        const w = HUNT_DESK_POWERUPS[id].spawnWeight ?? 1;
+        for (let i = 0; i < w; i++) bag.push(id);
+      }
+    }
     return bag[Math.floor(this.rng() * bag.length)];
   }
   spawnPickup(id, x, y) {
-    const def = SKILLS[id]; if (!def) throw new Error('Unknown skill id: ' + id);
-    const p = { uid: this._nid++, id, def, x, y, radius: PICKUP_RADIUS, alive: true, diesAt: this.now + PICKUP_LIFE_MS };
+    const def = SKILLS[id] || HUNT_DESK_POWERUPS[id];
+    if (!def) throw new Error('Unknown skill id: ' + id);
+    const p = {
+      uid: this._nid++, id, def, isPowerup: !!HUNT_DESK_POWERUPS[id],
+      x, y, radius: PICKUP_RADIUS, alive: true, diesAt: this.now + PICKUP_LIFE_MS,
+    };
     this.pickups.push(p); this.emit('pickupSpawn', { pickup: p }); return p;
   }
+  spawnPowerup(id, x, y) { return this.spawnPickup(id, x, y); }
   spawnPickupRandom() {
     const m = 80;
     return this.spawnPickup(this._rollSkill(), m + this.rng() * (W - m * 2), m + 60 + this.rng() * (H - m * 2 - 60));
@@ -442,6 +727,60 @@ export class HuntSim extends Emitter {
       return;
     }
     this.emit('pickup', { pickup: p, def: p.def, blocked: false });
+    if (e.rapidSmashMs) {
+      this._activate(p.def, { rapidSmashMs: e.rapidSmashMs, speedBoost: e.speedBoost || 1.25, _label: 'ESPRESSO' });
+      return;
+    }
+    if (e.turretMs) {
+      const turret = {
+        uid: this._nid++,
+        x: h.x,
+        y: h.y,
+        createdAt: this.now,
+        endsAt: this.now + e.turretMs,
+        nextFireAt: this.now + 200,
+        fireEveryMs: e.fireEveryMs || 650,
+        range: e.range || 460,
+        aimAngle: 0,
+        targetUid: 0,
+        alive: true,
+      };
+      this.turrets.push(turret);
+      this._activate(p.def, { turret: true, _label: 'DUCK TURRET' });
+      this.emit('turretSpawn', { turret, x: turret.x, y: turret.y, durationMs: e.turretMs });
+      return;
+    }
+    if (e.firewallRadius) {
+      let clearedDebuffs = 0;
+      for (const id in this.effects) {
+        if (this.effects[id].def?.category === 'debuff') {
+          this._deactivate(id);
+          clearedDebuffs++;
+        }
+      }
+      const r = e.firewallRadius;
+      const dmg = e.firewallDmg || 2;
+      let hits = 0;
+      const bugCount = this.bugs.length;
+      for (let i = 0; i < bugCount; i++) {
+        const b = this.bugs[i];
+        if (!b.alive || !b.visible) continue;
+        if (Math.hypot(b.x - h.x, b.y - h.y) > r + b.radius) continue;
+        const res = this._applyBugDamage(b, dmg);
+        hits++;
+        this.emit('smash', { bug: b, killed: res.killed, dmg, fromFirewall: true, shieldHit: res.shieldHit, shieldBroken: res.shieldBroken });
+        if (res.killed) this._handleBugKill(b, { fromNova: false });
+      }
+      this.emit('firewallPulse', { x: h.x, y: h.y, r, dmg, hits, clearedDebuffs });
+      return;
+    }
+    if (e.bugSlowMul) {
+      const dur = p.def.durationMs || 4500;
+      this.timeSlowUntil = Math.max(this.timeSlowUntil, this.now + dur);
+      this._activate(p.def, { bugSlowMul: e.bugSlowMul, freezeDeadline: !!e.freezeDeadline, _label: 'GIT REVERT' });
+      this.emit('gitRevert', { x: h.x, y: h.y, durationMs: dur, bugSlowMul: e.bugSlowMul });
+      return;
+    }
     if (e.teleportToBug) { const t = this._nearestBug(); if (t) this.teleportTo(t.x, t.y); }
     if (e.respawnAllBugs) for (const b of this.bugs) if (b.alive && !b.visible) this._respawn(b);
     if (e.speedBoost) { this._activate(p.def, { speedBoost: e.speedBoost }); }
@@ -453,6 +792,43 @@ export class HuntSim extends Emitter {
       else if (kind === 'extraBugOnHit') { this._activate(p.def, { extraBugOnHit: v, _label: 'BUGS PER HIT' }); this._extraBugOnHit += v; }
     }
   }
+  _updateTurrets() {
+    const list = this.turrets;
+    if (!list.length) return;
+    const now = this.now;
+    let w = 0;
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (!t.alive || now >= t.endsAt) {
+        t.alive = false;
+        this.emit('turretEnd', { turret: t, x: t.x, y: t.y });
+        continue;
+      }
+      list[w++] = t;
+      if (now < t.nextFireAt) continue;
+      let best = null, bd = t.range;
+      const bLen = this.bugs.length;
+      for (let j = 0; j < bLen; j++) {
+        const b = this.bugs[j];
+        if (!b.alive || !b.visible) continue;
+        const d = Math.hypot(b.x - t.x, b.y - t.y);
+        if (d <= bd) { bd = d; best = b; }
+      }
+      if (!best) continue;
+      t.nextFireAt = now + t.fireEveryMs;
+      t.aimAngle = Math.atan2(best.y - t.y, best.x - t.x);
+      t.targetUid = best.uid;
+      const res = this._applyBugDamage(best, 1);
+      this.emit('turretZap', {
+        turret: t, bug: best,
+        fromX: t.x, fromY: t.y, toX: best.x, toY: best.y,
+        dmg: 1, killed: res.killed, shieldHit: res.shieldHit, shieldBroken: res.shieldBroken,
+      });
+      this.emit('smash', { bug: best, killed: res.killed, dmg: 1, fromTurret: true, shieldHit: res.shieldHit, shieldBroken: res.shieldBroken });
+      if (res.killed) this._handleBugKill(best, { fromNova: false });
+    }
+    list.length = w;
+  }
   _activate(def, mods) {
     if (this.effects[def.id]) this._deactivate(def.id, true);
     this.effects[def.id] = { def, modifiers: mods, startedAt: this.now, endsAt: this.now + def.durationMs };
@@ -462,6 +838,7 @@ export class HuntSim extends Emitter {
     const a = this.effects[id]; if (!a) return;
     const m = a.modifiers;
     if (m.extraBugOnHit) this._extraBugOnHit -= m.extraBugOnHit;
+    if (id === 'git_revert') this.timeSlowUntil = Math.min(this.timeSlowUntil, this.now);
     delete this.effects[id];
     this._recalcSpeedMul();
     if (!silent) this.emit('skillEnd', { id });
@@ -545,6 +922,8 @@ export class HuntSim extends Emitter {
       if (!b.alive) continue;
       if (b.visible) this._bugUpdate(b, dtMs); else if (b.respawnAt && now >= b.respawnAt) this._respawn(b);
     }
+    this._updateBossTelegraphs();
+    this._updateTurrets();
     // pickups: lifetime + turbo_coffee magnet pull + collection, then effect expiry
     const tcStacks = this.perkStacks('turbo_coffee');
     const magnetR = tcStacks > 0 ? (PICKUP_RADIUS + PLAYER_RADIUS + 65 * tcStacks) : 0;
@@ -585,7 +964,7 @@ export class HuntSim extends Emitter {
         const res = this._trySmash(b, dmg);
         if (!res.hit) continue;
         h.smashUntil = now + SMASH_POSE_MS;
-        this.emit('smash', { bug: b, killed: res.killed, dmg, fromNova: false });
+        this.emit('smash', { bug: b, killed: res.killed, dmg, fromNova: false, shieldHit: res.shieldHit, shieldBroken: res.shieldBroken });
         if (res.killed) this._handleBugKill(b, { fromNova: false });
         const extra = this._extraBugOnHit;
         if (extra > 0) {
@@ -599,8 +978,8 @@ export class HuntSim extends Emitter {
       }
     }
 
-    // deadline
-    if (!this.clockHeld) this.timeLeftMs -= dtMs;
+    // deadline (paused during coach hold OR active git_revert time-slow)
+    if (!this.clockHeld && !this.isTimeSlowActive()) this.timeLeftMs -= dtMs;
     this.deadlineProgress = 1 - Math.max(0, this.timeLeftMs / this.level.timeLimitMs);
     const sec = Math.ceil(this.timeLeftMs / 1000);
     if (sec !== this._lastSecond) {

@@ -738,5 +738,14 @@
   "prac.failed": "Kh\u00f4ng m\u1edf \u0111\u01b0\u1ee3c Ph\u00f2ng T\u1eadp: {err}",
   "mission.mode.arena": "C\u00e1 Nh\u00e2n",
   "mission.mode.team": "\u0110\u1ed9i 5v5",
-  "mission.mode.campaign": "Chi\u1ebfn D\u1ecbch"
+  "mission.mode.campaign": "Chi\u1ebfn D\u1ecbch",
+  "hunt.bossHotfix": "KH\u1ea8N C\u1ea4P HOTFIX",
+  "hunt.bossShield": "GI\u00c1P",
+  "hunt.bossAlert": "PH\u00c1T HI\u1ec6N S\u1ef0 C\u1ed0 P0",
+  "hunt.power.espresso": "ESPRESSO",
+  "hunt.power.rubber_duck": "TH\u00c1P V\u1ecaT CAO SU",
+  "hunt.power.firewall": "T\u01af\u1edcNG L\u1eecA",
+  "hunt.power.git_revert": "HO\u00c0N T\u00c1C GIT",
+  "hunt.turretActive": "TH\u00c1P V\u1ecaT",
+  "hunt.timeSlow": "L\u00c0M CH\u1eacM"
 }
