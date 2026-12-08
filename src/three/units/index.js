@@ -12,7 +12,14 @@ import { makeBatches } from './instanced.js';
 import { FX } from './geo.js';
 import { HpBars } from './hpbars.js';
 import { syncStructures, setStructuresLite, disposeStructures } from './structures.js';
-import { loadChampionModels, ChampView, SOCKET_HEIGHT, SOCKET_FWD, SOCKET_RIGHT } from './champions.js';
+import {
+  loadChampionModels,
+  preloadChampionModels,
+  ChampView,
+  SOCKET_HEIGHT,
+  SOCKET_FWD,
+  SOCKET_RIGHT,
+} from './champions.js';
 import { ChampIcons } from './icons.js';
 import { loadSkillModels } from '../assets/skill-assets.js';
 
@@ -91,6 +98,7 @@ export function createUnits({
 
   const seen = new Set();
   const seenU = new Set();
+  const preloadedChamps = new Set();
   const champs = new Map();
   const minions = new Map();
   const flashes = new Map();
@@ -141,14 +149,44 @@ export function createUnits({
   hoverRing.visible = false;
   overlayRoot.add(hoverRing);
 
+  function preloadChampions(champIds) {
+    if (disposed || !champIds) return Promise.resolve([]);
+    const list = typeof champIds === 'string' ? [champIds] : champIds;
+    let missing = null;
+    for (const id of list) {
+      if (!id || preloadedChamps.has(id)) continue;
+      preloadedChamps.add(id);
+      if (!missing) missing = [];
+      missing.push(id);
+    }
+    return missing ? preloadChampionModels(missing) : Promise.resolve([]);
+  }
+
+  function preloadFromState(st) {
+    if (disposed || !st) return null;
+    let missing = null;
+    const collect = (c) => {
+      if (!c || !c.champ || preloadedChamps.has(c.champ)) return;
+      preloadedChamps.add(c.champ);
+      if (!missing) missing = [];
+      missing.push(c.champ);
+    };
+    each(st.champions, collect);
+    each(st.scores, collect);
+    return missing ? preloadChampionModels(missing) : null;
+  }
+
+  const initialPreload = preloadFromState(source && typeof source.state === 'function' ? source.state() : null);
+
   const bundle = initialModels
     ? Promise.resolve(initialModels)
     : Promise.all([
       loadChampionModels(),
+      initialPreload || null,
       mode === 'team'
         ? loadSkillModels().catch((error) => { console.warn('[units] skill art fallback', error); return null; })
         : null,
-    ]).then(([base, skillModels]) => ({
+    ]).then(([base, _preloaded, skillModels]) => ({
       ...base,
       ...(skillModels ? { presentation: skillModels } : {}),
       lite: curLite,
@@ -357,6 +395,9 @@ export function createUnits({
     const camX = _camFocus.x;
     const camZ = _camFocus.z;
     const champCullSq = curLite ? CHAMP_CULL_LITE_SQ : CHAMP_CULL_STD_SQ;
+
+    // Preload lazy champion batches for any newly seen champions in match state or scoreboard.
+    preloadFromState(st);
 
     // Champions
     seen.clear();
@@ -720,6 +761,7 @@ export function createUnits({
   return {
     ready,
     sync,
+    preloadChampions,
     pick,
     pickAny,
     setHover,
@@ -740,6 +782,7 @@ export function createUnits({
     entity,
     dispose() {
       disposed = true;
+      preloadedChamps.clear();
       for (const v of champs.values()) v.dispose();
       champs.clear();
       minions.clear();

@@ -28,6 +28,111 @@ const hasBuff = (buffs, tok) => {
   return s === tok || s.startsWith(tok + ',') || s.endsWith(',' + tok) || s.includes(',' + tok + ',');
 };
 
+/**
+ * Scoped geometry, material, and texture cache for deployed FX objects.
+ * Deduplicates shared runtime assets by key and guarantees single disposal per resource.
+ */
+export function createFxResourceCache(THREE) {
+  const geoByKey = new Map();
+  const matByKey = new Map();
+  const ownedGeos = new Set();
+  const ownedMats = new Set();
+  const ownedTexs = new Set();
+  let disposed = false;
+
+  const trackGeo = (g) => { if (g) ownedGeos.add(g); return g; };
+  const trackMat = (m) => { if (m) ownedMats.add(m); return m; };
+  const trackTex = (t) => { if (t) ownedTexs.add(t); return t; };
+
+  const geo = (key, factory) => {
+    let g = geoByKey.get(key);
+    if (!g) {
+      g = factory();
+      geoByKey.set(key, g);
+      if (g) ownedGeos.add(g);
+    }
+    return g;
+  };
+
+  const mat = (key, factory) => {
+    let m = matByKey.get(key);
+    if (!m) {
+      m = factory();
+      matByKey.set(key, m);
+      if (m) ownedMats.add(m);
+    }
+    return m;
+  };
+
+  /**
+   * Init-time scratch primitive template cache for geometry sculpting/merging.
+   * Caches non-indexed primitives with normals by parameter key; call `.dispose()`
+   * after merged geometries are built so scratch buffers are freed immediately.
+   */
+  const createScratchPrimitives = () => {
+    const prims = new Map();
+    const get = (key, make) => {
+      let g = prims.get(key);
+      if (!g) {
+        const raw = make();
+        g = raw.index ? raw.toNonIndexed() : raw;
+        if (g !== raw) raw.dispose();
+        if (!g.attributes.normal) g.computeVertexNormals();
+        prims.set(key, g);
+      }
+      return g;
+    };
+    const r = (v) => Math.round(v * 10000);
+    return {
+      box: (w, h, d) => get(`b:${r(w)},${r(h)},${r(d)}`, () => new THREE.BoxGeometry(w, h, d)),
+      cyl: (rt, rb, h, seg = 8, openEnded = false) =>
+        get(`c:${r(rt)},${r(rb)},${r(h)},${seg},${openEnded ? 1 : 0}`, () => new THREE.CylinderGeometry(rt, rb, h, seg, 1, openEnded)),
+      cone: (rad, h, seg = 8, openEnded = false) =>
+        get(`n:${r(rad)},${r(h)},${seg},${openEnded ? 1 : 0}`, () => new THREE.ConeGeometry(rad, h, seg, 1, openEnded)),
+      oct: (rad, detail = 0) => get(`o:${r(rad)},${detail}`, () => new THREE.OctahedronGeometry(rad, detail)),
+      ico: (rad, detail = 0) => get(`i:${r(rad)},${detail}`, () => new THREE.IcosahedronGeometry(rad, detail)),
+      torus: (R, tube, rSeg = 6, tSeg = 16, arc = Math.PI * 2) =>
+        get(`t:${r(R)},${r(tube)},${rSeg},${tSeg},${r(arc)}`, () => new THREE.TorusGeometry(R, tube, rSeg, tSeg, arc)),
+      sphere: (rad, ws = 8, hs = 6) => get(`s:${r(rad)},${ws},${hs}`, () => new THREE.SphereGeometry(rad, ws, hs)),
+      plane: (w, h, ws = 1, hs = 1) => get(`p:${r(w)},${r(h)},${ws},${hs}`, () => new THREE.PlaneGeometry(w, h, ws, hs)),
+      ring: (ri, ro, seg = 12) => get(`r:${r(ri)},${r(ro)},${seg}`, () => new THREE.RingGeometry(ri, ro, seg)),
+      get size() { return prims.size; },
+      dispose() {
+        for (const g of prims.values()) g.dispose();
+        prims.clear();
+      },
+    };
+  };
+
+  return {
+    geo,
+    mat,
+    trackGeo,
+    trackMat,
+    trackTex,
+    createScratchPrimitives,
+    stats: () => ({
+      geos: ownedGeos.size,
+      mats: ownedMats.size,
+      texs: ownedTexs.size,
+      cachedGeos: geoByKey.size,
+      cachedMats: matByKey.size,
+    }),
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const g of ownedGeos) g.dispose();
+      for (const m of ownedMats) m.dispose();
+      for (const t of ownedTexs) t.dispose();
+      ownedGeos.clear();
+      ownedMats.clear();
+      ownedTexs.clear();
+      geoByKey.clear();
+      matByKey.clear();
+    },
+  };
+}
+
 export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPIONS, addShake, isNearCam = null, flair, depthShared = null, atlas = null, rng = null, isLite = false }) {
   const root = new THREE.Group(); root.name = 'fx-objects'; scene.add(root);
   const nearCam = (x, y) => (typeof isNearCam === 'function' ? isNearCam(x, y) : true);
@@ -35,22 +140,25 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
   const rngFn = typeof rng === 'function' ? rng : createSeededRng(2026);
   let disposed = false, time = 0, gen = 0;
 
+  // ---------- shared scoped resource cache across all deployed-object builders ----------
+  const fxCache = createFxResourceCache(THREE);
+
   // ---------- sculpted deployed-object builder modules ----------
-  const wallPortals = createWallPortalBuilders({ THREE, root, sh, SH, S, depthShared, isLite });
-  const trapPins = createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite });
-  const turretUnits = createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite });
-  const tetherAuras = createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite });
+  const wallPortals = createWallPortalBuilders({ THREE, root, sh, SH, S, depthShared, isLite, cache: fxCache });
+  const trapPins = createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite, cache: fxCache });
+  const turretUnits = createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite, cache: fxCache });
+  const tetherAuras = createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite, cache: fxCache });
 
   // ---------- shared geometry / textures for champion attachments ----------
-  const bubbleGeo = new THREE.SphereGeometry(0.85, 14, 10);
-  const orbGeo = new THREE.SphereGeometry(0.11, 8, 6);
-  const geos = [bubbleGeo, orbGeo];
+  const bubbleGeo = fxCache.geo('obj:bubble:0.85,14,10', () => new THREE.SphereGeometry(0.85, 14, 10));
+  const orbGeo = fxCache.geo('obj:orb:0.11,8,6', () => new THREE.SphereGeometry(0.11, 8, 6));
+  const orbMat = (col) => fxCache.mat('obj:orbMat:' + col, () => new THREE.MeshBasicMaterial({ color: col, toneMapped: false }));
   const mkTex = (w, h, draw) => { const cv = document.createElement('canvas'); cv.width = w; cv.height = h; draw(cv.getContext('2d'), w, h); const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; return t; };
 
-  const addMat = (color, opacity, map) => new THREE.MeshBasicMaterial({ color, map: map || null, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+  const addMat = (color, opacity, map) => fxCache.trackMat(new THREE.MeshBasicMaterial({ color, map: map || null, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
   const makeBubbleMat = () => {
     if (atlas && atlas.noise) {
-      return createEnergyDomeMaterial(atlas.noise, {
+      return fxCache.trackMat(createEnergyDomeMaterial(atlas.noise, {
         depthShared,
         colorBase: '#123e4a',
         colorRim: '#6cffd6',
@@ -58,7 +166,7 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
         fresnelPower: 2.35,
         contactWidth: 0.55,
         hdrBoost: 1.35,
-      });
+      }));
     }
     return addMat(0x6cffd6, 0.22);
   };
@@ -80,9 +188,9 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
     if (mat.uniforms && mat.uniforms.uTime) mat.uniforms.uTime.value = t;
   };
   const pool = (make) => { const free = []; return { get: () => free.pop() || make(), put: (o) => { o.visible = false; free.push(o); }, free }; };
-  const orbs = pool(() => { const m = new THREE.Mesh(orbGeo, new THREE.MeshBasicMaterial({ color: 0x6cffd6, toneMapped: false })); m.renderOrder = 9; root.add(m); return m; });
+  const orbs = pool(() => { const m = new THREE.Mesh(orbGeo, orbMat(0x6cffd6)); m.renderOrder = 9; root.add(m); return m; });
   const bubbles = pool(() => { const m = new THREE.Mesh(bubbleGeo, makeBubbleMat()); m.renderOrder = 8; m.frustumCulled = false; root.add(m); return m; });
-  const sprites = pool(() => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: false, toneMapped: false })); s.renderOrder = 61; root.add(s); return s; });
+  const sprites = pool(() => { const s = new THREE.Sprite(fxCache.trackMat(new THREE.SpriteMaterial({ transparent: true, depthTest: false, toneMapped: false }))); s.renderOrder = 61; root.add(s); return s; });
   const glyphTex = new Map();
   function glyph(text, color, w = 192, h = 64, font = 'bold 40px "Segoe UI", Arial') {
     const k = text + '|' + color; let t = glyphTex.get(k);
@@ -414,7 +522,7 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
         }
         // Model kit:orbs:N
         r.orbN = Math.max(0, Math.min(3, parseInt(tags.orbs || '0', 10) || 0));
-        while (r.orbs.length < r.orbN) { const o = orbs.get(); o.material.color.set(0x6cffd6); o.scale.setScalar(1.0); o.visible = true; r.orbs.push(o); }
+        while (r.orbs.length < r.orbN) { const o = orbs.get(); o.material = orbMat(0x6cffd6); o.scale.setScalar(1.0); o.visible = true; r.orbs.push(o); }
         while (r.orbs.length > r.orbN) orbs.put(r.orbs.pop());
         // Brew kit:mix:...
         const ms = (tags.mix || '').slice(0, 3);
@@ -422,7 +530,7 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
           r.mixStr = ms;
           while (r.mixOrbs.length < ms.length) { const o = orbs.get(); o.scale.setScalar(0.9); o.visible = true; r.mixOrbs.push(o); }
           while (r.mixOrbs.length > ms.length) orbs.put(r.mixOrbs.pop());
-          for (let i = 0; i < ms.length; i++) r.mixOrbs[i].material.color.set(MIX_COLORS[ms[i]] ?? 0xffd27a);
+          for (let i = 0; i < ms.length; i++) r.mixOrbs[i].material = orbMat(MIX_COLORS[ms[i]] ?? 0xffd27a);
         }
         // Rush kit:pkg
         r.hasPkg = !!(tags.pkg && tags.pkg !== '0' && tags.pkg !== 'false');
@@ -622,7 +730,9 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
     onFx, cast, update, setQuality,
     getHeat: (oid) => heatOf.get(oid) || 0,
     get count() { return objs.size + live.size + shadowsLive.size + urec.size + marks.size; },
+    getCacheStats: () => fxCache.stats(),
     dispose() {
+      if (disposed) return;
       disposed = true;
       for (const r of [...objs.values()]) dropObj(r, false);
       for (const r of [...live.values()]) dropLive(r);
@@ -631,13 +741,13 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
       urec.clear(); heatOf.clear(); angOf.clear(); kickOf.clear();
       for (const r of crec.values()) dropChampRec(r);
       crec.clear(); marks.clear(); icons.length = 0;
+      orbs.free.length = 0; bubbles.free.length = 0; sprites.free.length = 0;
       wallPortals.dispose();
       trapPins.dispose();
       turretUnits.dispose();
       tetherAuras.dispose();
       for (const o of glyphTex.values()) o.dispose(); glyphTex.clear();
-      for (const g of geos) g.dispose();
-      root.traverse((o) => { if (o.material) { if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose()); else o.material.dispose(); } });
+      fxCache.dispose();
       scene.remove(root);
       if (edge && edge.parentNode) edge.parentNode.removeChild(edge);
       if (typeof window !== 'undefined' && window.__threeObjHeat === heatOf) delete window.__threeObjHeat;

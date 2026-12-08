@@ -5,7 +5,7 @@ import { createShapes, SH } from './shapes.js';
 import { createTelegraphs } from './telegraph.js';
 import { createObjects } from './objects.js'; // persistent kit objects + signature cast impact
 import { createSprites } from './sprites.js'; // per-skill 2D-parity flipbook sprites (gated off for upgraded skills)
-import { createKit, REGISTRY, resolveSkill, resolveSpell } from './skills/index.js'; // per-skill themed VFX
+import { createKit, resolveSkill, resolveSpell, preloadSkills } from './skills/index.js'; // per-skill themed VFX
 import { CHAMPIONS, parseKitTags } from '../../../shared/moba/champions.js'; // read-only: skill.pierce / champ colour / stance tags
 import { getSkillIdentity } from './identity.js';
 import { createTurretBurst } from './turret-burst.js';
@@ -133,6 +133,32 @@ export function createFx({
   const mix = (a, b) => (rngFn() < 0.5 ? a : b);
 
   const isSkillUpgraded = (champ, slot) => { const s = resolveSkill(champ, slot); return !!(s && s.upgraded); };
+  const preloadedSkills = new Set();
+  function preloadSkillsList(champIds) {
+    if (disposed || !champIds) return Promise.resolve([]);
+    const list = typeof champIds === 'string' ? [champIds] : champIds;
+    let missing = null;
+    for (const id of list) {
+      if (!id || preloadedSkills.has(id)) continue;
+      preloadedSkills.add(id);
+      if (!missing) missing = [];
+      missing.push(id);
+    }
+    return missing ? preloadSkills(missing) : Promise.resolve([]);
+  }
+  function preloadFromState(st) {
+    if (disposed || !st) return null;
+    let missing = null;
+    const collect = (c) => {
+      if (!c || !c.champ || preloadedSkills.has(c.champ)) return;
+      preloadedSkills.add(c.champ);
+      if (!missing) missing = [];
+      missing.push(c.champ);
+    };
+    if (st.champions && st.champions.forEach) st.champions.forEach(collect);
+    if (st.scores && st.scores.forEach) st.scores.forEach(collect);
+    return missing ? preloadSkills(missing) : null;
+  }
   const atlas = createVfxTextureAtlas(isLite || !!(Q && Q.pr <= 1.25));
   const vfxPool = createVfxPoolRegistry(root, atlas, depthShared || null, { mobile: isLite, lite: isLite, lodMode: Q.lodMode, maxActiveVfx: Q.maxActiveVfx, camera: cameraRef });
   const turretBurst = createTurretBurst(root);
@@ -811,6 +837,7 @@ export function createFx({
   function pollHp(dt) {
     hpAcc += dt; if (hpAcc < 0.1) return; hpAcc = 0;
     const st = source.state(); if (!st) return;
+    preloadFromState(st);
     const each = (m, fn) => { if (m && m.forEach) m.forEach(fn); };
     const seen = (e, key) => {
       if (!e || !fin(e.x, e.y, e.hp)) return;
@@ -920,7 +947,7 @@ export function createFx({
       const def = f.champ ? CHAMPIONS[f.champ] : null, st = f.champ ? ATK_STYLE[f.champ] : null;
       // ── 0. Upgraded AAA Champion Basic Attacks (from skills/<id>.js atk handler) ──
       // fromPos: world Vector3 (attacker weapon_tip socket); toPos / hitPos: world Vector3 (target chest socket)
-      const champAtk = f.champ && REGISTRY[f.champ] && REGISTRY[f.champ].atk;
+      const champAtk = f.champ ? resolveSkill(f.champ, 'atk') : null;
       if (champAtk && champAtk.upgraded) {
         kit.socketPos(a.f, 'weapon_tip', _atkFrom);
         kit.socketPos(a.t, 'chest', _atkTo);
@@ -1145,6 +1172,23 @@ export function createFx({
     vfxPool,
   };
 
+  // Preload active match champion skills immediately if state is already populated.
+  preloadFromState(source && typeof source.state === 'function' ? source.state() : null);
+
+  function warmup(gl, cam, wOpts = {}) {
+    if (disposed || !gl) return Promise.resolve(false);
+    const useLight = (wOpts && wOpts.light !== undefined) ? !!wOpts.light : isLite;
+    const targetRoot = useLight
+      ? vfxPool.poolGroup
+      : ((wOpts && wOpts.vfxRootGroup) || vfxTarget);
+    return vfxPool.warmup(gl, cam || cameraRef, {
+      ...wOpts,
+      scene: (wOpts && wOpts.scene) || rootScene || null,
+      light: useLight,
+      root: targetRoot,
+    });
+  }
+
   return {
     update(dtSec) {
       if (disposed) return;
@@ -1162,6 +1206,8 @@ export function createFx({
       }
       shake *= Math.max(0, 1 - dtSec * 9);
     },
+    preloadSkills: preloadSkillsList,
+    warmup,
     clickMark,
     pingWorld,
     seed,
@@ -1176,7 +1222,7 @@ export function createFx({
     setViewport(hPx, fov) { parts.setViewport(hPx, fov || (cameraRef && cameraRef.fov) || 40); },
     stats,
     dispose() {
-      disposed = true; for (const o of offs) { try { o(); } catch (_) { /* ignore */ } }
+      disposed = true; preloadedSkills.clear(); for (const o of offs) { try { o(); } catch (_) { /* ignore */ } }
       for (let i = 0; i < MAX_ATK_HITS; i++) { atkHits[i].active = false; atkHits[i].handler = null; atkHits[i].a = null; }
       bolts.length = 0; objs.length = 0; hpSeen.clear(); lvSeen.clear(); deadSeen.clear(); zones.length = 0; ccs.length = 0;
       for (const n of nums) root.remove(n.sp); for (const s of [...nums.map((n) => n.sp), ...numFree]) s.material.dispose(); nums.length = 0; numFree.length = 0;

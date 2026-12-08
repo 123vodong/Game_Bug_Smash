@@ -17,6 +17,65 @@ const OPEN_PORTAL_COL = 0x55efc4;
 const ALLY_PORTAL_COL = 0x39c2ff;
 const fin = Number.isFinite;
 
+function createLocalCache(THREE) {
+  const geoByKey = new Map();
+  const matByKey = new Map();
+  const geos = new Set();
+  const mats = new Set();
+  const texs = new Set();
+  return {
+    geo: (k, fn) => {
+      let g = geoByKey.get(k);
+      if (!g) { g = fn(); geoByKey.set(k, g); if (g) geos.add(g); }
+      return g;
+    },
+    mat: (k, fn) => {
+      let m = matByKey.get(k);
+      if (!m) { m = fn(); matByKey.set(k, m); if (m) mats.add(m); }
+      return m;
+    },
+    trackGeo: (g) => { if (g) geos.add(g); return g; },
+    trackMat: (m) => { if (m) mats.add(m); return m; },
+    trackTex: (t) => { if (t) texs.add(t); return t; },
+    createScratchPrimitives() {
+      const map = new Map();
+      const get = (k, make) => {
+        let g = map.get(k);
+        if (!g) {
+          const raw = make();
+          g = raw.index ? raw.toNonIndexed() : raw;
+          if (g !== raw) raw.dispose();
+          if (!g.attributes.normal) g.computeVertexNormals();
+          map.set(k, g);
+        }
+        return g;
+      };
+      const r = (v) => Math.round(v * 10000);
+      return {
+        box: (w, h, d) => get(`b:${r(w)},${r(h)},${r(d)}`, () => new THREE.BoxGeometry(w, h, d)),
+        cyl: (rt, rb, h, seg = 8, openEnded = false) =>
+          get(`c:${r(rt)},${r(rb)},${r(h)},${seg},${openEnded ? 1 : 0}`, () => new THREE.CylinderGeometry(rt, rb, h, seg, 1, openEnded)),
+        oct: (rad, detail = 0) => get(`o:${r(rad)},${detail}`, () => new THREE.OctahedronGeometry(rad, detail)),
+        torus: (R, tube, rSeg = 6, tSeg = 16, arc = Math.PI * 2) =>
+          get(`t:${r(R)},${r(tube)},${rSeg},${tSeg},${r(arc)}`, () => new THREE.TorusGeometry(R, tube, rSeg, tSeg, arc)),
+        plane: (w, h, ws = 1, hs = 1) => get(`p:${r(w)},${r(h)},${ws},${hs}`, () => new THREE.PlaneGeometry(w, h, ws, hs)),
+        ring: (ri, ro, seg = 12) => get(`r:${r(ri)},${r(ro)},${seg}`, () => new THREE.RingGeometry(ri, ro, seg)),
+        dispose() { for (const g of map.values()) g.dispose(); map.clear(); },
+      };
+    },
+    dispose() {
+      for (const g of geos) g.dispose();
+      for (const m of mats) m.dispose();
+      for (const t of texs) t.dispose();
+      geos.clear();
+      mats.clear();
+      texs.clear();
+      geoByKey.clear();
+      matByKey.clear();
+    },
+  };
+}
+
 export function createWallPortalBuilders({
   THREE,
   root,
@@ -25,9 +84,13 @@ export function createWallPortalBuilders({
   S = 0.01,
   depthShared = null,
   isLite = false,
+  cache = null,
 }) {
   let lite = Boolean(isLite);
   let disposed = false;
+
+  const ownCache = !cache;
+  const resCache = cache || createLocalCache(THREE);
 
   // Scratch math objects: zero per-frame heap allocations inside update().
   const _mat4 = new THREE.Matrix4();
@@ -38,21 +101,24 @@ export function createWallPortalBuilders({
   const _col = new THREE.Color();
 
   // Resource tracking for clean disposal & dynamic lite-mode swapping.
-  const ownedGeos = [];
-  const ownedMats = [];
-  const ownedTexs = [];
   const ownedRoots = [];
-  const swappables = []; // { mesh, hiMat, liteMat }
+  const swappables = []; // { mesh, hiMat, liteMat } | { mesh, pair }
   const activeRecs = new Set();
   const activePortals = new Set();
 
-  const trackGeo = (g) => { ownedGeos.push(g); return g; };
-  const trackMat = (m) => { ownedMats.push(m); return m; };
-  const trackTex = (t) => { if (t) ownedTexs.push(t); return t; };
+  const trackGeo = (g) => resCache.trackGeo(g);
+  const trackMat = (m) => resCache.trackMat(m);
+  const trackTex = (t) => resCache.trackTex(t);
 
   function registerSwap(mesh, hiMat, liteMat) {
     swappables.push({ mesh, hiMat, liteMat });
     mesh.material = lite ? liteMat : hiMat;
+    return mesh;
+  }
+
+  function registerSolidSwap(mesh, pair) {
+    swappables.push({ mesh, pair });
+    mesh.material = ensureSolidMat(pair, lite);
     return mesh;
   }
 
@@ -135,8 +201,11 @@ export function createWallPortalBuilders({
     return trackGeo(merged);
   }
 
+  // Init-time primitive cache shared across sculpted archetypes, disposed once geometries are merged.
+  const prim = resCache.createScratchPrimitives();
+
   function boxP(w, h, d, x, y, z, hex, rx = 0, ry = 0, rz = 0, ao = 0.22) {
-    const g = new THREE.BoxGeometry(w, h, d);
+    const g = prim.box(w, h, d).clone();
     if (rx) g.rotateX(rx);
     if (ry) g.rotateY(ry);
     if (rz) g.rotateZ(rz);
@@ -145,7 +214,7 @@ export function createWallPortalBuilders({
   }
 
   function cylP(rt, rb, h, seg, x, y, z, hex, rx = 0, ry = 0, rz = 0, openEnded = false, ao = 0.22) {
-    const g = new THREE.CylinderGeometry(rt, rb, h, seg, 1, openEnded);
+    const g = prim.cyl(rt, rb, h, seg, openEnded).clone();
     if (rx) g.rotateX(rx);
     if (ry) g.rotateY(ry);
     if (rz) g.rotateZ(rz);
@@ -154,7 +223,7 @@ export function createWallPortalBuilders({
   }
 
   function octP(r, sx, sy, sz, x, y, z, hex, ao = 0.16) {
-    const g = new THREE.OctahedronGeometry(r, 0);
+    const g = prim.oct(r, 0).clone();
     g.scale(sx, sy, sz);
     g.translate(x, y, z);
     return paintPart(g, hex, ao);
@@ -335,10 +404,10 @@ export function createWallPortalBuilders({
     g.fill();
   });
 
-  // ---------- Shared Solid Material Pairs (Standard <-> Lambert) ----------
+  // ---------- Shared Solid Material Pairs (Lazy Standard <-> Lambert) ----------
 
   function makeSolidMatPair({ metalness = 0.45, roughness = 0.42, emissive = 0x000000, emissiveIntensity = 0.0, map = null, vertexColors = true, side = THREE.FrontSide }) {
-    const hi = trackMat(new THREE.MeshStandardMaterial({
+    const hiOpts = {
       vertexColors,
       map,
       metalness,
@@ -346,15 +415,29 @@ export function createWallPortalBuilders({
       emissive,
       emissiveIntensity,
       side,
-    }));
-    const lo = trackMat(new THREE.MeshLambertMaterial({
+    };
+    const loOpts = {
       vertexColors,
       map,
       emissive,
       emissiveIntensity: emissiveIntensity * 0.8,
       side,
-    }));
-    return { hi, lo };
+    };
+    return {
+      hiOpts,
+      loOpts,
+      hi: lite ? null : trackMat(new THREE.MeshStandardMaterial(hiOpts)),
+      lo: lite ? trackMat(new THREE.MeshLambertMaterial(loOpts)) : null,
+    };
+  }
+
+  function ensureSolidMat(pair, useLite) {
+    if (useLite) {
+      if (!pair.lo) pair.lo = trackMat(new THREE.MeshLambertMaterial(pair.loOpts));
+      return pair.lo;
+    }
+    if (!pair.hi) pair.hi = trackMat(new THREE.MeshStandardMaterial(pair.hiOpts));
+    return pair.hi;
   }
 
   const brushedSteelPair = makeSolidMatPair({ metalness: 0.68, roughness: 0.32, emissive: 0x0e2230, emissiveIntensity: 0.18 });
@@ -800,8 +883,8 @@ export function createWallPortalBuilders({
     octP(0.048, 1, 1.2, 1, 0, 0.56, 0, 0x5fe3ff, 0.05),
   ]);
   const wireRibbonGeo = (() => {
-    const v = new THREE.PlaneGeometry(1, 0.56).translate(0, 0.34, 0).toNonIndexed();
-    const h = new THREE.PlaneGeometry(1, 0.42).rotateX(-Math.PI * 0.5).translate(0, 0.05, 0).toNonIndexed();
+    const v = prim.plane(1, 0.56).clone().translate(0, 0.34, 0);
+    const h = prim.plane(1, 0.42).clone().rotateX(-Math.PI * 0.5).translate(0, 0.05, 0);
     const merged = mergeGeometries([v, h], false);
     v.dispose();
     h.dispose();
@@ -818,8 +901,8 @@ export function createWallPortalBuilders({
     boxP(0.10, 0.07, 0.10, -0.04, 1.36, 0, 0xff4f5f, 0, 0, 0, 0.04), // red alert beacon
   ]);
   const firewallCurbGeo = (() => {
-    const curb = new THREE.BoxGeometry(1, 0.14, 0.24).translate(0, 0.07, 0).toNonIndexed();
-    const beam = new THREE.BoxGeometry(1, 0.09, 0.16).translate(0, 1.24, 0).toNonIndexed();
+    const curb = prim.box(1, 0.14, 0.24).clone().translate(0, 0.07, 0);
+    const beam = prim.box(1, 0.09, 0.16).clone().translate(0, 1.24, 0);
     const merged = mergeGeometries([curb, beam], false);
     curb.dispose();
     beam.dispose();
@@ -830,7 +913,7 @@ export function createWallPortalBuilders({
   // 5. stack.E — Database Server Gateway Arch geometries.
   const stackArchGeo = mergePainted([
     (() => {
-      const g = new THREE.TorusGeometry(0.68, 0.082, 5, 12, Math.PI);
+      const g = prim.torus(0.68, 0.082, 5, 12, Math.PI).clone();
       g.translate(0, 0.52, 0);
       return paintPart(g, 0xc2cfde, 0.22);
     })(),
@@ -843,12 +926,12 @@ export function createWallPortalBuilders({
   ]);
   const stackCoreGeo = trackGeo(new THREE.CircleGeometry(0.62, 16).translate(0, 0.62, 0));
   const stackRingGeo = (() => {
-    const ring = new THREE.RingGeometry(0.68, 0.78, 12).rotateX(-Math.PI * 0.5).translate(0, 0.05, 0).toNonIndexed();
+    const ring = prim.ring(0.68, 0.78, 12).clone().rotateX(-Math.PI * 0.5).translate(0, 0.05, 0);
     if (ring.attributes.uv) ring.deleteAttribute('uv');
-    const t1 = new THREE.BoxGeometry(0.16, 0.02, 0.06).translate(0.78, 0.055, 0).toNonIndexed();
-    const t2 = new THREE.BoxGeometry(0.16, 0.02, 0.06).translate(-0.78, 0.055, 0).toNonIndexed();
-    const t3 = new THREE.BoxGeometry(0.06, 0.02, 0.16).translate(0, 0.055, 0.78).toNonIndexed();
-    const t4 = new THREE.BoxGeometry(0.06, 0.02, 0.16).translate(0, 0.055, -0.78).toNonIndexed();
+    const t1 = prim.box(0.16, 0.02, 0.06).clone().translate(0.78, 0.055, 0);
+    const t2 = prim.box(0.16, 0.02, 0.06).clone().translate(-0.78, 0.055, 0);
+    const t3 = prim.box(0.06, 0.02, 0.16).clone().translate(0, 0.055, 0.78);
+    const t4 = prim.box(0.06, 0.02, 0.16).clone().translate(0, 0.055, -0.78);
     for (const part of [t1, t2, t3, t4]) if (part.attributes.uv) part.deleteAttribute('uv');
     const merged = mergeGeometries([ring, t1, t2, t3, t4], false);
     ring.dispose(); t1.dispose(); t2.dispose(); t3.dispose(); t4.dispose();
@@ -866,7 +949,7 @@ export function createWallPortalBuilders({
       const cx = Math.cos(a);
       const cz = Math.sin(a);
       // Angled Wi-Fi blade antenna tilted outward.
-      const blade = new THREE.BoxGeometry(0.065, 0.78, 0.14);
+      const blade = prim.box(0.065, 0.78, 0.14).clone();
       blade.translate(0, 0.39, 0);
       blade.rotateZ(-0.24);
       blade.rotateY(-a);
@@ -966,7 +1049,7 @@ export function createWallPortalBuilders({
   })();
   const roadmapCalRingGeo = mergePainted([
     (() => {
-      const g = new THREE.RingGeometry(0.66, 0.74, 16);
+      const g = prim.ring(0.66, 0.74, 16).clone();
       g.rotateX(-Math.PI * 0.5);
       g.translate(0, 0.045, 0);
       return paintPart(g, 0x4ca6ff, 0.06);
@@ -976,15 +1059,17 @@ export function createWallPortalBuilders({
     boxP(0.06, 0.03, 0.16, 0, 0.055, 0.74, 0xf2c14e, 0, 0, 0, 0.05),
     boxP(0.06, 0.03, 0.16, 0, 0.055, -0.74, 0xf2c14e, 0, 0, 0, 0.05),
   ]);
+  // All init-time merged wall/portal geometries are built; release scratch templates immediately.
+  prim.dispose();
 
   // ---------- Pooled Archetype Factories ----------
 
   const pools = {
     pixel_wall: makePool(() => {
       const group = new THREE.Group();
-      const pylons = registerSwap(new THREE.InstancedMesh(pixelPylonGeo, brushedSteelPair.hi, 2), brushedSteelPair.hi, brushedSteelPair.lo);
+      const pylons = registerSolidSwap(new THREE.InstancedMesh(pixelPylonGeo, ensureSolidMat(brushedSteelPair, lite), 2), brushedSteelPair);
       pylons.frustumCulled = false;
-      const handles = registerSwap(new THREE.InstancedMesh(pixelHandleGeo, glowHandlePair.hi, 3), glowHandlePair.hi, glowHandlePair.lo);
+      const handles = registerSolidSwap(new THREE.InstancedMesh(pixelHandleGeo, ensureSolidMat(glowHandlePair, lite), 3), glowHandlePair);
       handles.frustumCulled = false;
       const hiCurtain = makePixelCurtainMat();
       const liteCurtain = trackMat(new THREE.MeshBasicMaterial({
@@ -1009,9 +1094,9 @@ export function createWallPortalBuilders({
 
     model_barrier: makePool(() => {
       const group = new THREE.Group();
-      const trees = registerSwap(new THREE.InstancedMesh(decisionTreeGeo, dataTreePair.hi, 5), dataTreePair.hi, dataTreePair.lo);
+      const trees = registerSolidSwap(new THREE.InstancedMesh(decisionTreeGeo, ensureSolidMat(dataTreePair, lite), 5), dataTreePair);
       trees.frustumCulled = false;
-      const struts = registerSwap(new THREE.Mesh(neuralStrutsGeo, neuralStrutPair.hi), neuralStrutPair.hi, neuralStrutPair.lo);
+      const struts = registerSolidSwap(new THREE.Mesh(neuralStrutsGeo, ensureSolidMat(neuralStrutPair, lite)), neuralStrutPair);
       struts.frustumCulled = false;
       const hiRoot = makeTreeRootMat();
       const liteRoot = trackMat(new THREE.MeshBasicMaterial({
@@ -1036,9 +1121,9 @@ export function createWallPortalBuilders({
 
     wire_guide: makePool(() => {
       const group = new THREE.Group();
-      const calipers = registerSwap(new THREE.InstancedMesh(wireCaliperGeo, wireSteelPair.hi, 2), wireSteelPair.hi, wireSteelPair.lo);
+      const calipers = registerSolidSwap(new THREE.InstancedMesh(wireCaliperGeo, ensureSolidMat(wireSteelPair, lite), 2), wireSteelPair);
       calipers.frustumCulled = false;
-      const notches = registerSwap(new THREE.InstancedMesh(wireNotchGeo, wireSteelPair.hi, 7), wireSteelPair.hi, wireSteelPair.lo);
+      const notches = registerSolidSwap(new THREE.InstancedMesh(wireNotchGeo, ensureSolidMat(wireSteelPair, lite), 7), wireSteelPair);
       notches.frustumCulled = false;
       const hiRibbon = makeWireRibbonMat();
       const liteRibbon = trackMat(new THREE.MeshBasicMaterial({
@@ -1063,9 +1148,9 @@ export function createWallPortalBuilders({
 
     mod_firewall: makePool(() => {
       const group = new THREE.Group();
-      const pylons = registerSwap(new THREE.InstancedMesh(firewallPylonGeo, obsidianArmorPair.hi, 2), obsidianArmorPair.hi, obsidianArmorPair.lo);
+      const pylons = registerSolidSwap(new THREE.InstancedMesh(firewallPylonGeo, ensureSolidMat(obsidianArmorPair, lite), 2), obsidianArmorPair);
       pylons.frustumCulled = false;
-      const curb = registerSwap(new THREE.Mesh(firewallCurbGeo, hazardCurbPair.hi), hazardCurbPair.hi, hazardCurbPair.lo);
+      const curb = registerSolidSwap(new THREE.Mesh(firewallCurbGeo, ensureSolidMat(hazardCurbPair, lite)), hazardCurbPair);
       curb.frustumCulled = false;
       const hiHex = makeFirewallHexMat();
       const liteHex = trackMat(new THREE.MeshBasicMaterial({
@@ -1090,7 +1175,7 @@ export function createWallPortalBuilders({
 
     stack_portal: makePool(() => {
       const group = new THREE.Group();
-      const arch = registerSwap(new THREE.Mesh(stackArchGeo, brushedSteelPair.hi), brushedSteelPair.hi, brushedSteelPair.lo);
+      const arch = registerSolidSwap(new THREE.Mesh(stackArchGeo, ensureSolidMat(brushedSteelPair, lite)), brushedSteelPair);
       const hiCore = makeSqlCoreMat();
       const liteCore = trackMat(new THREE.MeshBasicMaterial({
         map: sqlLiteTex,
@@ -1124,7 +1209,7 @@ export function createWallPortalBuilders({
 
     router_portal: makePool(() => {
       const group = new THREE.Group();
-      const chassis = registerSwap(new THREE.Mesh(routerChassisGeo, routerChassisPair.hi), routerChassisPair.hi, routerChassisPair.lo);
+      const chassis = registerSolidSwap(new THREE.Mesh(routerChassisGeo, ensureSolidMat(routerChassisPair, lite)), routerChassisPair);
       const waveMat = trackMat(new THREE.MeshBasicMaterial({
         color: OPEN_PORTAL_COL,
         transparent: true,
@@ -1159,10 +1244,10 @@ export function createWallPortalBuilders({
 
     indie_beacon: makePool(() => {
       const group = new THREE.Group();
-      const plinth = registerSwap(new THREE.Mesh(indiePlinthGeo, floppyPair.hi), floppyPair.hi, floppyPair.lo);
-      const floppy = registerSwap(new THREE.Mesh(indieFloppyGeo, floppyPair.hi), floppyPair.hi, floppyPair.lo);
+      const plinth = registerSolidSwap(new THREE.Mesh(indiePlinthGeo, ensureSolidMat(floppyPair, lite)), floppyPair);
+      const floppy = registerSolidSwap(new THREE.Mesh(indieFloppyGeo, ensureSolidMat(floppyPair, lite)), floppyPair);
       floppy.position.y = 0.86;
-      const sparkles = registerSwap(new THREE.InstancedMesh(indieSparkleGeo, sparklePair.hi, 3), sparklePair.hi, sparklePair.lo);
+      const sparkles = registerSolidSwap(new THREE.InstancedMesh(indieSparkleGeo, ensureSolidMat(sparklePair, lite), 3), sparklePair);
       sparkles.frustumCulled = false;
       group.add(plinth, floppy, sparkles);
       group.visible = false;
@@ -1173,15 +1258,15 @@ export function createWallPortalBuilders({
 
     roadmap_beacon: makePool(() => {
       const group = new THREE.Group();
-      const obelisk = registerSwap(new THREE.Mesh(roadmapObeliskGeo, obeliskPair.hi), obeliskPair.hi, obeliskPair.lo);
+      const obelisk = registerSolidSwap(new THREE.Mesh(roadmapObeliskGeo, ensureSolidMat(obeliskPair, lite)), obeliskPair);
       const hiFlag = makeFlagMat();
-      const liteFlag = trackMat(new THREE.MeshBasicMaterial({
+      const liteFlag = resCache.mat('wp:roadmapLiteFlag', () => new THREE.MeshBasicMaterial({
         map: flagLiteTex,
         side: THREE.DoubleSide,
       }));
       const flag = registerSwap(new THREE.Mesh(roadmapFlagGeo, hiFlag), hiFlag, liteFlag);
       flag.position.set(0.08, 1.28, 0);
-      const calRing = registerSwap(new THREE.Mesh(roadmapCalRingGeo, obeliskPair.hi), obeliskPair.hi, obeliskPair.lo);
+      const calRing = registerSolidSwap(new THREE.Mesh(roadmapCalRingGeo, ensureSolidMat(obeliskPair, lite)), obeliskPair);
       group.add(obelisk, flag, calRing);
       group.visible = false;
       root.add(group);
@@ -1742,7 +1827,9 @@ export function createWallPortalBuilders({
     lite = next;
     for (let i = 0; i < swappables.length; i++) {
       const entry = swappables[i];
-      entry.mesh.material = lite ? entry.liteMat : entry.hiMat;
+      entry.mesh.material = entry.pair
+        ? ensureSolidMat(entry.pair, lite)
+        : (lite ? entry.liteMat : entry.hiMat);
     }
   }
 
@@ -1757,13 +1844,11 @@ export function createWallPortalBuilders({
       if (g.parent) g.parent.remove(g);
     }
     ownedRoots.length = 0;
-    for (let i = 0; i < ownedGeos.length; i++) ownedGeos[i].dispose();
-    ownedGeos.length = 0;
-    for (let i = 0; i < ownedMats.length; i++) ownedMats[i].dispose();
-    ownedMats.length = 0;
-    for (let i = 0; i < ownedTexs.length; i++) ownedTexs[i].dispose();
-    ownedTexs.length = 0;
     swappables.length = 0;
+    for (const k in pools) pools[k].free.length = 0;
+    stackLinkPool.free.length = 0;
+    routerLinkPool.free.length = 0;
+    if (ownCache) resCache.dispose();
   }
 
   return {

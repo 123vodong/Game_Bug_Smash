@@ -9,13 +9,133 @@ import { S, TEAM_COL } from '../world/ground.js';
 import { gearGeometryPBR, gearMaterials } from './gear.js';
 import { ProcRig, getChampionProfile, disposeProc } from './proc.js';
 
-// Register all 36 bespoke sculpted champion profiles across Batches 1-6.
-import './champions-b1.js';
-import './champions-b2.js';
-import './champions-b3.js';
-import './champions-b4.js';
-import './champions-b5.js';
-import './champions-b6.js';
+// Lazy-load bespoke sculpted champion profiles across Batches 1-6 on demand.
+export const CHAMP_BATCH = Object.freeze({
+  // Batch 1
+  pixel: './champions-b1.js',
+  stack: './champions-b1.js',
+  ops: './champions-b1.js',
+  tester: './champions-b1.js',
+  zero: './champions-b1.js',
+  model: './champions-b1.js',
+  // Batch 2
+  guard: './champions-b2.js',
+  cleaner: './champions-b2.js',
+  courier: './champions-b2.js',
+  embedded: './champions-b2.js',
+  dev: './champions-b2.js',
+  appdev: './champions-b2.js',
+  // Batch 3
+  sprint: './champions-b3.js',
+  cache: './champions-b3.js',
+  hr: './champions-b3.js',
+  lint: './champions-b3.js',
+  barista: './champions-b3.js',
+  oncall: './champions-b3.js',
+  // Batch 4
+  lex: './champions-b4.js',
+  closer: './champions-b4.js',
+  growth: './champions-b4.js',
+  wire: './champions-b4.js',
+  indie: './champions-b4.js',
+  mod: './champions-b4.js',
+  // Batch 5
+  ledger: './champions-b5.js',
+  roadmap: './champions-b5.js',
+  recruiter: './champions-b5.js',
+  arch: './champions-b5.js',
+  cloudy: './champions-b5.js',
+  router: './champions-b5.js',
+  // Batch 6
+  em: './champions-b6.js',
+  cabler: './champions-b6.js',
+  viral: './champions-b6.js',
+  clip: './champions-b6.js',
+  ticket: './champions-b6.js',
+  aide: './champions-b6.js',
+});
+
+const BATCH_LOADERS = Object.freeze({
+  './champions-b1.js': () => import('./champions-b1.js'),
+  './champions-b2.js': () => import('./champions-b2.js'),
+  './champions-b3.js': () => import('./champions-b3.js'),
+  './champions-b4.js': () => import('./champions-b4.js'),
+  './champions-b5.js': () => import('./champions-b5.js'),
+  './champions-b6.js': () => import('./champions-b6.js'),
+});
+
+const _batchPromises = new Map();
+const _loadedBatches = new Set();
+
+function resolveBatchPath(champId) {
+  if (typeof champId !== 'string') return null;
+  return Object.prototype.hasOwnProperty.call(CHAMP_BATCH, champId) ? CHAMP_BATCH[champId] : null;
+}
+
+/**
+ * Returns true if the bespoke sculpted profile (or its batch module) for champId is loaded.
+ */
+export function isChampionBatchLoaded(champId) {
+  if (!champId) return false;
+  if (getChampionProfile(champId)) return true;
+  const batch = resolveBatchPath(champId);
+  return !!(batch && _loadedBatches.has(batch));
+}
+
+/**
+ * Lazily load the champions-bN.js batch registering champId's bespoke ProcRig profile.
+ * Idempotent and deduplicated per batch file; resolves true on load or false on unknown id / error.
+ */
+export function ensureChampionBatch(champId) {
+  const batch = resolveBatchPath(champId);
+  if (!batch) return Promise.resolve(false);
+  if (getChampionProfile(champId)) {
+    _loadedBatches.add(batch);
+    return Promise.resolve(true);
+  }
+  if (_loadedBatches.has(batch)) return Promise.resolve(true);
+  const existing = _batchPromises.get(batch);
+  if (existing) return existing;
+
+  const p = BATCH_LOADERS[batch]()
+    .then(() => {
+      _loadedBatches.add(batch);
+      return true;
+    })
+    .catch((err) => {
+      _batchPromises.delete(batch);
+      console.warn('[champions] lazy batch load failed:', batch, err);
+      return false;
+    });
+
+  _batchPromises.set(batch, p);
+  return p;
+}
+
+/**
+ * Deduplicated batch preload for an iterable of champion ids (or a single id).
+ * Only loads the distinct champions-bN.js batches required for the requested champions.
+ */
+export function preloadChampionModels(champIds) {
+  if (!champIds) return Promise.resolve([]);
+  const iterable = typeof champIds === 'string' ? [champIds] : champIds;
+  const seenBatches = new Set();
+  const tasks = [];
+  for (const id of iterable) {
+    const batch = resolveBatchPath(id);
+    if (!batch || seenBatches.has(batch)) continue;
+    seenBatches.add(batch);
+    tasks.push(ensureChampionBatch(id));
+  }
+  return tasks.length ? Promise.all(tasks) : Promise.resolve([]);
+}
+
+/**
+ * Preload all 6 champion model batches (intended for lab/audit tools).
+ */
+export function preloadAllChampionModels() {
+  return preloadChampionModels(['pixel', 'guard', 'sprint', 'lex', 'ledger', 'em']);
+}
 
 export { disposeProc };
 
@@ -374,10 +494,12 @@ if (uRimIntensity > 0.001) {
 }
 
 /**
- * Resolve champion model bundle immediately: all 36 champions use sculpted procedural ProcRig
- * profiles registered in champions-b1..b6.js with zero external KayKit GLB downloads.
+ * Resolve champion model bundle: all 36 champions use sculpted procedural ProcRig
+ * profiles lazy-loaded via champions-b1..b6.js with zero external KayKit GLB downloads.
+ * When champIds is provided, preloads only the batches needed for those champions.
  */
-export async function loadChampionModels() {
+export async function loadChampionModels(champIds = null) {
+  if (champIds) await preloadChampionModels(champIds);
   return { base: {}, gray: {}, clips: [], procedural: true };
 }
 
@@ -418,13 +540,6 @@ export class ChampView {
     parent.add(this.root);
     this.champ = c.champ;
 
-    const look = def.look || {};
-    const pal = look.palette || [0xffffff, 0xffffff];
-    const profile = getChampionProfile(c.champ);
-    this._hasCustomProfile = !!profile;
-    const [hs, ws] = ROLE_SIZE[def.role] || [CHAMP_SCALE, 1];
-    const [kh, kw] = (profile && Array.isArray(profile.scale)) ? profile.scale : (SIZE_K[c.champ] || [1, 1]);
-    const archHint = (profile && profile.archetype) || (LOOK[c.champ] && LOOK[c.champ][0]) || 'A2_STRIKER';
     const initLite = !!(models && models.lite);
     const initRM = !!(models && models.reducedMotion);
 
@@ -433,19 +548,13 @@ export class ChampView {
     this._lite = initLite;
     this._reducedMotion = initRM;
     this._culled = false;
+    this._disposed = false;
+    this._batchUpgradePending = false;
+    this._hasCustomProfile = false;
+    this.rig = null;
+    this.model = null;
+    this.sockets = null;
 
-    // Route all champions through the sculpted non-boxy ProcRig.
-    this.rig = new ProcRig(c.champ, archHint, pal, '', { lite: initLite, reducedMotion: initRM });
-    this.model = this.rig.model;
-    this._collectRigMats();
-    const bones = this.rig.bones;
-
-    const CK = 0.8;
-    this.model.scale.set(CK * hs * ws * kw, CK * hs * kh, CK * hs * ws * kw);
-    this.model.position.set(0, 0, 0); // Ground-pinned at y = 0.
-    this.root.add(this.model);
-
-    // Bind built-in ProcRig rim uniforms or patch standard PBR materials (skip MeshLambertMaterial / lite).
     this._rimUniforms = {
       uRimColor: { value: new THREE.Color(0xffffff) },
       uRimIntensity: { value: 0.0 },
@@ -453,93 +562,11 @@ export class ChampView {
     this.rimT = 0;
     this.rimDur = 0;
     this.rimPeak = 0;
-    for (let i = 0; i < this.mats.length; i++) {
-      patchChampRim(this.mats[i], this._rimUniforms, initLite);
-    }
-    if (initLite) {
-      this._setShadowCasting(false);
-    }
 
-    // Unified 6-socket API contract.
-    this.sockets = {
-      head: bones.head || null,
-      chest: bones.chest || null,
-      hand_r: bones['handslot.r'] || null,
-      hand_l: bones['handslot.l'] || null,
-      feet: bones.feet || this.root,
-      weapon_tip: bones.weapon_tip || null,
-    };
-
-    // Only attach fallback gear.js meshes for unregistered custom champions (never double-attach on bespoke profiles).
     this.propMesh = null;
     this._propBasePos = null;
     this._propBaseRot = null;
     this._propAnim = { kind: '', t: 0, dur: 0 };
-    if (!this._hasCustomProfile) {
-      const gMats = gearMaterials();
-      for (const [slot, boneKey] of [['hat', 'head'], ['prop', 'handslot.r'], ['outfit', 'chest']]) {
-        const bone = bones[boneKey];
-        if (!bone) continue;
-        const geo = gearGeometryPBR(c.champ, look, slot);
-        if (!geo) continue;
-        const mesh = new THREE.Mesh(geo, gMats);
-        mesh.castShadow = !initLite;
-        mesh.frustumCulled = false;
-        bone.add(mesh);
-        this.own.push(mesh);
-        if (slot === 'prop') {
-          this.propMesh = mesh;
-          this._propBasePos = mesh.position.clone();
-          this._propBaseRot = mesh.rotation.clone();
-          const tip = new THREE.Object3D();
-          tip.name = 'weapon_tip';
-          computeLocalTip(mesh, _tmpTip, 0, 0, 0.55);
-          tip.position.copy(_tmpTip);
-          mesh.add(tip);
-          this.sockets.weapon_tip = tip;
-        }
-      }
-      if (look.vehicle) {
-        const vGeo = gearGeometryPBR(c.champ, look, 'vehicle');
-        if (vGeo) {
-          const v = new THREE.Mesh(vGeo, gMats);
-          v.frustumCulled = false;
-          this.rig.vehicle.add(v);
-          this.own.push(v);
-        }
-      }
-    }
-
-    // Grounded soft contact shadow disc at y = 0.012 + team identification ring at y = 0.03.
-    const shTex = getSharedShadowTex();
-    this.shadowDisc = new THREE.Mesh(
-      getSharedShadowGeo(),
-      new THREE.MeshBasicMaterial({
-        map: shTex,
-        color: 0x060a12,
-        transparent: true,
-        opacity: shTex ? 0.72 : 0.32,
-        depthWrite: false,
-        toneMapped: false,
-      })
-    );
-    this.shadowDisc.position.y = 0.012;
-    this.shadowDisc.renderOrder = 1;
-    this.shadowDisc.visible = !initLite;
-    this.root.add(this.shadowDisc);
-
-    this.ring = new THREE.Mesh(
-      getSharedRingGeo(),
-      new THREE.MeshBasicMaterial({
-        color: TEAM_COL[c.team] || TEAM_COL.neutral,
-        transparent: true,
-        opacity: 0.9,
-        depthWrite: false,
-        toneMapped: false,
-      })
-    );
-    this.ring.position.y = 0.03;
-    this.root.add(this.ring);
 
     this.mixer = null;
     this.clips = null;
@@ -579,7 +606,7 @@ export class ChampView {
     // Player-equipped store cosmetic hat override (floating vector badge; never doubles default hat geometry).
     this._hatId = '';
     this.hatSprite = null;
-    this._hatY = THREE.MathUtils.clamp(1.44 * (hs / CHAMP_SCALE) * kh, 1.28, 1.66);
+    this._hatY = 1.44;
 
     this.px = Number.isFinite(c.x) ? c.x : 0;
     this.py = Number.isFinite(c.y) ? c.y : 0;
@@ -590,7 +617,201 @@ export class ChampView {
     this.seq = c.action_seq || 0;
     this.team = c.team;
 
+    // Build initial ProcRig (bespoke sculpted profile if loaded, else fallback archetype rig).
+    this._mountRig();
+
+    // Grounded soft contact shadow disc at y = 0.012 + team identification ring at y = 0.03.
+    const shTex = getSharedShadowTex();
+    this.shadowDisc = new THREE.Mesh(
+      getSharedShadowGeo(),
+      new THREE.MeshBasicMaterial({
+        map: shTex,
+        color: 0x060a12,
+        transparent: true,
+        opacity: shTex ? 0.72 : 0.32,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    this.shadowDisc.position.y = 0.012;
+    this.shadowDisc.renderOrder = 1;
+    this.shadowDisc.visible = !initLite;
+    this.root.add(this.shadowDisc);
+
+    this.ring = new THREE.Mesh(
+      getSharedRingGeo(),
+      new THREE.MeshBasicMaterial({
+        color: TEAM_COL[c.team] || TEAM_COL.neutral,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    this.ring.position.y = 0.03;
+    this.root.add(this.ring);
+
     this.play('Idle', 0);
+
+    // If the bespoke champion batch has not finished loading yet (e.g., Practice swap),
+    // trigger its lazy load and upgrade the rig in-place once registered.
+    if (!this._hasCustomProfile && resolveBatchPath(this.champ)) {
+      this._batchUpgradePending = true;
+      ensureChampionBatch(this.champ).then((loaded) => {
+        this._batchUpgradePending = false;
+        if (!loaded || this._disposed || this._hasCustomProfile) return;
+        if (getChampionProfile(this.champ)) {
+          this.rebuildRig();
+        }
+      });
+    }
+  }
+
+  _teardownRig() {
+    for (let i = 0; i < this.own.length; i++) {
+      const g = this.own[i];
+      if (g.parent) g.parent.remove(g);
+    }
+    this.own.length = 0;
+    this.propMesh = null;
+    this._propBasePos = null;
+    this._propBaseRot = null;
+    this._propAnim.kind = '';
+    this._propAnim.t = 0;
+    this._propAnim.dur = 0;
+    if (this.model && this.model.parent) {
+      this.model.parent.remove(this.model);
+    }
+    if (this.rig) {
+      this.rig.dispose(); // disposes per-instance PBR/lite materials; shared geometries live in proc cache
+      this.rig = null;
+    }
+    this.model = null;
+    this.mats.length = 0;
+  }
+
+  _mountRig() {
+    const def = this.def;
+    const look = def.look || {};
+    const pal = look.palette || [0xffffff, 0xffffff];
+    const profile = getChampionProfile(this.champ);
+    this._hasCustomProfile = !!profile;
+    const [hs, ws] = ROLE_SIZE[def.role] || [CHAMP_SCALE, 1];
+    const [kh, kw] = (profile && Array.isArray(profile.scale)) ? profile.scale : (SIZE_K[this.champ] || [1, 1]);
+    const archHint = (profile && profile.archetype) || (LOOK[this.champ] && LOOK[this.champ][0]) || 'A2_STRIKER';
+
+    // Route all champions through the sculpted non-boxy ProcRig.
+    this.rig = new ProcRig(this.champ, archHint, pal, '', { lite: this._lite, reducedMotion: this._reducedMotion });
+    this.model = this.rig.model;
+    this.mats.length = 0;
+    this._collectRigMats();
+    const bones = this.rig.bones;
+
+    const CK = 0.8;
+    this.model.scale.set(CK * hs * ws * kw, CK * hs * kh, CK * hs * ws * kw);
+    this.model.position.set(0, 0, 0); // Ground-pinned at y = 0.
+    this.model.rotation.y = this.yaw;
+    this.root.add(this.model);
+
+    // Bind built-in ProcRig rim uniforms or patch standard PBR materials (skip MeshLambertMaterial / lite).
+    for (let i = 0; i < this.mats.length; i++) {
+      patchChampRim(this.mats[i], this._rimUniforms, this._lite);
+    }
+    if (this._lite) {
+      this._setShadowCasting(false);
+    }
+
+    // Unified 6-socket API contract.
+    this.sockets = {
+      head: bones.head || null,
+      chest: bones.chest || null,
+      hand_r: bones['handslot.r'] || null,
+      hand_l: bones['handslot.l'] || null,
+      feet: bones.feet || this.root,
+      weapon_tip: bones.weapon_tip || null,
+    };
+
+    // Only attach fallback gear.js meshes when the bespoke batch is not loaded yet (never double-attach).
+    if (!this._hasCustomProfile) {
+      const gMats = gearMaterials();
+      for (const [slot, boneKey] of [['hat', 'head'], ['prop', 'handslot.r'], ['outfit', 'chest']]) {
+        const bone = bones[boneKey];
+        if (!bone) continue;
+        const geo = gearGeometryPBR(this.champ, look, slot);
+        if (!geo) continue;
+        const mesh = new THREE.Mesh(geo, gMats);
+        mesh.castShadow = !this._lite;
+        mesh.frustumCulled = false;
+        bone.add(mesh);
+        this.own.push(mesh);
+        if (slot === 'prop') {
+          this.propMesh = mesh;
+          this._propBasePos = mesh.position.clone();
+          this._propBaseRot = mesh.rotation.clone();
+          const tip = new THREE.Object3D();
+          tip.name = 'weapon_tip';
+          computeLocalTip(mesh, _tmpTip, 0, 0, 0.55);
+          tip.position.copy(_tmpTip);
+          mesh.add(tip);
+          this.sockets.weapon_tip = tip;
+        }
+      }
+      if (look.vehicle) {
+        const vGeo = gearGeometryPBR(this.champ, look, 'vehicle');
+        if (vGeo) {
+          const v = new THREE.Mesh(vGeo, gMats);
+          v.frustumCulled = false;
+          this.rig.vehicle.add(v);
+          this.own.push(v);
+        }
+      }
+    }
+
+    this._hatY = THREE.MathUtils.clamp(1.44 * (hs / CHAMP_SCALE) * kh, 1.28, 1.66);
+    if (this.hatSprite) {
+      this.hatSprite.position.set(0, this._hatY, 0);
+    }
+  }
+
+  /**
+   * Rebuilds the ProcRig in-place once a lazy champion batch finishes loading,
+   * preserving yaw, stance, translucency, rim pulse, emissive tint, and locomotion mode.
+   */
+  rebuildRig() {
+    if (this._disposed) return false;
+    const prevRimColHex = this._rimUniforms.uRimColor.value.getHex();
+    const prevRimInt = this._rimUniforms.uRimIntensity.value;
+    const prevMode = (this.rig && this.rig.mode) || (this.dead ? 'Death_A' : (this.moving ? 'Running_A' : 'Idle'));
+
+    this._teardownRig();
+    this._rimUniforms = {
+      uRimColor: { value: new THREE.Color(prevRimColHex) },
+      uRimIntensity: { value: prevRimInt },
+    };
+    this._mountRig();
+    this._rimUniforms.uRimColor.value.setHex(prevRimColHex);
+    this._rimUniforms.uRimIntensity.value = prevRimInt;
+
+    if (this._stanceInited && this.rig) {
+      this.rig.setStance(this._stanceKey, { flourish: false });
+    }
+    if (this._alpha < 1) {
+      for (let i = 0; i < this.mats.length; i++) {
+        const m = this.mats[i];
+        m.transparent = true;
+        m.opacity = this._alpha;
+        m.depthWrite = false;
+        m.needsUpdate = true;
+      }
+    }
+    if (this.flashT <= 0) {
+      this._applyBaseEmissive();
+    }
+    if (this.rig) {
+      this.rig.mode = prevMode;
+      this.rig.update(0, this.speed, this.dead, this._animCtx);
+    }
+    return this._hasCustomProfile;
   }
 
   action() {
@@ -877,6 +1098,9 @@ export class ChampView {
   }
 
   update(c, dt, srvNowArg) {
+    if (!this._hasCustomProfile && getChampionProfile(this.champ)) {
+      this.rebuildRig();
+    }
     const dx = c.x - this.px;
     const dy = c.y - this.py;
     const d = Math.hypot(dx, dy);
@@ -1121,13 +1345,9 @@ export class ChampView {
   }
 
   dispose() {
+    this._disposed = true;
     if (this.mixer) this.mixer.stopAllAction();
-    if (this.rig) this.rig.dispose(); // disposes all 3 PBR role materials; shared geometries live in proc cache
-    for (let i = 0; i < this.own.length; i++) {
-      const g = this.own[i];
-      if (g.parent) g.parent.remove(g);
-    }
-    this.own.length = 0;
+    this._teardownRig();
     this.ring.material.dispose();
     this.shadowDisc.material.dispose();
     if (this.hatSprite) {

@@ -23,7 +23,8 @@ function resolveChampId(ownerChamp, m) {
 
 /**
  * Merge an array of positioned/rotated/scaled primitive BufferGeometries with baked vertex colors
- * into a single non-indexed BufferGeometry (init-time only, disposes temporary part geometries).
+ * into a single non-indexed BufferGeometry (init-time only). Shared scratch templates are read
+ * directly without cloning or premature disposal; one-off parts are disposed after merging.
  */
 function mergeColoredGeos(THREE, parts) {
   const m4 = new THREE.Matrix4();
@@ -40,13 +41,20 @@ function mergeColoredGeos(THREE, parts) {
 
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
-    const src = part.geo.index ? part.geo.toNonIndexed() : part.geo.clone();
-    if (!src.getAttribute('normal')) src.computeVertexNormals();
+    let src;
+    let disposeSrc = false;
+    if (part.shared && !part.geo.index && part.geo.getAttribute('normal')) {
+      src = part.geo;
+    } else {
+      src = part.geo.index ? part.geo.toNonIndexed() : part.geo.clone();
+      if (!src.getAttribute('normal')) src.computeVertexNormals();
+      disposeSrc = true;
+      if (!part.shared && part.dispose !== false) part.geo.dispose();
+    }
     const posAttr = src.getAttribute('position');
     const normAttr = src.getAttribute('normal');
     totalVerts += posAttr.count;
-    prepped.push({ src, posAttr, normAttr, part });
-    if (part.dispose !== false) part.geo.dispose();
+    prepped.push({ src, disposeSrc, posAttr, normAttr, part });
   }
 
   const posOut = new Float32Array(totalVerts * 3);
@@ -55,7 +63,7 @@ function mergeColoredGeos(THREE, parts) {
 
   let offset = 0;
   for (let i = 0; i < prepped.length; i++) {
-    const { src, posAttr, normAttr, part } = prepped[i];
+    const { src, disposeSrc, posAttr, normAttr, part } = prepped[i];
     const pp = part.pos || [0, 0, 0];
     const rr = part.rot || [0, 0, 0];
     const ss = part.scale || [1, 1, 1];
@@ -84,7 +92,7 @@ function mergeColoredGeos(THREE, parts) {
       colOut[k + 2] = col.b;
     }
     offset += posAttr.count;
-    src.dispose();
+    if (disposeSrc) src.dispose();
   }
 
   const merged = new THREE.BufferGeometry();
@@ -273,7 +281,7 @@ function buildTetherBeamGeo(THREE, style) {
 /**
  * Build a sculpted 3D rising spiral foam-vortex ribbon for Cleaner's Mop Up zone emblem.
  */
-function buildCleanerVortexGeo(THREE) {
+function buildCleanerVortexGeo(THREE, prim) {
   const pos = [], norm = [], col = [];
   const segs = 16;
   const cCyan = new THREE.Color(0x39c2ff);
@@ -298,58 +306,111 @@ function buildCleanerVortexGeo(THREE) {
 
   const vortexRibbon = finalizeRibbonGeo(THREE, pos, norm, col);
   // Combine ribbon with 3 floating translucent soap bubbles on top
-  const b1 = new THREE.IcosahedronGeometry(0.11, 1);
-  const b2 = new THREE.IcosahedronGeometry(0.08, 1);
-  const b3 = new THREE.IcosahedronGeometry(0.065, 1);
   return mergeColoredGeos(THREE, [
     { geo: vortexRibbon, color: 0xffffff },
-    { geo: b1, color: 0xaef2ff, pos: [0.06, 0.84, 0.04] },
-    { geo: b2, color: 0xe6fbff, pos: [-0.14, 0.68, 0.1] },
-    { geo: b3, color: 0x74e5ff, pos: [0.16, 0.52, -0.12] },
+    { geo: prim.ico(0.11, 1), shared: true, color: 0xaef2ff, pos: [0.06, 0.84, 0.04] },
+    { geo: prim.ico(0.08, 1), shared: true, color: 0xe6fbff, pos: [-0.14, 0.68, 0.1] },
+    { geo: prim.ico(0.065, 1), shared: true, color: 0x74e5ff, pos: [0.16, 0.52, -0.12] },
   ]);
 }
 
-export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = false }) {
+function createLocalCache(THREE) {
+  const geos = new Set();
+  const mats = new Set();
+  return {
+    trackGeo: (g) => { if (g) geos.add(g); return g; },
+    trackMat: (m) => { if (m) mats.add(m); return m; },
+    createScratchPrimitives() {
+      const map = new Map();
+      const get = (k, fn) => {
+        let g = map.get(k);
+        if (!g) {
+          const raw = fn();
+          g = raw.index ? raw.toNonIndexed() : raw;
+          if (g !== raw) raw.dispose();
+          if (!g.attributes.normal) g.computeVertexNormals();
+          map.set(k, g);
+        }
+        return g;
+      };
+      const r = (v) => Math.round(v * 10000);
+      return {
+        box: (w, h, d) => get(`b:${r(w)},${r(h)},${r(d)}`, () => new THREE.BoxGeometry(w, h, d)),
+        cyl: (rt, rb, h, seg = 8, openEnded = false) =>
+          get(`c:${r(rt)},${r(rb)},${r(h)},${seg},${openEnded ? 1 : 0}`, () => new THREE.CylinderGeometry(rt, rb, h, seg, 1, openEnded)),
+        cone: (rad, h, seg = 8, openEnded = false) =>
+          get(`n:${r(rad)},${r(h)},${seg},${openEnded ? 1 : 0}`, () => new THREE.ConeGeometry(rad, h, seg, 1, openEnded)),
+        oct: (rad, detail = 0) => get(`o:${r(rad)},${detail}`, () => new THREE.OctahedronGeometry(rad, detail)),
+        ico: (rad, detail = 0) => get(`i:${r(rad)},${detail}`, () => new THREE.IcosahedronGeometry(rad, detail)),
+        torus: (R, tube, rSeg = 6, tSeg = 16, arc = Math.PI * 2) =>
+          get(`t:${r(R)},${r(tube)},${rSeg},${tSeg},${r(arc)}`, () => new THREE.TorusGeometry(R, tube, rSeg, tSeg, arc)),
+        dispose() { for (const g of map.values()) g.dispose(); map.clear(); },
+      };
+    },
+    dispose() {
+      for (const g of geos) g.dispose();
+      for (const m of mats) m.dispose();
+      geos.clear();
+      mats.clear();
+    },
+  };
+}
+
+export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = false, cache = null }) {
   let lite = !!isLite;
   let disposed = false;
 
-  const allGeos = [];
-  const allMats = [];
-  const matSwaps = []; // { mesh, stdMat, liteMat }
+  const ownCache = !cache;
+  const resCache = cache || createLocalCache(THREE);
+  const matSwaps = []; // { mesh, pair }
   const allGroups = [];
 
-  const trackGeo = (g) => { allGeos.push(g); return g; };
-  const trackMat = (m) => { allMats.push(m); return m; };
+  const trackGeo = (g) => resCache.trackGeo(g);
+  const trackMat = (m) => resCache.trackMat(m);
 
+  // Lazy material pair: allocates only the active quality mode up front and builds the
+  // counterpart on demand if setLite() flips, halving live material allocations.
   function makeSwappableMatPair(stdCfg, liteCfg) {
-    const stdMat = trackMat(new THREE.MeshStandardMaterial(stdCfg));
-    const liteMat = trackMat(new THREE.MeshBasicMaterial(liteCfg));
-    return { stdMat, liteMat };
+    const pair = {
+      stdCfg,
+      liteCfg,
+      stdMat: lite ? null : trackMat(new THREE.MeshStandardMaterial(stdCfg)),
+      liteMat: lite ? trackMat(new THREE.MeshBasicMaterial(liteCfg)) : null,
+    };
+    return pair;
   }
 
-  function registerSwap(mesh, stdMat, liteMat) {
-    mesh.material = lite ? liteMat : stdMat;
-    mesh.userData._stdMat = stdMat;
-    mesh.userData._liteMat = liteMat;
-    matSwaps.push({ mesh, stdMat, liteMat });
+  function ensurePairMat(pair, useLite) {
+    if (useLite) {
+      if (!pair.liteMat) pair.liteMat = trackMat(new THREE.MeshBasicMaterial(pair.liteCfg));
+      return pair.liteMat;
+    }
+    if (!pair.stdMat) pair.stdMat = trackMat(new THREE.MeshStandardMaterial(pair.stdCfg));
+    return pair.stdMat;
+  }
+
+  function registerSwap(mesh, pair) {
+    mesh.material = ensurePairMat(pair, lite);
+    mesh.userData._swapPair = pair;
+    matSwaps.push({ mesh, pair });
     return mesh;
   }
 
   function setSwapColor(mesh, col) {
-    const ud = mesh.userData;
-    if (ud && ud._stdMat) {
-      ud._stdMat.color.set(col);
-      ud._liteMat.color.set(col);
+    const pair = mesh.userData && mesh.userData._swapPair;
+    if (pair) {
+      if (pair.stdMat) pair.stdMat.color.set(col);
+      if (pair.liteMat) pair.liteMat.color.set(col);
       return;
     }
     if (mesh.material && mesh.material.color) mesh.material.color.set(col);
   }
 
   function setSwapOpacity(mesh, op) {
-    const ud = mesh.userData;
-    if (ud && ud._stdMat) {
-      ud._stdMat.opacity = op;
-      ud._liteMat.opacity = op;
+    const pair = mesh.userData && mesh.userData._swapPair;
+    if (pair) {
+      if (pair.stdMat) pair.stdMat.opacity = op;
+      if (pair.liteMat) pair.liteMat.opacity = op;
       return;
     }
     if (mesh.material) mesh.material.opacity = op;
@@ -370,8 +431,9 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
   const killGroundShape = (h) => { if (h && sh) sh.kill(h); };
 
   // =========================================================================
-  // 1. SHARED SCULPTED 3D GEOMETRIES (INIT-TIME ONLY)
+  // 1. SHARED SCULPTED 3D GEOMETRIES (INIT-TIME ONLY, CACHED PRIMITIVES)
   // =========================================================================
+  const prim = resCache.createScratchPrimitives();
 
   // --- 1a. Tether & Link Beams + Data Packets ---
   const beamGeos = {
@@ -384,48 +446,49 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
   const packetGeos = {
     // Ops W: bright green medical-cross / diamond packet
     ops: trackGeo(mergeColoredGeos(THREE, [
-      { geo: new THREE.BoxGeometry(0.065, 0.21, 0.065), color: 0x4dff9e },
-      { geo: new THREE.BoxGeometry(0.21, 0.065, 0.065), color: 0x4dff9e },
-      { geo: new THREE.OctahedronGeometry(0.085, 0), color: 0xfff3b0 },
+      { geo: prim.box(0.065, 0.21, 0.065), shared: true, color: 0x4dff9e },
+      { geo: prim.box(0.21, 0.065, 0.065), shared: true, color: 0x4dff9e },
+      { geo: prim.oct(0.085, 0), shared: true, color: 0xfff3b0 },
     ])),
     // Ticket W: crisp floating document-card packet
     ticket: trackGeo(mergeColoredGeos(THREE, [
-      { geo: new THREE.BoxGeometry(0.20, 0.24, 0.028), color: 0xf4fcff },
-      { geo: new THREE.BoxGeometry(0.205, 0.052, 0.036), color: 0x48dbfb, pos: [0, 0.094, 0] },
-      { geo: new THREE.BoxGeometry(0.13, 0.022, 0.034), color: 0x7ce8ff, pos: [-0.01, 0.02, 0] },
-      { geo: new THREE.BoxGeometry(0.11, 0.022, 0.034), color: 0x7ce8ff, pos: [-0.02, -0.04, 0] },
+      { geo: prim.box(0.20, 0.24, 0.028), shared: true, color: 0xf4fcff },
+      { geo: prim.box(0.205, 0.052, 0.036), shared: true, color: 0x48dbfb, pos: [0, 0.094, 0] },
+      { geo: prim.box(0.13, 0.022, 0.034), shared: true, color: 0x7ce8ff, pos: [-0.01, 0.02, 0] },
+      { geo: prim.box(0.11, 0.022, 0.034), shared: true, color: 0x7ce8ff, pos: [-0.02, -0.04, 0] },
     ])),
     // HR W: warm coral-gold sync/handshake faceted diamond node
     hr: trackGeo(mergeColoredGeos(THREE, [
-      { geo: new THREE.OctahedronGeometry(0.11, 0), color: 0xffd23f },
-      { geo: new THREE.TorusGeometry(0.13, 0.026, 6, 12), color: 0xff7f66, rot: [Math.PI * 0.38, 0, 0] },
-      { geo: new THREE.TorusGeometry(0.13, 0.026, 6, 12), color: 0xffe699, rot: [-Math.PI * 0.38, Math.PI * 0.5, 0] },
+      { geo: prim.oct(0.11, 0), shared: true, color: 0xffd23f },
+      { geo: prim.torus(0.13, 0.026, 6, 12), shared: true, color: 0xff7f66, rot: [Math.PI * 0.38, 0, 0] },
+      { geo: prim.torus(0.13, 0.026, 6, 12), shared: true, color: 0xffe699, rot: [-Math.PI * 0.38, Math.PI * 0.5, 0] },
     ])),
     // Generic octahedron chevron packet
     generic: trackGeo(mergeColoredGeos(THREE, [
-      { geo: new THREE.OctahedronGeometry(0.095, 0), color: 0xffffff, scale: [1.35, 0.85, 0.85] },
+      { geo: prim.oct(0.095, 0), shared: true, color: 0xffffff, scale: [1.35, 0.85, 0.85] },
     ])),
   };
 
   // --- 1b. Sprint W (Timebox): 3D Holographic Stopwatch Dial ---
   const timeboxBezelParts = [
     // Brushed gold outer bezel ring
-    { geo: new THREE.TorusGeometry(1.05, 0.055, 8, 28), color: 0xf2c94c, rot: [Math.PI * 0.5, 0, 0] },
+    { geo: prim.torus(1.05, 0.055, 8, 28), shared: true, color: 0xf2c94c, rot: [Math.PI * 0.5, 0, 0] },
     // Cyan inner holographic ring
-    { geo: new THREE.TorusGeometry(0.86, 0.024, 6, 24), color: 0x48dbfb, rot: [Math.PI * 0.5, 0, 0] },
+    { geo: prim.torus(0.86, 0.024, 6, 24), shared: true, color: 0x48dbfb, rot: [Math.PI * 0.5, 0, 0] },
     // Top 12 o'clock stopwatch crown stem & knurled cap
-    { geo: new THREE.CylinderGeometry(0.05, 0.06, 0.14, 8), color: 0xdbe4ef, pos: [0, 0.02, -1.14], rot: [Math.PI * 0.5, 0, 0] },
-    { geo: new THREE.CylinderGeometry(0.105, 0.105, 0.075, 10), color: 0xffd23f, pos: [0, 0.02, -1.23], rot: [Math.PI * 0.5, 0, 0] },
+    { geo: prim.cyl(0.05, 0.06, 0.14, 8), shared: true, color: 0xdbe4ef, pos: [0, 0.02, -1.14], rot: [Math.PI * 0.5, 0, 0] },
+    { geo: prim.cyl(0.105, 0.105, 0.075, 10), shared: true, color: 0xffd23f, pos: [0, 0.02, -1.23], rot: [Math.PI * 0.5, 0, 0] },
     // Twin angled start/reset pushers
-    { geo: new THREE.CylinderGeometry(0.045, 0.045, 0.14, 8), color: 0x48dbfb, pos: [0.58, 0.02, -1.01], rot: [Math.PI * 0.5, 0, -0.52] },
-    { geo: new THREE.CylinderGeometry(0.045, 0.045, 0.14, 8), color: 0x48dbfb, pos: [-0.58, 0.02, -1.01], rot: [Math.PI * 0.5, 0, 0.52] },
+    { geo: prim.cyl(0.045, 0.045, 0.14, 8), shared: true, color: 0x48dbfb, pos: [0.58, 0.02, -1.01], rot: [Math.PI * 0.5, 0, -0.52] },
+    { geo: prim.cyl(0.045, 0.045, 0.14, 8), shared: true, color: 0x48dbfb, pos: [-0.58, 0.02, -1.01], rot: [Math.PI * 0.5, 0, 0.52] },
   ];
   for (let i = 0; i < 12; i++) {
     const a = (i / 12) * TAU;
     const major = i % 3 === 0;
     const r = major ? 0.94 : 0.96;
     timeboxBezelParts.push({
-      geo: new THREE.BoxGeometry(major ? 0.055 : 0.032, 0.045, major ? 0.16 : 0.095),
+      geo: prim.box(major ? 0.055 : 0.032, 0.045, major ? 0.16 : 0.095),
+      shared: true,
       color: major ? 0xffe066 : 0x74e5ff,
       pos: [Math.sin(a) * r, 0.025, -Math.cos(a) * r],
       rot: [0, -a, 0],
@@ -435,40 +498,41 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
 
   const timeboxNeedleGeo = trackGeo(mergeColoredGeos(THREE, [
     // Central hub cap
-    { geo: new THREE.CylinderGeometry(0.09, 0.105, 0.09, 10), color: 0xffe066, pos: [0, 0.03, 0] },
+    { geo: prim.cyl(0.09, 0.105, 0.09, 10), shared: true, color: 0xffe066, pos: [0, 0.03, 0] },
     // Main sweeping clock-hand needle pointing to 12 o'clock (-Z)
-    { geo: new THREE.BoxGeometry(0.055, 0.04, 0.80), color: 0xe8fcff, pos: [0, 0.045, -0.40] },
+    { geo: prim.box(0.055, 0.04, 0.80), shared: true, color: 0xe8fcff, pos: [0, 0.045, -0.40] },
     // Golden spine along needle
-    { geo: new THREE.BoxGeometry(0.028, 0.052, 0.72), color: 0xffd23f, pos: [0, 0.05, -0.36] },
+    { geo: prim.box(0.028, 0.052, 0.72), shared: true, color: 0xffd23f, pos: [0, 0.05, -0.36] },
     // Sharp tip diamond
-    { geo: new THREE.ConeGeometry(0.07, 0.18, 4), color: 0x48dbfb, pos: [0, 0.045, -0.84], rot: [-Math.PI * 0.5, 0, 0] },
+    { geo: prim.cone(0.07, 0.18, 4), shared: true, color: 0x48dbfb, pos: [0, 0.045, -0.84], rot: [-Math.PI * 0.5, 0, 0] },
     // Counterweight tail
-    { geo: new THREE.BoxGeometry(0.065, 0.038, 0.22), color: 0xffd23f, pos: [0, 0.042, 0.13] },
+    { geo: prim.box(0.065, 0.038, 0.22), shared: true, color: 0xffd23f, pos: [0, 0.042, 0.13] },
   ]));
 
   // --- 1c. Cache W (Echo): NVMe Memory-Snapshot Echo Ghost ---
   const echoPrismGeo = trackGeo(mergeColoredGeos(THREE, [
     // Translucent cyan holographic crystalline core silhouette
-    { geo: new THREE.OctahedronGeometry(0.32, 0), color: 0x48dbfb, pos: [0, 0.92, 0], scale: [1.0, 2.05, 0.82] },
+    { geo: prim.oct(0.32, 0), shared: true, color: 0x48dbfb, pos: [0, 0.92, 0], scale: [1.0, 2.05, 0.82] },
     // 3 stacked floating NVMe memory-blade slabs + gold edge pins
-    { geo: new THREE.BoxGeometry(0.54, 0.048, 0.24), color: 0x1aa6d1, pos: [0, 0.56, 0], rot: [0, 0.18, 0] },
-    { geo: new THREE.BoxGeometry(0.075, 0.052, 0.22), color: 0xffd23f, pos: [0.27, 0.56, -0.05], rot: [0, 0.18, 0] },
-    { geo: new THREE.BoxGeometry(0.58, 0.048, 0.26), color: 0x5ce1ff, pos: [0, 0.88, 0], rot: [0, -0.22, 0] },
-    { geo: new THREE.BoxGeometry(0.075, 0.052, 0.24), color: 0xffd23f, pos: [-0.29, 0.88, -0.06], rot: [0, -0.22, 0] },
-    { geo: new THREE.BoxGeometry(0.50, 0.048, 0.22), color: 0x91e5ff, pos: [0, 1.20, 0], rot: [0, 0.12, 0] },
-    { geo: new THREE.BoxGeometry(0.07, 0.052, 0.20), color: 0xffd23f, pos: [0.25, 1.20, -0.03], rot: [0, 0.12, 0] },
+    { geo: prim.box(0.54, 0.048, 0.24), shared: true, color: 0x1aa6d1, pos: [0, 0.56, 0], rot: [0, 0.18, 0] },
+    { geo: prim.box(0.075, 0.052, 0.22), shared: true, color: 0xffd23f, pos: [0.27, 0.56, -0.05], rot: [0, 0.18, 0] },
+    { geo: prim.box(0.58, 0.048, 0.26), shared: true, color: 0x5ce1ff, pos: [0, 0.88, 0], rot: [0, -0.22, 0] },
+    { geo: prim.box(0.075, 0.052, 0.24), shared: true, color: 0xffd23f, pos: [-0.29, 0.88, -0.06], rot: [0, -0.22, 0] },
+    { geo: prim.box(0.50, 0.048, 0.22), shared: true, color: 0x91e5ff, pos: [0, 1.20, 0], rot: [0, 0.12, 0] },
+    { geo: prim.box(0.07, 0.052, 0.20), shared: true, color: 0xffd23f, pos: [0.25, 1.20, -0.03], rot: [0, 0.12, 0] },
     // Upper crystalline crown node
-    { geo: new THREE.OctahedronGeometry(0.14, 0), color: 0xd8faff, pos: [0, 1.62, 0], scale: [0.9, 1.25, 0.9] },
+    { geo: prim.oct(0.14, 0), shared: true, color: 0xd8faff, pos: [0, 1.62, 0], scale: [0.9, 1.25, 0.9] },
   ]));
 
   const echoRingParts = [
-    { geo: new THREE.TorusGeometry(0.74, 0.022, 6, 24), color: 0x48dbfb, rot: [Math.PI * 0.5, 0, 0] },
-    { geo: new THREE.TorusGeometry(0.62, 0.014, 6, 24), color: 0xd8faff, rot: [Math.PI * 0.5, 0, 0] },
+    { geo: prim.torus(0.74, 0.022, 6, 24), shared: true, color: 0x48dbfb, rot: [Math.PI * 0.5, 0, 0] },
+    { geo: prim.torus(0.62, 0.014, 6, 24), shared: true, color: 0xd8faff, rot: [Math.PI * 0.5, 0, 0] },
   ];
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * TAU;
     echoRingParts.push({
-      geo: new THREE.BoxGeometry(0.09, 0.048, 0.05),
+      geo: prim.box(0.09, 0.048, 0.05),
+      shared: true,
       color: i % 2 === 0 ? 0x72efdd : 0xffe066,
       pos: [Math.cos(a) * 0.68, 0, Math.sin(a) * 0.68],
       rot: [0, -a, 0],
@@ -479,36 +543,37 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
   // --- 1d. Suppress: Lockdown X-Cage ---
   const suppressPylonGeo = trackGeo(mergeColoredGeos(THREE, [
     // Armored base shoe
-    { geo: new THREE.BoxGeometry(0.24, 0.12, 0.24), color: 0x262b36, pos: [0, 0.06, 0] },
+    { geo: prim.box(0.24, 0.12, 0.24), shared: true, color: 0x262b36, pos: [0, 0.06, 0] },
     // Gunmetal pylon column
-    { geo: new THREE.BoxGeometry(0.12, 1.38, 0.12), color: 0x353c4b, pos: [0, 0.78, 0] },
+    { geo: prim.box(0.12, 1.38, 0.12), shared: true, color: 0x353c4b, pos: [0, 0.78, 0] },
     // Glowing crimson inner containment rail (faces local -X toward center)
-    { geo: new THREE.BoxGeometry(0.055, 1.18, 0.06), color: 0xff3b4e, pos: [-0.075, 0.80, 0] },
+    { geo: prim.box(0.055, 1.18, 0.06), shared: true, color: 0xff3b4e, pos: [-0.075, 0.80, 0] },
     // Top crimson clamp emitter + gold hazard collar
-    { geo: new THREE.BoxGeometry(0.20, 0.14, 0.16), color: 0xff4757, pos: [-0.04, 1.48, 0] },
-    { geo: new THREE.BoxGeometry(0.15, 0.06, 0.15), color: 0xffb347, pos: [0, 1.36, 0] },
+    { geo: prim.box(0.20, 0.14, 0.16), shared: true, color: 0xff4757, pos: [-0.04, 1.48, 0] },
+    { geo: prim.box(0.15, 0.06, 0.15), shared: true, color: 0xffb347, pos: [0, 1.36, 0] },
   ]));
 
   const suppressXGeo = trackGeo(mergeColoredGeos(THREE, [
     // Pulsing overhead crimson X-bars
-    { geo: new THREE.BoxGeometry(1.56, 0.075, 0.12), color: 0xff3b4e, rot: [0, Math.PI * 0.25, 0] },
-    { geo: new THREE.BoxGeometry(1.56, 0.075, 0.12), color: 0xff3b4e, rot: [0, -Math.PI * 0.25, 0] },
+    { geo: prim.box(1.56, 0.075, 0.12), shared: true, color: 0xff3b4e, rot: [0, Math.PI * 0.25, 0] },
+    { geo: prim.box(1.56, 0.075, 0.12), shared: true, color: 0xff3b4e, rot: [0, -Math.PI * 0.25, 0] },
     // Hot inner highlight spines
-    { geo: new THREE.BoxGeometry(1.44, 0.095, 0.045), color: 0xffd4d9, rot: [0, Math.PI * 0.25, 0] },
-    { geo: new THREE.BoxGeometry(1.44, 0.095, 0.045), color: 0xffd4d9, rot: [0, -Math.PI * 0.25, 0] },
+    { geo: prim.box(1.44, 0.095, 0.045), shared: true, color: 0xffd4d9, rot: [0, Math.PI * 0.25, 0] },
+    { geo: prim.box(1.44, 0.095, 0.045), shared: true, color: 0xffd4d9, rot: [0, -Math.PI * 0.25, 0] },
     // Center octagonal lockdown core
-    { geo: new THREE.CylinderGeometry(0.16, 0.16, 0.10, 8), color: 0x2b2d42 },
-    { geo: new THREE.CylinderGeometry(0.095, 0.095, 0.12, 8), color: 0xff5252 },
+    { geo: prim.cyl(0.16, 0.16, 0.10, 8), shared: true, color: 0x2b2d42 },
+    { geo: prim.cyl(0.095, 0.095, 0.12, 8), shared: true, color: 0xff5252 },
   ]));
 
   // --- 1e. Reload (Cache / Appdev): Active Timing Calibration Ring ---
   const reloadOuterParts = [
-    { geo: new THREE.TorusGeometry(1.0, 0.042, 6, 28), color: 0xffffff, rot: [Math.PI * 0.5, 0, 0] },
+    { geo: prim.torus(1.0, 0.042, 6, 28), shared: true, color: 0xffffff, rot: [Math.PI * 0.5, 0, 0] },
   ];
   for (let i = 0; i < 4; i++) {
     const a = (i / 4) * TAU;
     reloadOuterParts.push({
-      geo: new THREE.BoxGeometry(0.16, 0.055, 0.048),
+      geo: prim.box(0.16, 0.055, 0.048),
+      shared: true,
       color: 0xffffff,
       pos: [Math.cos(a) * 0.90, 0.01, Math.sin(a) * 0.90],
       rot: [0, -a, 0],
@@ -518,16 +583,17 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
 
   const reloadInnerParts = [
     // Two bold opposing sweet-spot bracket arcs at sweet-spot radius 1.10 (matches prog 0.4..0.6)
-    { geo: new THREE.TorusGeometry(1.10, 0.048, 6, 14, Math.PI * 0.62), color: 0xffffff, rot: [Math.PI * 0.5, 0, -Math.PI * 0.31] },
-    { geo: new THREE.TorusGeometry(1.10, 0.048, 6, 14, Math.PI * 0.62), color: 0xffffff, rot: [Math.PI * 0.5, 0, Math.PI - Math.PI * 0.31] },
+    { geo: prim.torus(1.10, 0.048, 6, 14, Math.PI * 0.62), shared: true, color: 0xffffff, rot: [Math.PI * 0.5, 0, -Math.PI * 0.31] },
+    { geo: prim.torus(1.10, 0.048, 6, 14, Math.PI * 0.62), shared: true, color: 0xffffff, rot: [Math.PI * 0.5, 0, Math.PI - Math.PI * 0.31] },
     // Inner and outer hairline boundaries framing the 0.4..0.6 window band (1.02..1.18)
-    { geo: new THREE.TorusGeometry(1.02, 0.014, 5, 24), color: 0xfff3c4, rot: [Math.PI * 0.5, 0, 0] },
-    { geo: new THREE.TorusGeometry(1.18, 0.014, 5, 24), color: 0xfff3c4, rot: [Math.PI * 0.5, 0, 0] },
+    { geo: prim.torus(1.02, 0.014, 5, 24), shared: true, color: 0xfff3c4, rot: [Math.PI * 0.5, 0, 0] },
+    { geo: prim.torus(1.18, 0.014, 5, 24), shared: true, color: 0xfff3c4, rot: [Math.PI * 0.5, 0, 0] },
   ];
   for (let i = 0; i < 4; i++) {
     const a = (i / 4) * TAU + Math.PI * 0.25;
     reloadInnerParts.push({
-      geo: new THREE.OctahedronGeometry(0.068, 0),
+      geo: prim.oct(0.068, 0),
+      shared: true,
       color: 0xffffff,
       pos: [Math.cos(a) * 1.10, 0.03, Math.sin(a) * 1.10],
     });
@@ -537,18 +603,18 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
   // --- 1f. Charge (Guard / Roadmap): Directional Unstoppable Momentum Chevron Cone ---
   const chargeChevronGeo = trackGeo(mergeColoredGeos(THREE, [
     // Swept 3D V-chevron wings pointing along +X
-    { geo: new THREE.BoxGeometry(0.48, 0.24, 0.075), color: 0xdcecff, pos: [-0.15, 0, -0.23], rot: [0, 0.56, 0] },
-    { geo: new THREE.BoxGeometry(0.48, 0.24, 0.075), color: 0xdcecff, pos: [-0.15, 0, 0.23], rot: [0, -0.56, 0] },
+    { geo: prim.box(0.48, 0.24, 0.075), shared: true, color: 0xdcecff, pos: [-0.15, 0, -0.23], rot: [0, 0.56, 0] },
+    { geo: prim.box(0.48, 0.24, 0.075), shared: true, color: 0xdcecff, pos: [-0.15, 0, 0.23], rot: [0, -0.56, 0] },
     // Bright leading apex prow
-    { geo: new THREE.OctahedronGeometry(0.115, 0), color: 0xffffff, pos: [0.08, 0, 0], scale: [1.35, 1.1, 0.9] },
+    { geo: prim.oct(0.115, 0), shared: true, color: 0xffffff, pos: [0.08, 0, 0], scale: [1.35, 1.1, 0.9] },
   ]));
 
   const chargeRailGeo = trackGeo(mergeColoredGeos(THREE, [
     // Twin forward-pointing ground guide rails spanning x in [0, 1]
-    { geo: new THREE.BoxGeometry(1.0, 0.035, 0.055), color: 0xffffff, pos: [0.5, 0.04, -0.34] },
-    { geo: new THREE.BoxGeometry(1.0, 0.035, 0.055), color: 0xffffff, pos: [0.5, 0.04, 0.34] },
+    { geo: prim.box(1.0, 0.035, 0.055), shared: true, color: 0xffffff, pos: [0.5, 0.04, -0.34] },
+    { geo: prim.box(1.0, 0.035, 0.055), shared: true, color: 0xffffff, pos: [0.5, 0.04, 0.34] },
     // Center energy lance
-    { geo: new THREE.BoxGeometry(1.0, 0.024, 0.14), color: 0xe8f4ff, pos: [0.5, 0.03, 0] },
+    { geo: prim.box(1.0, 0.024, 0.14), shared: true, color: 0xe8f4ff, pos: [0.5, 0.03, 0] },
   ]));
 
   // --- 1g. Persistent Zone 3D Holo-Emblem Plinths ---
@@ -558,33 +624,35 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
   // Cleaner (Mop Up): bubbling cyan soap-swirl ring + vortex foam sculpture
   {
     const parts = [
-      { geo: new THREE.TorusGeometry(0.72, 0.046, 8, 24), color: 0x39c2ff, rot: [Math.PI * 0.5, 0, 0] },
-      { geo: new THREE.TorusGeometry(0.52, 0.022, 6, 20), color: 0xaef2ff, rot: [Math.PI * 0.5, 0, 0] },
+      { geo: prim.torus(0.72, 0.046, 8, 24), shared: true, color: 0x39c2ff, rot: [Math.PI * 0.5, 0, 0] },
+      { geo: prim.torus(0.52, 0.022, 6, 20), shared: true, color: 0xaef2ff, rot: [Math.PI * 0.5, 0, 0] },
     ];
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * TAU;
       const r = 0.62 + (i % 2) * 0.12;
       const br = i % 3 === 0 ? 0.11 : i % 3 === 1 ? 0.08 : 0.065;
       parts.push({
-        geo: new THREE.IcosahedronGeometry(br, 1),
+        geo: prim.ico(br, 1),
+        shared: true,
         color: i % 2 === 0 ? 0xaef2ff : 0xe6fbff,
         pos: [Math.cos(a) * r, br * 0.7, Math.sin(a) * r],
       });
     }
     zonePlinthGeos.cleaner = trackGeo(mergeColoredGeos(THREE, parts));
-    zoneEmblemGeos.cleaner = trackGeo(buildCleanerVortexGeo(THREE));
+    zoneEmblemGeos.cleaner = trackGeo(buildCleanerVortexGeo(THREE, prim));
   }
 
   // HR (Policy Update): golden rotating clipboard / policy seal
   {
     const parts = [
-      { geo: new THREE.TorusGeometry(0.70, 0.045, 8, 24), color: 0xf2c94c, rot: [Math.PI * 0.5, 0, 0] },
-      { geo: new THREE.TorusGeometry(0.56, 0.02, 6, 20), color: 0xfff3c4, rot: [Math.PI * 0.5, 0, 0] },
+      { geo: prim.torus(0.70, 0.045, 8, 24), shared: true, color: 0xf2c94c, rot: [Math.PI * 0.5, 0, 0] },
+      { geo: prim.torus(0.56, 0.02, 6, 20), shared: true, color: 0xfff3c4, rot: [Math.PI * 0.5, 0, 0] },
     ];
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * TAU + Math.PI * 0.25;
       parts.push({
-        geo: new THREE.BoxGeometry(0.14, 0.06, 0.08),
+        geo: prim.box(0.14, 0.06, 0.08),
+        shared: true,
         color: 0xffb347,
         pos: [Math.cos(a) * 0.70, 0.02, Math.sin(a) * 0.70],
         rot: [0, -a, 0],
@@ -593,18 +661,18 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
     zonePlinthGeos.hr = trackGeo(mergeColoredGeos(THREE, parts));
     zoneEmblemGeos.hr = trackGeo(mergeColoredGeos(THREE, [
       // Golden clipboard slab
-      { geo: new THREE.BoxGeometry(0.44, 0.58, 0.048), color: 0xe8bc46, pos: [0, 0.44, 0] },
+      { geo: prim.box(0.44, 0.58, 0.048), shared: true, color: 0xe8bc46, pos: [0, 0.44, 0] },
       // Cream policy page face
-      { geo: new THREE.BoxGeometry(0.36, 0.46, 0.056), color: 0xfff6d6, pos: [0, 0.42, 0] },
+      { geo: prim.box(0.36, 0.46, 0.056), shared: true, color: 0xfff6d6, pos: [0, 0.42, 0] },
       // Top metal clip bar
-      { geo: new THREE.BoxGeometry(0.22, 0.095, 0.082), color: 0xffd23f, pos: [0, 0.72, 0] },
+      { geo: prim.box(0.22, 0.095, 0.082), shared: true, color: 0xffd23f, pos: [0, 0.72, 0] },
       // Crisp golden policy clause bars (both faces via slightly thicker bars)
-      { geo: new THREE.BoxGeometry(0.24, 0.032, 0.068), color: 0xd99b26, pos: [0, 0.54, 0] },
-      { geo: new THREE.BoxGeometry(0.24, 0.032, 0.068), color: 0xd99b26, pos: [0, 0.45, 0] },
-      { geo: new THREE.BoxGeometry(0.16, 0.032, 0.068), color: 0xd99b26, pos: [-0.04, 0.36, 0] },
+      { geo: prim.box(0.24, 0.032, 0.068), shared: true, color: 0xd99b26, pos: [0, 0.54, 0] },
+      { geo: prim.box(0.24, 0.032, 0.068), shared: true, color: 0xd99b26, pos: [0, 0.45, 0] },
+      { geo: prim.box(0.16, 0.032, 0.068), shared: true, color: 0xd99b26, pos: [-0.04, 0.36, 0] },
       // Official circular policy seal emblem
-      { geo: new THREE.CylinderGeometry(0.095, 0.095, 0.075, 12), color: 0xff7f66, pos: [0.11, 0.27, 0], rot: [Math.PI * 0.5, 0, 0] },
-      { geo: new THREE.CylinderGeometry(0.055, 0.055, 0.085, 10), color: 0xffd23f, pos: [0.11, 0.27, 0], rot: [Math.PI * 0.5, 0, 0] },
+      { geo: prim.cyl(0.095, 0.095, 0.075, 12), shared: true, color: 0xff7f66, pos: [0.11, 0.27, 0], rot: [Math.PI * 0.5, 0, 0] },
+      { geo: prim.cyl(0.055, 0.055, 0.085, 10), shared: true, color: 0xffd23f, pos: [0.11, 0.27, 0], rot: [Math.PI * 0.5, 0, 0] },
     ]));
   }
 
@@ -612,13 +680,14 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
   {
     const parts = [
       // Dark gunmetal octagonal outer frame + crimson neon inner octagon
-      { geo: new THREE.TorusGeometry(0.76, 0.052, 6, 8), color: 0x2b2d42, rot: [Math.PI * 0.5, 0, Math.PI * 0.125] },
-      { geo: new THREE.TorusGeometry(0.64, 0.032, 6, 8), color: 0xff4757, rot: [Math.PI * 0.5, 0, Math.PI * 0.125] },
+      { geo: prim.torus(0.76, 0.052, 6, 8), shared: true, color: 0x2b2d42, rot: [Math.PI * 0.5, 0, Math.PI * 0.125] },
+      { geo: prim.torus(0.64, 0.032, 6, 8), shared: true, color: 0xff4757, rot: [Math.PI * 0.5, 0, Math.PI * 0.125] },
     ];
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * TAU;
       parts.push({
-        geo: new THREE.BoxGeometry(0.14, 0.08, 0.09),
+        geo: prim.box(0.14, 0.08, 0.09),
+        shared: true,
         color: 0xff4757,
         pos: [Math.cos(a) * 0.74, 0.03, Math.sin(a) * 0.74],
         rot: [0, -a, 0],
@@ -627,27 +696,28 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
     zonePlinthGeos.mod = trackGeo(mergeColoredGeos(THREE, parts));
     zoneEmblemGeos.mod = trackGeo(mergeColoredGeos(THREE, [
       // Upright crimson octagonal rules crest halo
-      { geo: new THREE.TorusGeometry(0.40, 0.036, 6, 8), color: 0xff4757, pos: [0, 0.48, 0], rot: [0, 0, Math.PI * 0.125] },
+      { geo: prim.torus(0.40, 0.036, 6, 8), shared: true, color: 0xff4757, pos: [0, 0.48, 0], rot: [0, 0, Math.PI * 0.125] },
       // Tilted gavel handle
-      { geo: new THREE.CylinderGeometry(0.038, 0.046, 0.54, 8), color: 0x3b222a, pos: [-0.08, 0.36, 0], rot: [0, 0, -0.58] },
+      { geo: prim.cyl(0.038, 0.046, 0.54, 8), shared: true, color: 0x3b222a, pos: [-0.08, 0.36, 0], rot: [0, 0, -0.58] },
       // Heavy octagonal gavel head
-      { geo: new THREE.CylinderGeometry(0.115, 0.115, 0.34, 8), color: 0xff4757, pos: [0.09, 0.56, 0], rot: [0, 0, 0.99] },
+      { geo: prim.cyl(0.115, 0.115, 0.34, 8), shared: true, color: 0xff4757, pos: [0.09, 0.56, 0], rot: [0, 0, 0.99] },
       // Gold gavel end caps
-      { geo: new THREE.CylinderGeometry(0.122, 0.122, 0.045, 8), color: 0xffd23f, pos: [-0.04, 0.65, 0], rot: [0, 0, 0.99] },
-      { geo: new THREE.CylinderGeometry(0.122, 0.122, 0.045, 8), color: 0xffd23f, pos: [0.22, 0.47, 0], rot: [0, 0, 0.99] },
+      { geo: prim.cyl(0.122, 0.122, 0.045, 8), shared: true, color: 0xffd23f, pos: [-0.04, 0.65, 0], rot: [0, 0, 0.99] },
+      { geo: prim.cyl(0.122, 0.122, 0.045, 8), shared: true, color: 0xffd23f, pos: [0.22, 0.47, 0], rot: [0, 0, 0.99] },
     ]));
   }
 
   // Ledger (Compound Interest): spinning golden percentage / coin gyro ring
   {
     const parts = [
-      { geo: new THREE.TorusGeometry(0.74, 0.048, 8, 24), color: 0xf5b700, rot: [Math.PI * 0.5, 0, 0] },
-      { geo: new THREE.TorusGeometry(0.56, 0.022, 6, 20), color: 0x55efc4, rot: [Math.PI * 0.5, 0, 0] },
+      { geo: prim.torus(0.74, 0.048, 8, 24), shared: true, color: 0xf5b700, rot: [Math.PI * 0.5, 0, 0] },
+      { geo: prim.torus(0.56, 0.022, 6, 20), shared: true, color: 0x55efc4, rot: [Math.PI * 0.5, 0, 0] },
     ];
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * TAU;
       parts.push({
-        geo: new THREE.BoxGeometry(0.09, 0.055, 0.045),
+        geo: prim.box(0.09, 0.055, 0.045),
+        shared: true,
         color: 0xffeaa7,
         pos: [Math.cos(a) * 0.74, 0.02, Math.sin(a) * 0.74],
         rot: [0, -a, 0],
@@ -656,25 +726,28 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
     zonePlinthGeos.ledger = trackGeo(mergeColoredGeos(THREE, parts));
     zoneEmblemGeos.ledger = trackGeo(mergeColoredGeos(THREE, [
       // Vertical golden coin-gyro gimbal ring
-      { geo: new THREE.TorusGeometry(0.42, 0.034, 8, 22), color: 0xffc312, pos: [0, 0.48, 0] },
+      { geo: prim.torus(0.42, 0.034, 8, 22), shared: true, color: 0xffc312, pos: [0, 0.48, 0] },
       // Sculpted 3D '%' percentage symbol: diagonal slash + twin coin discs
-      { geo: new THREE.BoxGeometry(0.068, 0.54, 0.065), color: 0xffeaa7, pos: [0, 0.48, 0], rot: [0, 0, -0.58] },
-      { geo: new THREE.CylinderGeometry(0.105, 0.105, 0.06, 12), color: 0xffc312, pos: [-0.15, 0.62, 0], rot: [Math.PI * 0.5, 0, 0] },
-      { geo: new THREE.CylinderGeometry(0.055, 0.055, 0.072, 10), color: 0x55efc4, pos: [-0.15, 0.62, 0], rot: [Math.PI * 0.5, 0, 0] },
-      { geo: new THREE.CylinderGeometry(0.105, 0.105, 0.06, 12), color: 0xffc312, pos: [0.15, 0.34, 0], rot: [Math.PI * 0.5, 0, 0] },
-      { geo: new THREE.CylinderGeometry(0.055, 0.055, 0.072, 10), color: 0x55efc4, pos: [0.15, 0.34, 0], rot: [Math.PI * 0.5, 0, 0] },
+      { geo: prim.box(0.068, 0.54, 0.065), shared: true, color: 0xffeaa7, pos: [0, 0.48, 0], rot: [0, 0, -0.58] },
+      { geo: prim.cyl(0.105, 0.105, 0.06, 12), shared: true, color: 0xffc312, pos: [-0.15, 0.62, 0], rot: [Math.PI * 0.5, 0, 0] },
+      { geo: prim.cyl(0.055, 0.055, 0.072, 10), shared: true, color: 0x55efc4, pos: [-0.15, 0.62, 0], rot: [Math.PI * 0.5, 0, 0] },
+      { geo: prim.cyl(0.105, 0.105, 0.06, 12), shared: true, color: 0xffc312, pos: [0.15, 0.34, 0], rot: [Math.PI * 0.5, 0, 0] },
+      { geo: prim.cyl(0.055, 0.055, 0.072, 10), shared: true, color: 0x55efc4, pos: [0.15, 0.34, 0], rot: [Math.PI * 0.5, 0, 0] },
     ]));
   }
 
   // Generic zone holo-plinth fallback (tinted via material.color)
   zonePlinthGeos.generic = trackGeo(mergeColoredGeos(THREE, [
-    { geo: new THREE.TorusGeometry(0.68, 0.042, 6, 6), color: 0xffffff, rot: [Math.PI * 0.5, 0, 0] },
-    { geo: new THREE.TorusGeometry(0.48, 0.02, 5, 6), color: 0xe6f4ff, rot: [Math.PI * 0.5, 0, Math.PI / 6] },
+    { geo: prim.torus(0.68, 0.042, 6, 6), shared: true, color: 0xffffff, rot: [Math.PI * 0.5, 0, 0] },
+    { geo: prim.torus(0.48, 0.02, 5, 6), shared: true, color: 0xe6f4ff, rot: [Math.PI * 0.5, 0, Math.PI / 6] },
   ]));
   zoneEmblemGeos.generic = trackGeo(mergeColoredGeos(THREE, [
-    { geo: new THREE.OctahedronGeometry(0.24, 0), color: 0xffffff, pos: [0, 0.48, 0], scale: [0.85, 1.35, 0.85] },
-    { geo: new THREE.TorusGeometry(0.32, 0.022, 6, 14), color: 0xe6f4ff, pos: [0, 0.48, 0], rot: [Math.PI * 0.35, 0, 0] },
+    { geo: prim.oct(0.24, 0), shared: true, color: 0xffffff, pos: [0, 0.48, 0], scale: [0.85, 1.35, 0.85] },
+    { geo: prim.torus(0.32, 0.022, 6, 14), shared: true, color: 0xe6f4ff, pos: [0, 0.48, 0], rot: [Math.PI * 0.35, 0, 0] },
   ]));
+
+  // All merged runtime geometries are built; release init-time scratch templates immediately.
+  prim.dispose();
 
   // =========================================================================
   // 2. POOLS (<= 2 DRAW CALLS PER POOLED GROUP)
@@ -756,8 +829,8 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
           toneMapped: false,
         }
       );
-      const packets = new THREE.InstancedMesh(packetGeos[variant], lite ? pktPair.liteMat : pktPair.stdMat, 3);
-      registerSwap(packets, pktPair.stdMat, pktPair.liteMat);
+      const packets = new THREE.InstancedMesh(packetGeos[variant], ensurePairMat(pktPair, lite), 3);
+      registerSwap(packets, pktPair);
       packets.count = lite ? 1 : 3;
       packets.renderOrder = 11;
       packets.frustumCulled = false;
@@ -801,8 +874,8 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
         toneMapped: false,
       }
     );
-    const bezel = new THREE.Mesh(timeboxBezelGeo, lite ? bezPair.liteMat : bezPair.stdMat);
-    registerSwap(bezel, bezPair.stdMat, bezPair.liteMat);
+    const bezel = new THREE.Mesh(timeboxBezelGeo, ensurePairMat(bezPair, lite));
+    registerSwap(bezel, bezPair);
     bezel.renderOrder = 9;
     bezel.frustumCulled = false;
 
@@ -854,8 +927,8 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
         toneMapped: false,
       }
     );
-    const prism = new THREE.Mesh(echoPrismGeo, lite ? prismPair.liteMat : prismPair.stdMat);
-    registerSwap(prism, prismPair.stdMat, prismPair.liteMat);
+    const prism = new THREE.Mesh(echoPrismGeo, ensurePairMat(prismPair, lite));
+    registerSwap(prism, prismPair);
     prism.renderOrder = 10;
     prism.frustumCulled = false;
 
@@ -906,8 +979,8 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
         toneMapped: false,
       }
     );
-    const pylons = new THREE.InstancedMesh(suppressPylonGeo, lite ? pylonPair.liteMat : pylonPair.stdMat, 4);
-    registerSwap(pylons, pylonPair.stdMat, pylonPair.liteMat);
+    const pylons = new THREE.InstancedMesh(suppressPylonGeo, ensurePairMat(pylonPair, lite), 4);
+    registerSwap(pylons, pylonPair);
     pylons.renderOrder = 9;
     pylons.frustumCulled = false;
 
@@ -1045,8 +1118,8 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
           toneMapped: false,
         }
       );
-      const plinth = new THREE.Mesh(zonePlinthGeos[variant], lite ? plinthPair.liteMat : plinthPair.stdMat);
-      registerSwap(plinth, plinthPair.stdMat, plinthPair.liteMat);
+      const plinth = new THREE.Mesh(zonePlinthGeos[variant], ensurePairMat(plinthPair, lite));
+      registerSwap(plinth, plinthPair);
       plinth.position.y = 0.12;
       plinth.renderOrder = 8;
       plinth.frustumCulled = false;
@@ -1076,8 +1149,8 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
           toneMapped: false,
         }
       );
-      const emblem = new THREE.Mesh(zoneEmblemGeos[variant], lite ? embPair.liteMat : embPair.stdMat);
-      registerSwap(emblem, embPair.stdMat, embPair.liteMat);
+      const emblem = new THREE.Mesh(zoneEmblemGeos[variant], ensurePairMat(embPair, lite));
+      registerSwap(emblem, embPair);
       emblem.position.y = 0.24;
       emblem.renderOrder = 10;
       emblem.frustumCulled = false;
@@ -1568,10 +1641,12 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
     lite = !!flag;
     for (let i = 0; i < matSwaps.length; i++) {
       const sw = matSwaps[i];
-      const next = lite ? sw.liteMat : sw.stdMat;
-      const prev = lite ? sw.stdMat : sw.liteMat;
-      next.opacity = prev.opacity;
-      next.color.copy(prev.color);
+      const prev = sw.mesh.material;
+      const next = ensurePairMat(sw.pair, lite);
+      if (prev && next && prev !== next) {
+        next.opacity = prev.opacity;
+        if (prev.color && next.color) next.color.copy(prev.color);
+      }
       sw.mesh.material = next;
     }
     for (let i = 0; i < allGroups.length; i++) {
@@ -1603,10 +1678,7 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
     reloadPool.free.length = 0;
     chargePool.free.length = 0;
 
-    for (let i = 0; i < allGeos.length; i++) allGeos[i].dispose();
-    allGeos.length = 0;
-    for (let i = 0; i < allMats.length; i++) allMats[i].dispose();
-    allMats.length = 0;
+    if (ownCache) resCache.dispose();
   }
 
   return {

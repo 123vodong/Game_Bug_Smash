@@ -10,12 +10,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { CHAMPIONS } from '../../../shared/moba/champions.js';
 import { HATS } from '../../data/cosmetics.js';
 import { ProcRig, getChampionProfile } from '../units/proc.js';
-import '../units/champions-b1.js';
-import '../units/champions-b2.js';
-import '../units/champions-b3.js';
-import '../units/champions-b4.js';
-import '../units/champions-b5.js';
-import '../units/champions-b6.js';
+import { ensureChampionBatch, isChampionBatchLoaded } from '../units/champions.js';
 
 const BG_HEX = 0x060b12;
 const CYAN_HEX = 0x0ac8b9;
@@ -606,6 +601,8 @@ export function createChampStage3D(containerEl, opts = {}) {
   let disposed = false;
   let rig = null;
   let curChampId = '';
+  let desiredChampId = '';
+  let spawnSeq = 0;
   let curHat = opts.initialHat || '';
   let poseIdx = 0;
 
@@ -707,20 +704,64 @@ export function createChampStage3D(containerEl, opts = {}) {
 
     applyHatVisual();
 
-    // Trigger entrance drop-in choreography (0.42s drop + knee-compression landing settle).
-    rig.triggerShowcase('entrance', SWAP_ANIM_S);
-    rig.update(0.016, 0, false, { yawVel: 0 });
+    // Trigger entrance drop-in choreography (0.42s drop + knee-compression landing settle),
+    // or salute immediately if the user locked in while the champion batch was loading.
+    if (lockedHold) {
+      rig.triggerShowcase('salute', 0.75);
+      rig.update(0.016, 0, false, { yawVel: 0 });
+      swapT = 0;
+      swapLanded = true;
+      ringPulse = 1.25;
+      recoilDur = 0.36;
+      recoilT = recoilDur;
+      recoilStr = 0.07;
+      stageFidgetT = 0;
+      heroPivot.position.set(0, HERO_Y, 0);
+      heroPivot.scale.setScalar(heroScale);
+      pulseRim(GOLD_HEX, 2.35, 0.85);
+    } else {
+      rig.triggerShowcase('entrance', SWAP_ANIM_S);
+      rig.update(0.016, 0, false, { yawVel: 0 });
+      swapT = SWAP_ANIM_S;
+      swapLanded = false;
+      ringPulse = 0.85;
+      recoilT = 0;
+      stageFidgetT = 0;
+      heroPivot.position.set(0, HERO_Y + 0.35, 0);
+      heroPivot.scale.setScalar(heroScale * 0.72);
+      pulseRim(targetAccent, 1.45, 0.38);
+    }
+  }
 
-    swapT = SWAP_ANIM_S;
-    swapLanded = false;
-    ringPulse = 0.85;
+  async function requestSpawnHero(champId) {
+    if (disposed) return;
+    const def = champId && CHAMPIONS[champId] ? CHAMPIONS[champId] : null;
+    if (!def) {
+      spawnSeq += 1;
+      desiredChampId = '';
+      lockedHold = false;
+      lockT = 0;
+      clearCurrentHero();
+      targetAccent.setHex(CYAN_HEX);
+      return;
+    }
+
+    desiredChampId = champId;
+    const seq = ++spawnSeq;
     lockedHold = false;
     lockT = 0;
-    recoilT = 0;
-    stageFidgetT = 0;
-    heroPivot.position.set(0, HERO_Y + 0.35, 0);
-    heroPivot.scale.setScalar(heroScale * 0.72);
-    pulseRim(targetAccent, 1.45, 0.38);
+
+    if (isChampionBatchLoaded(champId) || getChampionProfile(champId)) {
+      spawnHero(champId);
+      return;
+    }
+
+    // Clear stale hero immediately while awaiting the lazy batch so the pedestal stays responsive.
+    clearCurrentHero();
+    ringPulse = Math.max(ringPulse, 0.55);
+    await ensureChampionBatch(champId);
+    if (disposed || seq !== spawnSeq || desiredChampId !== champId) return;
+    spawnHero(champId);
   }
 
   function setChampion(champId, hatOrOpts) {
@@ -735,9 +776,12 @@ export function createChampStage3D(containerEl, opts = {}) {
 
     const nextId = champId && CHAMPIONS[champId] ? champId : '';
     if (!nextId) {
+      spawnSeq += 1;
+      desiredChampId = '';
       clearCurrentHero();
       targetAccent.setHex(CYAN_HEX);
       lockedHold = false;
+      lockT = 0;
       return;
     }
 
@@ -745,13 +789,18 @@ export function createChampStage3D(containerEl, opts = {}) {
     targetAccent.setHex(Number.isFinite(def.color) ? def.color : CYAN_HEX);
 
     if (nextId === curChampId && rig) {
+      desiredChampId = nextId;
       applyHatVisual();
       ringPulse = Math.max(ringPulse, 0.45);
       pulseRim(targetAccent, 1.15, 0.30);
       return;
     }
 
-    spawnHero(nextId);
+    if (nextId === desiredChampId && !rig) {
+      return;
+    }
+
+    requestSpawnHero(nextId);
   }
 
   function setHat(hatId) {
@@ -810,9 +859,11 @@ export function createChampStage3D(containerEl, opts = {}) {
     }
   }
 
-  // Spawn initial champion synchronously if provided in options.
+  // Lazily spawn initial champion if provided in options.
   if (opts.initialChamp && CHAMPIONS[opts.initialChamp]) {
-    spawnHero(opts.initialChamp);
+    const initDef = CHAMPIONS[opts.initialChamp];
+    targetAccent.setHex(Number.isFinite(initDef.color) ? initDef.color : CYAN_HEX);
+    requestSpawnHero(opts.initialChamp);
   }
 
   // Pointer drag turntable + tap-to-pose.
@@ -1075,6 +1126,8 @@ export function createChampStage3D(containerEl, opts = {}) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    spawnSeq += 1;
+    desiredChampId = '';
 
     if (rafId) {
       cancelAnimationFrame(rafId);
