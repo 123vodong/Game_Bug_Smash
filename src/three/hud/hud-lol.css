@@ -984,6 +984,25 @@ body.bs-story-dlg-open #bsh-root .bsh-scale { display: none !important; }
   pointer-events: auto;
 }
 #bsh-root .bsx-search-clr:hover { background: rgba(255, 255, 255, 0.1); }
+#bsh-root .bsx-kbd {
+  position: absolute;
+  right: 6px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font: 700 10px/1 Consolas, monospace;
+  color: #8ea3b0;
+  background: rgba(16, 30, 44, 0.92);
+  border: 1px solid rgba(114, 158, 182, 0.42);
+  border-radius: 3px;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+#bsh-root .bsx-kbd[hidden] { display: none; }
+#bsh-root .bsx-search-wrap:focus-within .bsx-kbd { opacity: 0; }
 #bsh-root .bsx-ph-acts {
   display: inline-flex;
   align-items: center;
@@ -1172,15 +1191,37 @@ body.bs-story-dlg-open #bsh-root .bsh-scale { display: none !important; }
   outline: none;
   box-shadow: 0 0 0 2px rgba(10, 200, 185, 0.55);
 }
+@keyframes bsxAffordPulse {
+  0%, 100% {
+    border-color: rgba(240, 213, 138, 0.72);
+    box-shadow: inset 0 0 0 1px rgba(240, 213, 138, 0.2), 0 0 10px rgba(240, 213, 138, 0.18);
+  }
+  50% {
+    border-color: rgba(255, 232, 158, 0.96);
+    box-shadow: inset 0 0 0 1px rgba(255, 232, 158, 0.34), 0 0 15px rgba(240, 213, 138, 0.34);
+  }
+}
 #bsh-root .bsx-it.can-full {
-  border-color: rgba(110, 231, 128, 0.78);
-  background: linear-gradient(150deg, rgba(20, 44, 34, 0.95), rgba(8, 17, 20, 0.98));
-  box-shadow: inset 0 0 0 1px rgba(240, 213, 138, 0.16), 0 0 11px rgba(82, 224, 122, 0.16);
+  border-color: rgba(240, 213, 138, 0.78);
+  background: linear-gradient(150deg, rgba(24, 42, 32, 0.95), rgba(8, 17, 20, 0.98));
+  box-shadow: inset 0 0 0 1px rgba(240, 213, 138, 0.22), 0 0 12px rgba(240, 213, 138, 0.2);
+  animation: bsxAffordPulse 2.4s ease-in-out infinite;
+}
+#bsh-root .bsx-it.can-full.sel {
+  animation: none;
 }
 #bsh-root .bsx-it.can-part {
-  border-color: rgba(34, 211, 238, 0.62);
-  background: linear-gradient(150deg, rgba(13, 36, 48, 0.95), rgba(7, 15, 24, 0.98));
-  box-shadow: inset 0 0 0 1px rgba(34, 211, 238, 0.12);
+  border-color: rgba(34, 211, 238, 0.74);
+  background: linear-gradient(150deg, rgba(13, 38, 52, 0.96), rgba(7, 15, 24, 0.98));
+  box-shadow: inset 0 0 0 1px rgba(34, 211, 238, 0.24), 0 0 9px rgba(34, 211, 238, 0.14);
+}
+@media (prefers-reduced-motion: reduce) {
+  #bsh-root .bsx-it.can-full {
+    animation: none;
+  }
+}
+body.bs-reduced-motion #bsh-root .bsx-it.can-full {
+  animation: none;
 }
 #bsh-root .bsx-it.is-owned {
   border-color: rgba(82, 224, 122, 0.46);

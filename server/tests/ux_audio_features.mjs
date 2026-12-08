@@ -1283,7 +1283,65 @@ try {
     setLang('en');
   }
 
-  origLog('ux_audio_features: all 10 suites passed (recap, ping, attackMove, stats, multikill/ace, spectator, OfflineSim parity, i18n/emoji/lowHpPulse, adaptiveAudio/colorblind/controlsI18n, zeroWarnStorage/recap2.0)');
+  // =========================================================================
+  // 11. Round 23: Unified / Search Hotkey, Shop Affordability Pulse & EN/VI Parity
+  // =========================================================================
+  {
+    const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+    const viRaw = fs.readFileSync(path.join(rootDir, 'assets/locales/vi.json'), 'utf8');
+    const i18nRaw = fs.readFileSync(path.join(rootDir, 'src/core/I18n.js'), 'utf8');
+    assert.equal(/[^\x00-\x7f]/.test(viRaw), false, 'vi.json remains pure ASCII');
+    assert.equal(/[^\x00-\x7f]/.test(i18nRaw), false, 'I18n.js remains pure ASCII');
+
+    const r23Keys = [
+      'select.searchPlaceholder',
+      'select.searchKeyHint',
+      'shop.searchKeyHint',
+      'ctrl.shopSearch',
+    ];
+    setLang('en');
+    const enR23 = {};
+    for (const k of r23Keys) {
+      const v = t(k);
+      assert.notEqual(v, k, `EN key ${k} resolves`);
+      enR23[k] = v;
+    }
+    setLang('vi');
+    for (const k of r23Keys) {
+      const v = t(k);
+      assert.notEqual(v, k, `VI key ${k} resolves`);
+      assert.notEqual(v, enR23[k], `VI key ${k} is localized`);
+    }
+    setLang('en');
+
+    const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+    const shopSrc = fs.readFileSync(path.join(rootDir, 'src/three/hud/shop.js'), 'utf8');
+    const selectSrc = fs.readFileSync(path.join(rootDir, 'src/three/screens/select.js'), 'utf8');
+    const hudCss = fs.readFileSync(path.join(rootDir, 'src/three/hud/hud-lol.css'), 'utf8');
+
+    assert.equal(emojiRe.test(shopSrc), false, 'shop.js contains zero raw Unicode emojis');
+    assert.equal(emojiRe.test(selectSrc), false, 'select.js contains zero raw Unicode emojis');
+
+    // Shop unified /, Esc, Enter & .bsx-kbd wiring
+    assert.ok(shopSrc.includes('bsx-kbd'), 'shop.js renders .bsx-kbd shortcut hint');
+    assert.ok(/['"]\/['"]|Slash/.test(shopSrc), 'shop.js binds / search shortcut');
+    assert.ok(shopSrc.includes('Escape'), 'shop.js handles Escape clear-or-close');
+    assert.ok(shopSrc.includes('Enter'), 'shop.js handles Enter quick-focus on first search match');
+
+    // Champ Select unified /, Esc, Enter & .sel-kbd wiring
+    assert.ok(selectSrc.includes('sel-kbd'), 'select.js renders .sel-kbd shortcut badge');
+    assert.ok(/['"]\/['"]|Slash/.test(selectSrc), 'select.js binds / search shortcut');
+    assert.ok(selectSrc.includes('Escape'), 'select.js handles Escape clear-or-blur');
+    assert.ok(selectSrc.includes('Enter'), 'select.js handles Enter pick first filtered champion');
+    assert.ok(selectSrc.includes('select.searchPlaceholder'), 'select.js uses select.searchPlaceholder i18n key');
+
+    // Shop affordability pulse & reduced-motion guard in hud-lol.css
+    assert.ok(hudCss.includes('.bsx-kbd'), 'hud-lol.css styles .bsx-kbd');
+    assert.ok(hudCss.includes('.bsx-it.can-full'), 'hud-lol.css styles .bsx-it.can-full gold affordability pulse');
+    assert.ok(hudCss.includes('prefers-reduced-motion'), 'hud-lol.css guards animations with prefers-reduced-motion');
+  }
+
+  origLog('ux_audio_features: all 11 suites passed (recap, ping, attackMove, stats, multikill/ace, spectator, OfflineSim parity, i18n/emoji/lowHpPulse, adaptiveAudio/colorblind/controlsI18n, zeroWarnStorage/recap2.0, searchHotkeys/shopPulse)');
 } finally {
   Date.now = REAL_DATE_NOW;
   console.log = origLog;

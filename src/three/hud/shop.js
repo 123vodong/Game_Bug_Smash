@@ -395,6 +395,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
   // Header: title + live gold + status + search box + undo + close
   const head = el(panel, 'div', 'bsx-ph');
   const title = el(head, 'div', 'bsx-pt');
+  const trKey = (key, fb) => { const v = t(key); return !v || v === key ? fb : v; };
   const searchWrap = el(head, 'div', 'bsx-search-wrap');
   el(searchWrap, 'span', 'bsx-search-ico', hudIconHtml('search', 14, '#8ea3b0'));
   const searchInput = document.createElement('input');
@@ -405,10 +406,18 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
   searchInput.spellcheck = false;
   searchInput.setAttribute('aria-label', t('shop.searchPlaceholder'));
   searchWrap.appendChild(searchInput);
+  const searchKbd = el(searchWrap, 'kbd', 'bsx-kbd', '/');
+  searchKbd.title = trKey('shop.searchKeyHint', 'Press / to search');
+  searchKbd.setAttribute('aria-hidden', 'true');
   const searchClr = el(searchWrap, 'button', 'bsx-search-clr', hudIconHtml('close', 11, '#8ea3b0'));
   searchClr.type = 'button';
   searchClr.title = t('shop.clearSearch');
   searchClr.hidden = true;
+  const syncSearchAffordance = () => {
+    const hasVal = !!searchInput.value;
+    searchClr.hidden = !hasVal;
+    searchKbd.hidden = hasVal;
+  };
 
   const headActs = el(head, 'div', 'bsx-ph-acts');
   const undoBtn = el(headActs, 'button', 'bsh-btn bsx-undo', `${hudIconHtml('undo', 14, '#52e07a')}<span>${esc(t('shop.undoAction'))}</span>`);
@@ -687,6 +696,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
   function syncStaticLabels() {
     searchInput.placeholder = t('shop.searchPlaceholder');
     searchInput.setAttribute('aria-label', t('shop.searchPlaceholder'));
+    searchKbd.title = trKey('shop.searchKeyHint', 'Press / to search');
     searchClr.title = t('shop.clearSearch');
     closeBtn.innerHTML = `${hudIconHtml('close', 14)}<span>${esc(t('shop.close'))}</span>`;
     if (undoBtn.hidden) {
@@ -912,20 +922,36 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
       if (searchInput.value) {
         searchInput.value = '';
         searchQuery = '';
-        searchClr.hidden = true;
+        syncSearchAffordance();
         sig = '';
         render();
       } else {
         searchInput.blur();
         close();
       }
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const firstCard = panel.querySelector('.bsx-it[data-v]');
+      const firstId = firstCard?.dataset?.v;
+      if (firstId && ITEMS[firstId]) {
+        selItem = firstId;
+        selSlot = -1;
+        AudioManager.uiClick?.();
+        sig = '';
+        render();
+        const highlighted = panel.querySelector(`.bsx-it[data-v="${firstId}"]`);
+        highlighted?.scrollIntoView?.({ block: 'nearest' });
+      }
+      searchInput.blur();
     }
   });
   on(searchInput, 'keyup', (e) => e.stopPropagation());
   on(searchInput, 'keypress', (e) => e.stopPropagation());
   on(searchInput, 'input', () => {
     searchQuery = searchInput.value.trim().toLowerCase();
-    searchClr.hidden = !searchInput.value;
+    syncSearchAffordance();
     sig = '';
     render();
   });
@@ -933,11 +959,40 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     e.stopPropagation();
     searchInput.value = '';
     searchQuery = '';
-    searchClr.hidden = true;
+    syncSearchAffordance();
     searchInput.focus();
     sig = '';
     render();
   });
+
+  // Capture-phase shop shortcuts while open: `/` focuses search, `Esc` clears search before closing
+  const onShopKey = (e) => {
+    if (!open || disposed) return;
+    const active = document.activeElement;
+    const inInput = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable);
+    if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !inInput) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      searchInput.focus();
+      searchInput.select();
+      return;
+    }
+    if (e.key === 'Escape' && !inInput) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (searchQuery || searchInput.value) {
+        searchInput.value = '';
+        searchQuery = '';
+        syncSearchAffordance();
+        sig = '';
+        render();
+      } else {
+        close();
+      }
+    }
+  };
+  window.addEventListener('keydown', onShopKey, true);
+  cleanup.push(() => window.removeEventListener('keydown', onShopKey, true));
 
   // Panel pointer/click/double-click/right-click handlers
   on(panel, 'pointerdown', (e) => { lastPointerType = e.pointerType || 'mouse'; });
@@ -1029,7 +1084,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     if (resetBtn) {
       searchInput.value = '';
       searchQuery = '';
-      searchClr.hidden = true;
+      syncSearchAffordance();
       activeFilter = 'all';
       activeTab = 'all';
       syncNavButtons();
@@ -1911,7 +1966,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     panel.hidden = true;
     searchInput.value = '';
     searchQuery = '';
-    searchClr.hidden = true;
+    syncSearchAffordance();
     searchInput.blur();
     left.innerHTML = '';
     buildsIntoWrap.innerHTML = '';
@@ -1938,7 +1993,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
       selItem = focusId;
       searchInput.value = '';
       searchQuery = '';
-      searchClr.hidden = true;
+      syncSearchAffordance();
       activeFilter = 'all';
       const rec = recommended(meRef);
       const def = meRef && CHAMPIONS[meRef.champ];
@@ -1947,6 +2002,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
       activeTab = inRec ? 'rec' : 'all';
     }
     syncStaticLabels();
+    syncSearchAffordance();
     syncNavButtons();
     render();
     if (focusId) {

@@ -90,6 +90,7 @@ const getName = () => { try { return SaveManager.getPlayerName?.() || ''; } catc
 const getHat = () => { try { return SaveManager.getHat?.() || ''; } catch (_) { return ''; } };
 const getCareer = () => { try { return SaveManager.getCareer?.() || {}; } catch (_) { return {}; } };
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const trSel = (key, fallback) => { const v = t(key); return !v || v === key ? fallback : v; };
 const toHex = (num, fallback = '#0ac8b9') => (Number.isFinite(num) ? '#' + (num & 0xffffff).toString(16).padStart(6, '0') : fallback);
 
 // Strip any legacy pictographic glyph prefixes from localized i18n keys so buttons display crisp SVG icons only.
@@ -344,6 +345,9 @@ const SELECT_CSS = `
 #bs3d-select .search-wrap input::placeholder{color:#5e778b}
 #bs3d-select .search-clear{border:0;background:transparent;color:#8ea5b8;cursor:pointer;padding:2px;display:inline-flex;align-items:center}
 #bs3d-select .search-clear:hover{color:#fff}
+#bs3d-select .sel-kbd{flex:0 0 auto;min-width:18px;height:18px;padding:0 4px;display:inline-flex;align-items:center;justify-content:center;border-radius:3px;border:1px solid rgba(124,158,178,.42);background:rgba(15,28,42,.92);color:#8ea5b8;font:700 10px/1 Consolas,monospace;pointer-events:none;transition:opacity .12s}
+#bs3d-select .sel-kbd[hidden]{display:none}
+#bs3d-select .search-wrap:focus-within .sel-kbd{opacity:0}
 #bs3d-select .roster-count{font-size:11px;font-weight:700;color:#7f99ad;font-variant-numeric:tabular-nums;white-space:nowrap;padding:0 4px}
 #bs3d-select .btn-rand{display:inline-flex;align-items:center;gap:5px;height:34px;padding:0 11px;border-radius:3px;border:1px solid rgba(200,155,60,.55);background:linear-gradient(160deg,#1a2626,#0c1419);color:#f0d58a;font:700 12px "Segoe UI",system-ui,sans-serif;letter-spacing:.05em;cursor:pointer;transition:border-color .14s,filter .14s}
 #bs3d-select .btn-rand:hover{border-color:#f0d58a;filter:brightness(1.16)}
@@ -728,7 +732,8 @@ function showSelect(deps, preset = {}) {
           <div class="search-row">
             <div class="search-wrap">
               <span class="ic">${UI_ICONS.search}</span>
-              <input id="search" type="text" maxlength="32" placeholder="Search dev, role, lane..." autocomplete="off">
+              <input id="search" type="text" maxlength="32" placeholder="${esc(trSel('select.searchPlaceholder', 'Search dev, role, lane... (/)'))}" autocomplete="off">
+              <kbd id="search-kbd" class="sel-kbd" title="${esc(trSel('select.searchKeyHint', 'Press / to search'))}" aria-hidden="true">/</kbd>
               <button type="button" id="search-clear" class="search-clear" title="Clear search" hidden>${UI_ICONS.close}</button>
             </div>
             <span id="roster-count" class="roster-count"></span>
@@ -810,6 +815,7 @@ function showSelect(deps, preset = {}) {
   nameEl.value = preset.name || getName();
   const hatEl = $('#hat');
   const searchEl = $('#search');
+  const searchKbdEl = $('#search-kbd');
   const searchClearEl = $('#search-clear');
   const countEl = $('#roster-count');
   const grid = $('#grid');
@@ -1129,6 +1135,7 @@ function showSelect(deps, preset = {}) {
     const ids = filteredIds();
     countEl.textContent = `${ids.length}/${CHAMPION_IDS.length}`;
     searchClearEl.hidden = !searchQuery;
+    if (searchKbdEl) searchKbdEl.hidden = !!searchQuery;
 
     if (!ids.length) {
       grid.innerHTML = `<div class="grid-empty">No developers match "${esc(searchQuery)}".<br><button type="button" id="reset-filters" class="btn-ghost" style="margin-top:10px">RESET FILTERS</button></div>`;
@@ -1177,6 +1184,27 @@ function showSelect(deps, preset = {}) {
   searchEl.oninput = () => {
     searchQuery = searchEl.value;
     renderGrid();
+  };
+  searchEl.onkeydown = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (searchQuery || searchEl.value) {
+        searchQuery = '';
+        searchEl.value = '';
+        renderGrid();
+      } else {
+        searchEl.blur();
+      }
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      const ids = filteredIds();
+      if (ids.length) selectChampion(ids[0], { scroll: true });
+      searchEl.blur();
+    }
   };
   searchClearEl.onclick = () => {
     searchQuery = '';
@@ -1242,7 +1270,20 @@ function showSelect(deps, preset = {}) {
     }
     const tag = e.target?.tagName;
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if (e.key === 'Escape' && (searchQuery || searchEl.value)) {
+      searchQuery = '';
+      searchEl.value = '';
+      renderGrid();
+      e.preventDefault();
+      return;
+    }
     if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === '/') {
+        e.preventDefault();
+        searchEl.focus();
+        searchEl.select();
+        return;
+      }
       const low = typeof e.key === 'string' ? e.key.toLowerCase() : '';
       if (SKILL_SLOTS.includes(low) && CHAMPIONS[champ]?.skills?.[low]) {
         activeSkill = low;

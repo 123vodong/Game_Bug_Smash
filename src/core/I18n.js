@@ -608,6 +608,10 @@ const EN = {
   'story.pick.empty': 'No heroes match this filter',
   'story.pick.reset': 'RESET',
   'story.pick.cancel': 'CANCEL (ESC)',
+  'select.searchPlaceholder': 'Search champion, role, or tag... (/)',
+  'select.searchKeyHint': 'Press / to search, Enter to pick, Esc to clear',
+  'shop.searchKeyHint': 'Press / to search items, Enter to focus, Esc to clear',
+  'ctrl.shopSearch': 'Focus Shop / Champ Search',
 };
 
 const DICTS = { en: EN, vi: { ...EN } };
