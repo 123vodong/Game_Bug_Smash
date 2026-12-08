@@ -86,6 +86,67 @@ const CSS = `
 .hx-guide img{max-width:calc(100vw - 80px);max-height:calc(100vh - 140px);object-fit:contain;border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,.6)}
 .hx-guide .cap{font:14px Consolas,'Courier New',monospace;color:#ccc}
 @media (max-width:700px){.hx-time{font-size:20px}.hx-big{font-size:16px}.hx-hint{display:none}.hx-coach .p{font-size:15px}.hx-chip{width:104px}.hx-perk-grid{grid-template-columns:1fr;max-width:340px}.hx-combo{min-width:185px;padding:4px 10px}.hx-combo-cnt{font-size:16px}}
+@media (max-width:520px){
+  .hx-top{top:max(6px,env(safe-area-inset-top,6px));left:50%;width:min(176px,calc(100vw - 124px))}
+  .hx-dl{font-size:10px}
+  .hx-time{font-size:19px}
+  .hx-pause{top:max(8px,env(safe-area-inset-top,8px));left:auto;right:max(10px,env(safe-area-inset-right,10px));width:44px;height:44px}
+  .hx-left{top:calc(58px + env(safe-area-inset-top,0px));left:10px;max-width:54vw;gap:3px}
+  .hx-right{top:calc(58px + env(safe-area-inset-top,0px));right:10px;max-width:44vw}
+  .hx-big{font-size:15px}
+  .hx-sm{font-size:10px}
+  .hx-perks{max-width:calc(100vw - 20px);gap:4px}
+  .hx-boss{top:calc(106px + env(safe-area-inset-top,0px));width:calc(100vw - 20px);padding:5px 8px}
+  .hx-combo{top:calc(104px + env(safe-area-inset-top,0px));min-width:170px;max-width:calc(100vw - 20px);padding:4px 10px}
+  .hx-root.has-boss .hx-combo{top:calc(166px + env(safe-area-inset-top,0px))}
+  .hx-chips{top:calc(156px + env(safe-area-inset-top,0px));max-width:calc(100vw - 16px);gap:5px}
+  .hx-root.has-boss .hx-chips{top:calc(222px + env(safe-area-inset-top,0px))}
+  .hx-chip{min-width:0;width:auto;max-width:46vw;height:28px;font-size:10px;padding:0 7px 0 5px}
+  .hx-toast{top:calc(210px + env(safe-area-inset-top,0px));font-size:15px;max-width:calc(100vw - 20px);white-space:normal;text-align:center}
+  .hx-coach{bottom:calc(92px + env(safe-area-inset-bottom,0px));max-width:calc(100vw - 16px)}
+  .hx-coach .p{font-size:13.5px;padding:8px 12px}
+  .hx-modal{overflow-y:auto;overflow-x:hidden;padding:14px 12px;justify-content:flex-start}
+  .hx-modal>:first-child{margin-top:auto}
+  .hx-modal>:last-child{margin-bottom:auto}
+  .hx-btn{min-height:44px;padding:10px 16px;font-size:15px}
+  .hx-btns{width:100%;max-width:340px;gap:8px}
+  .hx-btns .hx-btn{flex:1 1 136px}
+  .hx-perk-grid{grid-template-columns:1fr;max-width:calc(100vw - 24px);gap:8px}
+  .hx-perk-card{padding:10px 12px;gap:6px}
+  .hx-bub{max-width:calc(100vw - 28px);font-size:13px}
+}
+@media (max-height:460px){
+  .hx-top{top:4px;width:min(220px,38vw)}
+  .hx-dl{font-size:10px}
+  .hx-time{font-size:18px}
+  .hx-pause{top:6px;left:calc(50% + min(132px,24vw));width:38px;height:38px}
+  .hx-left,.hx-right{top:14px}
+  .hx-big{font-size:15px}
+  .hx-boss{top:48px;width:min(340px,56vw);padding:4px 8px}
+  .hx-combo{top:54px;padding:3px 10px;min-width:170px}
+  .hx-root.has-boss .hx-combo{top:108px}
+  .hx-chips{top:106px;gap:5px}
+  .hx-root.has-boss .hx-chips{top:160px}
+  .hx-coach{bottom:68px}
+  .hx-coach .p{font-size:14px;padding:6px 12px}
+  .hx-modal{overflow-y:auto;overflow-x:hidden;padding:10px 14px;gap:5px;justify-content:flex-start}
+  .hx-modal>:first-child{margin-top:auto}
+  .hx-modal>:last-child{margin-bottom:auto}
+  .hx-modal h1{font-size:clamp(22px,4.5vw,32px)}
+  .hx-stars svg{width:28px;height:28px}
+  .hx-btns{margin-top:8px;gap:8px}
+  .hx-btn{min-height:40px;padding:7px 14px;font-size:13.5px}
+  .hx-talk{margin-top:6px;gap:8px}
+  .hx-bub{padding:6px 10px;font-size:12px;max-width:220px}
+  .hx-perk-kicker{font-size:10px;padding:2px 8px}
+  .hx-perk-sub{font-size:11px;margin-bottom:4px}
+  .hx-perk-grid{grid-template-columns:repeat(3,minmax(0,1fr));max-width:min(760px,calc(100vw - 20px));gap:8px}
+  .hx-perk-card{padding:8px 10px;gap:4px}
+  .hx-perk-mid{gap:7px}
+  .hx-perk-mid svg{width:28px;height:28px}
+  .hx-perk-name{font-size:12.5px}
+  .hx-perk-desc{font-size:10.5px;line-height:1.28}
+}
 `;
 
 const el = (tag, cls, parent, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; if (parent) parent.appendChild(e); return e; };

@@ -369,7 +369,7 @@ const SELECT_CSS = `
 
 /* Top hero identity + micro-stats */
 #bs3d-select .hero-top{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;flex-wrap:wrap}
-#bs3d-select .hero-id{max-width:520px;min-width:0}
+#bs3d-select .hero-id{max-width:min(520px,calc(100vw - 24px));min-width:0}
 #bs3d-select .hero-name-row{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
 #bs3d-select .hero-name{margin:0;font-size:clamp(24px,2.8vw,34px);font-weight:850;letter-spacing:.04em;color:#ffffff;line-height:1.05;text-shadow:0 2px 16px rgba(0,0,0,.75)}
 #bs3d-select .hero-title{font-size:14px;font-weight:650;color:#f0d58a;letter-spacing:.03em;text-shadow:0 2px 12px rgba(0,0,0,.8)}
@@ -380,7 +380,7 @@ const SELECT_CSS = `
 #bs3d-select .diff-pips{display:inline-flex;gap:3px}
 #bs3d-select .diff-pip{width:9px;height:4px;border-radius:1px;background:rgba(124,158,178,.28)}
 #bs3d-select .diff-pip.on{background:#f0d58a;box-shadow:0 0 6px rgba(240,213,138,.55)}
-#bs3d-select .hero-blurb{margin:8px 0 0;font-size:12.5px;line-height:1.4;color:#b8cbd8;max-width:490px;text-shadow:0 1px 10px rgba(0,0,0,.85)}
+#bs3d-select .hero-blurb{margin:8px 0 0;font-size:12.5px;line-height:1.4;color:#b8cbd8;max-width:min(490px,calc(100vw - 24px));text-shadow:0 1px 10px rgba(0,0,0,.85)}
 
 #bs3d-select .hero-stats{display:grid;grid-template-columns:repeat(2,minmax(124px,142px));gap:7px 12px;padding:10px 12px;border-radius:4px;background:rgba(8,14,22,.78);border:1px solid rgba(114,158,182,.22)}
 #bs3d-select .stat-item{display:flex;flex-direction:column;gap:4px}
@@ -468,7 +468,7 @@ const SELECT_CSS = `
 #bs3d-select .err-strip{pointer-events:auto;display:flex;align-items:center;gap:7px;padding:7px 11px;border-radius:3px;background:rgba(48,14,18,.92);border:1px solid rgba(255,107,107,.55);color:#ffb3b3;font-size:12px;font-weight:650}
 
 @media (max-width:960px){
-  #bs3d-select{overflow-y:auto}
+  #bs3d-select{overflow-y:auto;overflow-x:hidden}
   #bs3d-select .sel-shell{grid-template-columns:1fr;height:auto;min-height:100%}
   #bs3d-select .sel-stage{order:-1;min-height:470px;border-bottom:1px solid rgba(114,158,182,.22)}
   #bs3d-select .sel-left{border-right:0;box-shadow:none}
@@ -482,6 +482,66 @@ const SELECT_CSS = `
   #bs3d-select .hero-stats{grid-template-columns:repeat(2,1fr);width:100%}
   #bs3d-select .spell-grid{grid-template-columns:1fr}
   #bs3d-select .stage-ui{padding:12px}
+}
+@media (max-width:480px){
+  #bs3d-select{overflow-y:auto;overflow-x:hidden}
+  #bs3d-select .sel-stage{min-height:360px}
+  #bs3d-select .sel-head{padding:10px}
+  #bs3d-select .btn-ghost{height:40px;padding:0 12px}
+  #bs3d-select .sel-profile{padding:8px 10px;gap:6px}
+  #bs3d-select .sel-field{height:40px}
+  #bs3d-select .sel-filters{padding:8px 10px;gap:6px}
+  #bs3d-select .lane-row{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+  #bs3d-select .lane-chip{min-height:40px;flex-direction:row;gap:5px;font-size:10.5px;padding:4px 6px}
+  #bs3d-select .search-wrap{height:40px}
+  #bs3d-select .btn-rand{height:40px;padding:0 10px}
+  #bs3d-select .sel-grid{max-height:300px;padding:8px 10px 12px;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+  #bs3d-select .stage-ui{padding:10px}
+  #bs3d-select .hero-top{gap:10px}
+  #bs3d-select .hero-name{font-size:22px}
+  #bs3d-select .hero-stats{grid-template-columns:repeat(2,minmax(0,1fr));width:100%;padding:8px 10px}
+  #bs3d-select .stage-hint{display:none}
+  #bs3d-select .skill-dock{padding:8px}
+  #bs3d-select .sk-btn{min-height:42px;padding:5px 7px}
+  #bs3d-select .action-dock{padding:8px;gap:8px}
+  #bs3d-select .spell-cluster{width:100%;justify-content:space-between}
+  #bs3d-select .sp-slot{flex:1 1 calc(50% - 28px);min-width:0;height:44px;padding:0 8px}
+  #bs3d-select .sp-util{height:44px;min-width:44px}
+  #bs3d-select .spell-pop{left:0;right:0;width:100%;max-height:60dvh;overflow-y:auto}
+  #bs3d-select .launch-cluster{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;width:100%}
+  #bs3d-select .launch-cluster .btn{width:100%;min-width:0;height:44px;padding:0 8px;font-size:11.5px}
+  #bs3d-select .launch-cluster .btn-primary{grid-column:1 / -1;height:48px;font-size:13.5px}
+}
+@media (max-height:460px) and (min-width:600px){
+  #bs3d-select{overflow:hidden}
+  #bs3d-select .sel-shell{grid-template-columns:minmax(276px,318px) minmax(0,1fr);height:100%;min-height:0}
+  #bs3d-select .sel-stage{order:0;min-height:0;height:100%;border-bottom:0;overflow-y:auto;overflow-x:hidden}
+  #bs3d-select .sel-left{min-height:0;height:100%;border-right:1px solid rgba(114,158,182,.22)}
+  #bs3d-select .sel-head{padding:6px 8px;gap:6px}
+  #bs3d-select .sel-sub{display:none}
+  #bs3d-select .sel-profile{padding:5px 8px;gap:5px}
+  #bs3d-select .sel-field{height:32px;padding:0 7px}
+  #bs3d-select .sel-filters{padding:5px 8px;gap:5px}
+  #bs3d-select .lane-chip{padding:3px 2px;font-size:9px;min-height:30px}
+  #bs3d-select .sel-grid{max-height:none;flex:1;padding:6px 8px;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+  #bs3d-select .c-card{padding:5px 4px;gap:3px}
+  #bs3d-select .stage-ui{padding:8px 10px;gap:6px;height:auto;min-height:100%}
+  #bs3d-select .hero-top{gap:8px}
+  #bs3d-select .hero-name{font-size:20px}
+  #bs3d-select .hero-blurb,#bs3d-select .stage-hint{display:none}
+  #bs3d-select .hero-stats{padding:6px 8px;gap:4px 8px;grid-template-columns:repeat(2,minmax(84px,108px))}
+  #bs3d-select .skill-dock{padding:6px 8px}
+  #bs3d-select .skill-keys{grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+  #bs3d-select .sk-btn{padding:4px 5px;gap:5px}
+  #bs3d-select .sk-meta{display:none}
+  #bs3d-select .sk-detail{margin-top:5px;padding-top:5px}
+  #bs3d-select .sk-det-desc{font-size:11px;line-height:1.3}
+  #bs3d-select .action-dock{padding:6px 8px;gap:6px}
+  #bs3d-select .sp-slot,#bs3d-select .sp-util,#bs3d-select .btn{height:36px;font-size:11px}
+  #bs3d-select .sp-txt small{display:none}
+  #bs3d-select .launch-cluster{margin-left:auto;width:auto}
+  #bs3d-select .launch-cluster .btn{flex:0 1 auto;padding:0 10px}
+  #bs3d-select .spell-pop{width:min(400px,calc(100vw - 24px));max-height:calc(100dvh - 80px);overflow-y:auto}
 }
 `;
 
@@ -586,6 +646,18 @@ const CUSTOM_CSS = `
   #bs3d-custom .cols{grid-template-columns:1fr}
   #bs3d-custom .rrow{grid-template-columns:1fr auto}
   #bs3d-custom .top-inputs{margin-left:0;width:100%}
+}
+@media(max-width:480px){
+  #bs3d-custom{padding:10px}
+  #bs3d-custom .top-bar{padding:10px;gap:8px}
+  #bs3d-custom .top-title{font-size:16px;flex-wrap:wrap}
+  #bs3d-custom .field{flex:1 1 100%;height:40px}
+  #bs3d-custom .b,#bs3d-custom .b-ghost,#bs3d-custom .inp{min-height:42px}
+  #bs3d-custom .bot-pill,#bs3d-custom .draft-pill,#bs3d-custom .role-pill{height:38px;padding:0 9px}
+  #bs3d-custom .side-switch .b-ghost{min-width:0;flex:1 1 100%}
+  #bs3d-custom .rrow{grid-template-columns:1fr;gap:6px}
+  #bs3d-custom .row-acts{justify-content:stretch}
+  #bs3d-custom .row-acts .b,#bs3d-custom .row-acts .b-ghost{flex:1}
 }
 `;
 

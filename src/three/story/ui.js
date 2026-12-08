@@ -312,6 +312,42 @@ const CSS = `
   #bs3d-story .btns{gap:7px;margin-top:12px}
   #bs3d-story .btns button{padding:8px 12px;min-width:116px;font-size:11.5px}
 }
+@media (max-width:520px){
+  #bs3d-story .top{left:calc(108px + env(safe-area-inset-left,0px));right:calc(8px + env(safe-area-inset-right,0px));top:calc(52px + env(safe-area-inset-top,0px));transform:none;width:auto;max-width:none;align-items:stretch;gap:4px}
+  #bs3d-story .chips{justify-content:flex-end;gap:4px;max-width:100%}
+  #bs3d-story .chip{padding:2px 6px;font-size:10px;max-width:100%}
+  #bs3d-story .obj{padding:4px 8px;font-size:10.5px;max-width:100%;white-space:normal;text-align:left;justify-content:flex-start}
+  #bs3d-story .opt{font-size:9.5px;padding:2px 7px;max-width:100%;white-space:normal;text-align:left;justify-content:flex-start}
+  #bs3d-story .sty-boss{width:100%;max-width:none;padding:5px 8px}
+  #bs3d-story .sty-boss-nm{font-size:11px;overflow:hidden;text-overflow:ellipsis}
+  #bs3d-story .sty-boss-tele{flex-wrap:wrap;gap:4px}
+  #bs3d-story .sty-boss-tele-bar{max-width:none;min-width:72px}
+  #bs3d-story .sty-phase-banner{align-self:center;max-width:100%;padding:5px 10px;font-size:11px;letter-spacing:.08em}
+  #bs3d-story .dlg{bottom:calc(158px + env(safe-area-inset-bottom,0px));width:calc(100vw - 16px);padding:8px 10px 22px;gap:9px;min-height:68px}
+  #bs3d-story .por{flex:0 0 44px;height:44px}
+  #bs3d-story .por svg{width:36px;height:36px}
+  #bs3d-story .tx{font-size:12px;line-height:1.32;min-height:2.4em}
+  #bs3d-story .talk{bottom:calc(258px + env(safe-area-inset-bottom,0px));max-width:calc(100vw - 24px);min-height:42px;padding:8px 14px;font-size:12px}
+  #bs3d-story .clr{padding:8px}
+  #bs3d-story .box,#bs3d-story .box.is-finale{width:calc(100vw - 16px);max-height:calc(100dvh - 16px);padding:14px 12px}
+  #bs3d-story .box h2{font-size:19px;gap:6px;flex-wrap:wrap}
+  #bs3d-story .box.is-finale h2{font-size:15.5px}
+  #bs3d-story .box .epi-tag{font-size:9.5px;padding:3px 8px;letter-spacing:.08em}
+  #bs3d-story .box .epi-floors{grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:5px;margin-top:10px}
+  #bs3d-story .box .epi-fl{padding:6px 4px;font-size:10px}
+  #bs3d-story .box .epi-fl b{font-size:10.5px}
+  #bs3d-story .box .stats{padding:9px 10px;gap:6px}
+  #bs3d-story .box .stat-row{font-size:12.5px}
+  #bs3d-story .btns{flex-direction:column;gap:7px;margin-top:12px}
+  #bs3d-story .btns button{width:100%;min-width:0;min-height:44px;padding:9px 12px;font-size:12.5px}
+}
+@media (max-height:460px) and (min-width:521px){
+  #bs3d-story .box,#bs3d-story .box.is-finale{max-height:calc(100dvh - 14px);padding:12px 14px}
+  #bs3d-story .box .stats{padding:7px 10px;gap:5px}
+  #bs3d-story .btns{margin-top:10px}
+  #bs3d-story .btns button{min-height:40px;padding:7px 12px}
+  #bs3d-story .talk{bottom:154px;min-height:40px}
+}
 `;
 
 export function createStoryUi({ source, floor, project, nextFloor = null, onNextFloor = null, onAgain, onChampion, onMenu } = {}) {

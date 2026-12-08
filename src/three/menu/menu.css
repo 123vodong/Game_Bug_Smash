@@ -1778,3 +1778,286 @@ button.bsm-card:focus-visible {
     grid-template-columns: 1fr;
   }
 }
+
+/* Mobile Portrait (390x844): 1-column scroll, 2x2 action grid, >=44px touch targets, zero horizontal overflow */
+@media (max-width: 480px) {
+  .bsm-scroll {
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: max(18px, env(safe-area-inset-top, 18px)) 12px max(34px, env(safe-area-inset-bottom, 34px));
+  }
+
+  .bsm-wrap {
+    gap: 10px;
+  }
+
+  .bsm-top {
+    flex-wrap: wrap;
+    gap: 6px;
+    min-height: 32px;
+  }
+
+  .bsm-term {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+  }
+
+  .bsm-main {
+    gap: 10px;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .bsm-title .a {
+    font-size: clamp(32px, 10vw, 44px);
+  }
+
+  .bsm-logo-ic {
+    margin-right: 6px;
+  }
+
+  .bsm-title .b {
+    font-size: clamp(14px, 4.4vw, 19px);
+    margin-top: 4px;
+  }
+
+  .bsm-tag {
+    font-size: 11.5px;
+  }
+
+  .bsm-play {
+    width: 100%;
+    max-width: none;
+    min-height: 60px;
+    padding: 0 20px;
+    font-size: 22px;
+  }
+
+  .bsm-play .ic {
+    width: 34px;
+    height: 34px;
+  }
+
+  .bsm-frame {
+    width: 100%;
+    margin-top: 10px;
+    padding: 16px 8px 10px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .bsm-row {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .bsm-row .bsm-btn,
+  .bsm-frame .bsm-btn {
+    min-width: 0;
+    width: 100%;
+    min-height: 46px;
+    padding: 0 8px;
+    font-size: 12px;
+    gap: 6px;
+  }
+
+  .bsm-frame .bsm-new,
+  .bsm-story-card .bsm-new {
+    right: 4px;
+    top: -10px;
+  }
+
+  .bsm-icobtn,
+  .bsm-x {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .bsm-foot {
+    padding-left: 64px;
+    gap: 6px;
+    width: 100%;
+  }
+
+  .bsm-modal {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+
+  .bsm-mh {
+    padding: 10px 12px;
+  }
+
+  .bsm-mh h2 {
+    font-size: 15px;
+  }
+
+  .bsm-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 6px 10px;
+  }
+
+  .bsm-tab {
+    flex: 0 0 auto;
+    min-height: 40px;
+    padding: 0 11px;
+  }
+
+  .bsm-mb {
+    padding: 10px 12px;
+  }
+
+  .bsm-grid.g4,
+  .bsm-grid.g6 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .bsm-lbrow {
+    grid-template-columns: 34px minmax(0, 1fr) auto auto;
+    font-size: 12px;
+    gap: 6px;
+  }
+
+  .bsm-mh-trow {
+    grid-template-columns: 96px minmax(0, 1fr) auto;
+    gap: 6px;
+    font-size: 10.5px;
+  }
+}
+
+/* Mobile Landscape (844x390): compact 2-column grid, fast access to Play + Modes, zero horizontal overflow */
+@media (max-height: 460px) and (min-width: 600px) and (max-width: 900px) {
+  .bsm-scroll {
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 12px 14px 24px;
+  }
+
+  .bsm-wrap {
+    grid-template-columns: minmax(0, 1.35fr) minmax(220px, 0.9fr);
+    grid-template-areas: "top top" "main story" "main side" "foot foot";
+    grid-template-rows: auto auto 1fr auto;
+    gap: 8px 12px;
+    align-items: start;
+  }
+
+  .bsm-top {
+    min-height: 28px;
+  }
+
+  .bsm-main {
+    gap: 8px;
+    align-self: start;
+  }
+
+  .bsm-title .a {
+    font-size: clamp(28px, 4.8vw, 40px);
+  }
+
+  .bsm-logo-ic {
+    margin-right: 6px;
+  }
+
+  .bsm-title .b {
+    font-size: clamp(13px, 2vw, 17px);
+    margin-top: 2px;
+  }
+
+  .bsm-tag {
+    font-size: 11px;
+  }
+
+  .bsm-play {
+    min-height: 52px;
+    padding: 0 28px;
+    font-size: 20px;
+    max-width: 320px;
+  }
+
+  .bsm-play .ic {
+    width: 30px;
+    height: 30px;
+  }
+
+  .bsm-frame {
+    margin-top: 4px;
+    padding: 14px 8px 8px;
+    gap: 6px;
+  }
+
+  .bsm-row {
+    gap: 6px;
+  }
+
+  .bsm-row .bsm-btn,
+  .bsm-frame .bsm-btn {
+    min-width: 0;
+    flex: 1 1 118px;
+    min-height: 40px;
+    padding: 0 10px;
+    font-size: 12px;
+    gap: 6px;
+  }
+
+  .bsm-story,
+  .bsm-side {
+    max-width: none;
+    gap: 8px;
+  }
+
+  .bsm-card {
+    padding: 8px 10px;
+    font-size: 11px;
+  }
+
+  .bsm-story-card .face {
+    width: 42px;
+    height: 42px;
+  }
+
+  .bsm-story-card .go {
+    margin-top: 6px;
+    padding: 6px;
+    font-size: 12px;
+  }
+
+  .bsm-foot {
+    padding-left: 64px;
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .bsm-modal {
+    max-height: calc(100dvh - 14px);
+    width: min(760px, calc(100vw - 16px));
+  }
+
+  .bsm-mh {
+    padding: 8px 12px;
+  }
+
+  .bsm-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 5px 10px;
+  }
+
+  .bsm-tab {
+    flex: 0 0 auto;
+    min-height: 36px;
+  }
+
+  .bsm-mb {
+    padding: 8px 12px;
+  }
+}

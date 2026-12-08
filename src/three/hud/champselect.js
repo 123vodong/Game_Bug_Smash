@@ -1126,6 +1126,87 @@ const CSS = `
   .bscs-load{top:52px;padding:12px 10px;align-items:flex-start}
   .bscs-load-row{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
 }
+
+/* Mobile Portrait (390x844): stacked scroll, full-width LOCK IN, zero horizontal overflow */
+@media (max-width:520px){
+  .bscs-ui{overflow-y:auto;overflow-x:hidden}
+  .bscs-top{height:48px;flex:0 0 48px;padding:0 8px;gap:6px}
+  .bscs-phase-pill{padding:3px 7px;font-size:10px}
+  .bscs-leave{height:40px;padding:0 10px;font-size:11px}
+  .bscs-draft{overflow-y:auto;overflow-x:hidden;padding:6px;gap:5px}
+  .bscs-slot,.bscs-slot.mirrored{min-width:112px;padding:4px 6px}
+  .bscs-stage-hud{min-height:60px}
+  .bscs-hero{max-width:calc(100vw - 24px);padding:6px 8px}
+  .bscs-skills{padding:5px 6px;gap:6px}
+  .bscs-sk-btn{width:40px;height:40px}
+  .bscs-dock{padding:6px;gap:6px}
+  .bscs-filters{gap:5px}
+  .bscs-lanes{width:100%;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px}
+  .bscs-lane-btn{justify-content:center;height:36px;padding:0 4px}
+  .bscs-search-wrap{flex:1 1 140px;min-width:0;margin-left:0}
+  .bscs-search{height:38px}
+  .bscs-rand{height:38px}
+  .bscs-grid{max-height:clamp(160px,28dvh,260px);grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+  .bscs-role-btn{height:32px;padding:0 7px}
+  .bscs-shelf{flex-direction:column;align-items:stretch;gap:6px}
+  .bscs-spells{justify-content:space-between}
+  .bscs-sp-btn{flex:1;min-width:0;height:44px;justify-content:center}
+  .bscs-sp-util{height:44px;min-width:44px}
+  .bscs-lock{width:100%;height:46px;font-size:14px}
+  .bscs-sp-pop{max-height:55dvh;overflow-y:auto}
+  .bscs-load{top:48px;padding:10px 8px}
+  .bscs-load-row{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+  .bscs-mcard{padding:8px 6px}
+  .bscs-vs-row{gap:8px;flex-wrap:wrap}
+}
+
+/* Mobile Landscape (844x390): compact 40px header, scrollable center grid, pinned LOCK IN */
+@media (max-height:460px){
+  .bscs-top{height:40px;flex:0 0 40px;padding:0 10px;gap:6px}
+  .bscs-cd{font-size:20px;min-width:56px}
+  .bscs-leave{height:32px;padding:0 10px;font-size:11px}
+  .bscs-ready-pill,.bscs-msg,.bscs-stage-hint,.bscs-hero-blurb,.bscs-stats,.bscs-role-bar,.bscs-lock-kbd{display:none}
+  .bscs-ban-bar{padding:3px 8px;gap:6px}
+  .bscs-ban-side-lbl{display:none}
+  .bscs-ban-slot{width:24px;height:24px}
+  .bscs-ban-mid{font-size:9px;padding:2px 6px}
+  .bscs-draft{grid-template-columns:164px minmax(0,1fr) 164px;gap:6px;padding:4px 6px 6px;overflow:hidden}
+  .bscs-col{padding:5px;gap:4px}
+  .bscs-col-hdr{display:none}
+  .bscs-col-list{gap:4px}
+  .bscs-slot{min-height:36px;padding:3px 5px;gap:5px}
+  .bscs-slot-champ{font-size:11px}
+  .bscs-slot-sub{font-size:9.5px}
+  .bscs-mini-sp{width:16px;height:16px}
+  .bscs-center{gap:4px;min-height:0}
+  .bscs-stage-hud{flex:0 0 auto;min-height:0;gap:4px}
+  .bscs-hero{max-width:220px;padding:4px 8px}
+  .bscs-hero-name{font-size:14px}
+  .bscs-hero-title{font-size:10px}
+  .bscs-hero-meta{margin-top:2px;gap:4px}
+  .bscs-skills{display:none}
+  .bscs-dock{flex:1;min-height:0;padding:5px 7px;gap:5px}
+  .bscs-filters{gap:4px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+  .bscs-lane-btn{height:28px;padding:0 7px;font-size:10px}
+  .bscs-lane-btn span.lb{display:none}
+  .bscs-search{height:28px;font-size:11px}
+  .bscs-rand{height:28px;padding:0 8px;font-size:10px}
+  .bscs-grid-wrap{flex:1;min-height:0;display:flex;flex-direction:column}
+  .bscs-grid{flex:1;max-height:none;min-height:92px;grid-template-columns:repeat(auto-fill,minmax(66px,1fr));gap:4px}
+  .bscs-card{padding:4px 3px}
+  .bscs-card-name{font-size:10px}
+  .bscs-shelf{padding-top:4px;gap:6px;flex-wrap:nowrap}
+  .bscs-sp-btn{min-width:44px;height:38px;padding:0 6px}
+  .bscs-sp-txt{display:none}
+  .bscs-sp-util{min-width:38px;height:38px;padding:0 8px;font-size:10px}
+  .bscs-lock{min-width:128px;height:38px;padding:0 14px;font-size:12.5px}
+  .bscs-sp-pop{max-height:calc(100dvh - 96px);overflow-y:auto}
+  .bscs-load{top:40px;padding:8px 10px;align-items:flex-start}
+  .bscs-load-inner{gap:8px}
+  .bscs-mcard{padding:6px 4px;gap:3px}
+  .bscs-mcard-cname{font-size:12px}
+  .bscs-load-mid{padding:8px 12px;gap:6px}
+}
 `;
 
 export function createChampSelect({

@@ -12,7 +12,8 @@ import { t, onLangChange } from '../../core/I18n.js';
 
 export const PING_WHEEL_SIZE = 192;
 export const PING_WHEEL_DEADZONE_PX = 26;
-const VIEWPORT_MARGIN = 104;
+const VIEWPORT_PAD_PX = 8;
+const COMPACT_WHEEL_SCALE = 0.82;
 const STYLE_ID = 'bsh-pingwheel-css';
 
 const QUADRANTS = [
@@ -120,6 +121,11 @@ const PINGWHEEL_CSS = `
   letter-spacing: 0.08em;
   color: #bfe8ff;
 }
+@media (max-width: 480px), (max-height: 460px) {
+  .bsh-pingwheel {
+    transform: translate(-50%, -50%) scale(0.82);
+  }
+}
 `;
 
 function ensureStyles() {
@@ -156,6 +162,21 @@ function fillTintFor(hexColor) {
   const g = (n >> 8) & 255;
   const b = n & 255;
   return `rgba(${r},${g},${b},0.28)`;
+}
+
+/** Pure viewport clamping & compact mobile scaling helper for Ping Wheel (headless-testable). */
+export function clampPingWheelPos(sx, sy, vw = 1280, vh = 720) {
+  const W = Number.isFinite(vw) && vw > 0 ? vw : 1280;
+  const H = Number.isFinite(vh) && vh > 0 ? vh : 720;
+  const compact = W <= 480 || H <= 460;
+  const scale = compact ? COMPACT_WHEEL_SCALE : 1;
+  const radius = Math.ceil((PING_WHEEL_SIZE * scale) * 0.5);
+  const margin = radius + VIEWPORT_PAD_PX;
+  const rawX = Number.isFinite(sx) ? sx : W * 0.5;
+  const rawY = Number.isFinite(sy) ? sy : H * 0.5;
+  const x = W <= margin * 2 ? Math.round(W * 0.5) : Math.round(Math.max(margin, Math.min(W - margin, rawX)));
+  const y = H <= margin * 2 ? Math.round(H * 0.5) : Math.round(Math.max(margin, Math.min(H - margin, rawY)));
+  return { x, y, scale, radius, margin };
 }
 
 export function resolvePingKind(dx, dy) {
@@ -291,10 +312,13 @@ export function createPingWheel({ root } = {}) {
     const vh = typeof innerHeight === 'number' ? innerHeight : 720;
     originX = Number.isFinite(sx) ? sx : vw * 0.5;
     originY = Number.isFinite(sy) ? sy : vh * 0.5;
-    const visX = Math.max(VIEWPORT_MARGIN, Math.min(Math.max(VIEWPORT_MARGIN, vw - VIEWPORT_MARGIN), originX));
-    const visY = Math.max(VIEWPORT_MARGIN, Math.min(Math.max(VIEWPORT_MARGIN, vh - VIEWPORT_MARGIN), originY));
-    el.style.left = `${Math.round(visX)}px`;
-    el.style.top = `${Math.round(visY)}px`;
+    const pos = clampPingWheelPos(originX, originY, vw, vh);
+    el.style.left = `${pos.x}px`;
+    el.style.top = `${pos.y}px`;
+    el.style.transform = pos.scale < 1
+      ? `translate(-50%, -50%) scale(${pos.scale})`
+      : 'translate(-50%, -50%)';
+    el.dataset.scale = String(pos.scale);
     openState = false;
     setHighlight('default');
     openState = true;

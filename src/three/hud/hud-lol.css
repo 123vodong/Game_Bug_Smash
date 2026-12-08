@@ -702,7 +702,8 @@
 body.bsx-shop-open #bs-dps-meter,
 #bsh-root.bsx-shop-open .bsh-status { display: none !important; }
 body.bs-story-dlg-open #bsh-root .bsh-kit,
-body.bs-story-dlg-open #bsh-root .bsh-ccrow { display: none !important; }
+body.bs-story-dlg-open #bsh-root .bsh-ccrow,
+body.bs-story-dlg-open #bsh-root .bsh-scale { display: none !important; }
 #bsh-root.bsx-sandbox .bsh-tip { display: none !important; }
 #bsh-root.bsx-sandbox .bsh-target { top: calc(136px + var(--sa-t)); }
 #bsh-root.bsx-sandbox .bsh-left { top: calc(256px + var(--sa-t)); }
@@ -3933,4 +3934,304 @@ body.bs-colorblind #bsh-root .bsh-hidepill {
   color: #bae6fd;
   background: rgba(6, 20, 32, 0.94);
   border-color: #56b4e9;
+}
+
+/* ======================= Mobile Portrait (390x844) & Landscape (844x390) HUD Overhaul ======================= */
+@media (max-width: 520px) {
+  /* Bottom Action Deck: zero overflow on 390px portrait, unscaled crisp touch layout */
+  #bsh-root.bsh-compact .bsh-panel {
+    width: min(376px, calc(100vw - 12px));
+    height: auto;
+    min-height: 108px;
+    grid-template-columns: 52px minmax(0, 1fr) 74px;
+    gap: 6px;
+    padding: 6px 7px;
+    transform: translateX(-50%);
+  }
+  #bsh-root.bsh-compact.bsx-touch .bsh-panel {
+    width: min(376px, calc(100vw - 12px));
+    height: auto;
+    min-height: 68px;
+    bottom: calc(174px + var(--sa-b));
+    grid-template-columns: 52px minmax(0, 1fr);
+    gap: 6px;
+    padding: 5px 7px;
+    transform: translateX(-50%);
+  }
+  #bsh-root.bsh-compact .bsh-who,
+  #bsh-root.bsh-compact.bsx-touch .bsh-who {
+    flex-basis: 48px;
+    width: 48px;
+    height: 48px;
+  }
+  #bsh-root.bsh-compact .bsh-ring {
+    -webkit-mask: radial-gradient(circle, transparent 19px, #000 20px);
+    mask: radial-gradient(circle, transparent 19px, #000 20px);
+  }
+  #bsh-root.bsh-compact .bsh-face { inset: 4px; }
+  #bsh-root.bsh-compact .bsh-lv {
+    min-width: 20px;
+    padding: 0 3px;
+    font-size: 11px;
+  }
+  #bsh-root.bsh-compact:not(.bsx-touch) .bsh-slots {
+    gap: 3px;
+    flex-wrap: nowrap;
+    justify-content: center;
+  }
+  #bsh-root.bsh-compact:not(.bsx-touch) .bsh-slots .gap { width: 2px; }
+  #bsh-root.bsh-compact:not(.bsx-touch) .bsh-slot { width: 34px; }
+  #bsh-root.bsh-compact:not(.bsx-touch) .bsh-slot .bsh-sbox { width: 34px; height: 34px; }
+  #bsh-root.bsh-compact:not(.bsx-touch) .bsh-slot.sp { width: 28px; }
+  #bsh-root.bsh-compact:not(.bsx-touch) .bsh-slot.sp .bsh-sbox { width: 28px; height: 28px; }
+  #bsh-root.bsh-compact:not(.bsx-touch) .bsh-sbox .ic .bsi-skill { width: 26px; height: 26px; }
+  #bsh-root.bsh-compact:not(.bsx-touch) .bsh-slot.sp .bsh-sbox .ic .bsi-spell { width: 22px; height: 22px; }
+  #bsh-root.bsh-compact:not(.bsx-touch) .bsh-sbox .ic svg { width: 24px; height: 24px; }
+  #bsh-root.bsh-compact:not(.bsx-touch) .bsh-slot.sp .bsh-sbox .ic svg { width: 20px; height: 20px; }
+  #bsh-root.bsh-compact:not(.bsx-touch) .bsh-sbox .key { font-size: 9px; line-height: 11px; padding: 0 2px; }
+  #bsh-root.bsh-compact:not(.bsx-touch) .bsh-sbox .mana { font-size: 9px; }
+  #bsh-root.bsh-compact:not(.bsx-touch) .bsh-sbox .cd { font-size: 13px; }
+  #bsh-root.bsh-compact .bsh-right {
+    gap: 3px;
+    align-items: flex-end;
+    min-width: 0;
+  }
+  #bsh-root.bsh-compact .bsh-gold-t { font-size: 13px; gap: 3px; }
+  #bsh-root.bsh-compact .bsh-kda { font-size: 10.5px; gap: 3px; }
+  #bsh-root.bsh-compact .bsh-kda .kda-gap { width: 2px; }
+  #bsh-root.bsh-compact .bsh-scale {
+    right: 2px;
+    top: -28px;
+    transform: none;
+    flex-direction: row;
+    gap: 4px;
+  }
+  #bsh-root.bsh-compact .bsh-scb {
+    width: 26px;
+    height: 24px;
+    font-size: 13px;
+  }
+
+  /* Touch Joystick & Skill Pad: 56px horizontal clearance between thumb zones on 390px width */
+  #bsh-root .bsx-joy {
+    left: calc(10px + var(--sa-l));
+    bottom: calc(14px + var(--sa-b));
+    width: 112px;
+    height: 112px;
+  }
+  #bsh-root .bsx-knob {
+    left: 30px;
+    top: 30px;
+    width: 52px;
+    height: 52px;
+  }
+  #bsh-root .bsx-pad {
+    right: calc(8px + var(--sa-r));
+    bottom: calc(10px + var(--sa-b));
+    width: 204px;
+    height: 164px;
+  }
+  #bsh-root .bsx-atk { width: 72px; height: 72px; font-size: 28px; }
+  #bsh-root .bsx-s { width: 48px; height: 48px; }
+  #bsh-root .bsx-sp { width: 38px; height: 38px; }
+  #bsh-root .bsx-q { right: 86px; bottom: 2px; }
+  #bsh-root .bsx-w { right: 78px; bottom: 54px; }
+  #bsh-root .bsx-e { right: 46px; bottom: 98px; }
+  #bsh-root .bsx-r { right: 0; bottom: 86px; }
+  #bsh-root .bsx-d { right: 140px; bottom: 52px; }
+  #bsh-root .bsx-f { right: 132px; bottom: 98px; }
+  #bsh-root .bsx-chatbtn {
+    left: calc(10px + var(--sa-l));
+    bottom: calc(254px + var(--sa-b));
+  }
+
+  /* Top Bar, Minimap, Target, Feed, Quick-Buy & Status Anchors */
+  #bsh-root .bsh-top {
+    top: calc(4px + var(--sa-t));
+    min-width: 0;
+    max-width: calc(100vw - 110px);
+    padding: 3px 10px 4px;
+    transform: translateX(-50%);
+  }
+  #bsh-root .bsh-kb,
+  #bsh-root .bsh-kr { font-size: 15px; }
+  #bsh-root .bsh-clock { font-size: 14px; }
+  #bsh-root .bsh-epic { gap: 6px; font-size: 10px; flex-wrap: wrap; }
+  #bsh-root.bsh-compact .bsh-mmbox {
+    left: calc(6px + var(--sa-l));
+    top: calc(54px + var(--sa-t));
+    width: 96px;
+    height: 96px;
+    padding: 3px;
+  }
+  #bsh-root.bsh-compact .bsh-left {
+    left: calc(6px + var(--sa-l));
+    top: calc(156px + var(--sa-t));
+    width: 132px;
+  }
+  #bsh-root.bsh-compact .bsh-target {
+    left: calc(108px + var(--sa-l));
+    top: calc(54px + var(--sa-t));
+    width: min(192px, calc(100vw - 168px));
+  }
+  #bsh-root.bsh-compact .bsx-sbx {
+    left: calc(108px + var(--sa-l));
+    top: calc(54px + var(--sa-t));
+    max-width: calc(100vw - 164px);
+  }
+  #bsh-root.bsh-compact.bsx-sandbox .bsh-target {
+    left: calc(6px + var(--sa-l));
+    top: calc(156px + var(--sa-t));
+    width: min(190px, calc(100vw - 16px));
+  }
+  #bsh-root .bsh-feed {
+    top: calc(54px + var(--sa-t));
+    right: calc(6px + var(--sa-r));
+    max-width: 48vw;
+  }
+  #bsh-root .bsh-feed > div { font-size: 11px; }
+  #bsh-root .bsh-chat {
+    left: calc(8px + var(--sa-l));
+    bottom: calc(134px + var(--sa-b));
+    width: min(240px, calc(100vw - 16px));
+  }
+  #bsh-root.bsh-compact .bsh-banner {
+    top: calc(58px + var(--sa-t));
+    max-width: calc(100vw - 16px);
+  }
+  #bsh-root.bsh-compact .bsh-banner .bt {
+    font-size: 13px;
+    white-space: normal;
+  }
+  #bsh-root.bsh-compact .bsx-qbar,
+  #bsh-root.bsh-compact .bsx-qbar.lolq-only {
+    left: 50%;
+    bottom: calc(124px + var(--sa-b));
+    max-width: calc(100vw - 12px);
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+  #bsh-root.bsh-compact.bsx-touch .bsx-qbar,
+  #bsh-root.bsh-compact.bsx-touch .bsx-qbar.lolq-only {
+    bottom: calc(252px + var(--sa-b));
+  }
+  #bsh-root.bsh-compact .bsh-ccrow { bottom: calc(122px + var(--sa-b)); }
+  #bsh-root.bsh-compact .bsh-kit {
+    bottom: calc(160px + var(--sa-b));
+    max-width: calc(100vw - 16px);
+  }
+  #bsh-root.bsh-compact .bsh-toasts {
+    bottom: calc(152px + var(--sa-b));
+    width: calc(100vw - 20px);
+  }
+  #bsh-root.bsh-compact .bsh-recall {
+    bottom: calc(140px + var(--sa-b));
+    width: min(240px, calc(100vw - 24px));
+  }
+  #bsh-root.bsh-compact .bsh-hidepill { bottom: calc(126px + var(--sa-b)); }
+  #bsh-root.bsh-compact.bsx-touch .bsh-ccrow { bottom: calc(250px + var(--sa-b)); }
+  #bsh-root.bsh-compact.bsx-touch .bsh-kit { bottom: calc(286px + var(--sa-b)); }
+  #bsh-root.bsh-compact.bsx-touch .bsh-toasts { bottom: calc(278px + var(--sa-b)); }
+  #bsh-root.bsh-compact.bsx-touch .bsh-recall { bottom: calc(266px + var(--sa-b)); }
+
+  /* Shop, Pause, Cheatsheet (?), Augment & Scoreboard Modals: internal scroll, zero overflow */
+  #bsh-root .bsx-panel,
+  #bsh-root .bsx-shop {
+    width: calc(100vw - 12px);
+    max-width: calc(100vw - 12px);
+    height: calc(100dvh - 16px);
+    max-height: calc(100dvh - 16px);
+    top: 50%;
+    transform: translate(-50%, -50%);
+  }
+  #bsh-root .bsx-shop-b {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+    padding: 6px;
+    gap: 6px;
+    overflow: hidden;
+  }
+  #bsh-root .bsx-shop-r {
+    max-height: 42dvh;
+    overflow-y: auto;
+  }
+  #bsh-root .bsx-shop .bsx-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #bsh-root .bsx-buyb,
+  #bsh-root .bsx-sellb,
+  #bsh-root .bsx-undo,
+  #bsh-root .bsx-ph .bsh-btn { min-height: 40px; }
+  #bsh-root .bsx-pause-box {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+    overflow-y: auto;
+    padding: 14px;
+  }
+  #bsh-root .bsh-help-ov { padding: 8px; }
+  #bsh-root .bsh-help-box {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+  #bsh-root .bsh-help-hd { padding: 9px 12px; }
+  #bsh-root .bsh-help-x { min-width: 40px; min-height: 40px; }
+  #bsh-root .bsh-help-grid {
+    grid-template-columns: 1fr;
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  #bsh-root .bsh-help-foot { padding: 8px 12px; }
+  #bsh-root .bsh-help-foot .bsh-btn { min-height: 40px; width: 100%; }
+  #bsh-root .aug-box {
+    width: calc(100vw - 12px);
+    padding: 8px 4px;
+  }
+  #bsh-root .aug-card { width: min(350px, calc(100vw - 24px)); }
+  #bsh-root .bsx-board {
+    width: calc(100vw - 12px);
+    max-height: calc(100dvh - 16px);
+    padding: 8px;
+    overflow-y: auto;
+  }
+}
+
+@media (max-height: 460px) and (max-width: 960px) {
+  #bsh-root .bsx-panel,
+  #bsh-root .bsx-shop {
+    width: min(820px, calc(100vw - 16px));
+    height: calc(100dvh - 14px);
+    max-height: calc(100dvh - 14px);
+    top: 50%;
+    transform: translate(-50%, -50%);
+  }
+  #bsh-root .bsx-shop-b {
+    grid-template-columns: minmax(0, 1fr) 256px;
+    grid-template-rows: 1fr;
+    padding: 6px 8px;
+    gap: 8px;
+  }
+  #bsh-root .bsx-shop-r { overflow-y: auto; }
+  #bsh-root .bsx-pause-box {
+    max-height: calc(100dvh - 16px);
+    overflow-y: auto;
+    padding: 12px 16px;
+    gap: 8px;
+  }
+  #bsh-root .bsh-help-box {
+    width: min(740px, calc(100vw - 16px));
+    max-height: calc(100dvh - 14px);
+  }
+  #bsh-root .bsh-help-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #bsh-root.bsh-compact .bsh-mmbox {
+    width: 108px;
+    height: 108px;
+    top: calc(28px + var(--sa-t));
+  }
+  #bsh-root.bsh-compact .bsh-left { top: calc(142px + var(--sa-t)); }
+  #bsh-root.bsh-compact .bsh-target {
+    left: calc(122px + var(--sa-l));
+    top: calc(28px + var(--sa-t));
+  }
 }
