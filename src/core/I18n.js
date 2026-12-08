@@ -598,6 +598,16 @@ const EN = {
   'trophy.champ_master.desc': 'Reach Champion Mastery Lv 5 (Staff Eng) on any champion',
   'trophy.zero_downtime.title': 'Zero Downtime',
   'trophy.zero_downtime.desc': 'Finish a 5v5 match with 0 deaths and 3+ takedowns',
+  'story.pick.title': 'STORY MODE - FLOOR & CHAMPION',
+  'story.pick.sub': 'Select any of the 5 office floors and 36 heroes to deploy in 3D',
+  'story.pick.subDone': 'CAMPAIGN COMPLETE (5/5 FLOORS) - Replay any floor with any of the 36 heroes',
+  'story.pick.search': 'Search hero or role... (/)',
+  'story.pick.all': 'ALL',
+  'story.pick.random': 'RANDOM',
+  'story.pick.showing': 'Showing {n}/{total} heroes',
+  'story.pick.empty': 'No heroes match this filter',
+  'story.pick.reset': 'RESET',
+  'story.pick.cancel': 'CANCEL (ESC)',
 };
 
 const DICTS = { en: EN, vi: { ...EN } };

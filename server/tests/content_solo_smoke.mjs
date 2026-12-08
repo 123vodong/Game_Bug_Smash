@@ -1250,6 +1250,79 @@ try {
     }
   }
 
+  // =========================================================================
+  // 7. Round 21: Static ES Import Integrity, 2D MenuScene Copy & Story Picker i18n
+  // =========================================================================
+  {
+    // 7a. Every relative static ES import across src/scenes/, src/story2/, src/ui/moba/, src/entities/moba/ resolves on disk
+    const importDirs = ['src/scenes', 'src/story2', 'src/ui/moba', 'src/entities/moba'];
+    const staticImportRe = /(?:^|\r?\n)[ \t]*(?:import|export)(?:\s+[\w*{},\s$]+?\s+from)?\s+['"](\.[^'"]+)['"]/g;
+    const brokenImports = [];
+    let checkedImports = 0;
+    const walkJs = (absDir) => {
+      for (const ent of fs.readdirSync(absDir, { withFileTypes: true })) {
+        const full = path.join(absDir, ent.name);
+        if (ent.isDirectory()) walkJs(full);
+        else if (/\.(js|mjs)$/.test(ent.name)) {
+          const txt = fs.readFileSync(full, 'utf8');
+          for (const m of txt.matchAll(staticImportRe)) {
+            checkedImports++;
+            const target = path.resolve(path.dirname(full), m[1]);
+            if (!fs.existsSync(target)) {
+              brokenImports.push(`${path.relative(ROOT, full).replace(/\\/g, '/')} -> ${m[1]}`);
+            }
+          }
+        }
+      }
+    };
+    for (const dir of importDirs) walkJs(path.join(ROOT, dir));
+    assert.ok(checkedImports >= 200, `checked >= 200 static ES imports (got ${checkedImports})`);
+    assert.deepEqual(brokenImports, [], `broken static ES imports: ${brokenImports.join(', ')}`);
+
+    // Zero stale "Floors 2" copy in MenuScene.js
+    const menuSceneSrc = fs.readFileSync(path.join(ROOT, 'src/scenes/MenuScene.js'), 'utf8');
+    assert.equal(/Floors\s*2/.test(menuSceneSrc), false, 'MenuScene.js must not contain stale "Floors 2" copy');
+
+    // 7b. Story Picker EN/VI i18n parity (10 story.pick.* keys) & zero raw emojis
+    const viRaw = fs.readFileSync(path.join(ROOT, 'assets/locales/vi.json'), 'utf8');
+    const i18nRaw = fs.readFileSync(path.join(ROOT, 'src/core/I18n.js'), 'utf8');
+    assert.equal(/[^\x00-\x7f]/.test(viRaw), false, 'vi.json remains pure ASCII');
+    assert.equal(/[^\x00-\x7f]/.test(i18nRaw), false, 'I18n.js remains pure ASCII');
+    registerLocale('vi', JSON.parse(viRaw));
+
+    const storyPickKeys = [
+      'story.pick.title', 'story.pick.sub', 'story.pick.subDone',
+      'story.pick.search', 'story.pick.all', 'story.pick.random',
+      'story.pick.showing', 'story.pick.empty', 'story.pick.reset', 'story.pick.cancel',
+    ];
+    setLang('en');
+    const enPick = {};
+    for (const key of storyPickKeys) {
+      const v = t(key);
+      assert.notEqual(v, key, `EN key ${key} resolves`);
+      enPick[key] = v;
+    }
+    assert.ok(t('story.pick.showing', { n: 12, total: 36 }).includes('12/36'), 'EN story.pick.showing interpolates {n}/{total}');
+    setLang('vi');
+    for (const key of storyPickKeys) {
+      const v = t(key);
+      assert.notEqual(v, key, `VI key ${key} resolves`);
+      assert.notEqual(v, enPick[key], `VI key ${key} is localized`);
+    }
+    assert.ok(t('story.pick.showing', { n: 12, total: 36 }).includes('12/36'), 'VI story.pick.showing interpolates {n}/{total}');
+    setLang('en');
+
+    const storyEmojiFiles = [
+      'src/three/story/launch.js',
+      'src/three/story/ui.js',
+      'src/story2/StoryPickScene.js',
+    ];
+    for (const rel of storyEmojiFiles) {
+      const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      assert.equal(EMOJI_RE.test(src), false, `Zero raw Unicode emojis in ${rel}`);
+    }
+  }
+
   origLog('content_solo_smoke: all checks passed');
 } finally {
   Date.now = REAL_DATE_NOW;
