@@ -10,6 +10,8 @@ import { CHAMPIONS } from '../../../shared/moba/champions.js';
 import { ITEMS } from '../../../shared/moba/items.js';
 import { TEAM_INFO } from '../../../shared/moba/rules.js';
 import {
+  AWARD_META,
+  computeMatchAwards,
   computeMatchGrade,
   masteryLevelForPoints,
   GRADE_STYLE,
@@ -140,6 +142,7 @@ const TELEMETRY_METRICS = [
   { id: 'dmgStructs', labelKey: 'end.metric.dmgStructs', fmt: (v) => Math.round(v).toLocaleString('en-US') },
   { id: 'dmgTaken', labelKey: 'end.metric.dmgTaken', fmt: (v) => Math.round(v).toLocaleString('en-US') },
   { id: 'healShield', labelKey: 'end.metric.healShield', fmt: (v) => Math.round(v).toLocaleString('en-US') },
+  { id: 'gpm', labelKey: 'end.metric.gpm', fmt: (v) => `${Math.round(v).toLocaleString('en-US')}/m` },
   { id: 'ccMs', labelKey: 'end.metric.ccMs', fmt: (v) => `${(v / 1000).toFixed(1)}s` },
   { id: 'wardsPlaced', labelKey: 'end.metric.wardsPlaced', fmt: (v) => Math.round(v).toLocaleString('en-US') },
 ];
@@ -257,12 +260,30 @@ const END_CSS = `
 #bsh-root .et b{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;letter-spacing:.06em;text-transform:uppercase}
 #bsh-root .er{
   display:grid;
-  grid-template-columns:minmax(0,1fr) 36px 68px 54px 52px 62px 132px;
+  grid-template-columns:minmax(0,1.25fr) 34px 62px 48px 46px 56px 104px 128px;
   gap:6px;align-items:center;padding:4px 6px;
   border-bottom:1px solid rgba(72,114,132,.2);font-size:12px;
 }
 #bsh-root .er .nm{display:inline-flex;align-items:center;gap:5px;min-width:0}
 #bsh-root .er .nm .er-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#bsh-root .er-awds{display:inline-flex;align-items:center;gap:3px;flex-shrink:0}
+#bsh-root .er-awd{
+  display:inline-flex;align-items:center;gap:2px;padding:1px 5px;border-radius:3px;
+  font:800 9px/1.15 Consolas,monospace;letter-spacing:.04em;text-transform:uppercase;
+  color:var(--ac,#f5b841);border:1px solid color-mix(in srgb,var(--ac,#f5b841) 60%,transparent);
+  background:color-mix(in srgb,var(--ac,#f5b841) 14%,rgba(6,11,18,.82));white-space:nowrap;
+}
+#bsh-root .er .er-mini{display:flex;flex-direction:column;gap:2px;min-width:0}
+#bsh-root .er .er-mtop{
+  display:flex;justify-content:space-between;align-items:baseline;gap:4px;
+  font:700 9.5px/1 Consolas,monospace;color:#b9cedd;font-variant-numeric:tabular-nums;
+}
+#bsh-root .er .er-mtop small{color:#f0d58a;font-size:9px}
+#bsh-root .er .er-mbar{
+  height:5px;border-radius:2px;overflow:hidden;
+  background:rgba(4,9,16,.92);border:1px solid rgba(72,114,132,.28);
+}
+#bsh-root .er .er-mbar i{display:block;height:100%;background:var(--tc,#38bdf8)}
 #bsh-root .er .er-stat{display:inline-flex;align-items:center;gap:3px;font-family:Consolas,monospace;font-variant-numeric:tabular-nums}
 #bsh-root .er .it{display:inline-flex;align-items:center;gap:2px}
 #bsh-root .er .it i{
@@ -375,7 +396,7 @@ const END_CSS = `
 @media (max-width:760px){
   #bsh-root .ec-cols{grid-template-columns:1fr}
   #bsh-root .er{grid-template-columns:minmax(0,1fr) 32px 58px 46px 44px;font-size:11px}
-  #bsh-root .er .er-gold, #bsh-root .er .it{display:none}
+  #bsh-root .er .er-gold, #bsh-root .er .er-mini, #bsh-root .er .it, #bsh-root .er-awds{display:none}
 }
 `;
 
@@ -423,14 +444,46 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
     }
   }
 
+  function mergeRowsWithStats(p, stats) {
+    const statsMap = new Map();
+    if (stats && Array.isArray(stats.rows)) {
+      for (const r of stats.rows) {
+        if (r && r.id != null) statsMap.set(String(r.id), r);
+      }
+    }
+    const mins = Math.max(1, (p?.dur || 0) / 60000);
+    const mergedRows = (p?.rows || []).map((r) => {
+      const st = statsMap.get(String(r.id)) || {};
+      const gold = Math.max(0, Number(st.gold ?? r.gold) || 0);
+      const dmgChamps = Math.round(Math.max(0, Number(st.dmgChamps) || 0));
+      const dmgStructs = Math.round(Math.max(0, Number(st.dmgStructs) || 0));
+      const dmgTaken = Math.round(Math.max(0, Number(st.dmgTaken) || 0));
+      const healShield = Math.round(Math.max(0, Number(st.healShield) || 0));
+      const ccMs = Math.round(Math.max(0, Number(st.ccMs) || 0));
+      const wardsPlaced = Math.round(Math.max(0, Number(st.wardsPlaced) || 0));
+      const gpm = Math.round(gold / mins);
+      return { ...r, gold, gpm, dmgChamps, dmgStructs, dmgTaken, healShield, ccMs, wardsPlaced };
+    });
+    const awardsMap = computeMatchAwards(mergedRows, p?.winner || '');
+    const maxDmg = Math.max(1, ...mergedRows.map((r) => r.dmgChamps));
+    const maxGpm = Math.max(1, ...mergedRows.map((r) => r.gpm));
+    return { mergedRows, awardsMap, maxDmg, maxGpm, statsMap };
+  }
+
+  function awardChipHtml(awardId) {
+    const meta = AWARD_META[awardId];
+    if (!meta) return '';
+    return `<span class="er-awd" style="--ac:${meta.color}" title="${esc(meta.desc)}">${hudIconHtml(meta.icon, 10, meta.color)}<span>${esc(t(meta.labelKey))}</span></span>`;
+  }
+
   function buildMatchProgressionRecord(p, stats) {
     if (!p || p.spectator || p.sandbox || !p.winner || !p.myTeam) return null;
-    const me = p.rows.find((r) => r.isMe);
+    const { mergedRows, awardsMap, statsMap } = mergeRowsWithStats(p, stats);
+    const me = mergedRows.find((r) => r.isMe);
     if (!me) return null;
-    const rows = Array.isArray(stats?.rows) ? stats.rows : [];
-    const meStats = rows.find((r) => r && String(r.id) === String(me.id)) || null;
+    const meStats = statsMap.get(String(me.id)) || null;
     let teamDmgChamps = 0;
-    for (const r of rows) {
+    for (const r of mergedRows) {
       if (r && r.team === me.team) teamDmgChamps += Math.max(0, Number(r.dmgChamps) || 0);
     }
     const role = laneToRoleTag(
@@ -461,11 +514,16 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
       assists: me.assists | 0,
       cs: me.cs | 0,
       gold: me.gold | 0,
+      gpm: me.gpm | 0,
       durationMs: p.dur || 0,
-      dmgChamps: Math.round(Math.max(0, Number(meStats?.dmgChamps) || 0)),
+      dmgChamps: me.dmgChamps,
       teamDmgChamps: Math.round(teamDmgChamps),
-      dmgStructs: Math.round(Math.max(0, Number(meStats?.dmgStructs) || 0)),
-      wardsPlaced: Math.round(Math.max(0, Number(meStats?.wardsPlaced) || 0)),
+      dmgStructs: me.dmgStructs,
+      dmgTaken: me.dmgTaken,
+      healShield: me.healShield,
+      ccMs: me.ccMs,
+      wardsPlaced: me.wardsPlaced,
+      awards: (awardsMap.get(String(me.id)) || []).slice(0, 6),
       items: Array.from({ length: 6 }, (_, i) => String(me.items?.[i] || '')),
       spells: [String(me.spells?.[0] || ''), String(me.spells?.[1] || '')],
       augments: Array.isArray(me.augments) ? me.augments.slice(0, 6) : [],
@@ -748,23 +806,28 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
       + `</div></div>`;
   }
 
-  function buildShiftHtml(p) {
+  function buildShiftHtml(p, awardsMap = null) {
     if (p.spectator) return '';
     const me = p.rows.find((r) => r.isMe);
     const hl = [];
     if (me) {
+      const myAwards = awardsMap ? (awardsMap.get(String(me.id)) || []) : [];
+      for (const awId of myAwards) {
+        const meta = AWARD_META[awId];
+        if (meta) hl.push([hudIconHtml(meta.icon, 13, meta.color), t(meta.labelKey), meta.desc, meta.color]);
+      }
       const team = p.rows.filter((r) => r.team === me.team);
       const td = (r) => (r.kills | 0) + (r.assists | 0);
-      if (me.id === p.mvp) hl.push([hudIconHtml('star', 13, '#f0d58a'), t('end.matchMvp'), 'the whole floor saw it']);
+      if (me.id === p.mvp && !myAwards.includes('mvp')) hl.push([hudIconHtml('star', 13, '#f0d58a'), t('end.matchMvp'), 'the whole floor saw it', '#f0d58a']);
       if (td(me) > 0) {
-        if (td(me) >= Math.max(...p.rows.map(td))) hl.push([statIconHtml('ad', 13, '#f0d58a'), t('end.mostTakedowns'), `${td(me)} in match`]);
-        else if (td(me) >= Math.max(...team.map(td))) hl.push([statIconHtml('ad', 13, '#f0d58a'), t('end.topTeamTakedowns'), `${td(me)} K+A`]);
+        if (td(me) >= Math.max(...p.rows.map(td))) hl.push([statIconHtml('ad', 13, '#f0d58a'), t('end.mostTakedowns'), `${td(me)} in match`, '']);
+        else if (td(me) >= Math.max(...team.map(td))) hl.push([statIconHtml('ad', 13, '#f0d58a'), t('end.topTeamTakedowns'), `${td(me)} K+A`, '']);
       }
-      if ((me.cs | 0) > 0 && (me.cs | 0) >= Math.max(...team.map((r) => r.cs | 0))) hl.push([hudIconHtml('bug', 13, '#52e07a'), t('end.mostCs'), `${me.cs} bugs`]);
-      if ((me.deaths | 0) === 0) hl.push([hudIconHtml('shield', 13, '#38bdf8'), t('end.deathless'), 'zero incidents filed']);
+      if ((me.cs | 0) > 0 && (me.cs | 0) >= Math.max(...team.map((r) => r.cs | 0))) hl.push([hudIconHtml('bug', 13, '#52e07a'), t('end.mostCs'), `${me.cs} bugs`, '']);
+      if ((me.deaths | 0) === 0 && !myAwards.includes('unkillable')) hl.push([hudIconHtml('shield', 13, '#38bdf8'), t('end.deathless'), 'zero incidents filed', '']);
       const kr = kda(me);
-      if (kr >= 3) hl.push([hudIconHtml('target', 13, '#0ac8b9'), `KDA ${kdaStr(me)}`, 'clean commits only']);
-      if (!hl.length) hl.push([hudIconHtml('chair', 13, '#8ea3b0'), t('end.showedUp'), "that's half the job"]);
+      if (kr >= 3) hl.push([hudIconHtml('target', 13, '#0ac8b9'), `KDA ${kdaStr(me)}`, 'clean commits only', '']);
+      if (!hl.length) hl.push([hudIconHtml('chair', 13, '#8ea3b0'), t('end.showedUp'), "that's half the job", '']);
     }
     const c = SaveManager.getCareer() || {};
     const rightLines = [];
@@ -785,7 +848,7 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
       }
       if (best) rightLines.push(`<div class="es-line dim">${hudIconHtml('trophy', 13, '#8ea3b0')}<span>${esc(t('end.nextHat', { name: best.h.name, cur: best.cur, at: best.at }))} · ${esc(best.h.unlock.label)}</span></div>`);
     }
-    return `<div class="end-shift"><div class="es-l"><div class="es-lab">${esc(t('end.yourShift'))}</div><div class="es-badges">${hl.slice(0, 3).map(([ic, title, desc]) => `<span class="es-b"><b>${ic}<span>${esc(title)}</span></b><small>${esc(desc)}</small></span>`).join('')}</div></div><div class="es-r">${rightLines.slice(0, 4).join('')}</div></div>`;
+    return `<div class="end-shift"><div class="es-l"><div class="es-lab">${esc(t('end.yourShift'))}</div><div class="es-badges">${hl.slice(0, 4).map(([ic, title, desc, accent]) => `<span class="es-b"${accent ? ` style="border-color:${accent}"` : ''}><b${accent ? ` style="color:${accent}"` : ''}>${ic}<span>${esc(title)}</span></b><small>${esc(desc)}</small></span>`).join('')}</div></div><div class="es-r">${rightLines.slice(0, 4).join('')}</div></div>`;
   }
 
   function buildRankHtml(p) {
@@ -810,17 +873,8 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
 
   function buildTelemetryHtml(p) {
     const met = TELEMETRY_METRICS.find((m) => m.id === activeMetric) || TELEMETRY_METRICS[0];
-    const statsMap = new Map();
-    if (statsPayload && Array.isArray(statsPayload.rows)) {
-      for (const r of statsPayload.rows) {
-        if (r && r.id != null) statsMap.set(String(r.id), r);
-      }
-    }
-    const merged = p.rows.map((r) => {
-      const st = statsMap.get(String(r.id)) || {};
-      const val = Math.max(0, Number(st[met.id]) || 0);
-      return { ...r, val };
-    });
+    const { mergedRows } = mergeRowsWithStats(p, statsPayload);
+    const merged = mergedRows.map((r) => ({ ...r, val: Math.max(0, Number(r[met.id]) || 0) }));
     const maxVal = Math.max(1, ...merged.map((r) => r.val));
     const blueRows = merged.filter((r) => r.team === 'blue').sort((a, b) => b.val - a.val || b.kills - a.kills);
     const redRows = merged.filter((r) => r.team === 'red').sort((a, b) => b.val - a.val || b.kills - a.kills);
@@ -895,37 +949,59 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
       else subLine = won ? pick(WIN) : pick(LOSE);
     }
 
+    const { mergedRows, awardsMap, maxDmg, maxGpm } = mergeRowsWithStats(p, statsPayload);
+    const hasDmgData = mergedRows.some((r) => r.dmgChamps > 0);
+    let mvpId = p.mvp;
+    for (const [rid, awList] of awardsMap.entries()) {
+      if (awList.includes('mvp')) { mvpId = rid; break; }
+    }
+
     const mk = (team) => {
       const ti = TEAM_INFO[team] || { name: team, css: '#fff' };
-      const list = p.rows.filter((r) => r.team === team).sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
+      const list = mergedRows.filter((r) => r.team === team).sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
       return `<div class="et" style="--tc:${ti.css || '#fff'}"><b>${teamIconHtml(team, 14)}<span>${esc(ti.name || team)}${team === p.winner ? ` · ${esc(t('end.shipped'))}` : ` · ${esc(t('end.crashed'))}`}</span></b></div>`
         + list.map((r) => {
           const d = CHAMPIONS[r.champ];
-          const mvpStar = r.id === p.mvp ? hudIconHtml('star', 13, '#f0d58a') : '';
+          const awList = awardsMap.get(String(r.id)) || [];
+          const mvpStar = String(r.id) === String(mvpId) ? hudIconHtml('star', 13, '#f0d58a') : '';
           const avatar = d ? champCrestSvg(r.champ, 22) : hudIconHtml('bug', 18, '#8ea3b0');
+          const awHtml = awList.length
+            ? `<span class="er-awds">${awList.slice(0, 2).map(awardChipHtml).join('')}</span>`
+            : '';
+          const barPct = hasDmgData
+            ? Math.max(0, Math.min(100, (r.dmgChamps / maxDmg) * 100))
+            : Math.max(0, Math.min(100, (r.gpm / maxGpm) * 100));
+          const barVal = hasDmgData
+            ? (r.dmgChamps >= 1000 ? `${(r.dmgChamps / 1000).toFixed(1)}k` : String(r.dmgChamps))
+            : `${r.gpm}/m`;
+          const miniHtml = `<span class="er-mini" title="${esc(t('end.metric.dmgChamps'))}: ${r.dmgChamps} | ${esc(t('end.metric.gpm'))}: ${r.gpm}/m">`
+            + `<span class="er-mtop"><span>${esc(barVal)}</span><small>${r.gpm}g/m</small></span>`
+            + `<span class="er-mbar"><i style="width:${barPct.toFixed(1)}%"></i></span>`
+            + `</span>`;
           const itemsHtml = r.items
             .filter((x) => x && ITEMS[x])
             .map((x) => `<i title="${esc(ITEMS[x].name)}">${itemIconHtml(x, 16)}</i>`)
             .join('');
-          return `<div class="er${r.isMe ? ' me' : ''}${r.id === p.mvp ? ' mvp' : ''}" style="--tc:${ti.css || '#fff'}">`
-            + `<span class="nm">${mvpStar}${avatar}<span class="er-txt">${esc(r.name)}${r.isBot ? ' <i>(bot)</i>' : ''}</span></span>`
+          return `<div class="er${r.isMe ? ' me' : ''}${String(r.id) === String(mvpId) ? ' mvp' : ''}" style="--tc:${ti.css || '#fff'}">`
+            + `<span class="nm">${mvpStar}${avatar}<span class="er-txt">${esc(r.name)}${r.isBot ? ' <i>(bot)</i>' : ''}</span>${awHtml}</span>`
             + `<span>Lv${r.level}</span>`
             + `<span class="k">${r.kills}/${r.deaths}/${r.assists}</span>`
             + `<span class="kr">${kdaStr(r)}</span>`
             + `<span class="er-stat">${hudIconHtml('bug', 12, '#8ea3b0')}${r.cs}</span>`
             + `<span class="er-stat er-gold">${hudIconHtml('gold', 12, '#f0d58a')}${r.gold}</span>`
+            + miniHtml
             + `<span class="it">${itemsHtml}</span>`
             + `</div>`;
         }).join('');
     };
 
-    const mvp = p.rows.find((r) => r.id === p.mvp);
+    const mvp = mergedRows.find((r) => String(r.id) === String(mvpId)) || mergedRows.find((r) => r.id === p.mvp);
     const firstTeam = p.myTeam || 'blue';
     const secondTeam = firstTeam === 'blue' ? 'red' : 'blue';
 
     const bodyHtml = activeTab === 'charts'
       ? buildTelemetryHtml(p)
-      : `<div class="end-tbl">${mk(firstTeam)}${mk(secondTeam)}</div>${buildShiftHtml(p)}${buildRankHtml(p)}`;
+      : `<div class="end-tbl">${mk(firstTeam)}${mk(secondTeam)}</div>${buildShiftHtml(p, awardsMap)}${buildRankHtml(p)}`;
 
     box.innerHTML = `<div class="end-box ${boxCls}">`
       + `<div class="end-t">${titleHtml}</div>`

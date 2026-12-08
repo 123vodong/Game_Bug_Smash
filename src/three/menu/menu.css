@@ -1648,3 +1648,133 @@ button.bsm-card:focus-visible {
     gap: 7px;
   }
 }
+
+/* Career Match History 2.0: Award chips & expandable Cyber-IDE telemetry drawer */
+.bsm-mh-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 9px;
+  overflow: hidden;
+  border: 1px solid rgba(72, 114, 132, 0.34);
+  background: rgba(8, 15, 25, 0.94);
+  transition: border-color 0.14s ease;
+}
+
+.bsm-mh-card:hover,
+.bsm-mh-card.open {
+  border-color: rgba(10, 200, 185, 0.65);
+}
+
+.bsm-mh-card .bsm-mh-row {
+  border: 0;
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.bsm-mh-card .bsm-mh-row:focus-visible {
+  outline: 2px solid #0ac8b9;
+  outline-offset: -2px;
+}
+
+.bsm-mh-awards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.bsm-award-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font: 800 9.5px/1.2 Consolas, monospace;
+  letter-spacing: 0.04em;
+  color: var(--ac, #ffd23f);
+  background: color-mix(in srgb, var(--ac, #ffd23f) 14%, #071018);
+  border: 1px solid color-mix(in srgb, var(--ac, #ffd23f) 55%, transparent);
+}
+
+.bsm-mh-det-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font: 700 9.5px/1.2 Consolas, monospace;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #8fb4c8;
+  background: rgba(10, 22, 34, 0.85);
+  border: 1px solid rgba(72, 114, 132, 0.4);
+}
+
+.bsm-mh-chev {
+  display: inline-block;
+  transition: transform 0.15s ease;
+}
+
+.bsm-mh-card.open .bsm-mh-chev {
+  transform: rotate(180deg);
+}
+
+.bsm-mh-drawer {
+  padding: 10px 14px 12px;
+  background: linear-gradient(180deg, rgba(6, 12, 20, 0.96), rgba(9, 17, 28, 0.94));
+  border-top: 1px solid rgba(10, 200, 185, 0.25);
+}
+
+.bsm-mh-drawer[hidden] {
+  display: none !important;
+}
+
+.bsm-mh-tgrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 18px;
+}
+
+.bsm-mh-trow {
+  display: grid;
+  grid-template-columns: 128px 1fr auto;
+  gap: 8px;
+  align-items: center;
+  font: 700 11px/1.2 Consolas, monospace;
+}
+
+.bsm-mh-tlbl {
+  color: #93adc2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bsm-mh-tbar {
+  height: 7px;
+  border-radius: 2px;
+  background: rgba(15, 28, 42, 0.92);
+  border: 1px solid rgba(72, 114, 132, 0.35);
+  overflow: hidden;
+}
+
+.bsm-mh-tbar > i {
+  display: block;
+  height: 100%;
+  border-radius: 1px;
+}
+
+.bsm-mh-tval {
+  color: #f0f6fc;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: right;
+  min-width: 64px;
+}
+
+@media (max-width: 720px) {
+  .bsm-mh-tgrid {
+    grid-template-columns: 1fr;
+  }
+}

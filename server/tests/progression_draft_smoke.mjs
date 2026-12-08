@@ -13,6 +13,8 @@ import {
 import {
   MAX_MATCH_HISTORY,
   MASTERY_LEVELS,
+  AWARD_META,
+  computeMatchAwards,
   computeMatchGrade,
   masteryLevelForPoints,
   recordMatchResult,
@@ -21,6 +23,20 @@ import {
 } from '../../shared/moba/progression.js';
 import { TeamRoom } from '../rooms/TeamRoom.js';
 import { OfflineSim } from '../../src/entities/moba/OfflineSim.js';
+
+// Lightweight in-memory localStorage stub for SaveManager persistence verification
+const _memStore = new Map();
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true,
+  writable: true,
+  value: {
+    getItem(k) { return _memStore.has(k) ? _memStore.get(k) : null; },
+    setItem(k, v) { _memStore.set(k, String(v)); },
+    removeItem(k) { _memStore.delete(k); },
+    clear() { _memStore.clear(); },
+  },
+});
+const { SaveManager } = await import('../../src/core/SaveManager.js');
 
 const REAL_DATE_NOW = Date.now;
 let fakeNow = 1_760_300_000_000;
@@ -444,6 +460,93 @@ try {
     emitted.length = 0;
     sim.receive('emote', { kind: 'mastery', level: 5 });
     assert.equal(offEmotes().length, 0, 'OfflineSim: dead player blocked from emote');
+  }
+
+  // =========================================================================
+  // 4. Match Awards (AWARD_META & computeMatchAwards) & SaveManager Telemetry
+  // =========================================================================
+  {
+    const expectedAwards = {
+      mvp: 'MVP',
+      ace: 'ACE',
+      demolitionist: 'DEMOLITIONIST',
+      tank: 'FIREWALL TANK',
+      unkillable: 'ZERO DOWNTIME',
+      carry: '10X CARRY',
+    };
+    for (const [id, label] of Object.entries(expectedAwards)) {
+      assert.ok(AWARD_META[id], `AWARD_META.${id} exists`);
+      assert.equal(AWARD_META[id].label, label, `AWARD_META.${id}.label === ${label}`);
+      assert.equal(AWARD_META[id].labelKey, `end.award.${id}`, `AWARD_META.${id}.labelKey matches`);
+    }
+
+    const rows = [
+      { id: 'b1', team: 'blue', kills: 10, deaths: 0, assists: 6, cs: 95, gold: 8400, dmgChamps: 24500, dmgStructs: 1800, dmgTaken: 11000 },
+      { id: 'b2', team: 'blue', kills: 2,  deaths: 3, assists: 8, cs: 72, gold: 5200, dmgChamps: 9500,  dmgStructs: 6200, dmgTaken: 14000 },
+      { id: 'b3', team: 'blue', kills: 1,  deaths: 2, assists: 11, cs: 30, gold: 4600, dmgChamps: 7200, dmgStructs: 900,  dmgTaken: 28500 },
+      { id: 'b4', team: 'blue', kills: 0,  deaths: 0, assists: 1, cs: 15, gold: 2800, dmgChamps: 1500,  dmgStructs: 200,  dmgTaken: 3000 },
+      { id: 'r1', team: 'red',  kills: 9,  deaths: 2, assists: 4, cs: 88, gold: 7600, dmgChamps: 21000, dmgStructs: 3100, dmgTaken: 16000 },
+      { id: 'r2', team: 'red',  kills: 1,  deaths: 6, assists: 3, cs: 42, gold: 3900, dmgChamps: 6400,  dmgStructs: 400,  dmgTaken: 19500 },
+    ];
+    const awards = computeMatchAwards(rows, 'blue');
+    assert.ok(awards instanceof Map, 'computeMatchAwards returns a Map');
+    assert.ok(awards.get('b1').includes('mvp'), 'b1 earns mvp on winning blue team');
+    assert.ok(awards.get('b1').includes('carry'), 'b1 earns carry for highest dmgChamps');
+    assert.ok(awards.get('b1').includes('unkillable'), 'b1 earns unkillable for 0 deaths & >=3 takedowns');
+    assert.ok(awards.get('b2').includes('demolitionist'), 'b2 earns demolitionist for highest dmgStructs');
+    assert.ok(awards.get('b3').includes('tank'), 'b3 earns tank for highest dmgTaken');
+    assert.equal(awards.get('b4'), undefined, 'b4 with 0 deaths but <3 takedowns does not earn unkillable');
+    assert.ok(awards.get('r1').includes('ace'), 'r1 earns ace as top performer on losing red team');
+    assert.equal(awards.get('r1').includes('mvp'), false, 'losing team player never earns mvp');
+
+    // SaveManager recordMatch + sanitizeMatchRecord persistence for awards/gpm/dmgTaken/healShield/ccMs
+    SaveManager.reset();
+    const recRes = SaveManager.recordMatch({
+      matchId: 'analytics-v2-001',
+      ts: 1_760_300_500_000,
+      champ: 'pixel',
+      role: 'mid',
+      win: true,
+      kills: 10,
+      deaths: 0,
+      assists: 6,
+      cs: 95,
+      gold: 8400,
+      gpm: 700,
+      durationMs: 12 * 60000,
+      dmgChamps: 24500,
+      teamDmgChamps: 42700,
+      dmgStructs: 1800,
+      dmgTaken: 11200,
+      healShield: 4350,
+      ccMs: 18400,
+      wardsPlaced: 6,
+      awards: ['mvp', 'carry', 'unkillable', 'bogus_award', 'mvp'],
+      items: ['rgb_keyboard', 'chair', '', '', '', ''],
+      spells: ['flash', 'ignite'],
+    });
+    assert.equal(recRes.added, true, 'SaveManager.recordMatch persists analytics v2 match');
+    const hist = SaveManager.getMatchHistory();
+    assert.equal(hist.length, 1, 'getMatchHistory returns persisted match');
+    assert.deepEqual(hist[0].awards, ['mvp', 'carry', 'unkillable'], 'awards sanitized and deduplicated');
+    assert.equal(hist[0].gpm, 700, 'gpm persisted accurately');
+    assert.equal(hist[0].dmgTaken, 11200, 'dmgTaken persisted accurately');
+    assert.equal(hist[0].healShield, 4350, 'healShield persisted accurately');
+    assert.equal(hist[0].ccMs, 18400, 'ccMs persisted accurately');
+
+    // Legacy match record without gpm/awards sanitizes cleanly with derived gpm
+    const legacy = SaveManager.sanitizeMatchRecord({
+      matchId: 'legacy-001',
+      gold: 6000,
+      durationMs: 10 * 60000,
+      awards: ['invalid'],
+    });
+    assert.equal(legacy.gpm, 600, 'sanitizeMatchRecord derives gpm from gold/durationMs for legacy records');
+    assert.deepEqual(legacy.awards, [], 'sanitizeMatchRecord drops invalid award ids');
+    assert.equal(legacy.dmgTaken, 0);
+    assert.equal(legacy.healShield, 0);
+    assert.equal(legacy.ccMs, 0);
+    SaveManager.reset();
   }
 } finally {
   Date.now = REAL_DATE_NOW;

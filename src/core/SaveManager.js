@@ -21,6 +21,7 @@ import { sanitizeItemSet } from '../../shared/moba/items.js';
 import {
   MAX_MATCH_HISTORY,
   GRADE_RANK,
+  AWARD_META,
   masteryLevelForPoints,
   recordMatchResult,
   normalizeRoleTag,
@@ -214,8 +215,22 @@ function sanitizeMasteryEntry(raw) {
 
 function sanitizeMatchRecord(raw) {
   const o = (raw && typeof raw === 'object') ? raw : {};
+  const durMs = Math.max(0, Math.floor(Number(o.durationMs) || 0));
+  const gold = Math.max(0, Math.floor(Number(o.gold) || 0));
+  const rawGpm = Number(o.gpm);
+  const gpm = Number.isFinite(rawGpm) && rawGpm >= 0
+    ? Math.round(rawGpm)
+    : (durMs > 0 ? Math.round(gold / Math.max(1, durMs / 60000)) : 0);
+  const awards = Array.isArray(o.awards)
+    ? [...new Set(o.awards.map((a) => String(a || '').trim()).filter((a) => Boolean(AWARD_META[a])))].slice(0, 6)
+    : [];
   return {
     ...o,
+    awards,
+    gpm,
+    dmgTaken: Math.max(0, Math.round(Number(o.dmgTaken) || 0)),
+    healShield: Math.max(0, Math.round(Number(o.healShield) || 0)),
+    ccMs: Math.max(0, Math.round(Number(o.ccMs) || 0)),
     items: Array.isArray(o.items)
       ? Array.from({ length: 6 }, (_, i) => String(o.items[i] || '').slice(0, 32))
       : ['', '', '', '', '', ''],
@@ -414,6 +429,7 @@ export const SaveManager = {
   },
 
   // -------- Team Mode: persistent match history (max 20) & champion mastery --------
+  sanitizeMatchRecord,
   /** Defensive copy of the newest completed matches (capped at MAX_MATCH_HISTORY = 20). */
   getMatchHistory() {
     const raw = read().matchHistory;

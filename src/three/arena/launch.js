@@ -8,6 +8,9 @@ import { AudioManager } from '../../core/AudioManager.js';
 import { Progress } from '../../core/Progress.js';
 import { hatById, isHatUnlocked } from '../../data/cosmetics.js';
 import { joinError } from '../../core/Identity.js';
+import { t } from '../../core/I18n.js';
+
+const tr = (key, fb) => { const v = t(key); return v && v !== key ? v : fb; };
 
 export async function launchArena({ canvas = null, onExit = null, params = {} } = {}) {
   ensureImportMap();
@@ -38,10 +41,24 @@ export async function launchArena({ canvas = null, onExit = null, params = {} } 
     recorded = true;
     try { Progress.add('mpGames', 1, { daily: 'mpGames' }); } catch (_) { /* ignore */ }
   }
-  const input = createArenaInput({ canvas, source, view, hudRoot: document.body, onMenu: () => hud && hud.showModal('Break room', 'Clock out and leave the arena?', [{ label: 'KEEP SMASHING', fn: () => hud.closeModal() }, { label: 'CLOCK OUT', fn: () => { hud.closeModal(); exit(); } }]), onChatFocus: () => hud && hud.openChat() });
+  const input = createArenaInput({
+    canvas, source, view, hudRoot: document.body,
+    onMenu: () => hud && hud.showModal(
+      tr('arena.breakRoom', 'Break room'),
+      'Clock out and leave the arena?',
+      [
+        { label: tr('arena.keepSmashing', 'KEEP SMASHING'), fn: () => hud.closeModal() },
+        { label: tr('arena.clockOut', 'CLOCK OUT'), fn: () => { hud.closeModal(); exit(); } },
+      ],
+    ),
+    onChatFocus: () => hud && hud.openChat(),
+  });
   hud = createArenaHud({ source, view, input, root: document.body, onExit: () => exit() });
 
+  let exiting = false;
   function exit() {
+    if (exiting) return;
+    exiting = true;
     recordSession();
     dispose();
     if (onExit) onExit();
@@ -52,6 +69,7 @@ export async function launchArena({ canvas = null, onExit = null, params = {} } 
   function loop(t) {
     if (disposed) return;
     raf = requestAnimationFrame(loop);
+    if (document.hidden) { lastT = t; return; }
     const dt = Math.min(0.1, (t - lastT) / 1000); lastT = t;
     try { input.update(dt); view.update(dt, t); hud.update(dt, t); } catch (e) { console.error('[arena] frame', e); }
   }

@@ -101,11 +101,16 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
   const gl = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, stencil: false, powerPreference: 'high-performance', precision: IS_MOBILE ? 'mediump' : 'highp' });
   gl.setClearColor(0x0a0e16, 1);
   const scene = new THREE.Scene();
+  scene.fog = new THREE.FogExp2(0x0a0e16, 0.0135);
   const camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.5, 120);
-  const camT = new THREE.Vector3(30, 0, 17), camWant = new THREE.Vector3();
+  const camT = new THREE.Vector3(30, 0, 17), camWant = new THREE.Vector3(), camVel = new THREE.Vector3();
   const PITCH = 1.0;
-  let camDist = 12, shake = 0, vw = 1, vh = 1, tNow = 0, frame = 0;
+  let camDist = 12, camDistCur = 12, shake = 0, vw = 1, vh = 1, tNow = 0, frame = 0, contextLost = false, disposed = false;
   const localPos = { x: WORLD_W / 2, y: WORLD_H / 2, has: false };
+  const ownedGeos = [], ownedMats = [], ownedTexs = [];
+  const trackGeo = (g) => { ownedGeos.push(g); return g; };
+  const trackMat = (m) => { ownedMats.push(m); return m; };
+  const trackTex = (t) => { ownedTexs.push(t); return t; };
 
   // ---------- textures ----------
   const loader = new THREE.TextureLoader();
@@ -128,42 +133,64 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
     }
     g.globalAlpha = 1;
   }
-  const tileTex = new THREE.CanvasTexture(tileCv); tileTex.wrapS = tileTex.wrapT = THREE.RepeatWrapping; tileTex.colorSpace = THREE.SRGBColorSpace;
+  const tileTex = trackTex(new THREE.CanvasTexture(tileCv)); tileTex.wrapS = tileTex.wrapT = THREE.RepeatWrapping; tileTex.colorSpace = THREE.SRGBColorSpace;
   tileTex.repeat.set(WORLD_W / 1500, WORLD_H / 750);
-  const groundMat = new THREE.MeshBasicMaterial({ map: tileTex });
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(WORLD_W * S, WORLD_H * S), groundMat);
+  const groundMat = trackMat(new THREE.MeshBasicMaterial({ map: tileTex }));
+  const groundGeo = trackGeo(new THREE.PlaneGeometry(WORLD_W * S, WORLD_H * S));
+  const ground = new THREE.Mesh(groundGeo, groundMat);
   ground.rotation.x = -Math.PI / 2; ground.position.set(WORLD_W * S / 2, 0, WORLD_H * S / 2); scene.add(ground);
   {
     const gc = document.createElement('canvas'); gc.width = 96; gc.height = 512;
     const g = gc.getContext('2d'); g.fillStyle = '#0c1018'; g.fillRect(0, 0, 96, 512); g.fillStyle = '#2b3347'; g.fillRect(93, 0, 3, 512);
     g.font = '13px Consolas,monospace'; g.fillStyle = '#58637d'; g.textAlign = 'right';
     for (let i = 0; i < 16; i++) g.fillText(String(i + 1), 78, 6 + i * 32 + 12);
-    const gt = new THREE.CanvasTexture(gc); gt.wrapS = gt.wrapT = THREE.RepeatWrapping; gt.repeat.set(1, WORLD_H / 512);
-    const gut = new THREE.Mesh(new THREE.PlaneGeometry(96 * S * 1.5, WORLD_H * S), new THREE.MeshBasicMaterial({ map: gt }));
+    const gt = trackTex(new THREE.CanvasTexture(gc)); gt.wrapS = gt.wrapT = THREE.RepeatWrapping; gt.repeat.set(1, WORLD_H / 512);
+    const gutGeo = trackGeo(new THREE.PlaneGeometry(96 * S * 1.5, WORLD_H * S));
+    const gutMat = trackMat(new THREE.MeshBasicMaterial({ map: gt }));
+    const gut = new THREE.Mesh(gutGeo, gutMat);
     gut.rotation.x = -Math.PI / 2; gut.position.set(96 * S * 0.75, 0.01, WORLD_H * S / 2); scene.add(gut);
-    // world border (red like a failing lint rule)
-    const b = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(WORLD_W * S, WORLD_H * S)), new THREE.LineBasicMaterial({ color: 0xff5252 }));
-    b.rotation.x = -Math.PI / 2; b.position.set(WORLD_W * S / 2, 0.02, WORLD_H * S / 2); scene.add(b);
+    // Subtle IDE indentation floor grid (1 draw call, zero per-frame alloc)
+    const gridPts = [];
+    const maxX = WORLD_W * S, maxZ = WORLD_H * S, step = 4.0;
+    for (let x = step; x < maxX; x += step) { gridPts.push(x, 0.015, 0, x, 0.015, maxZ); }
+    for (let z = step; z < maxZ; z += step) { gridPts.push(0, 0.015, z, maxX, 0.015, z); }
+    const gridGeo = trackGeo(new THREE.BufferGeometry());
+    gridGeo.setAttribute('position', new THREE.Float32BufferAttribute(gridPts, 3));
+    const gridMat = trackMat(new THREE.LineBasicMaterial({ color: 0x264866, transparent: true, opacity: 0.22 }));
+    scene.add(new THREE.LineSegments(gridGeo, gridMat));
+    // Glowing crimson lint-error world border (dispose temp PlaneGeometry immediately)
+    const tmpPlane = new THREE.PlaneGeometry(WORLD_W * S, WORLD_H * S);
+    const borderGeo = trackGeo(new THREE.EdgesGeometry(tmpPlane));
+    tmpPlane.dispose();
+    const borderMat = trackMat(new THREE.LineBasicMaterial({ color: 0xff5252 }));
+    const b = new THREE.LineSegments(borderGeo, borderMat);
+    b.rotation.x = -Math.PI / 2; b.position.set(WORLD_W * S / 2, 0.025, WORLD_H * S / 2); scene.add(b);
+    const innerPlane = new THREE.PlaneGeometry((WORLD_W - 80) * S, (WORLD_H - 80) * S);
+    const innerGeo = trackGeo(new THREE.EdgesGeometry(innerPlane));
+    innerPlane.dispose();
+    const innerMat = trackMat(new THREE.LineBasicMaterial({ color: 0xff8a65, transparent: true, opacity: 0.45 }));
+    const b2 = new THREE.LineSegments(innerGeo, innerMat);
+    b2.rotation.x = -Math.PI / 2; b2.position.set(WORLD_W * S / 2, 0.022, WORLD_H * S / 2); scene.add(b2);
   }
 
   // ---------- shared geometry / materials ----------
-  const blobGeo = new THREE.CircleGeometry(0.28, 14); blobGeo.rotateX(-Math.PI / 2);
-  const blobMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false });
-  const limbGeo = new THREE.CylinderGeometry(0.035, 0.035, 0.3, 6); limbGeo.translate(0, -0.15, 0);
-  const torsoGeo = new THREE.CylinderGeometry(0.04, 0.04, 0.36, 6);
-  const headGeo = new THREE.SphereGeometry(0.13, 12, 10);
-  const lapGeo = new THREE.BoxGeometry(0.3, 0.2, 0.025); lapGeo.translate(0, 0.1, 0);
-  const lapBase = new THREE.BoxGeometry(0.3, 0.02, 0.2);
-  const shieldGeo = new THREE.SphereGeometry(0.62, 12, 8);
-  const shieldMat = new THREE.MeshBasicMaterial({ color: 0x39c2ff, transparent: true, opacity: 0.28, depthWrite: false });
-  const ringGeo = new THREE.RingGeometry(0.9, 1, 40); ringGeo.rotateX(-Math.PI / 2);
-  const discGeo = new THREE.CircleGeometry(1, 40); discGeo.rotateX(-Math.PI / 2);
-  const slabGeo = new THREE.BoxGeometry(1, 1, 1); slabGeo.translate(0, 0.5, 0);
-  const planeGeo = new THREE.PlaneGeometry(1, 1); planeGeo.rotateX(-Math.PI / 2);
-  const hpBackMat = new THREE.SpriteMaterial({ color: 0x151a26, transparent: true, depthTest: false });
-  const hpFillMat = new THREE.SpriteMaterial({ color: 0x59e08a, transparent: true, depthTest: false });
-  const lapScreenOk = new THREE.MeshBasicMaterial({ color: 0x39c2ff }), lapScreenDead = new THREE.MeshBasicMaterial({ color: 0xff4040 }), lapGray = new THREE.MeshBasicMaterial({ color: 0x9aa3b8 });
-  const headMat = new THREE.MeshBasicMaterial({ color: 0xf2e2cf });
+  const blobGeo = trackGeo(new THREE.CircleGeometry(0.28, 14)); blobGeo.rotateX(-Math.PI / 2);
+  const blobMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false }));
+  const limbGeo = trackGeo(new THREE.CylinderGeometry(0.035, 0.035, 0.3, 6)); limbGeo.translate(0, -0.15, 0);
+  const torsoGeo = trackGeo(new THREE.CylinderGeometry(0.04, 0.04, 0.36, 6));
+  const headGeo = trackGeo(new THREE.SphereGeometry(0.13, 12, 10));
+  const lapGeo = trackGeo(new THREE.BoxGeometry(0.3, 0.2, 0.025)); lapGeo.translate(0, 0.1, 0);
+  const lapBase = trackGeo(new THREE.BoxGeometry(0.3, 0.02, 0.2));
+  const shieldGeo = trackGeo(new THREE.SphereGeometry(0.62, 12, 8));
+  const shieldMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x39c2ff, transparent: true, opacity: 0.28, depthWrite: false }));
+  const ringGeo = trackGeo(new THREE.RingGeometry(0.9, 1, 40)); ringGeo.rotateX(-Math.PI / 2);
+  const discGeo = trackGeo(new THREE.CircleGeometry(1, 40)); discGeo.rotateX(-Math.PI / 2);
+  const slabGeo = trackGeo(new THREE.BoxGeometry(1, 1, 1)); slabGeo.translate(0, 0.5, 0);
+  const planeGeo = trackGeo(new THREE.PlaneGeometry(1, 1)); planeGeo.rotateX(-Math.PI / 2);
+  const hpBackMat = trackMat(new THREE.SpriteMaterial({ color: 0x151a26, transparent: true, depthTest: false }));
+  const hpFillMat = trackMat(new THREE.SpriteMaterial({ color: 0x59e08a, transparent: true, depthTest: false }));
+  const lapScreenOk = trackMat(new THREE.MeshBasicMaterial({ color: 0x39c2ff })), lapScreenDead = trackMat(new THREE.MeshBasicMaterial({ color: 0xff4040 })), lapGray = trackMat(new THREE.MeshBasicMaterial({ color: 0x9aa3b8 }));
+  const headMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xf2e2cf }));
 
   // ---------- players ----------
   const players = new Map();
@@ -269,12 +296,12 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
   }
   // ---------- pickups / clouds ----------
   const pickups = new Map(), clouds = new Map();
-  const pickTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); g.fillStyle = 'rgba(89,224,138,0.28)'; g.beginPath(); g.arc(32, 32, 30, 0, 7); g.fill(); g.fillStyle = '#59e08a'; g.fillRect(25, 11, 14, 42); g.fillRect(11, 25, 42, 14); g.strokeStyle = '#eafff1'; g.lineWidth = 3; g.strokeRect(25, 11, 14, 42); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; })();
-  const cloudMat = new THREE.MeshBasicMaterial({ color: 0x6bd45a, transparent: true, opacity: 0.32, depthWrite: false });
+  const pickTex = trackTex((() => { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); g.fillStyle = 'rgba(89,224,138,0.28)'; g.beginPath(); g.arc(32, 32, 30, 0, 7); g.fill(); g.fillStyle = '#59e08a'; g.fillRect(25, 11, 14, 42); g.fillRect(11, 25, 42, 14); g.strokeStyle = '#eafff1'; g.lineWidth = 3; g.strokeRect(25, 11, 14, 42); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; })());
+  const cloudMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x6bd45a, transparent: true, opacity: 0.32, depthWrite: false }));
 
   // ---------- obstacles (floating syntax-coloured code on a dark slab) ----------
   const obstacles = new Map();
-  const slabMat = new THREE.MeshBasicMaterial({ color: 0x1b2030 });
+  const slabMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x1b2030 }));
   function drawObstacle(o, ob, hitFlash) {
     const w = Math.max(32, ob.w | 0), h = Math.max(24, ob.h | 0), k = 1.4;
     const cv = o.cv; cv.width = Math.min(512, Math.round(w * k)); cv.height = Math.min(512, Math.round(h * k));
@@ -304,14 +331,14 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
 
   // ---------- boss ----------
   let boss = null;
-  const bossSpr = new THREE.Sprite(new THREE.SpriteMaterial({ map: bossTex, transparent: true, depthWrite: false })); bossSpr.center.set(0.5, 0.04); bossSpr.scale.set(2.5, 3.05, 1); bossSpr.visible = false; scene.add(bossSpr);
-  const bossAura = new THREE.Mesh(discGeo, new THREE.MeshBasicMaterial({ color: 0xff2a2a, transparent: true, opacity: 0.18, depthWrite: false })); bossAura.scale.setScalar(1.7); bossAura.visible = false; scene.add(bossAura);
+  const bossSpr = new THREE.Sprite(trackMat(new THREE.SpriteMaterial({ map: bossTex, transparent: true, depthWrite: false }))); bossSpr.center.set(0.5, 0.04); bossSpr.scale.set(2.5, 3.05, 1); bossSpr.visible = false; scene.add(bossSpr);
+  const bossAura = new THREE.Mesh(discGeo, trackMat(new THREE.MeshBasicMaterial({ color: 0xff2a2a, transparent: true, opacity: 0.18, depthWrite: false }))); bossAura.scale.setScalar(1.7); bossAura.visible = false; scene.add(bossAura);
 
   // ---------- pooled effects: rings (telegraph/shockwave), pops (text), splats ----------
   const rings = [];
   for (let i = 0; i < 14; i++) {
-    const fill = new THREE.Mesh(discGeo, new THREE.MeshBasicMaterial({ color: 0xff3030, transparent: true, opacity: 0, depthWrite: false }));
-    const edge = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0xff3030, transparent: true, opacity: 0, depthWrite: false }));
+    const fill = new THREE.Mesh(discGeo, trackMat(new THREE.MeshBasicMaterial({ color: 0xff3030, transparent: true, opacity: 0, depthWrite: false })));
+    const edge = new THREE.Mesh(ringGeo, trackMat(new THREE.MeshBasicMaterial({ color: 0xff3030, transparent: true, opacity: 0, depthWrite: false })));
     fill.position.y = edge.position.y = 0.05; fill.visible = edge.visible = false; scene.add(fill, edge);
     rings.push({ fill, edge, t0: 0, ms: 0, r: 0, mode: 0, x: 0, z: 0, busy: false });
   }
@@ -321,7 +348,7 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
     q.fill.material.color.setHex(color); q.edge.material.color.setHex(color); q.fill.visible = mode === 0; q.edge.visible = true; return q;
   }
   const POPS = 20, pops = [];
-  for (let i = 0; i < POPS; i++) { const cv = document.createElement('canvas'); cv.width = 192; cv.height = 64; const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false })); sp.scale.set(1.5, 0.5, 1); sp.visible = false; sp.renderOrder = 20; scene.add(sp); pops.push({ sp, cv, tex, t0: 0, life: 0, x: 0, y: 0, busy: false }); }
+  for (let i = 0; i < POPS; i++) { const cv = document.createElement('canvas'); cv.width = 192; cv.height = 64; const tex = trackTex(new THREE.CanvasTexture(cv)); tex.colorSpace = THREE.SRGBColorSpace; const sp = new THREE.Sprite(trackMat(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }))); sp.scale.set(1.5, 0.5, 1); sp.visible = false; sp.renderOrder = 20; scene.add(sp); pops.push({ sp, cv, tex, t0: 0, life: 0, x: 0, y: 0, busy: false }); }
   let popI = 0;
   function pop(text, color, xpx, ypx, big) {
     const q = pops[popI++ % POPS], g = q.cv.getContext('2d'); g.clearRect(0, 0, 192, 64); g.font = `bold ${big ? 40 : 32}px "Segoe UI",system-ui,sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
@@ -332,10 +359,10 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
   function splat(xpx, ypx, golden) { ring(xpx, ypx, 46, 380, 1, golden ? 0xffd700 : 0x9be15d); }
 
   // lock-on ring
-  const lockRing = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.9, depthWrite: false })); lockRing.visible = false; lockRing.position.y = 0.06; scene.add(lockRing);
+  const lockRing = new THREE.Mesh(ringGeo, trackMat(new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.9, depthWrite: false }))); lockRing.visible = false; lockRing.position.y = 0.06; scene.add(lockRing);
   const lock = { kind: '', id: '' };
   // click/move marker
-  const marker = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0x39c2ff, transparent: true, opacity: 0.8, depthWrite: false })); marker.visible = false; marker.position.y = 0.05; marker.scale.setScalar(0.25); scene.add(marker);
+  const marker = new THREE.Mesh(ringGeo, trackMat(new THREE.MeshBasicMaterial({ color: 0x39c2ff, transparent: true, opacity: 0.8, depthWrite: false }))); marker.visible = false; marker.position.y = 0.05; marker.scale.setScalar(0.25); scene.add(marker);
   const markerState = { t0: -9 };
 
   // ---------- sync (diff maps each frame) ----------
@@ -427,7 +454,30 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
     v3.set(wx * S, 0, wy * S).project(camera); out.x = (v3.x * 0.5 + 0.5) * vw; out.y = (-v3.y * 0.5 + 0.5) * vh; out.visible = v3.z < 1; return out;
   }
 
-  // ---------- frame ----------
+  // ---------- context loss recovery & frame ----------
+  const onContextLost = (e) => { if (e && typeof e.preventDefault === 'function') e.preventDefault(); contextLost = true; };
+  const onContextRestored = () => {
+    if (disposed) return;
+    contextLost = false;
+    try {
+      if (typeof gl.resetState === 'function') gl.resetState();
+      for (const t of Object.values(bugTex)) if (t) t.needsUpdate = true;
+      bossTex.needsUpdate = true;
+      for (const t of ownedTexs) if (t) t.needsUpdate = true;
+      badgeCache.forEach((t) => { if (t) t.needsUpdate = true; });
+      scene.traverse((obj) => {
+        if (obj.material) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const m of mats) { if (m) { if (m.map) m.map.needsUpdate = true; m.needsUpdate = true; } }
+        }
+      });
+      resize();
+      gl.render(scene, camera);
+    } catch (err) { console.warn('[arena/view] context restore failed', err); }
+  };
+  canvas.addEventListener('webglcontextlost', onContextLost, false);
+  canvas.addEventListener('webglcontextrestored', onContextRestored, false);
+
   function resize() {
     const w = canvas.clientWidth || canvas.parentElement?.clientWidth || window.innerWidth, h = canvas.clientHeight || window.innerHeight;
     vw = w; vh = h; gl.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2) * P.pr); gl.setSize(w, h, false);
@@ -435,15 +485,27 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
     camDist = Math.max(11, Math.min(30, 13 / (0.728 * (w / h))));
   }
   function update(dt, nowMs) {
+    if (disposed) return;
     tNow = nowMs / 1000; dt = Math.min(dt, 0.1);
     sync(dt);
-    // camera follows local player, clamped to the world
+    // Critically-damped smooth camera follow clamped to the world
     const wx = Math.max(6, Math.min(WORLD_W * S - 6, (localPos.has ? localPos.x : WORLD_W / 2) * S));
     const wz = Math.max(3, Math.min(WORLD_H * S - 3, (localPos.has ? localPos.y : WORLD_H / 2) * S));
-    camWant.set(wx, 0, wz); camT.lerp(camWant, 1 - Math.exp(-dt * 9));
+    camWant.set(wx, 0, wz);
+    const omega = 10.5;
+    const f = 1 + 2 * dt * omega;
+    const oo = omega * omega;
+    const hoo = dt * oo;
+    const hhoo = dt * hoo;
+    const detInv = 1 / (f + hhoo);
+    camT.x = (f * camT.x + dt * camVel.x + hhoo * camWant.x) * detInv;
+    camT.z = (f * camT.z + dt * camVel.z + hhoo * camWant.z) * detInv;
+    camVel.x = (camVel.x + hoo * (camWant.x - camT.x)) * detInv;
+    camVel.z = (camVel.z + hoo * (camWant.z - camT.z)) * detInv;
+    camDistCur += (camDist - camDistCur) * Math.min(1, dt * 8);
     shake = Math.max(0, shake - dt * 1.6);
     const sh = shake * shake * 0.5;
-    camera.position.set(camT.x + (Math.random() - 0.5) * sh, Math.sin(PITCH) * camDist, camT.z + Math.cos(PITCH) * camDist + (Math.random() - 0.5) * sh);
+    camera.position.set(camT.x + (Math.random() - 0.5) * sh, Math.sin(PITCH) * camDistCur, camT.z + Math.cos(PITCH) * camDistCur + (Math.random() - 0.5) * sh);
     camera.lookAt(camT.x, 0, camT.z);
     // effects
     for (const q of rings) if (q.busy) {
@@ -458,7 +520,9 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
     const lp = lock.kind ? entityPos(lock.kind, lock.id, gTmp) : null;
     if (lp) { lockRing.visible = true; lockRing.position.set(lp.x * S, 0.06, lp.y * S); lockRing.scale.setScalar((lock.kind === 'boss' ? 1.6 : 0.55) * (1 + Math.sin(tNow * 8) * 0.06)); } else lockRing.visible = false;
     const mu = (tNow - markerState.t0) / 0.5; if (mu < 1) { marker.visible = true; marker.scale.setScalar(0.15 + mu * 0.35); marker.material.opacity = 0.8 * (1 - mu); } else marker.visible = false;
-    gl.render(scene, camera);
+    const rawGl = gl.getContext && gl.getContext();
+    const glLost = contextLost || !!(rawGl && typeof rawGl.isContextLost === 'function' && rawGl.isContextLost());
+    if (!glLost) gl.render(scene, camera);
   }
 
   // ---------- audio hooks ----------
@@ -495,10 +559,32 @@ export function createArenaView({ canvas, source, quality = qualityFromUrl() }) 
     /** local swing/skill pose for the local player (server echo only drives REMOTE players). */
     localAct(kind) { const r = players.get(meId); if (r) { r.actKind = kind; r.actT = tNow; } sfx(kind === 'smash' ? 'smashHit' : 'hit'); },
     dispose() {
+      if (disposed) return;
+      disposed = true;
+      canvas.removeEventListener('webglcontextlost', onContextLost, false);
+      canvas.removeEventListener('webglcontextrestored', onContextRestored, false);
       sfxOffs.forEach((f) => { try { f(); } catch (_) { /* ignore */ } });
-      for (const r of players.values()) { try { r.hpF.material.dispose(); } catch (_) { /* ignore */ } }
-      for (const t of Object.values(bugTex)) t.dispose();
-      bossTex.dispose(); tileTex.dispose(); gl.dispose(); badgeCache.forEach((t) => t.dispose()); badgeCache.clear();
+      for (const r of players.values()) {
+        scene.remove(r.root);
+        try { r.mat.dispose(); r.ltex.dispose(); r.label.material.dispose(); r.hat.material.dispose(); r.crown.material.dispose(); r.status.material.dispose(); r.hpF.material.dispose(); } catch (_) { /* ignore */ }
+      }
+      players.clear();
+      for (const r of bugs.values()) { scene.remove(r.spr); try { r.m.dispose(); } catch (_) { /* ignore */ } }
+      bugs.clear();
+      for (const r of pickups.values()) { scene.remove(r.s); try { r.s.material.dispose(); } catch (_) { /* ignore */ } }
+      pickups.clear();
+      for (const r of clouds.values()) { scene.remove(r.m, r.sk); try { r.sk.material.dispose(); } catch (_) { /* ignore */ } }
+      clouds.clear();
+      for (const r of obstacles.values()) { scene.remove(r.slab, r.top); try { r.tex.dispose(); r.mat.dispose(); } catch (_) { /* ignore */ } }
+      obstacles.clear();
+      for (const g of ownedGeos) { try { g.dispose(); } catch (_) { /* ignore */ } }
+      for (const m of ownedMats) { try { m.dispose(); } catch (_) { /* ignore */ } }
+      for (const t of ownedTexs) { try { t.dispose(); } catch (_) { /* ignore */ } }
+      for (const t of Object.values(bugTex)) { try { t.dispose(); } catch (_) { /* ignore */ } }
+      try { bossTex.dispose(); } catch (_) { /* ignore */ }
+      badgeCache.forEach((t) => { try { t.dispose(); } catch (_) { /* ignore */ } }); badgeCache.clear();
+      try { gl.dispose(); } catch (_) { /* ignore */ }
+      try { if (!contextLost && typeof gl.forceContextLoss === 'function') gl.forceContextLoss(); } catch (_) { /* ignore */ }
     },
   };
   resize();

@@ -1,10 +1,12 @@
 // Arena DOM HUD: player card (level/XP ring, health, energy, combo), Q/W/E/R + SMASH buttons, leaderboard (crown + bounty),
 // kill feed, banners, event bar, boss bar, toasts, DOM chat with history, minimap, connection modals (incl. 4010).
 import { takeover } from '../../core/Identity.js';
+import { t } from '../../core/I18n.js';
 import { WORLD_W, WORLD_H } from './source.js';
 import { levelTitle } from './view.js';
 import { skillCost } from './input.js';
 
+const tr = (key, fb) => { const v = t(key); return v && v !== key ? v : fb; };
 const LEVEL_XP = [0, 60, 600, 1800, 4500, 10000]; // mirrors server XP curve
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const ARENA_ICONS = {
@@ -15,44 +17,61 @@ const ARENA_ICONS = {
 const CSS = `
 .bsa{position:fixed;inset:0;pointer-events:none;z-index:6;font:13px "Segoe UI",system-ui,sans-serif;color:#e8eefc;user-select:none;-webkit-user-select:none}
 .bsa *{box-sizing:border-box}.bsa .pe{pointer-events:auto}
-.bsa-card{position:absolute;left:10px;top:10px;display:flex;gap:10px;align-items:center;background:rgba(10,14,24,.72);border:1px solid #2b3347;border-radius:12px;padding:8px 12px 8px 8px}
-.bsa-ring{width:54px;height:54px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(#ffd23f var(--p,0%),#2b3347 0)}
-.bsa-ring i{font-style:normal;width:42px;height:42px;border-radius:50%;background:#0d1220;display:grid;place-items:center;font:700 18px monospace;color:#ffd23f}
-.bsa-name{font-weight:700;font-size:14px}.bsa-sub{font:11px monospace;color:#9fb0d0}
-.bsa-bar{height:10px;width:170px;background:#151a26;border-radius:5px;overflow:hidden;margin-top:4px;border:1px solid #2b3347}.bsa-bar b{display:block;height:100%;width:0;transition:width .15s}
-.bsa-combo{position:absolute;left:12px;top:84px;font:900 22px monospace;text-shadow:0 2px 0 #000;display:none}
-.bsa-lb{position:absolute;right:10px;top:178px;min-width:170px;background:rgba(10,14,24,.68);border:1px solid #2b3347;border-radius:10px;padding:6px 9px;font:12px monospace}
-.bsa-lb div{display:flex;justify-content:space-between;gap:10px;white-space:nowrap}.bsa-lb .me{color:#ffd23f}.bsa-lb h4{margin:0 0 3px;font:700 11px monospace;color:#7ed957;letter-spacing:1px}
-.bsa-mm{position:absolute;right:10px;top:10px;border:1px solid #2b3347;border-radius:8px;background:rgba(10,14,24,.7);overflow:hidden}
-.bsa-menu{position:absolute;right:182px;top:10px;width:36px;height:36px;border-radius:9px;border:1px solid #2b3347;background:rgba(10,14,24,.72);color:#e8eefc;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
+.bsa-card{position:absolute;left:10px;top:34px;display:flex;gap:10px;align-items:center;background:rgba(8,15,25,.88);border:1px solid rgba(10,200,185,.48);border-top-color:rgba(240,213,138,.65);clip-path:polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px);backdrop-filter:blur(6px);box-shadow:0 8px 22px rgba(0,0,0,.5);padding:8px 12px 8px 8px}
+.bsa-ring{width:54px;height:54px;border-radius:50%;display:grid;place-items:center;background:conic-gradient(#ffd23f var(--p,0%),#1f2d42 0)}
+.bsa-ring i{font-style:normal;width:42px;height:42px;border-radius:50%;background:#08101c;display:grid;place-items:center;font:700 18px Consolas,monospace;color:#ffd23f}
+.bsa-name{font-weight:700;font-size:14px;color:#f4f8ff}.bsa-sub{font:11px Consolas,monospace;color:#93adc2;font-variant-numeric:tabular-nums}
+.bsa-bar{height:10px;width:170px;background:#0c1422;border-radius:2px;overflow:hidden;margin-top:4px;border:1px solid rgba(114,158,182,.35)}.bsa-bar b{display:block;height:100%;width:0;transition:width .15s}
+.bsa-combo{position:absolute;left:12px;top:110px;font:900 22px Consolas,monospace;text-shadow:0 2px 0 #000;display:none}
+.bsa-lb{position:absolute;right:10px;top:156px;min-width:176px;background:rgba(8,15,25,.86);border:1px solid rgba(10,200,185,.42);clip-path:polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px);backdrop-filter:blur(6px);box-shadow:0 8px 20px rgba(0,0,0,.48);padding:7px 10px;font:12px Consolas,monospace;font-variant-numeric:tabular-nums}
+.bsa-lb div{display:flex;justify-content:space-between;gap:10px;white-space:nowrap}.bsa-lb .me{color:#ffd23f}.bsa-lb h4{margin:0 0 4px;font:800 11px Consolas,monospace;color:#f0d58a;letter-spacing:.1em}
+.bsa-mm{position:absolute;right:10px;top:34px;border:1px solid rgba(200,155,60,.62);border-radius:4px;background:rgba(8,15,25,.88);box-shadow:0 6px 18px rgba(0,0,0,.5);overflow:hidden}
+.bsa-menu{position:absolute;right:180px;top:34px;width:36px;height:36px;border-radius:4px;border:1px solid rgba(200,155,60,.65);background:rgba(8,15,25,.88);color:#f0d58a;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 4px 12px rgba(0,0,0,.45)}
+.bsa-menu:hover{border-color:#0ac8b9;color:#fff}
 .bsa-boss-hd,.bsa-lb-row{display:inline-flex;align-items:center;gap:5px}
-.bsa-feed{position:absolute;left:10px;top:132px;display:flex;flex-direction:column;gap:2px;font:12px monospace;text-shadow:0 1px 2px #000;max-width:46vw}
-.bsa-feed div{background:rgba(10,14,24,.5);padding:1px 6px;border-radius:4px;transition:opacity .6s}.bsa-feed .mine{outline:1px solid #ffd23f}
-.bsa-chat{position:absolute;left:10px;bottom:10px;width:min(360px,60vw);display:flex;flex-direction:column;gap:3px;font:12px monospace}
-.bsa-chat .log{display:flex;flex-direction:column;gap:2px;max-height:150px;overflow:hidden;scrollbar-width:none;text-shadow:0 1px 2px #000}.bsa-chat .log div{background:rgba(10,14,24,.5);padding:1px 6px;border-radius:4px;word-break:break-word}
+.bsa-feed{position:absolute;left:10px;top:148px;display:flex;flex-direction:column;gap:2px;font:12px Consolas,monospace;text-shadow:0 1px 2px #000;max-width:44vw}
+.bsa-feed div{background:rgba(8,15,25,.76);border-left:2px solid rgba(10,200,185,.55);padding:2px 7px;border-radius:2px;transition:opacity .6s}.bsa-feed .mine{border-left-color:#ffd23f;background:rgba(42,34,14,.84)}
+.bsa-chat{position:absolute;left:10px;bottom:22px;width:min(360px,56vw);display:flex;flex-direction:column;gap:3px;font:12px Consolas,monospace}
+.bsa-chat .log{display:flex;flex-direction:column;gap:2px;max-height:150px;overflow:hidden;scrollbar-width:none;text-shadow:0 1px 2px #000}.bsa-chat .log div{background:rgba(8,15,25,.72);padding:2px 6px;border-radius:3px;word-break:break-word}
 .bsa-chat .log::-webkit-scrollbar{display:none}
-.bsa-chat input{pointer-events:auto;width:100%;background:rgba(10,14,24,.85);color:#fff;border:1px solid #39c2ff;border-radius:6px;padding:5px 8px;font:12px monospace;display:none}
-.bsa-chatbtn{pointer-events:auto;align-self:flex-start;background:rgba(10,14,24,.72);border:1px solid #2b3347;color:#9fb0d0;border-radius:8px;padding:3px 9px;font:11px monospace;cursor:pointer}
-.bsa-ev{position:absolute;left:50%;top:10px;transform:translateX(-50%);min-width:240px;text-align:center;background:rgba(10,14,24,.78);border:2px solid var(--c,#ff9800);border-radius:10px;padding:4px 14px;display:none}
-.bsa-ev b{display:block;height:5px;margin-top:3px;background:var(--c,#ff9800);border-radius:3px;width:100%}
-.bsa-boss{position:absolute;left:50%;top:62px;transform:translateX(-50%);width:min(520px,52vw);display:none;text-align:center;font:700 13px monospace;text-shadow:0 1px 2px #000}
-.bsa-boss div{height:16px;background:#2a0f12;border:2px solid #ff3b3b;border-radius:8px;overflow:hidden}.bsa-boss b{display:block;height:100%;background:linear-gradient(#ff5a4a,#c71f1f);width:100%}
-.bsa-banner{position:absolute;left:50%;top:21%;transform:translate(-50%,-10px);text-align:center;opacity:0;transition:opacity .25s,transform .25s;background:rgba(10,14,24,.82);border:2px solid var(--c,#ffd23f);border-radius:12px;padding:10px 22px;max-width:86vw}
+.bsa-chat input{pointer-events:auto;width:100%;background:rgba(8,15,25,.94);color:#fff;border:1px solid #0ac8b9;border-radius:3px;padding:5px 8px;font:12px Consolas,monospace;display:none}
+.bsa-chatbtn{pointer-events:auto;align-self:flex-start;background:rgba(8,15,25,.86);border:1px solid rgba(114,158,182,.4);color:#9fb0d0;border-radius:4px;padding:3px 9px;font:11px Consolas,monospace;cursor:pointer}
+.bsa-ev{position:absolute;left:50%;top:34px;transform:translateX(-50%);min-width:240px;text-align:center;background:rgba(8,15,25,.9);border:1.5px solid var(--c,#ff9800);clip-path:polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px);padding:5px 14px;display:none;backdrop-filter:blur(6px)}
+.bsa-ev b{display:block;height:5px;margin-top:3px;background:var(--c,#ff9800);border-radius:2px;width:100%}
+.bsa-boss{position:absolute;left:50%;top:86px;transform:translateX(-50%);width:min(480px,52vw);display:none;text-align:center;font:700 13px Consolas,monospace;text-shadow:0 1px 2px #000}
+.bsa-boss div{height:15px;background:#1f0b10;border:1.5px solid #ff3b5c;border-radius:3px;overflow:hidden}.bsa-boss b{display:block;height:100%;background:linear-gradient(#ff5a4a,#c71f1f);width:100%}
+.bsa-banner{position:absolute;left:50%;top:21%;transform:translate(-50%,-10px);text-align:center;opacity:0;transition:opacity .25s,transform .25s;background:rgba(8,15,25,.92);border:1.5px solid var(--c,#ffd23f);clip-path:polygon(10px 0,100% 0,100% calc(100% - 10px),calc(100% - 10px) 100%,0 100%,0 10px);padding:10px 22px;max-width:86vw}
 .bsa-banner.on{opacity:1;transform:translate(-50%,0)}.bsa-banner h2{margin:0;font:900 24px "Segoe UI",system-ui;color:var(--c,#ffd23f)}.bsa-banner.big h2{font-size:34px}.bsa-banner p{margin:4px 0 0;color:#cfd8f0}
-.bsa-toast{position:absolute;left:50%;bottom:150px;transform:translateX(-50%);background:rgba(10,14,24,.85);border:1px solid var(--c,#7ed957);border-radius:10px;padding:7px 14px;color:#fff;opacity:0;transition:opacity .3s;max-width:88vw;text-align:center}
+.bsa-toast{position:absolute;left:50%;bottom:150px;transform:translateX(-50%);background:rgba(8,15,25,.92);border:1px solid var(--c,#7ed957);border-radius:4px;padding:7px 14px;color:#fff;opacity:0;transition:opacity .3s;max-width:88vw;text-align:center}
 .bsa-toast.on{opacity:1}
-.bsa-tip{position:absolute;left:50%;bottom:70px;transform:translateX(-50%);background:rgba(20,27,54,.78);border:1px dashed #39c2ff;border-radius:8px;padding:5px 12px;font:12px monospace;color:#bfe8ff;display:none;max-width:80vw;text-align:center}
+.bsa-tip{position:absolute;left:50%;bottom:70px;transform:translateX(-50%);background:rgba(8,18,32,.86);border:1px solid rgba(10,200,185,.55);border-radius:4px;padding:5px 12px;font:12px Consolas,monospace;color:#bfe8ff;display:none;max-width:80vw;text-align:center}
 .bsa-skills{position:absolute;right:14px;bottom:14px;display:flex;gap:10px;align-items:flex-end}
-.bsa-sk{pointer-events:auto;position:relative;width:62px;height:62px;border-radius:50%;border:2px solid #39c2ff;background:rgba(14,22,44,.85);color:#fff;font:700 20px monospace;cursor:pointer;display:grid;place-items:center;touch-action:none}
-.bsa-sk small{position:absolute;bottom:-1px;left:0;right:0;text-align:center;font:10px monospace;color:#9fb0d0}.bsa-sk em{position:absolute;top:-8px;left:50%;transform:translateX(-50%);background:#0d1220;border:1px solid #2b3347;border-radius:6px;font:10px monospace;font-style:normal;padding:0 4px;color:#9fb0d0}
+.bsa-sk{pointer-events:auto;position:relative;width:62px;height:62px;border-radius:50%;border:2px solid #0ac8b9;background:rgba(8,16,28,.9);color:#fff;font:700 20px Consolas,monospace;cursor:pointer;display:grid;place-items:center;touch-action:none;box-shadow:0 4px 14px rgba(0,0,0,.5)}
+.bsa-sk small{position:absolute;bottom:-1px;left:0;right:0;text-align:center;font:10px Consolas,monospace;color:#93adc2}.bsa-sk em{position:absolute;top:-8px;left:50%;transform:translateX(-50%);background:#08101c;border:1px solid rgba(200,155,60,.6);border-radius:3px;font:10px Consolas,monospace;font-style:normal;padding:0 4px;color:#f0d58a}
 .bsa-sk .cd{position:absolute;inset:0;border-radius:50%;background:conic-gradient(rgba(0,0,0,.7) var(--cd,0%),transparent 0)}
-.bsa-sk.off{opacity:.4}.bsa-smash{width:84px;height:84px;border-color:#7ed957;font-size:15px}
+.bsa-sk.off{opacity:.4}.bsa-smash{width:82px;height:82px;border-color:#7ed957;font-size:15px}
 .bsa-broken{position:absolute;inset:0;background:rgba(40,0,0,.45);display:none;place-items:center;text-align:center}.bsa-broken h1{margin:0;font:900 34px "Segoe UI",system-ui;color:#ff8a8a;text-shadow:0 2px 0 #000}
-.bsa-modal{position:fixed;inset:0;z-index:10000;display:none;align-items:center;justify-content:center;background:rgba(5,8,18,.8);padding:16px;pointer-events:auto}
-.bsa-modal div.box{max-width:440px;width:100%;background:#141b36;border:2px solid #39c2ff;border-radius:12px;padding:20px;text-align:center}
-.bsa-modal h3{margin:0 0 8px;font-size:20px}.bsa-modal p{white-space:pre-line;color:#b8c4e4;margin:0 0 14px}.bsa-modal button{margin:0 5px;padding:10px 16px;border-radius:8px;border:0;background:#7ed957;color:#10230a;font-weight:700;cursor:pointer;font-size:14px}
-.bsa-conn{position:absolute;left:50%;top:48px;transform:translateX(-50%);background:#5a2a10;border:1px solid #ff9800;color:#ffd9a8;border-radius:8px;padding:3px 12px;font:12px monospace;display:none}
-@media (max-width:760px){.bsa-lb{display:none}.bsa-bar{width:120px}.bsa-menu{right:10px;top:104px}.bsa-sk{width:54px;height:54px}.bsa-feed{top:112px}}
+.bsa-modal{position:fixed;inset:0;z-index:10000;display:none;align-items:center;justify-content:center;background:rgba(4,8,16,.84);backdrop-filter:blur(4px);padding:16px;pointer-events:auto}
+.bsa-modal div.box{max-width:440px;width:100%;background:rgba(8,15,25,.97);border:1.5px solid #c89b3c;clip-path:polygon(12px 0,100% 0,100% calc(100% - 12px),calc(100% - 12px) 100%,0 100%,0 12px);padding:20px;text-align:center;box-shadow:0 18px 46px rgba(0,0,0,.72)}
+.bsa-modal h3{margin:0 0 8px;font-size:20px;color:#f0d58a;letter-spacing:.06em;text-transform:uppercase}.bsa-modal p{white-space:pre-line;color:#b8c8dc;margin:0 0 14px}.bsa-modal button{margin:0 5px;padding:10px 16px;border-radius:3px;border:1px solid #0ac8b9;background:linear-gradient(180deg,#143038,#09171e);color:#eef6ff;font-weight:700;cursor:pointer;font-size:13px;letter-spacing:.05em}
+.bsa-modal button:first-of-type{border-color:#7ed957;background:linear-gradient(180deg,#1e4422,#0d2010);color:#d7ffcf}
+.bsa-conn{position:absolute;left:50%;top:70px;transform:translateX(-50%);background:rgba(64,28,10,.92);border:1px solid #ff9800;color:#ffd9a8;border-radius:4px;padding:3px 12px;font:12px Consolas,monospace;display:none}
+@media (max-width:900px),(max-height:460px){
+  .bsa-card{top:28px;left:8px;padding:5px 9px 5px 6px;gap:7px}
+  .bsa-ring{width:40px;height:40px}.bsa-ring i{width:30px;height:30px;font-size:14px}
+  .bsa-name{font-size:12px}.bsa-sub{font-size:10px}.bsa-bar{width:112px;height:8px}
+  .bsa-lb{display:none}
+  .bsa-mm{top:28px;right:8px;width:116px}.bsa-mm canvas{width:116px;height:auto;display:block}
+  .bsa-menu{right:132px;top:28px;width:32px;height:32px}
+  .bsa-combo{top:94px;font-size:17px}
+  .bsa-feed{top:118px;font-size:11px;max-width:42vw}
+  .bsa-ev{top:28px;min-width:180px;padding:3px 10px;font-size:11px}
+  .bsa-boss{top:70px;width:min(320px,52vw);font-size:11px}
+  .bsa-chat{bottom:16px;width:min(240px,42vw);font-size:11px}.bsa-chat .log{max-height:84px}
+  .bsa-skills{right:10px;bottom:10px;gap:6px}
+  .bsa-sk{width:48px;height:48px;font-size:16px}.bsa-smash{width:66px;height:66px;font-size:12px}
+  .bsa-tip{bottom:66px;font-size:11px;padding:4px 9px}
+}
 `;
 
 export function createArenaHud({ source, view, input, root: parent = document.body, onExit, getTips = true }) {
@@ -72,7 +91,7 @@ export function createArenaHud({ source, view, input, root: parent = document.bo
   const lb = el('div', 'bsa-lb'); root.appendChild(lb);
   const mmCv = el('canvas'); const mm = el('div', 'bsa-mm'); const MW = 160, MH = Math.round(MW * WORLD_H / WORLD_W); mmCv.width = MW; mmCv.height = MH; mm.appendChild(mmCv); root.appendChild(mm);
   const mmg = mmCv.getContext('2d');
-  const menuBtn = el('button', 'bsa-menu pe'); menuBtn.innerHTML = ARENA_ICONS.menu; menuBtn.title = 'Break room (leave)'; menuBtn.setAttribute('aria-label', 'Break room menu'); menuBtn.onclick = () => showExitConfirm(); root.appendChild(menuBtn);
+  const menuBtn = el('button', 'bsa-menu pe'); menuBtn.innerHTML = ARENA_ICONS.menu; menuBtn.title = tr('arena.breakRoom', 'Break room'); menuBtn.setAttribute('aria-label', tr('arena.breakRoom', 'Break room')); menuBtn.onclick = () => showExitConfirm(); root.appendChild(menuBtn);
 
   // ---- feed / banner / toast / tips / event / boss ----
   const feedEl = el('div', 'bsa-feed'); root.appendChild(feedEl);
@@ -140,7 +159,16 @@ export function createArenaHud({ source, view, input, root: parent = document.bo
     if (onExit) onExit();
     else try { location.href = location.pathname + '?scene=menu&renderer=3d'; } catch (_) { /* ignore */ }
   };
-  function showExitConfirm() { showModal('Break room', 'Clock out and leave the arena?\nYour laptop stays here. Probably.', [{ label: 'KEEP SMASHING', fn: closeModal }, { label: 'CLOCK OUT', fn: goMenu }]); }
+  function showExitConfirm() {
+    showModal(
+      tr('arena.breakRoom', 'Break room'),
+      'Clock out and leave the arena?\nYour laptop stays here. Probably.',
+      [
+        { label: tr('arena.keepSmashing', 'KEEP SMASHING'), fn: closeModal },
+        { label: tr('arena.clockOut', 'CLOCK OUT'), fn: goMenu },
+      ],
+    );
+  }
   function dupTab() {
     showModal('Replaced by another tab', 'You joined the arena from another tab or window, so this one was closed.\nOnly one live tab per player.', [
       { label: 'PLAY HERE', fn: async () => { showModal('Closing the other tab...', '', []); await takeover(); setTimeout(() => location.reload(), 400); } },

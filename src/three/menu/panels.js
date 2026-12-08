@@ -22,6 +22,7 @@ import {
   GRADE_RANK,
   GRADE_STYLE,
   ROLE_TAGS,
+  AWARD_META,
   masteryLevelForPoints,
   laneToRoleTag,
   roleTagToLane,
@@ -429,7 +430,7 @@ function modal({ title, titleIconHtml = '', accent = '#39ff14', closable = true,
     api.setTab = (id) => {
       tabEls.forEach((b) => b.classList.toggle('on', b.dataset.id === id));
       body.replaceChildren();
-      onTab(id, body);
+      onTab(id, body, api);
     };
     tabEls = tabs.map(([id, txt]) => h('button', {
       class: 'bsm-tab',
@@ -680,7 +681,7 @@ export function openSettings({ tab = 'settings', onClose, onBackdrop } = {}) {
       ['controls', tr('set.tab.controls', 'CONTROLS')],
       ['about', tr('set.tab.about', 'ABOUT')],
     ],
-    onTab(id, body) {
+    onTab(id, body, modalApi) {
       if (id === 'settings') {
         const s = SaveManager.getSettings();
         const busSlider = (bus, key, rawVal, fallback, previewBus) => {
@@ -744,8 +745,8 @@ export function openSettings({ tab = 'settings', onClose, onBackdrop } = {}) {
           setRow(tr('set.lang', 'Language'), tr('set.langSub', 'Switch UI language immediately'), seg([['en', 'ENGLISH'], ['vi', 'TI\u1EBENG VI\u1EC6T']], getLang(), (langId) => {
             setLang(langId);
             click();
-            m.title.textContent = tr('set.title', 'SETTINGS');
-            m.setTab('settings');
+            modalApi.title.textContent = tr('set.title', 'SETTINGS');
+            modalApi.setTab('settings');
           })),
           setRow(tr('set.replay', 'REPLAY TUTORIALS'), tr('set.replaySub', 'Campaign coach, arena tips and siege tips'), h('button', {
             class: 'bsm-btn',
@@ -931,6 +932,33 @@ function renderOverviewTab(m, body, career) {
   ));
 }
 
+const AWARD_FALLBACK = {
+  mvp: { label: 'MVP', color: '#ffd23f', icon: 'crown' },
+  ace: { label: 'ACE', color: '#c084fc', icon: 'sparkle' },
+  demolitionist: { label: 'DEMOLITIONIST', color: '#fb923c', icon: 'tower' },
+  tank: { label: 'FIREWALL TANK', color: '#38bdf8', icon: 'shield' },
+  unkillable: { label: 'ZERO DOWNTIME', color: '#52e07a', icon: 'check' },
+  carry: { label: '10X CARRY', color: '#ff5e5e', icon: 'target' },
+};
+
+function awardLabel(id) {
+  if (id === 'mvp') return tr('end.award.mvp', 'MVP');
+  if (id === 'ace') return tr('end.award.ace', 'ACE');
+  if (id === 'demolitionist') return tr('end.award.demolitionist', 'DEMOLITIONIST');
+  if (id === 'tank') return tr('end.award.tank', 'FIREWALL TANK');
+  if (id === 'unkillable') return tr('end.award.unkillable', 'ZERO DOWNTIME');
+  if (id === 'carry') return tr('end.award.carry', '10X CARRY');
+  return (AWARD_META && AWARD_META[id]?.label) || String(id || '').toUpperCase();
+}
+
+function awardChipHtml(id) {
+  const meta = (AWARD_META && AWARD_META[id]) || AWARD_FALLBACK[id] || { color: '#0ac8b9', icon: 'medal' };
+  const fb = AWARD_FALLBACK[id] || { icon: 'medal', color: '#0ac8b9' };
+  const col = meta.css || meta.color || fb.color;
+  const icon = fb.icon || 'medal';
+  return `<span class="bsm-award-chip" style="--ac:${esc(col)}">${hudIconHtml(icon, 11, col)}<span>${esc(awardLabel(id))}</span></span>`;
+}
+
 function renderMatchHistoryTab(body) {
   const history = readMatchHistory();
   if (!history.length) {
@@ -967,6 +995,11 @@ function renderMatchHistoryTab(body) {
     + `</div>`;
   body.append(ribbon);
 
+  const detailsLbl = tr('mh.details', 'Details');
+  const gpmLbl = tr('mh.gpm', 'GPM');
+  const dmgTakenLbl = tr('mh.dmgTaken', 'Damage Taken');
+  const healShieldLbl = tr('mh.healShield', 'Heal / Shield');
+
   const listEl = h('div', { class: 'bsm-mh-list' });
   for (const m of history) {
     const def = CHAMPIONS[m.champ];
@@ -983,7 +1016,12 @@ function renderMatchHistoryTab(body) {
     const teamDmg = Math.round(Number(m.teamDmgChamps) || 0);
     const sharePct = teamDmg > 0 ? ` (${Math.round((dmgChamps / teamDmg) * 100)}%)` : '';
     const dmgStructs = Math.round(Number(m.dmgStructs) || 0);
+    const dmgTaken = Math.round(Number(m.dmgTaken) || 0);
+    const healShield = Math.round(Number(m.healShield) || 0);
+    const ccMs = Math.max(0, Math.round(Number(m.ccMs) || 0));
+    const gpm = Math.max(0, Math.round(Number(m.gpm) || ((m.gold | 0) / mins)));
     const wards = Math.round(Number(m.wardsPlaced) || 0);
+    const awards = Array.isArray(m.awards) ? m.awards.filter(Boolean).slice(0, 4) : [];
     const relTime = fmtRelativeTs(m.ts);
     const scorePair = (m.blueKills || m.redKills) ? `${m.blueKills | 0}-${m.redKills | 0}` : '';
 
@@ -998,25 +1036,67 @@ function renderMatchHistoryTab(body) {
       return '<span class="bsm-mh-it empty"></span>';
     }).join('');
 
+    const awardsHtml = awards.length
+      ? `<div class="bsm-mh-awards">${awards.map(awardChipHtml).join('')}</div>`
+      : '';
+
+    const card = h('div', { class: `bsm-mh-card ${m.win ? 'win' : 'loss'}` });
     const row = h('div', { class: `bsm-mh-row ${m.win ? 'win' : 'loss'}` });
+    row.setAttribute('role', 'button');
+    row.setAttribute('tabindex', '0');
+    row.setAttribute('aria-expanded', 'false');
     row.innerHTML = `<div class="bsm-mh-id">`
       + `${champCrestSvg(m.champ, 40)}`
       + `<div class="bsm-mh-who">`
       + `<div class="bsm-mh-top"><span class="bsm-mh-wl">${m.win ? 'VICTORY' : 'DEFEAT'}</span><span class="bsm-mh-cname">${esc(cname)}</span>${roleBadgeMarkup(roleTag, 11)}</div>`
       + `<div class="bsm-mh-sub"><span class="${modeCls}">${modeLabel}</span><span>Lv ${m.level || 1}</span>${scorePair ? `<span>Team ${scorePair}</span>` : ''}${relTime ? `<span>${esc(relTime)}</span>` : ''}</div>`
+      + awardsHtml
       + `</div></div>`
       + `<div class="bsm-mh-stats">`
       + `<div class="bsm-mh-kda"><b>${m.kills | 0} / ${m.deaths | 0} / ${m.assists | 0}</b><small>${kdaRatio} KDA</small></div>`
       + `<div class="bsm-mh-farm">`
       + `<span>${hudIconHtml('bug', 12, '#7ed957')}${m.cs | 0} CS (${csPerMin}/m)</span>`
       + `<span>${hudIconHtml('deadlineClock', 12, '#93adc2')}${fmtDurMs(m.durationMs)}</span>`
-      + `<span>${hudIconHtml('gold', 12, '#ffd23f')}${(m.gold | 0).toLocaleString('en-US')}g</span>`
+      + `<span>${hudIconHtml('gold', 12, '#ffd23f')}${(m.gold | 0).toLocaleString('en-US')}g (${gpm} ${esc(gpmLbl)})</span>`
       + `</div>`
       + `<div class="bsm-mh-dmg">Champs: ${dmgChamps.toLocaleString('en-US')}${sharePct} · Structs: ${dmgStructs.toLocaleString('en-US')} · Wards: ${wards}</div>`
       + `</div>`
       + `<div class="bsm-mh-items">${itemsHtml}</div>`
-      + `<div class="bsm-mh-gcol">${gradeBadgeHtml(m.grade, true)}<span class="bsm-mh-xp">+${m.masteryXp | 0} XP</span></div>`;
-    listEl.append(row);
+      + `<div class="bsm-mh-gcol">${gradeBadgeHtml(m.grade, true)}<span class="bsm-mh-xp">+${m.masteryXp | 0} XP</span><span class="bsm-mh-det-btn"><span>${esc(detailsLbl)}</span><span class="bsm-mh-chev">v</span></span></div>`;
+
+    const barMaxDmg = Math.max(1000, dmgChamps, dmgStructs, dmgTaken, healShield);
+    const barRow = (lbl, valTxt, frac, col) => {
+      const pct = Math.round(Math.max(0, Math.min(1, frac)) * 100);
+      return `<div class="bsm-mh-trow">`
+        + `<span class="bsm-mh-tlbl">${esc(lbl)}</span>`
+        + `<div class="bsm-mh-tbar"><i style="width:${pct}%;background:${col}"></i></div>`
+        + `<span class="bsm-mh-tval">${esc(valTxt)}</span>`
+        + `</div>`;
+    };
+    const drawer = h('div', { class: 'bsm-mh-drawer', hidden: true });
+    drawer.innerHTML = `<div class="bsm-mh-tgrid">`
+      + barRow('Damage to Champs', `${dmgChamps.toLocaleString('en-US')}${sharePct}`, dmgChamps / barMaxDmg, 'linear-gradient(90deg,#ff5e5e,#ff9a5c)')
+      + barRow('Damage to Structures', dmgStructs.toLocaleString('en-US'), dmgStructs / barMaxDmg, 'linear-gradient(90deg,#f59e0b,#ffd23f)')
+      + barRow(dmgTakenLbl, dmgTaken.toLocaleString('en-US'), dmgTaken / barMaxDmg, 'linear-gradient(90deg,#38bdf8,#60a5fa)')
+      + barRow(healShieldLbl, healShield.toLocaleString('en-US'), healShield / barMaxDmg, 'linear-gradient(90deg,#22c55e,#5ef2e6)')
+      + barRow(gpmLbl, `${gpm} g/m`, gpm / 750, 'linear-gradient(90deg,#c89b3c,#fff0a6)')
+      + barRow('Wards Placed', `${wards}${ccMs > 0 ? ` · CC ${(ccMs / 1000).toFixed(1)}s` : ''}`, wards / 15, 'linear-gradient(90deg,#a855f7,#e879f9)')
+      + `</div>`;
+
+    const toggleDrawer = () => {
+      click();
+      const nextOpen = drawer.hidden;
+      drawer.hidden = !nextOpen;
+      card.classList.toggle('open', nextOpen);
+      row.setAttribute('aria-expanded', String(nextOpen));
+    };
+    row.addEventListener('click', toggleDrawer);
+    row.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleDrawer(); }
+    });
+
+    card.append(row, drawer);
+    listEl.append(card);
   }
   body.append(listEl);
 }
@@ -1142,10 +1222,10 @@ export function openCareer({ tab = 'overview', onClose } = {}) {
       ['hats', 'HATS'],
       ['today', 'TODAY'],
     ],
-    onTab(id, body) {
+    onTab(id, body, modalApi) {
       const k = SaveManager.getCareer();
       if (id === 'overview' || id === 'stats') {
-        renderOverviewTab(m, body, k);
+        renderOverviewTab(modalApi, body, k);
       } else if (id === 'history') {
         renderMatchHistoryTab(body);
       } else if (id === 'mastery') {
