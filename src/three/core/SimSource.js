@@ -41,7 +41,7 @@ export class RoomSource extends Base {
   constructor(room, { world = null, localId = '' } = {}) {
     super(); this.kind = 'online'; this.room = room; this.world = world; this.localId = localId || room.sessionId;
     this.clock = new ServerClock(); this._unsubs = []; this._timers = [];
-    const types = ['welcome', 'time', 'atk', 'fx', 'feed', 'announce', 'gold', 'chat', 'chatHistory', 'vote', 'voteEnd', 'voteDeny', 'rank', 'dummyDps', 'story', 'ping', 'deathRecap', 'matchStats', 'shopUndo'];
+    const types = ['welcome', 'time', 'atk', 'fx', 'feed', 'announce', 'gold', 'chat', 'chatHistory', 'vote', 'voteEnd', 'voteDeny', 'rank', 'dummyDps', 'story', 'ping', 'deathRecap', 'matchStats', 'shopUndo', 'emote', 'draftModeDeny', 'banDeny', 'pickDeny'];
     for (const t of types) {
       const off = room.onMessage(t, (m) => {
         if (this._disposed) return;

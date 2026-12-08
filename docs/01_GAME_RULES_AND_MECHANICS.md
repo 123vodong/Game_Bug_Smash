@@ -1,7 +1,7 @@
 # Game Rules, Combat Formulas, Bot AI & Core Mechanics (Team Mode 5v5)
 
 **Author:** Duke Nguyen (`duc.nguyen@onethesis.com`)
-**Sources:** `shared/moba/rules.js`, `server/game/moba/tuning.js`, `server/game/moba/SkillEngine.js`, `server/game/moba/MobaBots.js`, `server/rooms/TeamRoom.js`, `src/entities/moba/OfflineSim.js`
+**Sources:** `shared/moba/rules.js`, `shared/moba/botLevels.js`, `server/game/moba/tuning.js`, `server/game/moba/SkillEngine.js`, `server/game/moba/MobaBots.js`, `server/rooms/TeamRoom.js`, `src/entities/moba/OfflineSim.js`
 
 ---
 
@@ -33,6 +33,7 @@ Raw = (Base + PerLevel * (ChampionLevel - 1) + AD * adRatio + AP * apRatio + Max
   - `Pixel` R (`Framework Rewrite`) detonating `Q` marks (`+25%` of R raw damage as True Damage).
   - `Zero` E (`Brute Force`) detonating `Q` Vulnerability (`+30%` of E raw damage as True Damage).
   - `Tester` R (`Regression Barrage`) detonating Bug Detection stacks (`+12% * stacks` up to `+48%` as True Damage).
+  - `CI Runner Siege Bot` (`siege_bot`) tower ramming slam (`450 + 18%` target tower `maxHp`, bypassing Armor/MR and backdoor guard).
   - Enemy Fountain Laser (`1200 DPS`).
 
 ### 1.3. Resistance, Shred & Penetration Order (`R.damageAfterResist`)
@@ -59,7 +60,7 @@ When `trueDmg === false`, resistance mitigation executes strictly in three deter
 ### 1.5. Unified Cooldown Reduction (`R.skillCooldownMs`)
 - **Single Source of Truth:** Supersedes any legacy `35%` cap references. Distinguishes **Item/Buff Haste (`MAX_HASTE_PCT = 0.40`)** from **Total Effective CDR (`54.4%` max on Rank 5 Q/W/E, `47.2%` max on Rank 3 R)**:
 - **Step 1 — Haste Pool (`MAX_HASTE_PCT = 0.40`):**
-  `TotalHaste = min(0.40, sum(Item Haste) + (Blue Buff ? 0.15 : 0))`
+  `TotalHaste = min(0.40, sum(Item Haste) + (Blue Buff ? 0.15 : 0) + (Sprint Stack >= 1 ? 0.04 : 0))`
   `HastedCdMs = round(BaseCdSec * 1000 * (1 - TotalHaste))`
 - **Step 2 — Skill Rank Reduction:**
   `RankMul = max(0.65, 1 - 0.06 * (SkillRank - 1))` (`0.76x` at Rank 5 Q/W/E -> combined effective multiplier `0.60 * 0.76 = 0.456x`, i.e., **`54.4%` max effective CDR**; balance tracks per-skill uptime and target TTK rather than Haste alone).
@@ -162,13 +163,24 @@ When `trueDmg === false`, resistance mitigation executes strictly in three deter
 | `medium` | Shredder Bots / Legacy Beetles | 2 | 4 (8 mobs) | 720 | 28 | 40g | 90 XP | 75s |
 | `big` | Legacy Mainframe | 1 | 4 (4 mobs) | 1500 | 48 | 110g | 200 XP | 90s |
 
-### 3.3. River Epic Objectives (Economy vs. Pure Siege Split)
-- **Strategic Differentiation:** `Golden Bug` delivers a **pure Economic spike** (`+200g` per teammate, `300 XP`, no combat/siege buff), whereas `The Deadline` grants half the gold (`+100g` per teammate, `400 XP`) plus a **pure Siege & Wave buff (`90s`, `+40%` minion HP/DMG and `+20%` structure damage — `0%` champion-vs-champion damage amp)** so winning a Deadline fight accelerates tower pushes without inflating PvP snowball damage. `EPIC_LEASH_RADIUS = 900 px`; `The Deadline` slam cleaves within `DEADLINE_CLEAVE_RADIUS = 150 px`.
+### 3.3. River Epic Objectives (Sprint Stacks / Release Soul, CI Runner & THE DEADLINE)
+- **Three-Stage Objective Cadence (`EPIC_SPOTS`):**
+  1. **Lower River Pit `(4005, 4355)` — `THE CEO'S GOLDEN BUG` (`3:00` first spawn, `3:00` respawn):** Awards `+200g` per teammate, `300 XP`, and **+1 Sprint Stack (`1..4`)** tracked via `TeamState.objectivesJson` (`{ b, r, heraldAt, heraldUp, heraldDone }`, parsed via `parseObjectivesState`). Each stack grants a permanent cumulative team tier (`sprintBonusesFor(stacks)`):
+     - **Stack 1 — Build Speed:** `+4%` Attack Speed & `+4%` Haste (within `MAX_HASTE_PCT = 0.40`).
+     - **Stack 2 — Cloud Scale:** `+5%` AD & `+5%` AP.
+     - **Stack 3 — Firewall Harden:** `+6%` Armor & `+6%` MR.
+     - **Stack 4 — Hotfix Regen & Release Soul:** `+1.2%` Max HP / `5s` out-of-combat regen (`>= 6s` since taking damage) **plus** permanent **Release Soul** (`'releaseSoul'` buff tag in `TeamChamp.buffs`, `announce: 'release_soul'`). Every `4.0s` (`RELEASE_SOUL.cdMs = 4000`), damaging an enemy champion with a basic attack or skill triggers a non-reentrant adaptive burst (`65 + 8 * (Lv - 1) + 18% AD` physical or `+ 22% AP` magic, `fx: 'soulProc'`) and `+15%` Move Speed for `1.5s`.
+  2. **Upper River Pit `(1995, 1645)` Early/Mid Window (`6:00–13:00`) — `CI RUNNER` (`herald`):** Single-spawn push boss (`3600 HP`, `78 DMG`, `1550 ms` atk). If still alive at `13:00` (`EPICS.herald.despawnMs = 780000`), it recalls cleanly for scheduled maintenance (with up to `15s` active-combat grace until `13:15`) to hand the upper pit over to `THE DEADLINE`. Slaying `CI Runner` grants `+150g` per teammate, `350 XP`, and immediately deploys an allied **CI Runner Siege Bot (`siege_bot`)** down the nearest lane with a standing enemy tower (`_deploySiegeBot`, excluded from `MINION_LANE_CAP` / `MINION_TOTAL_CAP`, grants `650 px` team vision, satisfies `BACKDOOR_RADIUS`):
+     - **Siege Bot Stats (`CI_BOT`):** `2600 HP` scaled by `campScaleAt(matchMs, true).hpMul`, `25` Armor, `95` melee DMG (`1600 ms`, `100 px` range), `195 px/s` move speed, `100g` / `150 XP` kill bounty if finished by an enemy champion (no bounty on self-recoil destruction).
+     - **Tower Ramming Slam:** Within `420 px` (`chargeRange`) of a vulnerable enemy tower (never rams the Production Core), winds up `700 ms` (`fx: 'heraldCharge'`, cancellable by hard CC), dashes at `780 px/s`, slams for `450 + 18% tower maxHp` **True Damage** (`bypassBackdoor: true`, `4.5s` charge CD), splashes `120` physical damage + `220 px` knockback to enemy champions within `220 px` (`fx: 'heraldSlam'`), and suffers `40%` self-maxHP recoil per slam (capping at 2 slams).
+     - **Tower Shot Cap (`dmgSiegeBotPctMaxHp = 0.10`):** Towers and Production Cores deal strictly `10%` max HP per shot to `siege_bot` (rather than the `28%`/`32%` minion cap).
+  3. **Upper River Pit `(1995, 1645)` Late Window (`13:00+`) — `THE DEADLINE` (`deadline`, `4:00` respawn):** Replaces `CI Runner` in the upper pit from `13:00` onward (`+100g` per teammate, `400 XP`, `90s` Pure Siege buff: `+20%` structure damage + `+40%` minion HP/DMG; `0%` champion-vs-champion damage amp). `EPIC_LEASH_RADIUS = 900 px`; `The Deadline` slam cleaves within `DEADLINE_CLEAVE_RADIUS = 150 px`.
 
-| ID | Boss | HP | DMG | Atk Cadence | Team Gold | XP | First / Respawn | Strategic Buff |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| `golden` | ✨ THE CEO'S GOLDEN BUG | 2600 | 40 | 1300 ms | +200g/teammate | 300 XP | 180s / 180s | Pure Economy (`+200g` team-wide / `1,000g` swing) |
-| `deadline` | ⏰ THE DEADLINE | 4500 | 110 | 1700 ms | +100g/teammate | 400 XP | 360s / 240s | Pure Siege (`+20%` struct dmg + `+40%` minion HP/DMG for `90s`; `0%` PvP amp) |
+| ID | Boss | Pit | HP | DMG | Atk Cadence | Team Gold | XP | First / Respawn | Strategic Reward |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| `golden` | THE CEO'S GOLDEN BUG | Lower `(4005, 4355)` | 2600 | 40 | 1300 ms | +200g/teammate | 300 XP | 3:00 / 3:00 | Economy + 1 Sprint Stack (`1..4` -> permanent **Release Soul**) |
+| `herald` | CI RUNNER | Upper `(1995, 1645)` | 3600 | 78 | 1550 ms | +150g/teammate | 350 XP | 6:00 / Once (despawns `13:00`) | Deploys allied **CI Runner Siege Bot** (`siege_bot`) lane tower rammer |
+| `deadline` | THE DEADLINE | Upper `(1995, 1645)` | 4500 | 110 | 1700 ms | +100g/teammate | 400 XP | 13:00 / 4:00 | Pure Siege (`+20%` struct dmg + `+40%` minion HP/DMG for `90s`; `0%` PvP amp) |
 
 ### 3.4. Kill Streak & Shutdown Bounty Table
 | Victim Consecutive Streak | Shutdown Bonus | Total Kill Gold |
@@ -184,9 +196,15 @@ When `trueDmg === false`, resistance mitigation executes strictly in three deter
 ## 4. Structures, Tower AI, Ward Trinket & Heal Relics
 
 - **Structure HP & Armor:** Tier-1 Tower `2100 HP` / `40 Armor`; Tier-2 Tower `2500 HP` / `40 Armor`; Tier-3 Core Firewall (`top_3`, `mid_3`, `bot_3`) `2900 HP` / `40 Armor`; Production Server Core `5000 HP` / `30 Armor`.
+- **Outer Tier-1 Turret Plating ("Firewall Plating", `0:00–10:00`):**
+  - Applies exclusively to all `6` outer Tier-1 lane towers (`top_1`, `mid_1`, `bot_1` per side; Tier-2, Tier-3 Core Firewalls, and Production Cores never receive plates).
+  - **5 Destructible Plates (`TURRET_PLATES = 5`):** Each plate spans `20%` max HP (`420 HP` on a `2100 HP` T1 tower), computed deterministically from existing `TeamStructure` fields via `turretPlatesRemaining(struct, matchMs)` (zero Colyseus schema changes).
+  - **Local Gold Split (`TURRET_PLATE_GOLD = 125g`):** Crossing each `20%` threshold splits `125g` equally among all alive enemy champions within `TURRET_PLATE_SHARE_RADIUS = 1200 px` (falling back to the attacking champion if out of range; `0g` if broken by unattended minions), emitting `fx: 'plateBreak'` + `AudioManager.plateBreak()`.
+  - **Stacking Resistance (`TURRET_PLATE_RESIST_PER_LOST = +25`):** Each broken plate adds `+25` bonus Armor and MR (`40 -> 65 -> 90 -> 115 -> 140` resist across 0–4 broken plates) until `10:00`.
+  - **10:00 Expiration (`TURRET_PLATE_END_MS = 600000`):** At `10:00`, all remaining Firewall Plates shed cleanly across surviving T1 towers (`announce: 'plates_fall'`), removing all bonus plate resistance.
 - **Tower & Core Combat / Aggro:**
-  - **Towers:** `range = 600 px`, `atkMs = 1000 ms`, `dmgChampByTier = { T1: 155, T2: 195, T3 Core Firewall: 260 }` (`+25%` per consecutive hit on the same champion, capped at `TOWER_MAX_RAMP_HITS = 6` -> `+150%` max, up to `650/shot` on Tier-3 Core Firewall on both server & `OfflineSim`), `dmgMinionPctMaxHp = 28%` max HP.
-  - **Production Server Core (`CORE`):** Defends itself with `range = 640 px`, `atkMs = 950 ms`, `dmgChamp = 300` (`+25%` per consecutive hit, capped at `6` stacks -> up to `750/shot`), `dmgMinionPctMaxHp = 32%` max HP, bush vision inside `640 px`, and live target laser + danger range ring.
+  - **Towers:** `range = 600 px`, `atkMs = 1000 ms`, `dmgChampByTier = { T1: 155, T2: 195, T3 Core Firewall: 260 }` (`+25%` per consecutive hit on the same champion, capped at `TOWER_MAX_RAMP_HITS = 6` -> `+150%` max, up to `650/shot` on Tier-3 Core Firewall on both server & `OfflineSim`), `dmgMinionPctMaxHp = 28%` max HP, `dmgSiegeBotPctMaxHp = 10%` max HP against `CI Runner Siege Bot` (`siege_bot`).
+  - **Production Server Core (`CORE`):** Defends itself with `range = 640 px`, `atkMs = 950 ms`, `dmgChamp = 300` (`+25%` per consecutive hit, capped at `6` stacks -> up to `750/shot`), `dmgMinionPctMaxHp = 32%` max HP, `dmgSiegeBotPctMaxHp = 10%` max HP against `siege_bot`, bush vision inside `640 px`, and live target laser + danger range ring.
   - **Targeting Priority:** Both Towers and Production Server switch immediately to any enemy champion damaging an ally within `TOWER_AGGRO_VICTIM_PAD = 200 px` over the last `TOWER_AGGRO_MS = 2000 ms` with a red Warning Laser, else enemy minions first, else nearest enemy champion.
 - **Tier-3 Core Firewall Respawn (`TOWER.tier3RespawnMs = 180000 ms`):** Each destroyed Tier-3 Core Firewall (`top_3`, `mid_3`, `bot_3`) rebuilds automatically after `180s` (`3 min`) at full `2900 HP`, halts Super Minions in that lane, and re-locks the Production Server's invulnerability shield if all 3 Tier-3 Core Firewalls are standing again.
 - **Backdoor Protection & Crunch Time:** Structures take `0.40x` damage (`BACKDOOR_DAMAGE_MUL = 0.4`) without allied minions within `BACKDOOR_RADIUS = 700 px`. After `30:00` (`CRUNCH_MS`), backdoor guard disables and structures take `2.0x` damage (`CRUNCH_STRUCT_MUL = 2`) in both `TeamRoom` and `OfflineSim`.
@@ -199,20 +217,33 @@ When `trueDmg === false`, resistance mitigation executes strictly in three deter
 ## 5. Bot AI Architecture & Decision Mechanics
 
 ### 5.1. Online Server Bots (`server/game/moba/MobaBots.js`)
-- **Authoritative Parity & Zero-Cheat Vision:** Every bot acts strictly through the room's public intent handlers (`_doOrder`, `_doCast`, `_doBuy`, `_doRecall`), obeying identical cast range, mana, cooldown, stun/root, wall-collision, and fountain-shop rules. Enemy sensing filters through `room.canSee(team, e, now)` so bots never see enemies hidden in Fog of War or unwarded bushes.
-- **Role-Based Pick & Spell Assignment:** Bots fill open seats per `ROLE_ORDER` (`top`, `jungle`, `mid`, `bot`, `support`) using `ROLE_PICKS`, and equip role Summoner Spells (`ROLE_SPELLS`).
-- **Static Skill Classification (`SkillEngine.classifySkill`):** On spawn, each bot statically tags its `Q/W/E/R` skills (`damage`, `cc`, `hardCC`, `heal`, `shield`, `defensive`, `steroid`, `speed`, `mobility`, `selfCentered`, `allies`, `zone`, `fan`, `knockback`, `wallStun`, `atPet`, `petBuff`) so all 18 champions use generic tactical rules without hardcoded per-champion scripts.
+- **Authoritative Parity & Zero-Cheat Vision:** Every bot acts strictly through the room's public intent handlers (`_doOrder`, `_doCast`, `_doBuy`, `_doRecall`, `_doWard`), obeying identical cast range, mana, cooldown, stun/root, wall-collision, ward cooldown, and fountain-shop rules. Enemy sensing filters through `room.canSee(team, e, now)` so bots never see enemies or hidden-origin projectiles concealed in Fog of War or unwarded bushes.
+- **Role-Based Pick, Role-Tag Respect & Spell Assignment:** Bots fill open seats per `ROLE_ORDER` (`top`, `jungle`, `mid`, `bot`, `support`) using `ROLE_PICKS`, respect human `TOP`/`JG`/`MID`/`BOT`/`SUP` role preferences (`draftJson.roles` via `_claimedRole` and `_rebalanceBots`), and equip role Summoner Spells (`ROLE_SPELLS`).
+- **Static Skill Classification (`SkillEngine.classifySkill`):** On spawn, each bot statically tags its `Q/W/E/R` skills (`damage`, `cc`, `hardCC`, `heal`, `shield`, `defensive`, `steroid`, `speed`, `mobility`, `selfCentered`, `allies`, `zone`, `fan`, `knockback`, `wallStun`, `atPet`, `petBuff`) so all 36 champions use generic tactical rules without hardcoded per-champion scripts.
 
-#### Adaptive MMR & Custom Room Bot Difficulty Tiers (`BOT_SKILL` & `BOT_SKILL_MMR`)
-In Quick Play, the server selects difficulty from the match's average human MMR (`botSkillFor(avgMmr)`; bots-only matches default to `normal`). In **Custom Rooms**, rooms default to **`easy`** and only the **host** (`hostId`) can cycle `easy` / `normal` / `hard` via the `BOT` button (hotkey `B`, message `botLevel`). Skillshot aim error scales with `(1 - aim) * 130 px`:
+#### Adaptive MMR & Custom Room 5-Tier Bot Difficulty Ladder (`shared/moba/botLevels.js` & `MobaBots.js`)
+In Quick Play, the server selects difficulty from the match's average human MMR (`botSkillFor(avgMmr)`). In **Custom Rooms**, rooms default to **`beginner`** (`DEFAULT_BOT_LEVEL`) and only the **host** (`hostId`) can switch `beginner` / `basic` / `standard` / `advanced` / `expert` via `botLevel` (legacy aliases `easy` -> `standard`, `normal` -> `advanced`, `hard` -> `expert`). Per-tier tactical AI capabilities (`useJungle`, `useWards`, `wardIntervalMs`, `dodgeSkillshots`, `dodgeProb`, `dodgeHoldMs`, `dodgeCdMs`) govern jungling, CCTV warding, and perpendicular skillshot dodging:
 
-| Tier | Trigger MMR / Custom | Think Cadence | Aim / Aggro | Cast Prob | Summoner Spells | Retreat HP (Solo / Outnumbered) | Fight Min HP | Danger Ratio | Human Grace / Gank Grace | Mercy Rule |
+| Tier | Quick Play MMR / Custom | Think Cadence | Aim / Aggro | Cast Prob | Spells | Jungle / CCTV Wards | 100ms Skillshot Dodge | Retreat (Solo / Out) | Danger | Grace / Mercy |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Easy** | `< 1050` (Custom default) | `480–680 ms` | `0.25–0.50` / `0.35–0.65` | `45%` | Off | `28%` / `48%` | `40%` | `1.4x` | `5:00` / `5:00` | `2` deaths in `180s` |
-| **Normal** | `1050–1199` | `300–440 ms` | `0.50–0.75` / `0.50–0.80` | `68%` | On | `22%` / `42%` | `34%` | `1.65x` | `2:00` / `2:00` | `3` deaths in `120s` |
-| **Hard** | `>= 1200` | `170–250 ms` | `0.80–0.96` / `0.70–0.95` | `90%` | On | `16%` / `35%` | `25%` | `2.0x` | `0:00` / `0:00` | Disabled (`Infinity`) |
+| **Beginner** | `< 920` (Custom default) | `950–1350 ms` | `0.08–0.22` / `0.12–0.28` | `16%` | Off | Off / Off | Off | `45%` / `65%` | `1.0x` | `8:00` / `1` in `240s` |
+| **Basic** | `920–1009` | `680–960 ms` | `0.16–0.36` / `0.22–0.45` | `30%` | Off | Off / Off | Off | `36%` / `56%` | `1.2x` | `6:00` / `2` in `210s` |
+| **Standard** | `1010–1099` (`easy` alias) | `480–680 ms` | `0.25–0.50` / `0.35–0.65` | `45%` | Off | On / On (`15s` CD) | Off | `28%` / `48%` | `1.4x` | `4:00` / `2` in `180s` |
+| **Advanced** | `1100–1219` (`normal` alias) | `300–440 ms` | `0.50–0.75` / `0.50–0.80` | `68%` | On | On / On (`8s` CD) | On (`62%`, `240 ms` hold, `1.4s` CD) | `22%` / `42%` | `1.65x` | `2:00` / `3` in `120s` |
+| **Expert** | `>= 1220` (`hard` alias) | `170–250 ms` | `0.80–0.96` / `0.70–0.95` | `90%` | On | On / On (`4s` CD) | On (`90%`, `300 ms` hold, `0.9s` CD) | `16%` / `35%` | `2.0x` | `0:00` / Disabled |
 
-*Note: Newcomer Grace & Mercy Rules immediately lift for `4s` (`PROVOKED_MS = 4000 ms`) whenever a human damages the bot.*
+*Note: Newcomer Grace & Mercy Rules immediately lift for `4s` (`PROVOKED_MS = 4000 ms`) whenever a human damages the bot. Beginner (`0.62x`) and Basic (`0.78x`) apply `botDmgMul` against human champions.*
+
+#### Role-Based Jungling, Proactive CCTV Warding & 100ms Skillshot Dodging
+1. **Role-Based Jungling (`ensureTeamJunglers`, `standard+`):**
+   - At match start, guarantees each team has a dedicated jungler without overwriting any human's claimed `TOP`/`JG`/`MID`/`BOT`/`SUP` role preference.
+   - Executes a deterministic 6-camp own-side circuit (`JUNGLE_CIRCUIT`: `tj_small -> tj_big -> tj_medium -> bj_medium -> bj_big -> bj_small`), clearing nearby alive camps (`< 900 px`) before crossing mid, ganking low-HP / overextended laners (`> 52%` lane progress) via river/jungle flanks, and staging at epic pits `15s` before spawn (`EPIC_STAGE_BEFORE_MS = 15000`).
+2. **Proactive CCTV Warding (`_maybePlaceWard`, `standard+`):**
+   - Evaluates `16` verified tactical `WARD_SPOTS` exported from `server/game/moba/MobaBots.js` (mid-river pixel bushes `b5`/`b8`/`b22`/`b25`, upper/lower epic pits & approach bushes, and defensive jungle chokes) within `WARD.castRange = 550 px` via `_doWard`.
+   - Skips spots already covered by an allied ward within `650 px`, boosts priority for active or `< 45s` upcoming epic pits, and respects per-tier `wardIntervalMs` spacing alongside standard `90s` ward cooldowns and `2` active wards/player limits.
+3. **100ms Perpendicular Skillshot Dodging (`_checkDodge`, `advanced` & `expert`):**
+   - Runs every `100 ms` inside `MobaBots.tick()` (independent of slower `_think()` intervals) scanning visible incoming enemy projectiles in `room.skills.projectiles` within `340 px` along the ray.
+   - Rolls once per projectile ID against `dodgeProb`, selects a perpendicular sidestep (`hitR + 68 px`) validated against `nav.clipMove` walls (`>= 55%` clearance) and enemy tower range, and locks movement for `dodgeHoldMs` (`240 ms` / `300 ms`) to eliminate jitter.
 
 #### Power & Danger Formula
 Each bot evaluates local fight odds using `_power(c)` and `_localPowers(team, x, y, r)`:
@@ -229,7 +260,7 @@ Each bot evaluates local fight odds using `_power(c)` and `_localPowers(team, x,
 6. **Danger Evaluation & Local Combat:** Engages optimal visible target using wall-aware dashes (skipping dashes that hit walls immediately), `wallStun` knockback priority (aiming targets toward nearby walls), `at: 'pet'` Shockwave triggers when enemies stand near Servo, `Coffee Break` Heal (`<= 28%` self / `<= 20%` ally), `Escalate` Ignite (`<= 45%` foe HP), and `kill -9` Smite (contests epics within `2600 px`).
 7. **Team Macro Coordinator (`_plan` every `1000 ms`):**
    - **Defend:** Prioritizes highest-tier structure taking champion damage (`<= 2200 px` response radius in early game).
-   - **River Epics:** Commits when `>= 3` allies alive, average HP `> 50%`, and average level meets threshold (`Golden Bug >= Lv 3`, `Deadline >= Lv 6`; drops attempt after `60s` timeout with `25s` cooldown).
+   - **River Epics:** Evaluates `['deadline', 'herald', 'golden']` — commits when alive allies and average HP (`> 50%`) meet objective thresholds (`Golden Bug >= Lv 3`, `CI Runner >= Lv 5` & `>= 2` allies, `THE DEADLINE >= Lv 6` & `>= 3` allies; immediately contests if an enemy is spotted within `650 px` of a live epic; drops attempt after `60s` timeout with `25s` cooldown).
    - **Late-Game Group Push:** Rallies all 5 bots to push the weakest lane after `10:00` (`GROUP_AFTER_MS`) or once `>= 3` enemy towers fall (re-evaluated every `45s`).
 8. **Role Default Loop:**
    - **Laners (`top` / `mid` / `bot`):** Hold behind allied wave, prioritize last-hitting/pushing, and siege unlocked towers alongside minions (push-through mode engages after `3:30` to prevent lane stalemates).
@@ -238,16 +269,17 @@ Each bot evaluates local fight odds using `_power(c)` and `_localPowers(team, x,
 - **Bot Rollback Voting:** When a human calls a `ROLLBACK` vote, bots cast their vote `800–3000 ms` later (`VOTE_BOT_DELAY_MS`) and vote **YES** if their team trails by `>= 10` kills (`VOTE_BOT_KILL_GAP`) or has lost more structures than the enemy.
 
 ### 5.2. Offline Practice Bots (`src/entities/moba/OfflineSim.js`)
-- Runs a lightweight local brain (`350–650 ms` cadence) so offline matches exercise every HUD, Fog of War, and combat path:
-  - Retreats below `25%` HP outside base; waits in fountain until `>= 95%` HP.
-  - Auto-spends skill points on level-up (`R > Q > W > E`) and automatically selects the first rolled Code Augment at Levels `5 / 10 / 15`.
-  - Uses Summoner Spells (`heal` / `barrier` / `ignite` / `smite`), engages nearest visible enemy within `range + 380 px` (`25%` skill cast chance/tick), or patrols lane structures / allied jungle camps.
+- Mirrors the 5-tier bot difficulty ladder (`shared/moba/botLevels.js`) and server Bot AI behaviors so offline matches exercise identical macro, vision, and combat counterplay:
+  - **Role-Based Jungling & Macro:** Runs `_ensureTeamJunglers()` (respecting the human player's chosen role from `LocalDraft`), follows the 6-camp `JUNGLE_CIRCUIT`, scores low-HP/pushed lane ganks, stages `15s` before epic spawns, and rallies for `['deadline', 'herald', 'golden']`.
+  - **Proactive CCTV Warding:** Places wards across verified `WARD_SPOTS` via `_maybePlaceWard()` / `_placeWard()` on `standard+` difficulty tiers.
+  - **100ms Skillshot Dodging & Active Projectiles:** Tracks live linear skillshots in `_activeProjs` with impact-time corridor verification (`distToSeg`), allowing `advanced`/`expert` bots to execute genuine perpendicular sidesteps via `_checkDodge()` every `100 ms`.
+  - **Economy & Progression:** Retreats below tier `retreatHp`, auto-spends skill points (`R > Q > W > E`), auto-picks Code Augments at Levels `5 / 10 / 15`, and uses Summoner Spells (`heal` / `barrier` / `ignite` / `smite`).
 
 ---
 
 ## 6. Match Lifecycle, Reconnect & Rollback Surrender
 
-- **Phases:** `lobby` (`30s` base, `+10s` per later join up to `45s` max, `3s` when all 10 human seats fill) -> `select` (`30s` draft timer, bots lock in `1–3s`, `1.5s` all-locked fast-forward) -> `loading` (`2.5s`) -> `playing` -> `ended` (`20s` victory linger).
+- **Phases:** `lobby` (`30s` base, `+10s` per later join up to `45s` max, `3s` when all 10 human seats fill) or Custom `room` -> optional **`ban`** (`20s` simultaneous 3v3 Ban Phase when Custom Room `draftMode === 'draft'`, `1.5s` fast-forward once all ban slots lock) -> `select` (`30s` draft timer, bots lock in `1–3s`, `1.5s` all-locked fast-forward; Draft mode enforces ban rejection & global no-mirror picks) -> `loading` (`2.5s`) -> `playing` -> `ended` (`20s` victory linger).
 - **Reconnect & Abandonment:** Human seats remain reserved for the entire match (`TEAM_RECONNECT_GRACE_S = 300s` client auto-retry). If zero humans remain connected for `5 min` (`ABANDON_MS`) or all seats explicitly leave (`10s`, `ABANDON_EMPTY_MS`), the room closes cleanly.
 - **Rollback Surrender Vote:** Available from `12:00` (`ROLLBACK_FROM_MS = 720000 ms`). Vote remains open `20s`, requires `>= 4/5` YES votes with **zero human NO vetoes** (`ROLLBACK_NEED = 4`), and enforces a `180s` team cooldown after any failed vote.
 
@@ -259,8 +291,8 @@ Each bot evaluates local fight odds using `_power(c)` and `_localPowers(team, x,
 Every `50 ms` (`20 Hz`), the authoritative simulation advances `dt = min(0.1, elapsedSec)` in a deterministic sequence:
 
 1. **Scheduled Timers:**
-   - Epic objective spawn timers (`golden` at `180s`, `deadline` at `360s`, plus respawn timers).
-   - Delayed ranged auto-attack / tower projectile resolution callbacks and `SkillEngine` delayed `circle` / `zone` ticks.
+   - Epic objective spawn timers (`golden` at `3:00` / `3:00` respawn, `herald` CI Runner at `6:00` with `13:00` handover despawn, `deadline` THE DEADLINE at `13:00` / `4:00` respawn) and `10:00` outer Firewall Plate expiry (`TURRET_PLATE_END_MS`).
+   - Delayed ranged auto-attack / tower projectile resolution callbacks and `SkillEngine` delayed `circle` / `zone` ticks (plus `_activeProjs` advancement in `OfflineSim`).
 2. **Minion Wave Spawner:**
    - Checks `now >= _nextWaveAt` (`20s` initial, `30s` cadence).
    - Enforces `MINION_LANE_CAP = 16` per team/lane and `MINION_TOTAL_CAP = 60` server-wide.
@@ -361,6 +393,12 @@ Every `50 ms` (`20 Hz`), the authoritative simulation advances `dt = min(0.1, el
 | `OUT_OF_COMBAT_MS` | `6,000 ms` | Delay before `4x` OOC HP/Mana regen activates |
 | `ATK_PROJ_SPEED` | `1,500 px/s` | Ranged auto-attack & tower projectile speed |
 | `BACKDOOR_RADIUS` / `BACKDOOR_DAMAGE_MUL` | `700 px` / `0.40x` | Structure protection without nearby minions |
+| `TURRET_PLATES` / `TURRET_PLATE_END_MS` | `5` / `600,000 ms` (`10:00`) | Outer T1 Firewall Plate count and expiry time |
+| `TURRET_PLATE_GOLD` / `TURRET_PLATE_SHARE_RADIUS` | `125g` / `1,200 px` | Local split gold per cracked plate and eligibility radius |
+| `TURRET_PLATE_RESIST_PER_LOST` | `+25` Armor & MR | Bonus T1 resistance per broken plate until `10:00` |
+| `SPRINT_MAX_STACKS` / `RELEASE_SOUL` | `4` stacks / `4,000 ms` CD | Golden Bug Sprint tiers (`1..4`) and Release Soul combat proc |
+| `CI_BOT` / `TOWER.dmgSiegeBotPctMaxHp` | `450 + 18% maxHp` / `10%` | CI Runner Siege Bot tower slam true dmg and tower shot cap |
+| `BAN_MS` / `BAN_SLOTS_PER_TEAM` / `EMOTE_COOLDOWN_MS` | `20,000 ms` / `3` / `4,000 ms` | Draft 3v3 Ban Phase timer/slots and Mastery Emote rate limit |
 | `CRUNCH_MS` / `CRUNCH_STRUCT_MUL` | `30 min` / `2.0x` | Late-game stalemate breaker |
 | `KNOCKBACK_MS` / `BUSH_REVEAL_MS` | `200 ms` / `1,500 ms` | Displacement duration and bush attack reveal |
 | `PET_SPEED_MUL` / `PET_LEASH` / `PET_OWNER_HIT_MEMORY_MS` | `1.15x` / `900 px` / `3,000 ms` | Companion pet follow, leash, and target memory |
@@ -431,6 +469,7 @@ Team Mode uses a dual-rating system separating hidden skill matchmaking (`mmr`) 
 - `blueBuff`: `75s` top-side `big` camp buff (`+3%` max mana/s regen + `+15%` Haste in `40%` Haste pool).
 - `redBuff`: `75s` bot-side `big` camp buff (`+18` bonus damage + `20%` slow for `1.5s` on hit).
 - `deadline`: `90s` pure-siege team buff from `The Deadline` (`+20%` structure damage + `+40%` minion wave HP/DMG; `0%` champion PvP amp).
+- `releaseSoul`: Permanent team buff unlocked at `4` Golden Bug Sprint Stacks (`Hotfix Regen` + `4s` CD adaptive combat burst + `+15%` MS for `1.5s` on champion damage).
 - `ghost`: Active `Overtime` Summoner Spell (`+35%` MS + unit collision ignore for `6.0s`).
 - `ignited`: Active `Escalate` DoT (`60 + 20/lv` True Damage over `5.0s` + `-50%` healing).
 
@@ -440,9 +479,9 @@ Team Mode uses a dual-rating system separating hidden skill matchmaking (`mmr`) 
 - **Respawn Reset:** Upon respawn, champion teleports to fountain spawn, resets HP/Mana to `100%`, clears `_nav`, and re-spawns any companion pet (`Servo`).
 
 ### 13.3. Complete Combat & Economy Flow Summary
-1. **Early Game (`0:00 – 4:00`):** Start `500g`, buy 1 Basic Gear + Coffee, clear first camp (`0:15`) or lane wave (`0:20`), contest `3:00` Golden Bug (`+200g` team-wide), reach Lv 5 Augment #1 (~`2:45`) and Lv 6 Ult (~`4:00`).
-2. **Mid Game (`4:00 – 12:00`):** Contest `6:00` The Deadline (`+20%` structure dmg + `+40%` empowered waves, `0%` PvP amp — separated by `3 min` from Golden Bug), complete Core Boots + 2 Core items via Basic -> Core combine discounts, reach Lv 10 Augment #2 (~`8:30` with guaranteed Epic Skill Evolution), transition to `10:00` team pushes.
-3. **Late Game (`12:00 – 22:00+`):** `ROLLBACK` surrender opens at `12:00`; reach Lv 15 Augment #3 (~`14:00`), complete 5–6 Core items incl. Active `[1]` (`Stasis` / `Cleanse` / `Veil`), break Core Firewall (`tier 3`) -> Production Server Core, or trigger `30:00` Crunch Time (`2.0x` structure dmg).
+1. **Early Game (`0:00 – 6:00`):** Start `500g`, buy 1 Basic Gear + Coffee, clear first camp (`0:15`) or lane wave (`0:20`), contest outer T1 **Firewall Plates** (`125g` split per plate, `+25` stacking Armor/MR), contest `3:00` **Golden Bug** (`+200g` team-wide + Sprint Stack #1 `Build Speed`), reach Lv 5 Augment #1 (~`2:45`) and Lv 6 Ult (~`4:00`).
+2. **Mid Game (`6:00 – 13:00`):** Contest `6:00` **CI Runner** (`herald`) in the upper pit to deploy a tower-ramming **CI Runner Siege Bot** (`siege_bot`) before Firewall Plates drop at `10:00`, stack Golden Bug Sprint Tiers (`2..4` -> **Release Soul**), complete Core Boots + 2 Core items via Basic -> Core combine discounts, reach Lv 10 Augment #2 (~`8:30` with guaranteed Epic Skill Evolution), and transition to `10:00` group pushes.
+3. **Late Game (`13:00 – 22:00+`):** `ROLLBACK` surrender opens at `12:00`; **THE DEADLINE** takes over the upper pit at `13:00` (`+20%` structure dmg + `+40%` empowered waves for `90s`), reach Lv 15 Augment #3 (~`14:00`), complete 5–6 Core items incl. Active `[1]` (`Stasis` / `Cleanse` / `Veil`), break Core Firewall (`tier 3`) -> Production Server Core, or trigger `30:00` Crunch Time (`2.0x` structure dmg).
 
 
 ---
@@ -482,7 +521,7 @@ Team Mode uses a dual-rating system separating hidden skill matchmaking (`mmr`) 
 1. **Defend (`plan.defend`):** Scans all living friendly structures hit within the last `3000 ms` with `>= 1` visible enemy champion within `1200 px`; selects the highest-tier threatened structure (`tier 4 Core > tier 3 Firewall > tier 2 > tier 1`).
 2. **River Epic (`plan.epic`):**
    - Drops active epic call if alive allies `< 2` or elapsed `> 60,000 ms` (`25,000 ms` cooldown).
-   - Starts `deadline` (`avgLevel >= 6`) or `golden` (`avgLevel >= 3`) when `alive >= 3`, `alive >= enemiesAlive - 1`, and `avgHp > 50%`.
+   - Evaluates `deadline` (`avgLevel >= 6`, `>= 3` allies), `herald` CI Runner (`avgLevel >= 5`, `>= 2` allies), and `golden` (`avgLevel >= 3`, `>= 3` allies or `>= 2` with jungler staged) when `alive >= enemiesAlive - 1` and `avgHp > 50%`, or contests immediately when an enemy is spotted within `650 px` of a live epic.
 3. **Group Push (`plan.group`):**
    - Activates once `matchMs >= 10:00` (`600,000 ms`) or `enemyTowersDown >= 3`.
    - `_pushLane(team)` scores each lane (`+10` per destroyed tower, `+(1 - hp/maxHp)` on standing tower, `+0.5` mid tiebreaker) and refreshes target every `45,000 ms`.
@@ -523,11 +562,15 @@ To ensure offline practice (`OfflineSim.js`) teaches identical combat timing, to
 | **Damage Channels & Shred -> Pen** | `damageAfterResist` (`60%` cap) | `R.damageAfterResist` (`60%` cap) | Exact Match |
 | **Unified Cooldown Formula** | `skillCooldownMs` (`40%` + rank) | `R.skillCooldownMs` (`40%` + rank) | Exact Match |
 | **Basic -> Core Item Combine** | `recipePlan` + `applyBuy` | `recipePlan` + `applyBuy` | Exact Match |
-| **Epic Spawn Timers** | Golden `3:00` / Deadline `6:00` | Golden `3:00` / Deadline `6:00` | Exact Match |
+| **Epic Spawn Timers** | Golden `3:00` / CI Runner `6:00–13:00` / Deadline `13:00` | Golden `3:00` / CI Runner `6:00–13:00` / Deadline `13:00` | Exact Match |
+| **Outer T1 Firewall Plating (`0:00–10:00`)** | 5 plates, `125g` split (`1200 px`), `+25` Armor/MR, `10:00` drop | 5 plates, `125g` split (`1200 px`), `+25` Armor/MR, `10:00` drop | Exact Match |
+| **Golden Bug Sprint Stacks & Release Soul** | `1..4` tiers (`objectivesJson`), `4s` CD burst + `15%` MS + `'releaseSoul'` | `1..4` tiers (`objectivesJson`), `4s` CD burst + `15%` MS + `'releaseSoul'` | Exact Match |
+| **CI Runner -> Siege Bot (`siege_bot`)** | Nearest-lane deploy, `450 + 18%` true slam, `10%` tower shot cap | Nearest-lane deploy, `450 + 18%` true slam, `10%` tower shot cap | Exact Match |
+| **Bot AI (Jungling, Warding, Dodging)** | `ensureTeamJunglers`, `WARD_SPOTS`, 100ms `_checkDodge` | `_ensureTeamJunglers`, `WARD_SPOTS`, `_activeProjs` + 100ms `_checkDodge` | Exact Match |
 | **Ward Trinket (`[4]`)** | `750 px` / `45s` / `90s` CD | `750 px` / `45s` / `90s` CD | Exact Match |
 | **CC Diminishing Returns** | `applyHardCcDuration` (`[1, 0.5, 0.25]`, `2.0s` immunity @ 3) | `applyHardCcDuration` (`[1, 0.5, 0.25]`, `2.0s` immunity @ 3) | Exact Match |
 | **Basic-Attack Crit & Combat Passives** | `crit3`/`crit` (`1.6x`), Champion & Item Passives + `AmpCeiling` | `crit3`/`crit` (`1.6x`), Champion & Item Passives + `AmpCeiling` | Exact Match |
-| **River Epics (Economy vs. Siege)** | Golden `200g` / Deadline `100g`, `90s` (`+40%` wave, `+20%` struct, `0%` PvP) | Golden `200g` / Deadline `100g`, `90s` (`+40%` wave, `+20%` struct, `0%` PvP) | Exact Match |
+| **River Epics (Economy / Push / Siege)** | Golden (`200g` + Sprint) / CI Runner (`150g` + Siege Bot) / Deadline (`100g` + `90s` Siege) | Golden (`200g` + Sprint) / CI Runner (`150g` + Siege Bot) / Deadline (`100g` + `90s` Siege) | Exact Match |
 
 ---
 

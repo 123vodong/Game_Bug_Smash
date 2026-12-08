@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import {
   paint, bakeAO, merge, bx, sp, ell, cyl, cone, torus, oct, chamferBox, limb, jointLeg, legs6, FX, CLOCK_Y, patchFx,
 } from './geo.js';
-import { minionGeos, towerGeos } from './bugs.js';
+import { minionGeos, towerGeos, buildCIRunnerGeometry, buildSiegeBotGeometry } from './bugs.js';
 
 const WHITE = new THREE.Color(1, 1, 1);
 const INK = 0x14171f;
@@ -345,6 +345,7 @@ export function makeBatches(scene) {
     melee: new Batch(scene, mg.melee, std({ roughness: 0.50, metalness: 0.20 }), 160),
     ranged: new Batch(scene, mg.ranged, std({ roughness: 0.36, metalness: 0.14 }), 160),
     siege: new Batch(scene, mg.siege, std({ roughness: 0.48, metalness: 0.28 }), 40),
+    siege_bot: new Batch(scene, buildSiegeBotGeometry(), std({ roughness: 0.38, metalness: 0.44 }), 8),
     monster: new Batch(scene, mg.monster, std(), 120),
     misc: new Batch(scene, mg.misc, std({ roughness: 0.45, metalness: 0.08 }), 160),
     duck: new Batch(scene, mg.duck, std({ roughness: 0.30, metalness: 0.05 }), 40),
@@ -365,6 +366,7 @@ export function makeBatches(scene) {
     shredder: new Batch(scene, cg.shredder, std({ roughness: 0.44, metalness: 0.42 }), 40),
     mainframe: new Batch(scene, cg.mainframe, std({ roughness: 0.58, metalness: 0.20 }), 20),
     scarab: new Batch(scene, cg.scarab, std({ emissive: 0x2a1d00, metalness: 0.78, roughness: 0.24 }), 4),
+    herald: new Batch(scene, buildCIRunnerGeometry(), std({ emissive: 0x0c1a22, metalness: 0.48, roughness: 0.36 }), 4),
     clock: new Batch(scene, cg.clock, std({ emissive: 0x1e0406, metalness: 0.42, roughness: 0.38 }), 4),
 
     // Server-Rack Towers, Production Core Nexus, Rubble & Damage Smoke

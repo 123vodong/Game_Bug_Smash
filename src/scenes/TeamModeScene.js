@@ -40,6 +40,7 @@
 // EP-11 join option `hat`. EP-21 first-buy nudge, AudioManager team hooks, short offline timers.
 import { CHAMPIONS, isChampionId, autoAimsAtEnemy, autoAimReach, resolveSkill, parseKitTags, parseCcTags, CC_TYPES } from '../../shared/moba/champions.js';
 import * as R from '../../shared/moba/rules.js';
+import { computeMatchGrade, masteryLevelForPoints, laneToRoleTag } from '../../shared/moba/progression.js';
 import { CHAMP_RADIUS, MINION_RADIUS, distToSeg } from '../../shared/moba/map.js';
 import { SPELLS, DEFAULT_SPELLS, validSpellPair } from '../../shared/moba/spells.js';
 import { WORLD_5V5 } from '../entities/moba/world.js';
@@ -48,7 +49,7 @@ import { SaveManager } from '../core/SaveManager.js';
 import { t, getLang, toggleLang, onLangChange } from '../core/I18n.js';
 import { getPid, takeover, joinError, saveMatch, clearMatch, CLOSE_TAKEN_OVER, DUP_TAB_TEXT } from '../core/Identity.js';
 import { ITEMS, buyBlocker, recipePlan, smartBuyPlan, missingComponents } from '../../shared/moba/items.js';
-import { ensureMobaTextures, D, teamColor, toArr, approach, setLooks, projectileTex, fmtTime, shakeCam } from '../entities/moba/mobaGfx.js';
+import { ensureMobaTextures, D, FONT, BAR, teamColor, teamCss, toArr, approach, setLooks, projectileTex, fmtTime, shakeCam } from '../entities/moba/mobaGfx.js';
 import { MobaMap } from '../entities/moba/MobaMap.js';
 import { ChampionView } from '../entities/moba/ChampionView.js';
 import { batch1Aim, batch1Deny } from '../entities/moba/Batch1Aim.js';
@@ -74,7 +75,7 @@ const STICK_POSES = [
   ['stick-kick', 'kick.svg'], ['stick-punch', 'punch.svg'], ['stick-parry', 'parry.svg'], ['stick-jump', 'jump.svg'],
 ];
 const BUG_SPRITES = ['bug-ladybug', 'bug-null', 'bug-robot', 'bug-beetle'];
-const MSG_TYPES = ['welcome', 'time', 'atk', 'fx', 'feed', 'announce', 'gold', 'chat', 'chatHistory', 'vote', 'voteEnd', 'voteDeny', 'rank', 'ping', 'deathRecap', 'matchStats', 'shopUndo'];
+const MSG_TYPES = ['welcome', 'time', 'atk', 'fx', 'feed', 'announce', 'gold', 'chat', 'chatHistory', 'vote', 'voteEnd', 'voteDeny', 'rank', 'dummyDps', 'story', 'ping', 'deathRecap', 'matchStats', 'shopUndo', 'emote', 'draftModeDeny', 'banDeny', 'pickDeny'];
 const TIME_SYNC_MS = 10000;        // contract §3.6: `time` samples (smallest RTT wins)
 const KEY_CAPTURES = 'TAB,SPACE,UP,DOWN,LEFT,RIGHT';
 const WORLD_PHASES = new Set(['playing', 'ended']); // the match world is only shown in these
@@ -135,10 +136,6 @@ export default class TeamModeScene extends Phaser.Scene {
   init(data) { this._data = data || {}; }
 
   preload() {
-    for (const slot of ['q', 'w', 'e', 'r']) {
-      const key = `skill-pixel-${slot}`;
-      if (!this.textures.exists(key)) this.load.svg(key, `assets/moba/champions/pixel/${slot}.svg`, { width: 128, height: 128 });
-    }
     for (const [key, file] of STICK_POSES) {
       if (!this.textures.exists(key)) this.load.svg(key, `assets/characters/stickman/${file}`, { width: 144, height: 144 });
     }
@@ -195,6 +192,8 @@ export default class TeamModeScene extends Phaser.Scene {
     this._liveCamps = new Set();
     this._frame = 0;
     this._phase = null; this._ended = false; this._endPending = null;
+    this._lastMatchStats = null; this._progressionRecorded = false; this._endPayload = null;
+    this._lastEmoteAt = -1e9; this._activeEmotes = new Map();
     this._pred = null; this._moveDest = null; this._dashUntil = 0;
     this._lastOrderAt = 0; this._pendingOrder = null; this._lastCastAt = 0; this._pendingCast = null; this._castQueue = [];
     this._mine = new Map(); this._myCastAt = -1e9; this._minePrunedAt = 0;
@@ -247,6 +246,7 @@ export default class TeamModeScene extends Phaser.Scene {
     this._setupCameras();
     ensureMobaTextures(this);
     try { LOOKS?.ensureMobaLooks?.(this); } catch (e) { console.warn('[TeamMode] ensureMobaLooks failed:', e?.message || e); }
+    this._ensureCiRunnerTexture();
     this.map = this._makeMap(d);
     this.fx = new MobaFx(this, (id) => this._aimOf(id));
     this._aimG = this.add.graphics().setDepth(D.ground + 0.8);
@@ -760,7 +760,8 @@ export default class TeamModeScene extends Phaser.Scene {
       case 'announce':
         if (!m.title) return;
         this.hud.banner({ title: String(m.title), sub: m.sub, color: m.color, big: !!m.big });
-        if (m.big) AudioManager.reward?.(); else AudioManager.combo?.(2);
+        if (m.cue && AudioManager.announcer) AudioManager.announcer(m.cue);
+        else if (m.big) AudioManager.reward?.(); else AudioManager.combo?.(2);
         break;
       case 'vote': this._onVote(m); break;
       case 'rank': // Pass 2 RP-13: ranked result (sent at the end of the match)
@@ -796,6 +797,35 @@ export default class TeamModeScene extends Phaser.Scene {
         this._shopUndoCount = Math.max(0, m?.count | 0);
         this.shop?.setUndoCount?.(this._shopUndoCount);
         break;
+      case 'matchStats':
+        this._lastMatchStats = m;
+        if (this._ended && !this._progressionRecorded && m?.final && this._endPayload) {
+          const st = this._state();
+          if (st) this._recordEndedProgression(st, this._endPayload);
+        }
+        break;
+      case 'emote': {
+        if (!m || m.denied || m.kind !== 'mastery') break;
+        const lv = Math.max(1, Math.min(7, Math.floor(Number(m.level) || 1)));
+        this._showMasteryEmote(m.sid, m.x, m.y, lv);
+        const mine = !!this.localId && m.sid === this.localId;
+        const pt = this._aimOf(m.sid) || (Number.isFinite(m.x) && Number.isFinite(m.y) ? { x: m.x, y: m.y } : null);
+        if (mine || (pt && this.fx.onScreen(pt.x, pt.y, 240))) AudioManager.masteryEmote?.(lv);
+        break;
+      }
+      case 'draftModeDeny':
+        if (m?.reason) this.hud?.toast?.('Draft mode change denied', '#ffb347', 2000);
+        break;
+      case 'banDeny':
+        this.hud?.toast?.(m?.reason === 'team_duplicate' ? 'Already banned by a teammate' : 'Ban denied', '#ffb347', 2000);
+        break;
+      case 'pickDeny': {
+        const msg = m?.reason === 'banned' ? 'That champion was banned'
+          : (m?.reason === 'enemy_locked' ? 'Locked by enemy team (Draft mode)'
+            : (m?.reason === 'taken' ? 'Already picked by a teammate' : 'Champion unavailable'));
+        this.hud?.toast?.(msg, '#ffb347', 2000);
+        break;
+      }
       default: break;
     }
   }
@@ -982,6 +1012,56 @@ export default class TeamModeScene extends Phaser.Scene {
         if (mine) this._snapPred(mine.x1, mine.y1);
         this.fx.handle?.(m); break;
       }
+      case 'plateBreak': {
+        if (m.id) this.views.structs.get(m.id)?.flash?.();
+        if (AudioManager.plateBreak) AudioManager.plateBreak();
+        else AudioManager.hit?.();
+        if (Number.isFinite(m.x) && Number.isFinite(m.y) && this.fx.onScreen(m.x, m.y, 280)) {
+          const py = m.y - 92;
+          this.fx.sparks(m.x, py, 0xffd23f, 14, 240);
+          this.fx.sparks(m.x, py, 0xfff3a6, 8, 170);
+          this.fx.burst(m.x, py, 105, 0xffd23f);
+          this.fx.burstTex?.(m.x, py, 'moba-vfx-spark', 110, 0xffd23f, 340, 80);
+          const gold = Math.round(Number(m.gold) || 0);
+          this.fx.number(m.x, py - 42, gold > 0 ? `PLATE +${gold}g` : 'PLATE CRACKED', 'gold');
+          shakeCam(this, 120, 0.0025);
+        }
+        break;
+      }
+      case 'soulProc': {
+        if (Number.isFinite(m.x) && Number.isFinite(m.y) && this.fx.onScreen(m.x, m.y, 260)) {
+          const col = Number.isFinite(m.color) ? m.color : 0xffd700;
+          this.fx.burst(m.x, m.y - 36, 78, col);
+          this.fx.sparks(m.x, m.y - 36, col, 8, 180);
+          this.fx.burstTex?.(m.x, m.y - 36, 'moba-vfx-flare', 92, m.dmgType === 'magic' ? 0xffe066 : col, 280, 60);
+        }
+        break;
+      }
+      case 'heraldSpawn': {
+        if (Number.isFinite(m.x) && Number.isFinite(m.y) && this.fx.onScreen(m.x, m.y, 320)) {
+          const col = m.team === 'blue' || m.team === 'red' ? teamColor(m.team) : 0xff9800;
+          this.fx.burst(m.x, m.y, 145, col);
+          this.fx.sparks(m.x, m.y - 24, col, 14, 220);
+          this.fx.sparks(m.x, m.y - 24, 0xffd23f, 8, 160);
+        }
+        break;
+      }
+      case 'heraldCharge': {
+        if ([m.x, m.y, m.tx, m.ty].every(Number.isFinite)) {
+          this._playSiegeChargeFx(m.x, m.y, m.tx, m.ty, m.team, m.durMs);
+        }
+        break;
+      }
+      case 'heraldSlam':
+      case 'siegeRam': {
+        const ix = Number.isFinite(m.tx) ? m.tx : m.x;
+        const iy = Number.isFinite(m.ty) ? m.ty : m.y;
+        if (Number.isFinite(ix) && Number.isFinite(iy)) {
+          const rad = Number.isFinite(m.r) ? m.r : (R.CI_BOT?.slamSplashRadius || 220);
+          this._playSiegeRamFx(ix, iy, rad, m.team, m.dmg);
+        }
+        break;
+      }
       default: this.fx.handle?.(m); break; // v6 kit fx kinds (charge, obj, tp, rewind ...): VFX developer owns handle()
     }
   }
@@ -1097,6 +1177,12 @@ export default class TeamModeScene extends Phaser.Scene {
     if (this.hud.modalOpen) return;
     if (code === 'Tab') { ev.preventDefault?.(); this._setScoreboard(true); return; }
     if (code === 'Enter') { this._openChat(); return; }
+    if (ev.ctrlKey && (code === 'Digit6' || code === 'Numpad6')) {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      if (!ev.repeat) this._triggerEmote();
+      return;
+    }
     if (ev.repeat) return;
     switch (code) {
       case 'KeyQ': case 'KeyW': case 'KeyE': case 'KeyR': {
@@ -2076,12 +2162,14 @@ export default class TeamModeScene extends Phaser.Scene {
     if (s) {
       if (!s.alive) { this._selectedId = null; this.hud.setTarget(null); return; }
       const rel = s.team === this.myTeam ? 'ally' : 'enemy';
+      const matchMs = st.startedAt ? Math.max(0, this._srvNow() - st.startedAt) : 0;
+      const plates = R.turretPlatesRemaining(s, matchMs);
       this.hud.setTarget({
         name: s.kind === 'core' ? 'Production Server' : 'Firewall Tower',
-        sub: s.invulnerable ? 'INVULNERABLE' : rel.toUpperCase(),
+        sub: s.invulnerable ? 'INVULNERABLE' : (plates > 0 ? `PLATES ${plates}/${R.TURRET_PLATES}` : rel.toUpperCase()),
         rel,
         hp: s.hp, maxHp: s.maxHp, mana: 0, maxMana: 0,
-        stats: s.kind === 'core' ? 'Core Objective · Destroy to win' : `ATK ${R.TOWER?.ad || 120} · RNG ${R.TOWER?.range || 460}`,
+        stats: s.kind === 'core' ? 'Core Objective · Destroy to win' : `ATK ${R.TOWER?.dmgChamp || 155} · RNG ${R.TOWER?.range || 600}${plates > 0 ? ` · +${(R.TURRET_PLATES - plates) * R.TURRET_PLATE_RESIST_PER_LOST} ARM` : ''}`,
       });
       return;
     }
@@ -2246,9 +2334,13 @@ export default class TeamModeScene extends Phaser.Scene {
     if (this._held && (!me || me.dead || (me.stunnedUntil || 0) > srvNow || this._ccForced(me) || this._blocked())) this._cancelHeld(!(me?.dead || (me?.stunnedUntil || 0) > srvNow));
     this._tickQuality(now);
     const view = this.cameras.main.worldView;
+    const mapObj = st ? R.parseObjectivesState(st.objectivesJson) : null;
+    const upperPitAt = mapObj && !mapObj.heraldDone && (mapObj.heraldUp || mapObj.heraldAt > 0)
+      ? (mapObj.heraldUp ? 0 : mapObj.heraldAt)
+      : (st?.epicDeadlineAt || 0);
     this.map.update(dt, view, {
       liveCamps: this._liveCamps, srvNow, playing: this._phase === 'playing',
-      epicAt: { golden: st?.epicGoldenAt || 0, deadline: st?.epicDeadlineAt || 0 },
+      epicAt: { golden: st?.epicGoldenAt || 0, deadline: upperPitAt },
     });
     this.fx.update(dt);
     const canShop = this._canShop(me);
@@ -2345,6 +2437,7 @@ export default class TeamModeScene extends Phaser.Scene {
       const wv = this.cameras.main.worldView, cr = this._cull;
       cr.x0 = wv.x - CULL_PAD; cr.y0 = wv.y - CULL_PAD - 120; cr.x1 = wv.right + CULL_PAD; cr.y1 = wv.bottom + CULL_PAD;
       const low = this._lowFx;
+      const matchMs = st.startedAt ? Math.max(0, srvNow - st.startedAt) : 0;
 
       st.structures?.forEach((s, id) => {
         let v = this.views.structs.get(id);
@@ -2359,6 +2452,7 @@ export default class TeamModeScene extends Phaser.Scene {
             AudioManager.towerDown?.(v.team === this.myTeam);
           }
         }
+        this._syncTurretPlates(v, s, matchMs);
         v._seen = f;
         if (s.kind === 'tower' || s.kind === 'core') {
           const tv = s.targetId ? this._viewOf(s.targetId) : null;
@@ -2420,6 +2514,7 @@ export default class TeamModeScene extends Phaser.Scene {
           let v = this.views.units.get(id);
           if (!v) {
             v = new UnitView(this, id, u, this.myTeam); this.views.units.set(id, v);
+            if (u.kind === 'herald' || u.kind === 'siege_bot') this._decorateCiUnit(v, u);
             if (low) v.glow?.setVisible(false);
             if (this._worldReady && v.alive && v.team !== this.myTeam) { if (v.fadeIn) v.fadeIn(); else this._fadeIn([v.c]); } // came (back) into vision
           } else {
@@ -3132,6 +3227,12 @@ export default class TeamModeScene extends Phaser.Scene {
           winner: st.winner, myTeam: this.myTeam, rows, state: st, localSid: this.localId,
           practice: !!this._sim, winReason: String(st.winReason || ''), firstBlood: this._firstBlood || '', durationMs,
         };
+        this._endPayload = payload;
+        if (this._lastMatchStats?.final) {
+          this._recordEndedProgression(st, payload);
+        } else {
+          this._send('statsReq', {});
+        }
         try { this._reconn?.loop?.cancel(); } catch (_) { /* ignore */ }
         this._reconn = null;
         this._vote = null; this.hud.showVote(null); this.hud.setRollbackVisible(false); this.hud.setBuyNudge(null); this.hud.setQuickBuy?.(null); this.hud.setQueuedItem?.(null);
@@ -3141,7 +3242,503 @@ export default class TeamModeScene extends Phaser.Scene {
         // Let the victory banner + core explosion play before the end screen covers them.
         this.time.delayedCall(2200, () => {
           if (this._shuttingDown) return;
+          if (!this._progressionRecorded) this._recordEndedProgression(st, payload);
           if (this.endScreen) this._showEndScreen(payload); else this._endPending = payload;
+        });
+      }
+
+      /** Record match history, grade (D..S+), and champion mastery once on match end. */
+      _recordEndedProgression(st, payload) {
+        if (this._progressionRecorded || !st || !st.winner || this._sim?.sandbox) return null;
+        const rows = Array.isArray(payload?.rows) ? payload.rows : [];
+        const meRow = rows.find((r) => r && (r.isMe || (this.localId && r.sid === this.localId))) || null;
+        if (!meRow || !this.myTeam) return null;
+
+        this._progressionRecorded = true;
+        const statsRows = Array.isArray(this._lastMatchStats?.rows) ? this._lastMatchStats.rows : [];
+        const meStats = statsRows.find((r) => r && r.id === this.localId) || null;
+        const teamDmgChamps = statsRows
+          .filter((r) => r && r.team === meRow.team)
+          .reduce((sum, r) => sum + (Number(r.dmgChamps) || 0), 0);
+        const meChampObj = st.champions?.get?.(this.localId) || null;
+        const champId = meRow.champ || meChampObj?.champ || this.myChamp || '';
+        const role = meStats?.role || laneToRoleTag(meChampObj?.role || CHAMPIONS[champId]?.lane || 'mid') || 'mid';
+        const durationMs = Number(payload?.durationMs) || (st.startedAt ? Math.max(0, this._srvNow() - st.startedAt) : 0);
+        const win = st.winner === meRow.team;
+        const practice = !!this._sim;
+        const gradeInfo = computeMatchGrade({
+          kills: meRow.kills | 0,
+          deaths: meRow.deaths | 0,
+          assists: meRow.assists | 0,
+          cs: meRow.cs | 0,
+          durationMs,
+          dmgChamps: Number(meStats?.dmgChamps) || 0,
+          teamDmgChamps,
+          dmgStructs: Number(meStats?.dmgStructs) || 0,
+          wardsPlaced: Number(meStats?.wardsPlaced) || 0,
+          role,
+          win,
+          practice,
+        });
+        const matchId = this._lastMatchStats?.matchId
+          || `${this.room?.roomId || (practice ? 'offline' : 'team')}:${st.startedAt || 0}:${this.localId || 'local'}`;
+        const record = {
+          matchId,
+          ts: Date.now(),
+          practice,
+          custom: !!(this._lastMatchStats?.custom ?? st.custom ?? this._wasCustom),
+          draftMode: this._lastMatchStats?.draftMode || st.draftMode || 'blind',
+          win,
+          winReason: String(st.winReason || 'core'),
+          champ: champId,
+          role,
+          level: meRow.level | 0,
+          kills: meRow.kills | 0,
+          deaths: meRow.deaths | 0,
+          assists: meRow.assists | 0,
+          cs: meRow.cs | 0,
+          gold: meRow.gold | 0,
+          durationMs,
+          dmgChamps: Math.round(Number(meStats?.dmgChamps) || 0),
+          teamDmgChamps: Math.round(teamDmgChamps),
+          dmgStructs: Math.round(Number(meStats?.dmgStructs) || 0),
+          wardsPlaced: Math.floor(Number(meStats?.wardsPlaced) || 0),
+          items: Array.isArray(meRow.items) ? meRow.items.slice(0, 6) : [],
+          spells: [meChampObj?.spellD || this.mySpells?.[0] || '', meChampObj?.spellF || this.mySpells?.[1] || ''],
+          blueKills: st.blueKills | 0,
+          redKills: st.redKills | 0,
+          grade: gradeInfo.grade,
+          score: gradeInfo.score,
+          masteryXp: gradeInfo.masteryXp,
+        };
+        let res = null;
+        try {
+          res = SaveManager.recordMatchProgression?.(record) || SaveManager.recordMatch?.(record) || null;
+        } catch (e) {
+          console.warn('[TeamMode] recordMatchProgression failed:', e?.message);
+        }
+        if (payload && res) payload.progression = res;
+        return res;
+      }
+
+      // ───────────────────────── 2D plating, CI Runner & mastery emote visuals ─────────────────────────
+      /** Procedural 2D top-down Cyber-Ram / Server-Rack Bulldozer texture for CI Runner & Siege Bot. */
+      _ensureCiRunnerTexture() {
+        const key = 'bot-ci-runner';
+        if (!this.textures || this.textures.exists(key)) return;
+        const size = 128, res = 2;
+        const tex = this.textures.createCanvas(key, size * res, size * res);
+        if (!tex) return;
+        const ctx = tex.getContext();
+        ctx.save();
+        ctx.scale(res, res);
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        const rr = (x, y, w, h, r) => {
+          ctx.beginPath();
+          ctx.moveTo(x + r, y);
+          ctx.arcTo(x + w, y, x + w, y + h, r);
+          ctx.arcTo(x + w, y + h, x, y + h, r);
+          ctx.arcTo(x, y + h, x, y, r);
+          ctx.arcTo(x, y, x + w, y, r);
+          ctx.closePath();
+        };
+
+        // Ground shadow
+        ctx.fillStyle = 'rgba(0,0,0,0.42)';
+        ctx.beginPath();
+        ctx.ellipse(64, 96, 46, 18, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Heavy armored side tread pods
+        for (const tx of [14, 92]) {
+          rr(ctx, tx, 38, 22, 54, 6);
+          ctx.fillStyle = '#0f172a'; ctx.fill();
+          ctx.strokeStyle = '#020617'; ctx.lineWidth = 3; ctx.stroke();
+          ctx.strokeStyle = '#475569'; ctx.lineWidth = 2;
+          for (let ty = 45; ty <= 86; ty += 8) {
+            ctx.beginPath(); ctx.moveTo(tx + 3, ty); ctx.lineTo(tx + 19, ty); ctx.stroke();
+          }
+        }
+
+        // Twin rear exhaust vents
+        for (const ex of [38, 78]) {
+          rr(ctx, ex, 24, 12, 16, 3);
+          ctx.fillStyle = '#334155'; ctx.fill();
+          ctx.strokeStyle = '#0b1120'; ctx.lineWidth = 2.2; ctx.stroke();
+          ctx.fillStyle = '#f59e0b';
+          ctx.fillRect(ex + 3, 27, 6, 4);
+        }
+
+        // Main 2U armored server-rack hull
+        const hullGrad = ctx.createLinearGradient(32, 32, 96, 86);
+        hullGrad.addColorStop(0, '#334155');
+        hullGrad.addColorStop(0.55, '#1e293b');
+        hullGrad.addColorStop(1, '#0f172a');
+        rr(ctx, 30, 32, 68, 52, 8);
+        ctx.fillStyle = hullGrad; ctx.fill();
+        ctx.strokeStyle = '#020617'; ctx.lineWidth = 3; ctx.stroke();
+
+        // Server-rack louvers + live telemetry LEDs
+        ctx.fillStyle = '#0b1322';
+        ctx.fillRect(38, 40, 52, 12);
+        const ledCols = ['#22c55e', '#38bdf8', '#22c55e', '#f59e0b', '#38bdf8'];
+        for (let i = 0; i < ledCols.length; i++) {
+          ctx.fillStyle = ledCols[i];
+          ctx.fillRect(42 + i * 9, 44, 5, 4);
+        }
+
+        // Dorsal CI beacon plate
+        rr(ctx, 44, 56, 40, 18, 4);
+        ctx.fillStyle = '#0f172a'; ctx.fill();
+        ctx.strokeStyle = '#ff9800'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.fillStyle = '#ffe066';
+        ctx.font = 'bold 12px Arial Black, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('CI', 64, 65.5);
+
+        // Dual hydraulic ram pistons connecting chassis to plow blade
+        for (const px of [40, 80]) {
+          ctx.fillStyle = '#cbd5e1';
+          ctx.fillRect(px, 78, 8, 12);
+          ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 1.8;
+          ctx.strokeRect(px, 78, 8, 12);
+        }
+
+        // Wide industrial cyber-ram bulldozer plow (hazard amber + caution stripes + steel edge)
+        ctx.beginPath();
+        ctx.moveTo(14, 86);
+        ctx.lineTo(114, 86);
+        ctx.lineTo(106, 108);
+        ctx.lineTo(22, 108);
+        ctx.closePath();
+        ctx.fillStyle = '#ff9800'; ctx.fill();
+        ctx.save();
+        ctx.clip();
+        ctx.fillStyle = '#111827';
+        for (let sx = 6; sx < 122; sx += 16) {
+          ctx.beginPath();
+          ctx.moveTo(sx, 84); ctx.lineTo(sx + 8, 84);
+          ctx.lineTo(sx + 1, 110); ctx.lineTo(sx - 7, 110);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+        ctx.strokeStyle = '#020617'; ctx.lineWidth = 3; ctx.stroke();
+
+        // Brushed-steel impact lip on lower plow edge
+        ctx.beginPath();
+        ctx.moveTo(22, 104); ctx.lineTo(106, 104); ctx.lineTo(104, 109); ctx.lineTo(24, 109);
+        ctx.closePath();
+        ctx.fillStyle = '#e2e8f0'; ctx.fill();
+
+        // Glowing front scanner visor strip
+        rr(ctx, 36, 75, 56, 6, 3);
+        ctx.fillStyle = '#fff4b8'; ctx.fill();
+        ctx.strokeStyle = '#ff9800'; ctx.lineWidth = 1.5; ctx.stroke();
+
+        ctx.restore();
+        tex.refresh();
+      }
+
+      /** Draw 5 crisp gold Firewall Plate segment divider ticks on alive outer T1 lane tower HP bars. */
+      _syncTurretPlates(v, s, matchMs) {
+        if (!v || !v.c || !v.hpBg || !v.hpFill) return;
+        const plates = R.turretPlatesRemaining(s, matchMs);
+        const active = plates > 0 && v.alive;
+        const fillW = Math.round(v.hpFill.width || 0);
+        const sig = active ? `${plates}:${fillW}` : '0';
+        if (v._plateSig === sig) return;
+        v._plateSig = sig;
+        if (!active) {
+          if (v._plateG) v._plateG.clear();
+          return;
+        }
+        if (!v._plateG) {
+          v._plateG = this.add.graphics();
+          v.c.add(v._plateG);
+        }
+        v.hpBg.setVisible(true);
+        v.hpFill.setVisible(true);
+        const g = v._plateG;
+        const bw = v.barW || 100;
+        const bh = 9;
+        const x0 = -bw / 2;
+        const y0 = v.hpBg.y - bh / 2;
+        g.clear();
+        // Antique-gold Firewall Plate rim + top sheen along remaining plate health
+        g.lineStyle(1.5, 0xffd23f, 0.95);
+        g.strokeRect(x0 - 1, y0 - 1, bw + 2, bh + 2);
+        if (fillW > 0) {
+          g.fillStyle(0xffe066, 0.72);
+          g.fillRect(x0, y0, Math.min(bw, fillW), 2);
+        }
+        // 4 vertical dividers splitting the HP bar into 5 Firewall Plates (20/40/60/80%)
+        for (let i = 1; i < R.TURRET_PLATES; i++) {
+          const tx = x0 + (bw * i) / R.TURRET_PLATES;
+          g.lineStyle(2.5, 0x160f04, 0.96);
+          g.lineBetween(tx, y0 - 1, tx, y0 + bh + 1);
+          g.lineStyle(1, 0xffe066, 0.92);
+          g.lineBetween(tx, y0 - 1, tx, y0 + 3);
+        }
+      }
+
+      /** Upgrade UnitView silhouette, title, glow, and boss-class HP bar for CI Runner (`herald`) & `siege_bot`. */
+      _decorateCiUnit(v, u) {
+        if (!v || !v.c || v._ciDecorated) return;
+        v._ciDecorated = true;
+        this._ensureCiRunnerTexture();
+        const isHerald = u.kind === 'herald';
+        const col = isHerald ? 0xff9800 : teamColor(u.team);
+        const disp = isHerald ? 124 : 114;
+        v.name = isHerald ? 'CI Runner' : (R.CI_BOT?.name || 'CI Runner Siege Bot');
+        v.size = isHerald ? (R.EPICS.herald?.size || 112) : (R.CI_BOT?.size || 108);
+        if (!isHerald) v.cls = 'siege_bot';
+
+        if (v.ring) {
+          v.ring.setSize(disp * 1.08, disp * 0.42).setPosition(0, disp * 0.32);
+          v.ring.setFillStyle(col, isHerald ? 0.2 : 0.34).setStrokeStyle(3, col, 0.96);
+        }
+        if (!v.glow) {
+          v.glow = this.add.image(0, -10, 'moba-glow').setTint(col).setDisplaySize(disp * 2.1, disp * 2.1).setAlpha(0.42);
+          v.c.addAt(v.glow, v.c.getIndex(v.ring) + 1);
+        } else {
+          v.glow.setTint(col).setDisplaySize(disp * 2.2, disp * 2.2).setAlpha(0.48);
+        }
+
+        const bodyIdx = v.c.getIndex(v.body);
+        if (v.body) v.body.destroy();
+        const body = this.add.image(0, 0, 'bot-ci-runner').setDisplaySize(disp, disp).setOrigin(0.5, 0.56);
+        v.baseTint = isHerald ? null : (u.team === 'blue' ? 0xbce8ff : 0xffbcbc);
+        if (v.baseTint) body.setTint(v.baseTint);
+        v.body = body;
+        v.bsx = body.scaleX;
+        v.bsy = body.scaleY;
+        v.visTop = -disp * 0.56;
+        v.c.addAt(body, Math.max(0, bodyIdx));
+
+        const bw = isHerald ? 140 : 118;
+        const bh = isHerald ? 10 : 9;
+        const by = Math.round(v.visTop) - 14;
+        v.barW = bw;
+        v.hpBg.setPosition(0, by).setSize(bw + 4, bh + 4).setStrokeStyle(1.5, col, 0.85);
+        v.hpFill.setPosition(-bw / 2, by).setSize(bw, bh).setFillStyle(BAR[v.rel] || col, 1);
+        if (!v.hpText) {
+          v.hpText = this.add.text(0, by, '', {
+            fontFamily: FONT, fontSize: 9, color: '#ffffff', stroke: '#000', strokeThickness: 2.5,
+          }).setOrigin(0.5);
+          v.c.add(v.hpText);
+        } else {
+          v.hpText.setPosition(0, by);
+        }
+        if (!v.title) {
+          v.title = this.add.text(0, by - 15, isHerald ? 'CI RUNNER' : 'CI SIEGE BOT', {
+            fontFamily: FONT, fontSize: isHerald ? 14 : 12, color: isHerald ? '#ffb347' : teamCss(u.team),
+            stroke: '#000', strokeThickness: 4,
+          }).setOrigin(0.5);
+          v.c.add(v.title);
+        } else {
+          v.title.setPosition(0, by - 16).setText(isHerald ? 'CI RUNNER' : 'CI SIEGE BOT').setColor(isHerald ? '#ffb347' : teamCss(u.team));
+        }
+        v._applyHp();
+      }
+
+      /** Telegraph corridor for CI Runner Siege Bot ramming windup (`fx.k === 'heraldCharge'`). */
+      _playSiegeChargeFx(x, y, tx, ty, team, durMs = 700) {
+        if (!this.fx.onScreen(x, y, 320) && !this.fx.onScreen(tx, ty, 320)) return;
+        const dx = tx - x, dy = ty - y, len = Math.max(40, Math.hypot(dx, dy));
+        const ang = Math.atan2(dy, dx);
+        const col = team === 'blue' ? 0x39c2ff : (team === 'red' ? 0xff5e5e : 0xff9800);
+        const g = this.add.graphics().setDepth(D.ground + 0.6).setPosition(x, y).setRotation(ang);
+        g.fillStyle(col, 0.22);
+        g.fillRect(0, -34, len, 68);
+        g.lineStyle(2.5, 0xffd23f, 0.9);
+        g.strokeRect(0, -34, len, 68);
+        g.lineStyle(3, 0xffe066, 0.85);
+        for (let cx = 36; cx < len - 24; cx += 48) {
+          g.beginPath();
+          g.moveTo(cx - 12, -16); g.lineTo(cx + 8, 0); g.lineTo(cx - 12, 16);
+          g.strokePath();
+        }
+        this.tweens.add({
+          targets: g,
+          alpha: { from: 0.95, to: 0.15 },
+          duration: Math.max(180, Math.min(1500, Number(durMs) || 700)),
+          onComplete: () => { if (g.scene) g.destroy(); },
+        });
+      }
+
+      /** Expanding shockwave ring + metallic sparks for CI Siege Bot tower ram (`siegeRam` / `heraldSlam`). */
+      _playSiegeRamFx(ix, iy, rad, team, dmg) {
+        if (AudioManager.heraldSlam) AudioManager.heraldSlam();
+        else AudioManager.hit?.();
+        if (!this.fx.onScreen(ix, iy, 360)) return;
+        const col = team === 'blue' ? 0x39c2ff : (team === 'red' ? 0xff5e5e : 0xff9800);
+        this.fx.burst(ix, iy, rad, 0xff9800);
+        this.fx.sparks(ix, iy, col, 16, 280);
+        this.fx.sparks(ix, iy, 0xffd23f, 12, 220);
+        if (dmg > 0) this.fx.number(ix, iy - 70, `-${Math.round(dmg)}`, 'big');
+        shakeCam(this, 240, 0.0055);
+        const ring = this.add.circle(ix, iy, Math.max(24, rad * 0.2), col, 0.16)
+          .setStrokeStyle(5, 0xffd23f, 0.96).setDepth(D.fxTop);
+        const outer = this.add.circle(ix, iy, Math.max(18, rad * 0.14), 0xff9800, 0)
+          .setStrokeStyle(3, col, 0.9).setDepth(D.fxTop);
+        this.tweens.add({
+          targets: ring,
+          scale: Math.max(2, rad / Math.max(24, rad * 0.2)),
+          alpha: 0,
+          duration: 420,
+          ease: 'Cubic.easeOut',
+          onComplete: () => { if (ring.scene) ring.destroy(); },
+        });
+        this.tweens.add({
+          targets: outer,
+          scale: Math.max(2.4, (rad * 1.15) / Math.max(18, rad * 0.14)),
+          alpha: 0,
+          delay: 60,
+          duration: 460,
+          ease: 'Cubic.easeOut',
+          onComplete: () => { if (outer.scene) outer.destroy(); },
+        });
+      }
+
+      /** Trigger local champion's Ctrl+6 Mastery Emote (rate-limited to EMOTE_COOLDOWN_MS). */
+      _triggerEmote() {
+        if (!this._canAct()) return;
+        const now = this.time.now;
+        const cd = R.EMOTE_COOLDOWN_MS || 4000;
+        if (now - (this._lastEmoteAt || -1e9) < cd) return;
+        this._lastEmoteAt = now;
+        const champId = this._me()?.champ || this.myChamp || '';
+        const m = SaveManager.getChampMastery?.(champId);
+        const rawLv = Number(m?.level) || masteryLevelForPoints(m?.points || 0).level || 1;
+        const level = Math.max(1, Math.min(7, Math.floor(rawLv)));
+        this._send('emote', { kind: 'mastery', level });
+      }
+
+      /** Rising Lv 1-7 programmer-office Mastery Crest badge above a champion sprite. */
+      _showMasteryEmote(sid, x, y, level) {
+        if (this._shuttingDown) return;
+        const lv = Math.max(1, Math.min(7, Math.floor(Number(level) || 1)));
+        const key = sid || `${Math.round(x || 0)}:${Math.round(y || 0)}`;
+        const prev = this._activeEmotes?.get(key);
+        if (prev) {
+          prev._riseTween?.stop?.();
+          this.tweens.killTweensOf(prev);
+          if (prev.scene) prev.destroy();
+          this._activeEmotes.delete(key);
+        }
+        const v = sid ? this.views.champs.get(sid) : null;
+        const bx = v ? v.x : x;
+        const by = v ? (v.y - 108) : ((y || 0) - 90);
+        if (!Number.isFinite(bx) || !Number.isFinite(by)) return;
+
+        const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII'];
+        const TIERS = [
+          { rim: 0xb07d4f, core: 0x3b2618, glow: 0xd49a6a, text: '#f6d5b0' },
+          { rim: 0xc99c6b, core: 0x2b2520, glow: 0xe2ba8c, text: '#ffebd2' },
+          { rim: 0xcbd5e1, core: 0x1e293b, glow: 0xf1f5f9, text: '#ffffff' },
+          { rim: 0x0ac8b9, core: 0x0b2a36, glow: 0x5ef2e6, text: '#bffcf6' },
+          { rim: 0xf5b841, core: 0x332208, glow: 0xffe066, text: '#fff2b2' },
+          { rim: 0xd946ef, core: 0x2a1038, glow: 0xf5b841, text: '#ffe8a3' },
+          { rim: 0xff3ef2, core: 0x13203d, glow: 0x5ef2e6, text: '#ffe394' },
+        ];
+        const pal = TIERS[lv - 1] || TIERS[0];
+        const c = this.add.container(bx, by).setDepth(D.numbers + 1);
+
+        const glow = this.add.image(0, 0, 'moba-glow').setTint(pal.glow)
+          .setDisplaySize(lv >= 6 ? 104 : (lv >= 4 ? 86 : 70), lv >= 6 ? 104 : (lv >= 4 ? 86 : 70))
+          .setAlpha(0.55).setBlendMode(1);
+        const g = this.add.graphics();
+
+        // Side wing fins for Lv 4+ (double blades for Lv 6+)
+        if (lv >= 4) {
+          const drawWing = (dir) => {
+            g.fillStyle(pal.rim, 0.92);
+            g.beginPath();
+            g.moveTo(dir * 16, -6); g.lineTo(dir * 34, -14); g.lineTo(dir * 28, 2); g.lineTo(dir * 16, 6);
+            g.closePath(); g.fillPath();
+            g.lineStyle(1.5, 0x050812, 0.9); g.strokePath();
+            if (lv >= 6) {
+              g.fillStyle(pal.glow, 0.9);
+              g.beginPath();
+              g.moveTo(dir * 18, 2); g.lineTo(dir * 32, 6); g.lineTo(dir * 24, 15); g.lineTo(dir * 14, 11);
+              g.closePath(); g.fillPath();
+            }
+          };
+          drawWing(-1);
+          drawWing(1);
+        }
+        // Crown spire for Lv 6+
+        if (lv >= 6) {
+          g.fillStyle(lv === 7 ? 0xffe394 : 0xf5b841, 0.98);
+          g.beginPath();
+          g.moveTo(-10, -18); g.lineTo(-4, -30); g.lineTo(0, -24); g.lineTo(4, -30); g.lineTo(10, -18);
+          g.closePath(); g.fillPath();
+          g.lineStyle(1.5, 0x050812, 0.9); g.strokePath();
+        }
+        // Hexagonal circuit shield crest
+        const RHEX = lv >= 6 ? 22 : (lv >= 4 ? 20 : 18);
+        g.fillStyle(pal.core, 0.96);
+        g.lineStyle(3, pal.rim, 1);
+        g.beginPath();
+        for (let i = 0; i < 6; i++) {
+          const a = -Math.PI / 2 + (i * Math.PI) / 3;
+          const px = Math.cos(a) * RHEX, py = Math.sin(a) * RHEX;
+          if (i === 0) g.moveTo(px, py); else g.lineTo(px, py);
+        }
+        g.closePath();
+        g.fillPath();
+        g.strokePath();
+
+        // Inner accent diamond
+        g.lineStyle(1.5, pal.glow, 0.72);
+        g.beginPath();
+        g.moveTo(0, -RHEX + 5); g.lineTo(RHEX - 6, 0); g.lineTo(0, RHEX - 5); g.lineTo(-RHEX + 6, 0);
+        g.closePath();
+        g.strokePath();
+
+        // Bottom level pips (1..lv)
+        const pipGap = 6.5;
+        const pipX0 = -((lv - 1) * pipGap) / 2;
+        for (let i = 0; i < lv; i++) {
+          g.fillStyle(pal.glow, 0.98);
+          g.fillCircle(pipX0 + i * pipGap, RHEX + 6, 2.2);
+        }
+
+        const num = this.add.text(0, -1, ROMAN[lv - 1], {
+          fontFamily: FONT, fontSize: lv >= 6 ? 15 : 14, color: pal.text, stroke: '#000000', strokeThickness: 4,
+        }).setOrigin(0.5);
+        c.add([glow, g, num]);
+        c.setScale(0.2).setAlpha(0);
+        this._activeEmotes?.set(key, c);
+
+        if (this.fx.onScreen(bx, by, 240)) {
+          this.fx.sparks(bx, by, pal.glow, lv >= 6 ? 16 : (lv >= 4 ? 12 : 8), 190);
+          if (lv >= 6) this.fx.sparks(bx, by, pal.rim, 8, 150);
+        }
+
+        const state = { rise: 0 };
+        this.tweens.add({ targets: c, scale: 1.08, alpha: 1, duration: 240, ease: 'Back.easeOut' });
+        c._riseTween = this.tweens.add({
+          targets: state,
+          rise: 54,
+          duration: 1800,
+          ease: 'Cubic.easeOut',
+          onUpdate: (tw) => {
+            if (!c.scene) return;
+            const liveV = sid ? this.views.champs.get(sid) : null;
+            const ax = liveV && !liveV.dead ? liveV.x : bx;
+            const ay = liveV && !liveV.dead ? (liveV.y - 108) : by;
+            c.setPosition(ax, ay - state.rise);
+            const prog = tw.progress;
+            if (prog > 0.76) c.setAlpha(Math.max(0, 1 - (prog - 0.76) / 0.24));
+          },
+          onComplete: () => {
+            if (this._activeEmotes?.get(key) === c) this._activeEmotes.delete(key);
+            if (c.scene) c.destroy();
+          },
         });
       }
 
@@ -3225,6 +3822,8 @@ export default class TeamModeScene extends Phaser.Scene {
         this._setHoverOutline?.(null, '');
         this._setHoverCursor?.('');
         if (this._relicViews) { for (const rv of this._relicViews.values()) rv.c.destroy(); this._relicViews.clear(); }
+        if (this._activeEmotes) { for (const em of this._activeEmotes.values()) { em?._riseTween?.stop?.(); if (em?.scene) em.destroy(); } this._activeEmotes.clear(); }
+        this._endPayload = null;
         // Flag first so Colyseus callbacks firing during room.leave() become no-ops.
         this._shuttingDown = true;
         this._applyHoverCursor('');

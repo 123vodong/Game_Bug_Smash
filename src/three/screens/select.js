@@ -6,12 +6,13 @@
 //   launchOffline(opts, deps, onStop, matchOpts) / launchOnline(opts, deps, onStop, fallback, matchOpts)
 // Deep links: ?scene=team&champ=<id>&offline=1[&name=X][&spells=flash,heal][&sandbox=1][&lobby=ms]
 //             ?scene=team&champ=<id> (online, autoLock), ?scene=story&champ=<id> -> Story floor 1 (story/launch.js).
-//             ?scene=custom[&room=<id>] or ?room=<id> -> 3D Custom Rooms screen.
+//             ?scene=custom[&join=<id>] or ?join=<id> (or legacy ?room=<id>) -> 3D Custom Rooms auto-join.
 //             anything else (scene=lobby, scene=select) -> 3D War Room pre-lobby select screen.
 
 import { CHAMPIONS, CHAMPION_IDS, ROLE_ORDER, isChampionId } from '../../../shared/moba/champions.js';
 import { SPELLS, SPELL_IDS, DEFAULT_SPELLS, ROLE_SPELLS, validSpellPair } from '../../../shared/moba/spells.js';
 import { ROOM_MAX_SPECTATORS } from '../../../shared/moba/rules.js';
+import { ROLES, DEFAULT_DRAFT_MODE, normalizeDraftMode, parseDraftJson, normalizeRole, roleTagToLane } from '../../../shared/moba/progression.js';
 import { BOT_LEVEL_ORDER, BOT_LEVEL_ALIASES, DEFAULT_BOT_LEVEL, normalizeBotLevel, nextBotLevel, getBotLevelMeta } from '../../../shared/moba/botLevels.js';
 import { SaveManager } from '../../core/SaveManager.js';
 import { AudioManager } from '../../core/AudioManager.js';
@@ -21,9 +22,49 @@ import { getPid } from '../../core/Identity.js';
 import { LocalDraft } from '../../entities/moba/LocalDraft.js';
 import { createChampSelect } from '../hud/champselect.js';
 import { createChampStage3D } from '../hud/champ-stage3d.js';
-import { UI_ICONS, champCrestSvg, spellIconHtml, laneIconHtml } from '../hud/select-icons.js';
+import * as SelectIcons from '../hud/select-icons.js';
+import { skillIconHtml } from '../hud/skill-icons.js';
 import { hudIconHtml } from '../hud/shop.js';
 import { WORLD_5V5 } from '../../entities/moba/world.js'; // online matches always play on the Open Office: the 3D renderer builds walls/bushes/nav from source.world
+
+const { UI_ICONS, champCrestSvg, spellIconHtml, laneIconHtml } = SelectIcons;
+
+const ROLE_COLORS = {
+  top: '#f59e0b',
+  jg: '#22c55e',
+  mid: '#a855f7',
+  bot: '#38bdf8',
+  sup: '#f472b6',
+};
+
+function roleIconHtml(role, size = 14) {
+  if (typeof SelectIcons.roleIconHtml === 'function') return SelectIcons.roleIconHtml(role, size);
+  return laneIconHtml(roleTagToLane(role) || role || 'mid', size);
+}
+
+function extractInviteCode(params) {
+  const raw = String(params?.get?.('join') || params?.get?.('room') || '').trim();
+  return /^[A-Za-z0-9_-]{3,40}$/.test(raw) ? raw : '';
+}
+
+async function copyToClipboard(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (_) { /* fallback below */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch (_) { return false; }
+}
 
 const SPELL_KEY = 'bugsmash.team.spells';
 const BOT_LEVEL_KEY = 'bs.botLevel';
@@ -157,13 +198,44 @@ function runOfflineDraft({ champ, name, spells, hat }) {
   // Dispose any pre-lobby WebGL stage before mounting the live draft stage.
   closeRoot();
   return new Promise((resolve) => {
-    const draft = new LocalDraft({ name: name || 'Intern', champ, spells: spells || loadSpells(), hat: hat || '' });
+    const savedRole = SaveManager.getPreferredRole?.() || '';
+    const draft = new LocalDraft({ name: name || 'Intern', champ, spells: spells || loadSpells(), hat: hat || '', role: savedRole });
+    let myRoleTag = savedRole;
     let timer = 0, cs = null;
     const finish = (v) => { clearInterval(timer); if (cs) cs.destroy(); resolve(v); };
     cs = createChampSelect({
       myId: 'me', spells: [draft.me.spellD, draft.me.spellF],
-      snap: () => ({ phase: draft.phase, selectEndsAt: draft.selectEndsAt, loadingEndsAt: draft.loadingEndsAt, now: Date.now(), rows: draft.champs }),
-      onPick: (c) => draft.pick(c), onLock: () => draft.lock(), onSpells: (d, f) => draft.spells(d, f), onLeave: () => finish(null),
+      snap: () => {
+        const roles = {};
+        if (myRoleTag) roles.me = myRoleTag;
+        for (const c of draft.champs) {
+          if (c.id !== 'me' && c.role) {
+            const tag = normalizeRole(c.role);
+            if (tag) roles[c.id] = tag;
+          }
+        }
+        return {
+          phase: draft.phase,
+          draftMode: DEFAULT_DRAFT_MODE,
+          selectEndsAt: draft.selectEndsAt,
+          loadingEndsAt: draft.loadingEndsAt,
+          now: Date.now(),
+          draft: { banEndsAt: 0, banSeats: { blue: [], red: [] }, banned: [], roles },
+          rows: draft.champs,
+        };
+      },
+      onPick: (c) => draft.pick(c),
+      onLock: () => draft.lock(),
+      onRole: (r) => {
+        myRoleTag = normalizeRole(r);
+        if (typeof draft.setRole === 'function') draft.setRole(myRoleTag);
+        else {
+          const lane = roleTagToLane(myRoleTag);
+          if (lane) draft.me.role = lane;
+        }
+      },
+      onSpells: (d, f) => draft.spells(d, f),
+      onLeave: () => finish(null),
     });
     timer = setInterval(() => {
       draft.tick(Date.now());
@@ -326,11 +398,14 @@ const SELECT_CSS = `
 
 #bs3d-select .skill-dock{pointer-events:auto;background:rgba(8,14,22,.86);border:1px solid rgba(114,158,182,.24);border-radius:4px;padding:10px 12px}
 #bs3d-select .skill-keys{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
-#bs3d-select .sk-btn{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:3px;border:1px solid rgba(114,158,182,.22);background:rgba(13,22,33,.9);color:#d7e3ec;cursor:pointer;text-align:left;min-width:0;transition:border-color .14s,background .14s}
+#bs3d-select .sk-btn{display:flex;align-items:center;gap:8px;padding:6px 9px;border-radius:3px;border:1px solid rgba(114,158,182,.22);background:rgba(13,22,33,.9);color:#d7e3ec;cursor:pointer;text-align:left;min-width:0;transition:border-color .14s,background .14s}
 #bs3d-select .sk-btn:hover{border-color:rgba(10,200,185,.65);background:rgba(18,33,48,.94)}
 #bs3d-select .sk-btn.on{border-color:#f0d58a;background:linear-gradient(155deg,rgba(56,48,26,.85),rgba(14,22,30,.96));color:#ffffff}
-#bs3d-select .sk-key{width:24px;height:24px;border-radius:3px;display:inline-flex;align-items:center;justify-content:center;font-size:12px;font-weight:850;background:rgba(7,13,20,.92);border:1px solid rgba(240,213,138,.45);color:#f0d58a;flex-shrink:0}
-#bs3d-select .sk-btn.on .sk-key{background:#f0d58a;color:#081018;border-color:#f0d58a}
+#bs3d-select .sk-ic{position:relative;width:30px;height:30px;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;line-height:0}
+#bs3d-select .sk-ic .bsi-skill{display:inline-flex;align-items:center;justify-content:center;line-height:0}
+#bs3d-select .sk-ic .bsi-skill svg{display:block;border-radius:3px}
+#bs3d-select .sk-key{position:absolute;right:-3px;bottom:-3px;width:15px;height:15px;border-radius:2px;display:inline-flex;align-items:center;justify-content:center;font-size:9.5px;font-weight:900;background:rgba(7,13,20,.94);border:1px solid rgba(240,213,138,.58);color:#f0d58a;line-height:1;pointer-events:none}
+#bs3d-select .sk-btn.on .sk-key{background:#f0d58a;color:#081018;border-color:#fff2c6}
 #bs3d-select .sk-info{min-width:0;display:flex;flex-direction:column}
 #bs3d-select .sk-name{font-size:12px;font-weight:750;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #bs3d-select .sk-meta{font-size:10px;color:#829cb0;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -485,6 +560,27 @@ const CUSTOM_CSS = `
 #bs3d-custom .bot-pill.on{border-color:var(--bot-c,#6ee7b7);background:linear-gradient(160deg,rgba(18,34,48,.96),rgba(9,16,25,.98));color:#ffffff;box-shadow:inset 0 0 10px rgba(255,255,255,.06)}
 #bs3d-custom .bot-pill.pending{opacity:.78}
 #bs3d-custom .bot-dot{width:7px;height:7px;border-radius:50%;background:var(--bot-c,#6ee7b7);box-shadow:0 0 7px var(--bot-c,#6ee7b7);flex-shrink:0}
+#bs3d-custom .rrow-name{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+#bs3d-custom .mode-badge{display:inline-flex;align-items:center;padding:1px 6px;border-radius:2px;font-size:9.5px;font-weight:850;letter-spacing:.08em;text-transform:uppercase}
+#bs3d-custom .mode-badge.is-blind{background:rgba(57,194,255,.14);border:1px solid rgba(57,194,255,.42);color:#8edbff}
+#bs3d-custom .mode-badge.is-draft{background:rgba(255,94,94,.16);border:1px solid rgba(255,107,107,.55);color:#ffb3bc}
+#bs3d-custom .draft-seg{display:inline-flex;align-items:center;gap:3px;padding:3px;border-radius:3px;background:#070f18;border:1px solid rgba(114,158,182,.28)}
+#bs3d-custom .draft-pill{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 10px;border-radius:2px;border:1px solid transparent;background:transparent;color:#8ea6ba;font:800 11px "Segoe UI",system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;cursor:pointer;transition:border-color .14s,color .14s,background .14s}
+#bs3d-custom .draft-pill:hover{color:#eef4f8;background:rgba(114,158,182,.12)}
+#bs3d-custom .draft-pill.on{border-color:#0ac8b9;background:linear-gradient(160deg,rgba(14,48,58,.95),rgba(8,18,26,.98));color:#e6fffd}
+#bs3d-custom .draft-pill.on.is-draft{border-color:#ff6b7b;background:linear-gradient(160deg,rgba(78,18,30,.95),rgba(18,9,14,.98));color:#ffe3e6}
+#bs3d-custom .draft-pill.pending{opacity:.75}
+#bs3d-custom .mode-ro{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;border-radius:3px;background:rgba(14,28,42,.88);border:1px solid rgba(57,194,255,.4);color:#8edbff;font-size:11px;font-weight:800;letter-spacing:.07em;text-transform:uppercase}
+#bs3d-custom .mode-ro.is-draft{background:rgba(56,14,24,.88);border-color:rgba(255,107,120,.55);color:#ffc2ca}
+#bs3d-custom .role-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;padding:8px 12px;border-radius:4px;background:rgba(7,14,22,.78);border:1px solid rgba(114,158,182,.2)}
+#bs3d-custom .role-lbl{font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:#8ea6ba}
+#bs3d-custom .role-pills{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+#bs3d-custom .role-pill{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 10px;border-radius:3px;border:1px solid rgba(114,158,182,.3);background:#0a1420;color:#93adc0;font:800 11px "Segoe UI",system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;cursor:pointer;transition:border-color .14s,color .14s,background .14s}
+#bs3d-custom .role-pill:hover{border-color:var(--rc,#0ac8b9);color:#f2f8fc}
+#bs3d-custom .role-pill.on{border-color:var(--rc,#0ac8b9);background:linear-gradient(155deg,rgba(20,40,54,.96),rgba(9,16,25,.98));color:#ffffff;box-shadow:inset 0 0 0 1px var(--rc,#0ac8b9)}
+#bs3d-custom .role-auto{margin-left:auto;font-size:11px;color:#7892a8}
+#bs3d-custom .seat-role{display:inline-flex;align-items:center;gap:3px;padding:1px 5px;border-radius:2px;background:rgba(7,15,24,.9);border:1px solid var(--rc,#0ac8b9);color:var(--rc,#0ac8b9);font-size:9.5px;font-weight:850;letter-spacing:.05em;text-transform:uppercase}
+#bs3d-custom .b-ghost.is-copied{border-color:#7ed957;color:#c9fcb4;background:rgba(22,58,34,.85)}
 #bs3d-custom button{touch-action:manipulation}
 @media(max-width:720px){
   #bs3d-custom .cols{grid-template-columns:1fr}
@@ -735,7 +831,7 @@ function showSelect(deps, preset = {}) {
       const mpText = s.mana > 0 ? `${s.mana} MP` : 'FREE';
       return `
         <button type="button" class="sk-btn${slot === activeSkill ? ' on' : ''}" data-slot="${slot}">
-          <span class="sk-key">${slot.toUpperCase()}</span>
+          <span class="sk-ic">${skillIconHtml(champ, slot, s, 28)}<span class="sk-key">${slot.toUpperCase()}</span></span>
           <span class="sk-info">
             <span class="sk-name">${esc(s.name || slot.toUpperCase())}</span>
             <span class="sk-meta">${esc(cdText)} &middot; ${esc(mpText)}</span>
@@ -786,7 +882,7 @@ function showSelect(deps, preset = {}) {
 
     const slotHtml = (key, sp) => `
       <span class="sp-key">${key}</span>
-      ${spellIconHtml(sp.id, 22)}
+      ${spellIconHtml(sp.id, 28)}
       <span class="sp-txt">
         <b>${esc(sp.name)}</b>
         <small>${sp.cd}s${sp.maxCharges > 1 ? ' &middot; ' + sp.maxCharges + 'x' : ''}</small>
@@ -822,7 +918,7 @@ function showSelect(deps, preset = {}) {
             : (isOther ? `<span class="sp-opt-badge alt">SWAP ${otherKey}</span>` : '');
           return `
             <button type="button" class="sp-opt${isCur ? ' cur' : (isOther ? ' other' : '')}" data-sp="${esc(id)}">
-              ${spellIconHtml(id, 24)}
+              ${spellIconHtml(id, 30)}
               <span class="sp-opt-body">
                 <span class="sp-opt-top">
                   <b>${esc(sp.name)}</b>
@@ -1207,10 +1303,14 @@ function showCustom(deps, preset = {}) {
       const specCount = Number(r.spectators) || 0;
       const specMax = Number(r.maxSpectators) || ROOM_MAX_SPECTATORS;
       const canWatch = r.phase !== 'ended' && specCount < specMax;
+      const mode = normalizeDraftMode(r.draftMode);
+      const modeBadge = mode === 'draft'
+        ? '<span class="mode-badge is-draft">DRAFT</span>'
+        : '<span class="mode-badge is-blind">BLIND</span>';
       const row = document.createElement('div');
       row.className = 'rrow';
       row.innerHTML = `
-        <div><b>${esc(r.roomName || 'Untitled room')}</b><div style="font-size:11px;color:#7e98ad;margin-top:2px">code ${esc(r.roomId)}</div></div>
+        <div><div class="rrow-name"><b>${esc(r.roomName || 'Untitled room')}</b>${modeBadge}</div><div style="font-size:11px;color:#7e98ad;margin-top:2px">code ${esc(r.roomId)}</div></div>
         <div class="cell-ic" style="color:#f0d58a"><span class="ic">${UI_ICONS.crown}</span><span>${esc(r.host || '?')}</span></div>
         <div class="cell-ic"><span class="ic">${UI_ICONS.user}</span><span>${r.humans | 0}/${ROOM_MAX_HUMANS}</span></div>
         <div class="cell-ic" style="color:#b8d4e8"><span class="dot dot-blue"></span><span>${r.blue | 0}</span><span style="opacity:.45">/</span><span class="dot dot-red"></span><span>${r.red | 0}</span></div>
@@ -1227,12 +1327,13 @@ function showCustom(deps, preset = {}) {
     }
   }
 
-  async function connectCustom(kind, arg) {
+  async function connectCustom(kind, arg, { fromInvite = false } = {}) {
     if (activeRoom) return;
     if (!window.Colyseus) { setCustomErr('Colyseus client script not loaded.'); return; }
     setCustomErr('');
     const name = curName();
-    const opts = { name, champ, hat, pid: getPid() };
+    const prefRole = SaveManager.getPreferredRole?.() || '';
+    const opts = { name, champ, hat, pid: getPid(), ...(prefRole ? { role: prefRole } : {}) };
     try {
       const cli = new window.Colyseus.Client(Room.teamServerUrl());
       const room = kind === 'create'
@@ -1243,8 +1344,12 @@ function showCustom(deps, preset = {}) {
       enterCustomRoom(room, name);
     } catch (e) {
       console.warn('[three:custom] connect failed', e);
-      const verb = kind === 'create' ? 'create' : (kind === 'spectate' ? 'watch' : 'join');
-      setCustomErr(`Could not ${verb} room: ${String(e?.message || e).slice(0, 90)}`);
+      if (fromInvite) {
+        setCustomErr('Invite expired, room is full, or match already started.');
+      } else {
+        const verb = kind === 'create' ? 'create' : (kind === 'spectate' ? 'watch' : 'join');
+        setCustomErr(`Could not ${verb} room: ${String(e?.message || e).slice(0, 90)}`);
+      }
     }
   }
 
@@ -1260,12 +1365,25 @@ function showCustom(deps, preset = {}) {
     let lastBaseSig = '';
     let pendingBotLevel = '';
     let pendingBotTimer = 0;
+    let pendingDraftMode = '';
+    let pendingDraftTimer = 0;
+    let pendingRole = null; // { role, at }
+    let copyResetTimer = 0;
+
     const clearPendingBot = () => {
       if (pendingBotTimer) { clearTimeout(pendingBotTimer); pendingBotTimer = 0; }
       pendingBotLevel = '';
     };
+    const clearPendingDraft = () => {
+      if (pendingDraftTimer) { clearTimeout(pendingDraftTimer); pendingDraftTimer = 0; }
+      pendingDraftMode = '';
+    };
+    const clearCopyReset = () => {
+      if (copyResetTimer) { clearTimeout(copyResetTimer); copyResetTimer = 0; }
+    };
 
-    const inviteUrl = `${location.origin}${location.pathname}?room=${encodeURIComponent(room.roomId)}&renderer=3d`;
+    const srvParam = new URLSearchParams(location.search).get('server');
+    const inviteUrl = `${location.origin}${location.pathname}?renderer=3d&join=${encodeURIComponent(room.roomId)}${srvParam ? `&server=${encodeURIComponent(srvParam)}` : ''}`;
 
     const returnToList = (leaveRoom) => {
       cleanRoom(leaveRoom);
@@ -1280,6 +1398,66 @@ function showCustom(deps, preset = {}) {
       if (handedOff || activeRoom !== room) return;
       const target = e.target;
       if (!target || typeof target.closest !== 'function') return;
+
+      const draftPill = target.closest('.draft-pill[data-draft-mode]');
+      if (draftPill) {
+        const st = room.state;
+        if (!st || st.phase !== 'room') return;
+        const isHost = !!st.hostId && st.hostId === room.sessionId;
+        if (!isHost) {
+          showToast('Only the host can change match mode');
+          return;
+        }
+        const next = normalizeDraftMode(draftPill.dataset.draftMode);
+        const current = pendingDraftMode || normalizeDraftMode(st.draftMode);
+        if (next === current) return;
+        try {
+          room.send('draftMode', { mode: next });
+        } catch (err) {
+          console.warn('[three:custom] draftMode send failed', err);
+          showToast('Could not send draft mode update');
+          return;
+        }
+        try { AudioManager.uiClick?.(); } catch (_) { /* audio optional */ }
+        clearPendingDraft();
+        pendingDraftMode = next;
+        pendingDraftTimer = setTimeout(() => {
+          pendingDraftTimer = 0;
+          if (handedOff || activeRoom !== room) return;
+          const liveNorm = normalizeDraftMode(room.state?.draftMode);
+          if (liveNorm !== pendingDraftMode) {
+            pendingDraftMode = '';
+            lastSig = '';
+            renderRoomState();
+            showToast('Draft mode change was not confirmed by server');
+          } else {
+            pendingDraftMode = '';
+            lastSig = '';
+            renderRoomState();
+          }
+        }, 1500);
+        renderRoomState();
+        return;
+      }
+
+      const rolePill = target.closest('.role-pill[data-role]');
+      if (rolePill) {
+        const st = room.state;
+        if (!st || st.phase !== 'room') return;
+        const clicked = normalizeRole(rolePill.dataset.role);
+        const draft = parseDraftJson(st.draftJson);
+        const curRole = (pendingRole && Date.now() - pendingRole.at < 1200)
+          ? pendingRole.role
+          : (draft.roles[room.sessionId] || '');
+        const nextRole = clicked && clicked === curRole ? '' : clicked;
+        try { SaveManager.setPreferredRole?.(nextRole); } catch (_) { /* ignore */ }
+        try { room.send('role', { role: nextRole }); } catch (_) { /* ignore */ }
+        try { AudioManager.uiClick?.(); } catch (_) { /* audio optional */ }
+        pendingRole = { role: nextRole, at: Date.now() };
+        lastSig = '';
+        renderRoomState();
+        return;
+      }
 
       const botPill = target.closest('.bot-pill[data-bot-lvl]');
       if (botPill) {
@@ -1327,13 +1505,30 @@ function showCustom(deps, preset = {}) {
       }
 
       if (target.closest('#copy-code')) {
-        navigator.clipboard?.writeText(room.roomId).catch(() => {});
-        showToast(`Code ${room.roomId} copied`);
+        copyToClipboard(room.roomId).then(() => showToast(`Code ${room.roomId} copied`));
         return;
       }
-      if (target.closest('#copy-link')) {
-        navigator.clipboard?.writeText(inviteUrl).catch(() => {});
-        showToast('Invite link copied');
+      const copyLinkBtn = target.closest('#copy-link');
+      if (copyLinkBtn) {
+        try { AudioManager.uiClick?.(); } catch (_) { /* audio optional */ }
+        copyToClipboard(inviteUrl).then((ok) => {
+          if (handedOff || activeRoom !== room) return;
+          showToast(ok ? 'Invite link copied -- share to auto-join' : `Invite URL: ${inviteUrl}`);
+          const liveBtn = roomView.querySelector('#copy-link');
+          if (liveBtn && ok) {
+            liveBtn.classList.add('is-copied');
+            liveBtn.innerHTML = `<span class="ic">${UI_ICONS.check}</span><span>COPIED</span>`;
+            clearCopyReset();
+            copyResetTimer = setTimeout(() => {
+              copyResetTimer = 0;
+              const b = roomView.querySelector('#copy-link');
+              if (b) {
+                b.classList.remove('is-copied');
+                b.innerHTML = `<span class="ic">${UI_ICONS.link}</span><span>COPY INVITE LINK</span>`;
+              }
+            }, 1800);
+          }
+        });
         return;
       }
       if (target.closest('#leave-room')) {
@@ -1387,6 +1582,15 @@ function showCustom(deps, preset = {}) {
         ? 'Only the host can change bot difficulty'
         : 'Could not change bot difficulty');
     });
+    const offDraftDeny = room.onMessage('draftModeDeny', (msg) => {
+      if (handedOff || activeRoom !== room) return;
+      clearPendingDraft();
+      lastSig = '';
+      renderRoomState();
+      showToast(msg?.reason === 'not_host'
+        ? 'Only the host can change match mode'
+        : 'Could not change draft mode');
+    });
     const offAny = room.onMessage('*', () => { /* ignored in custom room phase */ });
 
     const onLeave = () => {
@@ -1418,12 +1622,26 @@ function showCustom(deps, preset = {}) {
       const me = room.sessionId;
       const hostId = st.hostId || '';
       const isHost = !!hostId && hostId === me;
+      const draft = parseDraftJson(st.draftJson);
+      const rolesMap = { ...draft.roles };
+      if (pendingRole && Date.now() - pendingRole.at < 1200) {
+        if (pendingRole.role) rolesMap[me] = pendingRole.role;
+        else delete rolesMap[me];
+      }
+      const myRole = rolesMap[me] || '';
+
       const sides = { blue: [], red: [] };
       let myTeam = '';
       st.champions?.forEach?.((ch, key) => {
         if (!ch || ch.isBot) return;
         const team = ch.team === 'red' ? 'red' : 'blue';
-        sides[team].push({ id: key, name: String(ch.name || 'Player'), host: key === hostId, me: key === me });
+        sides[team].push({
+          id: key,
+          name: String(ch.name || 'Player'),
+          host: key === hostId,
+          me: key === me,
+          role: rolesMap[key] || '',
+        });
         if (key === me) myTeam = team;
       });
       let spectators = [];
@@ -1443,12 +1661,17 @@ function showCustom(deps, preset = {}) {
       const botName = botTierLabel(botMeta);
       const botDesc = botTierDesc(botMeta);
 
-      const baseSig = JSON.stringify([st.roomName || '', hostId, isHost, myTeam, meIsSpectator, sides, spectators, room.roomId]);
-      const fullSig = `${baseSig}|${botLevel}|${pendingBotLevel}`;
+      const serverDraftMode = normalizeDraftMode(st.draftMode);
+      if (pendingDraftMode && serverDraftMode === pendingDraftMode) clearPendingDraft();
+      const draftMode = pendingDraftMode || serverDraftMode;
+      const draftLabel = draftMode === 'draft' ? 'BAN/PICK DRAFT' : 'BLIND PICK';
+
+      const baseSig = JSON.stringify([st.roomName || '', hostId, isHost, myTeam, meIsSpectator, myRole, sides, spectators, room.roomId]);
+      const fullSig = `${baseSig}|${botLevel}|${pendingBotLevel}|${draftMode}|${pendingDraftMode}`;
       if (fullSig === lastSig) return;
       lastSig = fullSig;
 
-      // Fast in-place update when only bot difficulty changed (never rebuilds DOM during clicks).
+      // Fast in-place update when only bot difficulty or draft mode changed (never rebuilds DOM during clicks).
       if (baseSig === lastBaseSig && roomView.querySelector('#bot-lvl-name')) {
         const nameNode = roomView.querySelector('#bot-lvl-name');
         if (nameNode) { nameNode.textContent = botName; nameNode.style.color = botMeta.css; }
@@ -1458,6 +1681,22 @@ function showCustom(deps, preset = {}) {
           const on = btn.dataset.botLvl === botLevel;
           btn.classList.toggle('on', on);
           btn.classList.toggle('pending', on && !!pendingBotLevel);
+          btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+        const modeTextNode = roomView.querySelector('#draft-mode-lbl');
+        if (modeTextNode) {
+          modeTextNode.textContent = draftLabel;
+          modeTextNode.style.color = draftMode === 'draft' ? '#ff8e9c' : '#7fe7de';
+        }
+        const roNode = roomView.querySelector('#draft-mode-ro');
+        if (roNode) {
+          roNode.classList.toggle('is-draft', draftMode === 'draft');
+          roNode.textContent = draftMode === 'draft' ? 'BAN/PICK DRAFT (3v3 BANS)' : 'BLIND PICK';
+        }
+        roomView.querySelectorAll('#draft-mode .draft-pill').forEach((btn) => {
+          const on = btn.dataset.draftMode === draftMode;
+          btn.classList.toggle('on', on);
+          btn.classList.toggle('pending', on && !!pendingDraftMode);
           btn.setAttribute('aria-pressed', on ? 'true' : 'false');
         });
         return;
@@ -1470,7 +1709,10 @@ function showCustom(deps, preset = {}) {
           const e = list[i];
           if (e) {
             const ic = e.host ? UI_ICONS.crown : UI_ICONS.user;
-            html += `<div class="seat${e.me ? ' me' : ''}"><span class="seat-name"><span class="ic" style="color:${e.host ? '#f0d58a' : '#0ac8b9'}">${ic}</span><span>${esc(e.name)}</span></span><span class="seat-tag">${e.host ? 'HOST ' : ''}${e.me ? '(YOU)' : ''}</span></div>`;
+            const rBadge = e.role
+              ? `<span class="seat-role" style="--rc:${ROLE_COLORS[e.role] || '#0ac8b9'}">${roleIconHtml(e.role, 11)}<span>${e.role.toUpperCase()}</span></span>`
+              : '';
+            html += `<div class="seat${e.me ? ' me' : ''}"><span class="seat-name"><span class="ic" style="color:${e.host ? '#f0d58a' : '#0ac8b9'}">${ic}</span><span>${esc(e.name)}</span>${rBadge}</span><span class="seat-tag">${e.host ? 'HOST ' : ''}${e.me ? '(YOU)' : ''}</span></div>`;
           } else {
             html += `<div class="seat empty"><span class="seat-name"><span class="ic">${UI_ICONS.bot}</span><span>Bot will fill</span></span><span class="seat-tag">AI</span></div>`;
           }
@@ -1487,6 +1729,18 @@ function showCustom(deps, preset = {}) {
         const on = id === botLevel;
         const pend = on && !!pendingBotLevel;
         return `<button type="button" class="bot-pill${on ? ' on' : ''}${pend ? ' pending' : ''}" data-bot-lvl="${esc(id)}" aria-pressed="${on ? 'true' : 'false'}" style="--bot-c:${esc(m.css)}" title="${esc(m.name)}: ${esc(botTierDesc(m))}"><span class="bot-dot"></span><span>${esc(botTierLabel(m))}</span></button>`;
+      }).join('');
+
+      const draftToggleHtml = isHost
+        ? `<div id="draft-mode" class="draft-seg" role="group" aria-label="Match draft mode">`
+          + `<button type="button" class="draft-pill${draftMode === 'blind' ? ' on' : ''}${draftMode === 'blind' && pendingDraftMode ? ' pending' : ''}" data-draft-mode="blind" aria-pressed="${draftMode === 'blind' ? 'true' : 'false'}" title="Standard Blind Pick (no bans)"><span>BLIND PICK</span></button>`
+          + `<button type="button" class="draft-pill is-draft${draftMode === 'draft' ? ' on' : ''}${draftMode === 'draft' && pendingDraftMode ? ' pending' : ''}" data-draft-mode="draft" aria-pressed="${draftMode === 'draft' ? 'true' : 'false'}" title="3v3 Simultaneous Ban Phase + No Mirror Picks"><span>BAN/PICK DRAFT</span></button>`
+          + `</div>`
+        : `<span id="draft-mode-ro" class="mode-ro${draftMode === 'draft' ? ' is-draft' : ''}">${draftMode === 'draft' ? 'BAN/PICK DRAFT (3v3 BANS)' : 'BLIND PICK'}</span>`;
+
+      const rolePillsHtml = ROLES.map((r) => {
+        const on = r === myRole;
+        return `<button type="button" class="role-pill${on ? ' on' : ''}" data-role="${r}" aria-pressed="${on ? 'true' : 'false'}" style="--rc:${ROLE_COLORS[r] || '#0ac8b9'}" title="Preferred role: ${r.toUpperCase()} (click active to clear)">${roleIconHtml(r, 13)}<span>${r.toUpperCase()}</span></button>`;
       }).join('');
 
       const specDisabled = !meIsSpectator && spectators.length >= ROOM_MAX_SPECTATORS;
@@ -1512,7 +1766,7 @@ function showCustom(deps, preset = {}) {
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <button type="button" id="copy-code" class="b-ghost"><span class="ic">${UI_ICONS.copy}</span><span>COPY CODE</span></button>
-              <button type="button" id="copy-link" class="b-ghost"><span class="ic">${UI_ICONS.link}</span><span>INVITE LINK</span></button>
+              <button type="button" id="copy-link" class="b-ghost"><span class="ic">${UI_ICONS.link}</span><span>COPY INVITE LINK</span></button>
               <button type="button" id="leave-room" class="b-ghost b-danger"><span class="ic">${UI_ICONS.close}</span><span>${esc(cleanLabel(t('ui.leave')) || 'LEAVE')}</span></button>
             </div>
           </div>
@@ -1522,6 +1776,13 @@ function showCustom(deps, preset = {}) {
             <button type="button" id="join-spectate" class="b-ghost b-side-spec${meIsSpectator ? ' on' : ''}" ${specDisabled ? 'disabled' : ''}>${hudIconHtml('spectate', 14)}<span>${meIsSpectator ? `SPECTATING (${spectators.length}/${ROOM_MAX_SPECTATORS})` : `SPECTATE (${spectators.length}/${ROOM_MAX_SPECTATORS})`}</span></button>
             <button type="button" id="join-red" class="b-ghost b-side-red${myTeam === 'red' ? ' on' : ''}" ${myTeam === 'red' || sides.red.length >= PER_SIDE ? 'disabled' : ''}>${sideBtnLabel(myTeam === 'red', 'ENTERPRISE')}</button>
           </div>
+
+          ${!meIsSpectator ? `
+          <div class="role-bar" role="group" aria-label="Preferred lane role">
+            <span class="role-lbl">ROLE PREFERENCE</span>
+            <div class="role-pills">${rolePillsHtml}</div>
+            <span class="role-auto">${myRole ? `Locked pref: ${myRole.toUpperCase()}` : 'Auto fill lane'}</span>
+          </div>` : ''}
 
           <div class="cols">
             <div>
@@ -1547,10 +1808,11 @@ function showCustom(deps, preset = {}) {
 
           <div class="room-foot">
             <div>
-              <div style="color:#8ea6ba;font-size:13px">Bots fill empty seats &middot; Bot level: <b id="bot-lvl-name" style="color:${esc(botMeta.css)}">${esc(botName)}</b></div>
+              <div style="color:#8ea6ba;font-size:13px">Mode: <b id="draft-mode-lbl" style="color:${draftMode === 'draft' ? '#ff8e9c' : '#7fe7de'}">${esc(draftLabel)}</b> &middot; Bot level: <b id="bot-lvl-name" style="color:${esc(botMeta.css)}">${esc(botName)}</b></div>
               <div id="bot-lvl-desc" style="color:#7892a8;font-size:12px;margin-top:3px"${botDesc ? '' : ' hidden'}>${esc(botDesc)}</div>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+              ${draftToggleHtml}
               ${isHost
                 ? `<div id="bot-lvl" class="bot-seg" role="group" aria-label="Bot difficulty"><span class="bot-seg-ic" title="Bot difficulty">${UI_ICONS.bot}</span>${botPillsHtml}</div><button type="button" id="start-now" class="b"><span class="ic">${UI_ICONS.play}</span><span>${esc(cleanLabel(t('ui.startNow')) || 'START NOW')}</span></button>`
                 : `<span class="wait-note"><span class="ic">${UI_ICONS.rotate}</span><span>Waiting for host to start...</span></span>`}
@@ -1561,8 +1823,11 @@ function showCustom(deps, preset = {}) {
 
     roomTeardown = () => {
       clearPendingBot();
+      clearPendingDraft();
+      clearCopyReset();
       roomView.removeEventListener('click', onRoomClick);
       try { offDeny?.(); } catch (_) { /* ignore */ }
+      try { offDraftDeny?.(); } catch (_) { /* ignore */ }
       try { offAny?.(); } catch (_) { /* ignore */ }
       try { room.onStateChange.remove?.(renderRoomState); } catch (_) { /* ignore */ }
       try { room.onLeave.remove?.(onLeave); } catch (_) { /* ignore */ }
@@ -1584,12 +1849,29 @@ function showCustom(deps, preset = {}) {
 
   fetchRooms();
   refreshTimer = setInterval(fetchRooms, 5000);
+
+  // Auto-join from ?join=<CODE> (or legacy ?room=<CODE>) invite link once, clearing URL params to avoid reload loops.
+  const initialCode = String(preset.joinCode || '').trim();
+  if (/^[A-Za-z0-9_-]{3,40}$/.test(initialCode)) {
+    codeEl.value = initialCode;
+    try {
+      const u = new URL(location.href);
+      let changed = false;
+      if (u.searchParams.has('join')) { u.searchParams.delete('join'); changed = true; }
+      if (u.searchParams.has('room')) { u.searchParams.delete('room'); changed = true; }
+      if (changed) history.replaceState(null, '', u.toString());
+    } catch (_) { /* no history API */ }
+    if (preset.autoJoin !== false) {
+      connectCustom('join', initialCode, { fromInvite: true });
+    }
+  }
 }
 
 export async function start({ scene, params, Renderer, Room } = {}) {
   const p = params || new URLSearchParams(location.search);
   const champ = p.get('champ');
   const name = p.get('name') || getName() || 'Intern';
+  const inviteCode = extractInviteCode(p);
   const toMenu = () => start({ scene: 'menu', params: new URLSearchParams({ renderer: '3d' }), Renderer, Room });
   const deps = { Renderer, Room, toMenu };
 
@@ -1607,8 +1889,8 @@ export async function start({ scene, params, Renderer, Room } = {}) {
       return await launchArena({ onExit: toMenu, params: p });
     } catch (e) { console.error('[three] arena launch failed', e); message('Arena in 3D failed: ' + String(e && e.message || e).slice(0, 120)); return null; }
   }
-  if (scene === 'custom') {
-    showCustom(deps, { joinCode: p.get('room') || '', name, champ });
+  if (scene === 'custom' || (inviteCode && (!scene || scene === 'menu'))) {
+    showCustom(deps, { joinCode: inviteCode, autoJoin: Boolean(inviteCode), name, champ });
     return null;
   }
   if (scene === 'lobby' || scene === 'select') {
@@ -1627,7 +1909,10 @@ export async function start({ scene, params, Renderer, Room } = {}) {
         if (o.rejoin) return rejoinMatch(deps, { champ, name });
         return showSelect(deps, { champ, name });
       }
-      if (target === 'custom') return showCustom(deps, { joinCode: o.joinCode || p.get('room') || '', name: o.name || name, champ });
+      if (target === 'custom') {
+        const code = o.joinCode || inviteCode || '';
+        return showCustom(deps, { joinCode: code, autoJoin: Boolean(o.autoJoin ?? code), name: o.name || name, champ });
+      }
       if (target === 'lobby') return showSelect(deps, { champ, name });
       if (target === 'story') return start({ scene: 'story', params: p, Renderer, Room });
       if (target === 'personal') return start({ scene: 'arena', params: p, Renderer, Room });

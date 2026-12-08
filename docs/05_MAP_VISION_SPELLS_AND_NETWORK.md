@@ -46,9 +46,9 @@
 
 ### 1.4. Jungle Camps (`12`), Epic Pits (`2`), Walls (`50`) & Bushes (`34`)
 - **Jungle camps:** Six blue-side camps are authored in `CAMPS`; their red counterparts are rotated 180 degrees. Exact coordinates are listed in §7.1.
-- **Epic Pits:** `deadline` at `(1995, 1645)` and `golden` at `(4005, 4355)`.
+- **Epic Pits:** Upper river pit (`deadline`) at `(1995, 1645)` hosts **CI Runner (`herald`)** from `6:00` to `13:00` before handing over to **THE DEADLINE (`deadline`)** at `13:00`; lower river pit (`golden`) at `(4005, 4355)` hosts **THE CEO'S GOLDEN BUG** (`3:00` first / `3:00` respawn, granting Sprint Stacks `1..4` -> **Release Soul**).
 - **Walls:** `50` polygon obstacles (`25` authored and rotated 180 degrees for the opposite side). Exact shapes are maintained in `shared/moba/map.js`.
-- **Bushes:** `34` total (`17` authored and rotated 180 degrees for the opposite side); the authored set contains capsule segments and circles.
+- **Bushes & Tactical Ward Spots:** `34` bushes total (`17` authored and rotated 180 degrees for the opposite side: capsule segments and circles), paired with `16` verified walkable `WARD_SPOTS` (`server/game/moba/MobaBots.js`) covering mid-river pixel bushes (`b5`/`b8`/`b22`/`b25`), both epic pits/approaches, and defensive jungle chokes for proactive bot CCTV warding.
 
 ---
 
@@ -70,23 +70,24 @@
 ## 3. Summoner Spells (D / F — `shared/moba/spells.js`)
 - **Selection & Scaling Rules:** Every champion brings **2 distinct spells** (`validSpellPair(d, f)` forbids duplicates). Role defaults assign `['flash', 'smite']` to Junglers (`ROLE_SPELLS`), though human players may swap freely. Cooldowns are **not** reduced by item haste, but scale down with champion level via `spellCooldownMs(sp, level, mul)` (`max(cdMin, cd - cdPerLevel * (level - 3))`). `Flash Cache` augment grants `-20%` spell CD/recharge and `+25% MS` for `2s` on any D/F cast.
 - **Smite 2-Charge System (`kill -9`):** Holds up to `2` charges (`maxCharges: 2`, starts match with `2` charges ready). Each cast consumes `1` charge, triggers a `10s` internal inter-cast cooldown (`castCd: 10`, preventing instant double-smite on objectives), and recharges `1` charge every `40s` at Lv 3 (scaling `-1.2s/lv` down to `24s`). Synced via `chargesD` / `chargesF` (`uint8`) on `TeamChamp` and displayed as a charge badge on HUD D/F slots.
+- **6 Upgraded Full-Color `48x48` Summoner Spell SVG Emblems (`src/three/hud/augment-spell-icons.js`):** All 6 office perks (`SPELL_ICONS_FULL` + `SPELL_FALLBACK_SVG` + `spellIconRichHtml`, bridged via `spellIconHtml` in `src/three/hud/select-icons.js`) use painted full-color chamfered-inner-ring vector crest cards with globally unique `bsp-<spellId>-*` `<defs>` IDs, zero `<filter>` tags, and zero raw Unicode emojis across 3D HUD slots, tooltips (`tooltip.js`), Champ Select (`champselect.js`, `screens/select.js`), and Scoreboard (`scoreboard.js`). On the 2D Phaser HUD (`MobaHud.js`, `InfoPanel.js`), `src/ui/moba/skillIcons2d.js` lazily rasterizes equipped spells on demand into `64x64` `bs_sp_<id>` `CanvasTexture`s.
 
 | ID | Name | Kind | Base CD -> Min CD (Scaling) | Range / Radius | Exact Parameters & Edge Rules |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| `flash` | **Alt+Tab** (⚡) | `blink` | `120s -> 80s` (`-2.5s/lv`) | 420 px | Instant teleport via `nearestFree` (crosses walls). Blocked while stunned, rooted, or displaced. |
-| `heal` | **Coffee Break** (☕) | `heal` | `90s -> 60s` (`-2.0s/lv`) | 750 px | Heals self + most-injured nearby ally for `80 + 18/lv`; grants `+30% MS` for `1.0s`. Cut by `-50%` under `Ignite` / `Grievous`. |
-| `ghost` | **Overtime** (🏃) | `haste` | `85s -> 55s` (`-2.0s/lv`) | Self | `+35%` move speed for `6.0s`; ignores unit collision (still affected normally by enemy slows). |
-| `barrier` | **Ctrl+Z** (🛡️) | `shield` | `80s -> 50s` (`-2.0s/lv`) | Self | Self-shield of `100 + 22/lv` for `2.5s` (scales with champion level). |
-| `ignite` | **Escalate** (🔥) | `dot` | `95s -> 65s` (`-2.0s/lv`) | 600 px | Deals `60 + 20/lv` True Damage over `5.0s` (ticks every `500 ms`) and cuts healing received by `50%`. |
-| `smite` | **kill -9** (💀) | `smite` | `2` charges · `40s -> 24s` (`-1.2s/lv`), `10s` cast CD | 500 px | Targets neutral monster/epic or enemy minion: deals `450 + 35/lv` True Damage and heals self `8% max HP` on monsters. |
+| `flash` | **Alt+Tab** | `blink` | `120s -> 80s` (`-2.5s/lv`) | 420 px | Instant teleport via `nearestFree` (crosses walls). Blocked while stunned, rooted, or displaced. |
+| `heal` | **Coffee Break** | `heal` | `90s -> 60s` (`-2.0s/lv`) | 750 px | Heals self + most-injured nearby ally for `80 + 18/lv`; grants `+30% MS` for `1.0s`. Cut by `-50%` under `Ignite` / `Grievous`. |
+| `ghost` | **Overtime** | `haste` | `85s -> 55s` (`-2.0s/lv`) | Self | `+35%` move speed for `6.0s`; ignores unit collision (still affected normally by enemy slows). |
+| `barrier` | **Ctrl+Z** | `shield` | `80s -> 50s` (`-2.0s/lv`) | Self | Self-shield of `100 + 22/lv` for `2.5s` (scales with champion level). |
+| `ignite` | **Escalate** | `dot` | `95s -> 65s` (`-2.0s/lv`) | 600 px | Deals `60 + 20/lv` True Damage over `5.0s` (ticks every `500 ms`) and cuts healing received by `50%`. |
+| `smite` | **kill -9** | `smite` | `2` charges · `40s -> 24s` (`-1.2s/lv`), `10s` cast CD | 500 px | Targets neutral monster/epic or enemy minion: deals `450 + 35/lv` True Damage and heals self `8% max HP` on monsters. |
 
 ---
 
 ## 4. Vision, Fog of War & Ward Trinket
-- **Sight Radii:** Friendly Champions `1100 px`, Friendly Structures `1050 px`, Ward Trinkets `750 px`, Friendly Minions `680 px`.
+- **Sight Radii:** Friendly Champions `1100 px`, Friendly Structures `1050 px`, Ward Trinkets `750 px`, Friendly Minions `680 px`, Allied `CI Runner Siege Bot` (`siege_bot`) `650 px`.
 - **Ward Trinket (Key `[4]`):** Places a `3 HP` stealth ward within `550 px` (`750 px` sight, `45s` duration, `90s` CD, max `2` active wards per player; placing a 3rd expires the oldest ward). Wards inside a bush share that bush (`sameBush = true`) and reveal enemies inside to the entire team.
 - **Shadow Proxy Stealth:** Veil active grants `1.8s` stealth, invisible beyond `280 px` and broken immediately on basic attack or skill cast.
-- **Bush Mechanics:** Standing in any of the `24` bushes hides the unit from opponents unless: (a) an opposing champion or ward occupies the same bush, (b) the unit attacks or casts (`BUSH_REVEAL_MS = 1500 ms`), or (c) `Bush Hacker` reveals within `750 px` (`2s`). Own-team units in bushes render at `HIDDEN_ALPHA = 0.5` with `LEAF_TINT`.
+- **Bush Mechanics:** Standing in any of the `34` bushes hides the unit from opponents unless: (a) an opposing champion or ward occupies the same bush, (b) the unit attacks or casts (`BUSH_REVEAL_MS = 1500 ms`), or (c) `Bush Hacker` reveals within `750 px` (`2s`). Own-team units in bushes render at `HIDDEN_ALPHA = 0.5` with `LEAF_TINT`.
 - **Authoritative Visibility & Rendering Performance:**
   - **Server `StateView` (`TeamRoom.js`) & `OfflineSim._hiddenFrom`:** Authoritative source of truth evaluated at `20 Hz` (`VISION_EVERY_TICKS = 1`). Hidden enemies are removed from per-team `StateView`, `atk` / `fx` events beyond `INTEREST_RADIUS = 1600 px` or from hidden sources are filtered, and target orders/spells on hidden IDs are rejected.
   - **Client Rendering (`MobaMap.js`, `TeamModeScene.js`, `MobaHud.js`):** Full-screen dynamic fog canvas overlay is disabled to eliminate full-viewport alpha overdraw and periodic `gl.texImage2D` stalls. Walls are piece-sliced into a single tight canvas atlas (`moba-walls`), `relicsJson` is string-cached, `MobaHud.setTarget()` is dirty-checked and throttled to `10 Hz`, and hover outlines use `4` shared tintFill sprites instead of WebGL `postFX`.
@@ -137,7 +138,7 @@
 | :--- | :---: | :--- |
 | **Average Match Duration** | `14 – 22 min` | Ensure Lv 15 Augment milestone is reached in standard games |
 | **Level 5 / 6 / 10 / 15 Timings** | `2:45` / `4:00` / `8:30` / `14:00` | Track per-role XP parity (Top, Jg, Mid, Bot, Support) & `%` reaching Lv 15 (`>= 70%`) |
-| **First Tower / Golden Bug / Deadline** | `6:30–9:00` / `3:00` / `6:00` | Separate early dragon (`3:00`) from mid-game Deadline (`6:00`) before `10:00` group push |
+| **First Tower / Golden Bug / CI Runner / Deadline** | `6:30–9:00` / `3:00` / `6:00–13:00` / `13:00` | Separate early Golden Bug (`3:00`), mid CI Runner push window (`6:00–13:00`), and late Deadline (`13:00+`) |
 | **Comeback Rate** | `20% – 35%` | `%` of matches won by a team trailing by **`>= 1500g` or `>= 2` towers at `10:00`** |
 
 ### 6.2. Extended Telemetry Schema (Aggregates + Event Logs)
@@ -151,7 +152,7 @@
 | **Augments** | `augmentPickRate`, **`augmentWinRateByChamp`** (per-champion normalized), `synergyTriggerCount`, `rerollUsage` |
 
 ### 6.3. Balance Guardrails & Alert Thresholds
-- **Champion Win Rate Window:** Healthy `48.0% – 52.0%`; flag `< 46.0%` or `> 54.0%`, or Pick Rate `> 35%` *(no Ban phase yet)*.
+- **Champion Win Rate Window:** Healthy `48.0% – 52.0%`; flag `< 46.0%` or `> 54.0%`, or Pick/Ban presence outliers in Draft rooms.
 - **CC Lockout:** Monitor `P95` and `maxContinuousCcMs`; verify 3-stage DR (`1.0x -> 0.50x -> 0.25x` in `4s`) + `2.0s` Chain Immunity prevents `> 2.0s` unavoidable lockouts.
 - **Modifier & Crit Separation:** Verify `2.0x` post-resist amplification cap holds separately from single `1.6x` Crit strikes and `+40` flat bonuses.
 - **Augment Rarity Parity:** Compare `augmentWinRateByChamp` across Common (`60%`), Rare (`30%`), and Epic (`10%`) within each champion rather than raw tier averages.
@@ -189,31 +190,61 @@ Team structures use diagonal mirroring. Camps, walls, and bushes on the red side
 
 ---
 
-## 8. Client-Server Wire Protocol & Message Contracts
+## 8. Client-Server Wire Protocol, Schema Extensions & Draft Ban-Pick
+
+### 8.0. Additive `TeamState` Schema Fields (`server/game/moba/schema.js`)
+Three low-frequency primitive `string` fields are appended strictly at the tail of `TeamState` (immediately after `spectatorsJson`, preserving all existing Colyseus wire indices and avoiding `StateView` `ArraySchema` `refId` churn; mirrored in `OfflineSim`):
+
+| Field | Type | Default | Wire Shape & Update Cadence |
+| :--- | :---: | :---: | :--- |
+| `objectivesJson` | `string` | `''` | `{ b, r, heraldAt, heraldUp, heraldDone }` — Golden Bug Sprint Stacks (`0..4`) and CI Runner pit timer/state; mutated only on match start, Golden Bug kill, and CI Runner spawn/kill/despawn (`parseObjectivesState`). |
+| `draftMode` | `string` | `'blind'` | `'blind' \| 'draft'` — Custom Room host toggle (Quick Play always `'blind'`; exposed in `GET /api/team/rooms` metadata). |
+| `draftJson` | `string` | `''` | `{ banEndsAt, banSeats: { blue, red }, banned, roles }` — Ban Phase countdown, 3v3 ban seat hovers/locks, deduplicated banned champion IDs, and canonical seat role tags (`parseDraftJson`). |
+
+### 8.0b. Draft Ban-Pick, Canonical Role Tags & `?join=<CODE>` Deep Links
+- **Custom Room Draft Mode (`blind` vs `draft`):** Host switches mode in `phase === 'room'` via `draftMode`. Starting a `'draft'` room enters a `20s` simultaneous **Ban Phase (`phase === 'ban'`, `BAN_MS = 20000`)** with up to `3` ban seats per team (`BAN_SLOTS_PER_TEAM = 3`, max `6` unique bans; cross-team duplicate bans allowed; opponent hovers stay masked until locked; bots ban from `DRAFT_HIGH_THREAT_BANS` while avoiding human teammates' hovered favorites; fast-forwards `1.5s` via `BAN_ALL_LOCKED_MS` once all seats lock).
+- **Ban Rejection & Global No-Mirror Picks (`_canPickChamp`):** In `phase === 'select'`, banned champions are rejected across both teams. In `'draft'` mode, champions locked by either team become globally unavailable (locking a champion clears any conflicting unlocked opponent hover and emits `pickDeny { reason: 'enemy_locked' }`); `'blind'` mode preserves mirror matchups across opposing teams.
+- **Canonical Role Tags (`ROLE_TAGS = ['top', 'jg', 'mid', 'bot', 'sup']`):** Selectable in Custom Room and Champion Select (`role` message), normalized via `normalizeRoleTag` / `roleTagToLane` / `laneToRoleTag`, persisted via `SaveManager`, synced via `draftJson.roles`, and honored by `_fillBotSlots`, `_rebalanceBots`, `MobaBots`, and `LocalDraft`.
+- **1-Click Invite Deep Links (`?join=<CODE>`):** Canonical invite URLs use `?join=<CODE>` (backward-compatible with legacy `?room=<CODE>`, validated against `/^[A-Za-z0-9_-]{3,40}$/`). Both 3D (`src/three/screens/select.js`, `menu.js`) and 2D (`src/main.js`, `TeamCustomScene.js`) strip `join`/`room` via `history.replaceState` and auto-join the target Custom Room.
 
 ### 8.1. Client -> Server Messages (`TeamRoom.js` / `OfflineSim.js`)
 | Message | Payload | Rate Limit | Validation & Authoritative Action |
 | :--- | :--- | :---: | :--- |
-| `hello` / `ready` / `startNow` | `{}` | - | Handshake (`welcome` reply) or queue ready check |
-| `pick` / `lock` / `spells` | `{ champ }` / `{ d, f }` | `150 ms` | Champion select (`SELECT_MS = 30s`); `validSpellPair(d, f)` |
-| `side` | `{ team }` | `400 ms` | Custom room team swap (`ROOM_MAX_HUMANS = 10`) |
-| `botLevel` | `{ level: 'easy'\|'normal'\|'hard' }` | - | Custom room host-only (`hostId`) bot difficulty selector (defaults to `'easy'`) |
-| `order` | `{ type: 'move'\|'attack'\|'stop', x?, y?, id? }` | `50 ms` | Rejects hidden IDs (`!canSee`), pets, and dead actors; cancels Recall |
+| `hello` / `ready` / `startNow` | `{}` | - | Handshake (`welcome` reply), queue ready check, or host Custom Room start (`room -> ban` in Draft, `room -> select` in Blind) |
+| `draftMode` | `{ mode: 'blind'\|'draft' }` | - | Custom room host-only (`hostId`) in `phase === 'room'`; denies via `draftModeDeny` |
+| `role` | `{ role: 'top'\|'jg'\|'mid'\|'bot'\|'sup'\|'' }` | `150 ms` | Sets canonical seat role tag in `room`/`ban`/`select`; rebalances unlocked bots & syncs `draftJson.roles` |
+| `ban` / `lockBan` | `{ champ }` / `{}` | `150 ms` | Simultaneous 3v3 `ban` phase intent for assigned ban seats; rejects same-team locked duplicate via `banDeny` |
+| `pick` / `lock` / `spells` | `{ champ }` / `{ d, f }` | `150 ms` | Champion select (`SELECT_MS = 30s`); enforces ban list, Draft no-mirror (`pickDeny`), and `validSpellPair(d, f)` |
+| `side` | `{ team }` | `400 ms` | Custom room team swap (`ROOM_MAX_HUMANS = 10`, `ROOM_MAX_SPECTATORS = 4`) |
+| `botLevel` | `{ level: 'beginner'\|'basic'\|'standard'\|'advanced'\|'expert' }` | - | Custom room host-only (`hostId`) 5-tier bot difficulty selector (defaults to `'beginner'`; aliases `easy/normal/hard`) |
+| `order` | `{ type: 'move'\|'attack'\|'attackMove'\|'stop', x?, y?, id?, cursorTarget?, champsOnly?, prefer?, objectivePriority? }` | `50 ms` | Rejects hidden IDs (`!canSee`), pets, and dead actors; cancels Recall. `attackMove` supports `prefer: 'objective'` and `objectivePriority: 'structure'\|'minion'` (never acquires enemy champions; exact `TeamRoom` / `OfflineSim` parity) |
 | `cast` | `{ slot: 'q'\|'w'\|'e'\|'r', x, y, id? }` | `120 ms` | Checks rank `> 0`, Lv `>= 6` for R, mana, CD, stun, and target visibility |
 | `upgrade` | `{ slot: 'q'\|'w'\|'e'\|'r' }` | - | Consumes `skillPoints`; enforces `max 5` (Q/W/E) and `max 3` (R, Lv 6+) |
 | `active` | `{}` | - | Triggers equipped `group: 'active'` item (`[1]`): Stasis / Cleanse / Veil |
 | `ward` | `{ x, y }` | - | Places `45s` stealth ward within `550 px` (`90s` CD, max `2` live/player) |
+| `ping` | `{ kind, x, y, targetId? }` | Token bucket (`4` / `1.5s`) | Team-synced tactical pings (`default`, `danger`, `missing`, `omw`, `assist`) with FoW target sanitization |
+| `emote` | `{ kind: 'mastery', level?: 1..7 }` | `4,000 ms` (`EMOTE_COOLDOWN_MS`) | Alive human champions in `playing` phase (`Ctrl+6` / HUD trigger). Sends `{ sid, name, champ, team, kind, level, tier, x, y, ts }` to own team + spectators always, and to opposing team **only** if `canSee(enemyTeam, ch, now)` (zero FoW vision leak; cooldown denial `{ denied: true, reason: 'cooldown', retryMs }`; mirrored in `OfflineSim`) |
 | `augmentPick` / `augmentReroll` | `{ id }` / `{}` | - | Picks 1 of 3 offered Augments or consumes the single shared milestone reroll (Lv 5/10/15) |
-| `buy` / `sell` | `{ item }` / `{ slot }` | `100 ms` | Requires fountain (`<= 520 px`) or dead; applies `recipePlan` & `sellValue` |
+| `buy` / `sell` / `undo` | `{ item }` / `{ slot }` / `{}` | `100 ms` | Requires fountain (`<= 520 px`) or dead; atomic `smartBuyPlan`, `sellValue`, and fountain purchase undo |
 | `recall` | `{}` | `300 ms` | Starts `4.0s` channel (`2.6s` with `Recall Optimization`) |
+| `statsReq` | `{}` | `5,000 ms` | Requests live `matchStats` snapshot for extended Scoreboard (`DMG`, `WARDS`) |
 | `vote` | `{ yes: boolean }` | `300 ms` | Casts `ROLLBACK` surrender ballot (`>= 12:00`, `4/5` needed, human veto) |
-| `chat` | `{ text }` | `600 ms` | Broadcasts sanitized `<= 140` char message (`CHAT_LOG_MAX = 30`) |
+| `chat` | `{ text }` | `600 ms` | Broadcasts sanitized `<= 140` char message (`CHAT_LOG_MAX = 30`, spectator chat isolated) |
 
 ### 8.2. Server -> Client Events
-- **`welcome`:** `{ serverNow, team, champ, reconnectS: 300 }`
+- **`welcome`:** `{ serverNow, team, champ, reconnectS: 300, spectator? }`
 - **`atk`:** Batched auto-attack / tower shot origins & targets (`{ f, t, r }`), filtered by `INTEREST_RADIUS = 1600 px` and visibility.
-- **`fx`:** Skill telegraphs (`proj`, `circle`, `zone`, `dash`, `blink`, `buff`, `heal`, `hit`, `knock`, `petatk`, `spell`), filtered so hidden bush casts never leak.
-- **`announce` / `gold`:** Match milestones (First Blood, Tower Down, Epic Spawn/Kill, Augment Unlock, Ward Placed, Gold popups).
+- **`fx`:** Skill telegraphs & objective effects (`proj`, `circle`, `zone`, `dash`, `blink`, `buff`, `heal`, `hit`, `knock`, `petatk`, `spell`, `plateBreak`, `soulProc`, `heraldSpawn`, `heraldCharge`, `heraldSlam`), filtered so hidden bush casts never leak.
+- **`announce` / `gold`:** Match milestones (First Blood, Multi-Kills, Shutdown, Ace, Tower Down, `plates_fall`, `release_soul`, `herald` CI Runner spawn/deploy, Epic Spawn/Kill, Augment Unlock, Ward Placed, Gold popups).
+- **`emote`:** FoW-filtered Mastery Crest flash (`{ sid, name, champ, team, kind: 'mastery', level, tier, x, y, ts }`) or sender-only cooldown denial.
+- **`ping` / `deathRecap` / `matchStats` / `shopUndo`:** Team tactical pings, rolling 12s lethal Death Recap, end/live telemetry (`matchStats` includes `matchId`, `draftMode`, `custom`, and per-row `role` for `shared/moba/progression.js`), and fountain purchase undo confirmation.
+- **`draftModeDeny` / `banDeny` / `pickDeny`:** Sender-only draft validation errors.
+
+### 8.3. Synced Client Transport Message Allowlists
+All three client transport bridges maintain synchronized message registration lists so online Colyseus events match `OfflineSim`:
+- **`src/three/core/SimSource.js` (`RoomSource` `types` — 23 types):** `welcome`, `time`, `atk`, `fx`, `feed`, `announce`, `gold`, `chat`, `chatHistory`, `vote`, `voteEnd`, `voteDeny`, `rank`, `dummyDps`, `story`, `ping`, `deathRecap`, `matchStats`, `shopUndo`, `emote`, `draftModeDeny`, `banDeny`, `pickDeny`.
+- **`src/three/net/room.js` (`TYPES` — 23 types):** Identical 23-entry allowlist for the reconnecting `createNetSource` facade.
+- **`src/scenes/TeamModeScene.js` (`MSG_TYPES` — 19 in-match types):** `welcome`, `time`, `atk`, `fx`, `feed`, `announce`, `gold`, `chat`, `chatHistory`, `vote`, `voteEnd`, `voteDeny`, `rank`, `ping`, `deathRecap`, `matchStats`, `shopUndo`, `emote`, `draftModeDeny` (with `banDeny`/`pickDeny` handled directly in `TeamSelectScene.js` during draft phases).
 
 ---
 
@@ -225,7 +256,7 @@ Team structures use diagonal mirroring. Camps, walls, and bushes on the red side
   - Default scale is `0.65` (persisted via `localStorage['bugsmash.hud.scale']`, adjustable `0.65`–`1.15` via `-` / `+` buttons).
   - `_syncScaledHud()` dynamically repositions `buyNudge`, `recallBox`, `hideBox`, toasts, and hover tooltips against `_panelTop()` and `_hudScale` so no widget floats detached at any scale.
 - **Shop Tile Layout (`ShopPanel.js`, `uiKit.js`):** `41` items render across 9 rows (`1` consumable + `2` basic + `6` core) inside `1174 x 682` panel bounds, showing recipe discounts (`⚒️` green badge), `Builds from:` component checklists, and compact stat tags (`MR`, `Pen`, `MPen`, `MP/s`).
-- **Optional Three.js Renderer:** The `?renderer=3d` path is opt-in; Phaser 2D remains the default. See [06_3D_RENDERER_AND_VFX_ARCHITECTURE.md](./06_3D_RENDERER_AND_VFX_ARCHITECTURE.md) for the 3D render pipeline, quality tiers, world/VFX architecture, and QA scorecard.
+- **Smart Default Three.js 3D Renderer (`src/core/RendererPref.js`):** Three.js 3D is now the smart default (`bs.renderer = 'auto'`) on hardware-accelerated WebGL2 devices, with automatic Phaser 2D fallback on unsupported/software GPUs or startup crashes and explicit `?renderer=2d` / `?renderer=3d` overrides. See [06_3D_RENDERER_AND_VFX_ARCHITECTURE.md](./06_3D_RENDERER_AND_VFX_ARCHITECTURE.md) for the 3D render pipeline, quality tiers, world/VFX architecture, touch controls, and QA scorecard.
 
 
 ---
@@ -249,7 +280,9 @@ The current map defines `BLUE_JUNGLE_POLYS` and `BLUE_BUSHES` in `shared/moba/ma
 | **`4`** | Place Ward Trinket | Places `45s` stealth ward toward cursor within `550 px` (`90s` CD) |
 | **`B` / `P` / `C`** | Recall / Shop / Info | `P` toggles `ShopPanel`; `C` toggles champion stat & skill breakdown |
 | **`S` / `Space`** | Stop / Attack Nearest | `S` halts movement; `Space` targets nearest visible enemy in range |
-| **`G`** | Tactical Ping | Broadcasts world ping at cursor coordinates |
+| **`G` / `Alt + LMB`** | Tactical Ping Wheel | Broadcasts world ping (`PROD OUTAGE`, `404 MISSING`, `DEPLOYING`, `CODE REVIEW`) |
+| **`Ctrl + 6`** | Mastery Crest Emote | Flashes Lv 1–7 Mastery Crest overhead (`4s` CD, FoW-safe, also on HUD/touch rail) |
+| **`A` / `~` (`Backquote`)** | Attack-Move / Target Champs Only | Cursor-nearest `attackMove` and hold/toggle champion-only target filter |
 | **`Y` / `Z`** | Camera Lock / Center | `Y` toggles Camera Lock (`bugsmash.team.camLock`); hold `Z` to center on champion |
 | **`Tab` / `Enter` / `Esc`** | Scoreboard / Chat / Menu | `Esc` closes Shop/Info first, then opens Pause/Settings menu |
 | **`-` / `+` (HUD Top-Right)** | Scale Bottom HUD | Adjusts HUD scale (`0.65`–`1.15`, default `0.65`, saved in `localStorage`) |

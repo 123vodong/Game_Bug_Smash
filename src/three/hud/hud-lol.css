@@ -2177,6 +2177,918 @@
   #bsh-root .bsx-pause-box { width: min(480px, 95vw); }
 }
 
+/* ======================= Full-Color Painted Skill / Augment / Spell Emblems (Spec 2) ======================= */
+#bsh-root .bsi-skill,
+#bsh-root .bsi-aug,
+#bsh-root .bsi-spell,
+.bsi-skill,
+.bsi-aug,
+.bsi-spell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+  flex-shrink: 0;
+  border-radius: 5px;
+  overflow: hidden;
+  filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.58));
+}
+#bsh-root .bsi-skill > svg,
+#bsh-root .bsi-aug > svg,
+#bsh-root .bsi-spell > svg,
+.bsi-skill > svg,
+.bsi-aug > svg,
+.bsi-spell > svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+#bsh-root .bsh-sbox .ic .bsi-skill { width: 42px; height: 42px; border-radius: 4px; }
+#bsh-root .bsh-slot.sp .bsh-sbox .ic .bsi-spell { width: 36px; height: 36px; border-radius: 4px; }
+#bsh-root .ic-h .bsi-skill,
+#bsh-root .ic-h .bsi-spell { border-radius: 5px; }
+#bsh-root .bsx-sk-h .bsi-skill,
+#bsh-root .bsx-sk-h .bsi-spell { border-radius: 4px; }
+#bsh-root .aug-t { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+#bsh-root .aug-pick .ico { display: inline-flex; align-items: center; justify-content: center; line-height: 0; }
+#bsh-root .aug-pick .syn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; flex-wrap: wrap; }
+#bsh-root .aug-own { display: flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap; }
+#bsh-root .aug-own-ic { display: inline-flex; align-items: center; justify-content: center; line-height: 0; }
+#bsh-root .aug-rr { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+#bsh-root .sbr .ag { display: inline-flex; align-items: center; gap: 3px; }
+#bsh-root .sbr-aug {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 3px;
+  background: rgba(6, 11, 18, 0.92);
+  border: 1px solid color-mix(in srgb, var(--ac, #c89b3c) 72%, transparent);
+}
+.bscs-sk-btn { position: relative; padding: 0; overflow: hidden; }
+.bscs-sk-kbd {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  display: inline-grid;
+  place-items: center;
+  font: 800 9.5px/1 Consolas, monospace;
+  color: #f0d58a;
+  background: rgba(6, 11, 18, 0.92);
+  border: 1px solid rgba(200, 155, 60, 0.65);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+/* ======================= Top-Bar Sprint Stack Pips & Release Soul Badge (Spec 4) ======================= */
+#bsh-root .bsh-sprint-pips,
+#bsh-root .tb-sprints {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: middle;
+}
+#bsh-root .bsh-sprint-pip,
+#bsh-root .tb-sprint-pip,
+#bsh-root .bsh-sprint-pips .pip,
+#bsh-root .tb-sprints .pip {
+  width: 8px;
+  height: 8px;
+  display: inline-block;
+  transform: rotate(45deg);
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(142, 163, 176, 0.45);
+  transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+#bsh-root .bsh-sprint-pip.on,
+#bsh-root .bsh-sprint-pip.filled,
+#bsh-root .tb-sprint-pip.on,
+#bsh-root .tb-sprint-pip.filled,
+#bsh-root .bsh-sprint-pips .pip.on,
+#bsh-root .tb-sprints .pip.on {
+  background: linear-gradient(135deg, #fff5b8, #ffd700 58%, #d97706);
+  border-color: #fffbe0;
+  box-shadow: 0 0 7px rgba(255, 215, 0, 0.82);
+}
+#bsh-root .bsh-soul-badge,
+#bsh-root .tb-soul-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  margin-left: 2px;
+  font: 800 9.5px/1.2 Consolas, monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #1c1300;
+  background: linear-gradient(180deg, #fff3b0, #ffd700 58%, #d4961a);
+  border: 1px solid #fffbe0;
+  border-radius: 2px;
+  box-shadow: 0 0 10px rgba(255, 215, 0, 0.65);
+  text-shadow: none;
+}
+#bsh-root .bsh-sprint-tile,
+#bsh-root .bsh-soul-tile {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  font: 800 10px/1.2 Consolas, monospace;
+  letter-spacing: 0.06em;
+  color: #ffe89e;
+  background: rgba(28, 22, 6, 0.92);
+  border: 1px solid rgba(255, 215, 0, 0.68);
+  border-radius: 3px;
+  box-shadow: 0 0 8px rgba(255, 215, 0, 0.28);
+}
+
+/* ======================= Draft Ban-Pick, Role Selector & Emote HUD (Spec 3) ======================= */
+.bscs-ban-banner,
+.bscs-pill.is-ban {
+  border-color: #ff5e5e !important;
+  color: #ffc2c2 !important;
+  background: linear-gradient(90deg, rgba(154, 24, 36, 0.38), rgba(9, 15, 23, 0.95) 50%, rgba(154, 24, 36, 0.38)) !important;
+  box-shadow: 0 0 16px rgba(255, 94, 94, 0.28);
+}
+.bscs-ban-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 10px;
+}
+.bscs-ban-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.bscs-ban-slot {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  display: inline-grid;
+  place-items: center;
+  background: rgba(6, 11, 18, 0.92);
+  border: 1px dashed rgba(142, 163, 176, 0.48);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.bscs-ban-slot.mine { border-color: #f0d58a; }
+.bscs-ban-slot.locked {
+  border-style: solid;
+  border-color: rgba(255, 94, 94, 0.82);
+  box-shadow: 0 0 8px rgba(255, 94, 94, 0.28);
+}
+.bscs-ban-slot.locked > svg:first-child { opacity: 0.52; filter: saturate(0.45); }
+.bscs-ban-slot .ban-slash {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #ff5e5e;
+  pointer-events: none;
+}
+.bscs-card.banned {
+  position: relative;
+  opacity: 0.36;
+  filter: grayscale(0.85);
+  border-color: rgba(255, 94, 94, 0.72) !important;
+  cursor: not-allowed;
+}
+.bscs-card.banned::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(135deg, transparent 46%, rgba(255, 94, 94, 0.78) 48.5%, rgba(255, 94, 94, 0.78) 51.5%, transparent 54%);
+  pointer-events: none;
+}
+.bscs-card.enemy-locked {
+  opacity: 0.46;
+  filter: saturate(0.4);
+  border-color: rgba(255, 94, 94, 0.56);
+  cursor: not-allowed;
+}
+.bscs-ban-mark {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: inline-flex;
+  color: #ff5e5e;
+  pointer-events: none;
+}
+.bscs-lock.is-ban,
+.bscs-ban-btn {
+  color: #fff5f5 !important;
+  background: linear-gradient(180deg, #b91c1c, #7f1d1d) !important;
+  border-color: #ff8a8a !important;
+  box-shadow: 0 0 14px rgba(255, 94, 94, 0.36);
+}
+.bscs-roles,
+.bs-role-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.bscs-role-btn,
+.bs-role-btn {
+  min-height: 26px;
+  padding: 3px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: 700 10.5px/1 Consolas, monospace;
+  letter-spacing: 0.06em;
+  color: #9bb1bf;
+  background: rgba(9, 17, 27, 0.92);
+  border: 1px solid rgba(72, 114, 132, 0.45);
+  border-radius: 3px;
+  cursor: pointer;
+}
+.bscs-role-btn:hover,
+.bs-role-btn:hover { color: #ffffff; border-color: #0ac8b9; }
+.bscs-role-btn.on,
+.bs-role-btn.on {
+  color: #060b12;
+  background: linear-gradient(180deg, #f0d58a, #c89b3c);
+  border-color: #fff6d6;
+  box-shadow: 0 0 8px rgba(240, 213, 138, 0.32);
+}
+.bs-role-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  font: 800 9.5px/1.15 Consolas, monospace;
+  letter-spacing: 0.05em;
+  border-radius: 2px;
+  background: rgba(6, 11, 18, 0.9);
+  border: 1px solid currentColor;
+}
+
+/* Desktop HUD Mastery Emote Button & Nameplate Crest */
+#bsh-root .bsh-emote-btn {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  background: var(--panel-bg);
+  border: 1px solid var(--gold);
+  border-radius: 3px;
+  color: var(--gold-hi);
+  cursor: pointer;
+  pointer-events: auto;
+  overflow: hidden;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.65);
+}
+#bsh-root .bsh-emote-btn:hover { border-color: var(--cyan); box-shadow: 0 0 8px rgba(10, 200, 185, 0.42); }
+#bsh-root .bsh-emote-btn.cd { opacity: 0.55; cursor: default; }
+#bsh-root .bsh-np-emote {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  font: 800 10px/1 Consolas, monospace;
+  letter-spacing: 0.06em;
+  color: var(--gold-hi);
+  background: rgba(6, 11, 18, 0.94);
+  border: 1px solid var(--gold-hi);
+  border-radius: 3px;
+  box-shadow: 0 0 12px rgba(240, 213, 138, 0.48);
+  white-space: nowrap;
+  pointer-events: none;
+  animation: bsh-emote-pop 0.24s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+@keyframes bsh-emote-pop {
+  from { opacity: 0; transform: translate(-50%, 8px) scale(0.75); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+
+/* End Screen Grade & Champion Mastery Strip (endscreen.js) */
+#bsh-root .es-prog {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  padding: 7px 10px;
+  background: rgba(6, 12, 20, 0.92);
+  border: 1px solid rgba(200, 155, 60, 0.48);
+  border-radius: 4px;
+}
+#bsh-root .es-grade,
+.bs-grade-pill {
+  min-width: 44px;
+  height: 34px;
+  padding: 2px 8px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font: 900 16px/1 Consolas, monospace;
+  color: var(--gc, #f5b841);
+  background: var(--gbg, rgba(245, 184, 65, 0.18));
+  border: 1.5px solid var(--gb, var(--gc, #f5b841));
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+}
+#bsh-root .es-grade small,
+.bs-grade-pill small { font: 700 9px/1 Consolas, monospace; color: var(--text-dim, #8ea3b0); margin-top: 2px; }
+#bsh-root .es-mastery { display: inline-flex; align-items: center; gap: 8px; min-width: 170px; }
+#bsh-root .es-mmeta { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: #e9f1f5; }
+#bsh-root .es-mbar {
+  width: 120px;
+  height: 6px;
+  background: rgba(4, 8, 14, 0.94);
+  border: 1px solid rgba(72, 114, 132, 0.45);
+  border-radius: 3px;
+  overflow: hidden;
+}
+#bsh-root .es-mbar > i { display: block; height: 100%; background: linear-gradient(90deg, #0ac8b9, #f0d58a); }
+#bsh-root .es-promoted {
+  padding: 2px 7px;
+  font: 800 10px/1.2 Consolas, monospace;
+  letter-spacing: 0.08em;
+  color: #060b12;
+  background: linear-gradient(180deg, #ffe394, #f5b841);
+  border-radius: 3px;
+  box-shadow: 0 0 10px rgba(245, 184, 65, 0.55);
+}
+
+/* 3-Tab Career / Match History / Mastery Modal Styles (panels.js) */
+.bsm-modal.bsm-career { max-width: 960px; width: min(960px, 96vw); }
+.bsm-podium {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 10px 0;
+}
+.bsm-podium-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  background: linear-gradient(155deg, rgba(14, 28, 40, 0.94), rgba(6, 11, 18, 0.98));
+  border: 1px solid rgba(200, 155, 60, 0.48);
+  border-radius: 5px;
+}
+.bsm-hist-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  background: rgba(8, 16, 26, 0.92);
+  border: 1px solid rgba(72, 114, 132, 0.44);
+  border-radius: 4px;
+  font: 700 12px/1.2 Consolas, monospace;
+  color: #e9f1f5;
+}
+.bsm-hist-list { display: flex; flex-direction: column; gap: 8px; max-height: 54vh; overflow-y: auto; }
+.bsm-hist-card {
+  display: grid;
+  grid-template-columns: minmax(150px, 1.3fr) minmax(120px, 1fr) auto auto;
+  gap: 10px;
+  align-items: center;
+  padding: 9px 12px;
+  background: rgba(9, 17, 27, 0.94);
+  border: 1px solid rgba(72, 114, 132, 0.36);
+  border-left: 4px solid #0ac8b9;
+  border-radius: 4px;
+}
+.bsm-hist-card.win {
+  border-left-color: #0ac8b9;
+  background: linear-gradient(90deg, rgba(10, 200, 185, 0.1), rgba(9, 17, 27, 0.95) 42%);
+}
+.bsm-hist-card.loss {
+  border-left-color: #ff5e5e;
+  background: linear-gradient(90deg, rgba(255, 94, 94, 0.1), rgba(9, 17, 27, 0.95) 42%);
+}
+.bsm-hist-items { display: inline-flex; align-items: center; gap: 3px; }
+.bsm-hist-items .slot {
+  width: 24px;
+  height: 24px;
+  display: inline-grid;
+  place-items: center;
+  background: rgba(5, 10, 16, 0.94);
+  border: 1px solid rgba(72, 114, 132, 0.4);
+  border-radius: 3px;
+}
+.bsm-hist-foot {
+  grid-column: 1 / -1;
+  padding-top: 5px;
+  border-top: 1px solid rgba(72, 114, 132, 0.22);
+  font: 600 10.5px/1.2 Consolas, monospace;
+  color: #8ea3b0;
+}
+.bsm-mast-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.bsm-mast-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
+  gap: 8px;
+  max-height: 52vh;
+  overflow-y: auto;
+}
+.bsm-mast-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  background: rgba(9, 17, 27, 0.94);
+  border: 1px solid rgba(72, 114, 132, 0.38);
+  border-radius: 4px;
+}
+.bsm-mast-card.unplayed { opacity: 0.62; }
+.bsm-mast-bar {
+  height: 6px;
+  background: rgba(4, 8, 14, 0.92);
+  border: 1px solid rgba(72, 114, 132, 0.38);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.bsm-mast-bar > i { display: block; height: 100%; background: linear-gradient(90deg, #0ac8b9, #f0d58a); }
+@media (max-width: 720px) {
+  .bsm-podium { grid-template-columns: 1fr; }
+  .bsm-hist-card { grid-template-columns: 1fr auto; }
+}
+
+/* ======================= Mobile / Touch MOBA Overhaul (Spec 1: Zero-Overlap 844x390 & 390x844) ======================= */
+#bsh-root.bsx-touch .bsx-touchui {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 57;
+}
+#bsh-root.bsx-touch .bsh-scale { display: none !important; }
+#bsh-root.bsx-touch .bsh-top {
+  left: 50%;
+  top: calc(6px + var(--sa-t));
+  min-width: 0;
+  padding: 3px 10px 4px;
+  transform: translateX(-50%);
+}
+#bsh-root.bsx-touch .bsh-kb,
+#bsh-root.bsx-touch .bsh-kr { font-size: 15px; }
+#bsh-root.bsx-touch .bsh-clock { font-size: 14px; }
+#bsh-root.bsx-touch .bsh-epic { font-size: 10.5px; gap: 7px; }
+#bsh-root.bsx-touch .bsh-mmbox {
+  left: calc(8px + var(--sa-l));
+  top: calc(36px + var(--sa-t));
+  right: auto;
+  bottom: auto;
+  width: 116px;
+  height: 116px;
+}
+#bsh-root.bsx-touch .bsh-target {
+  left: calc(132px + var(--sa-l));
+  top: calc(36px + var(--sa-t));
+  width: 168px;
+  padding: 5px 7px;
+  font-size: 11.5px;
+}
+#bsh-root.bsx-touch.bsx-sandbox .bsh-target {
+  left: calc(132px + var(--sa-l));
+  top: calc(96px + var(--sa-t));
+}
+#bsh-root.bsx-touch .bsh-left {
+  left: calc(8px + var(--sa-l));
+  top: calc(158px + var(--sa-t));
+  width: 128px;
+}
+#bsh-root.bsx-touch .bsh-champonly-pill {
+  position: fixed;
+  left: 50%;
+  right: auto;
+  top: calc(54px + var(--sa-t));
+  bottom: auto;
+  transform: translateX(-50%);
+}
+#bsh-root.bsx-touch .bsx-menubtn {
+  position: absolute;
+  top: calc(8px + var(--sa-t));
+  right: calc(10px + var(--sa-r));
+  left: auto;
+  bottom: auto;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  pointer-events: auto;
+}
+#bsh-root.bsx-touch .bsx-chatbtn {
+  position: absolute;
+  top: calc(8px + var(--sa-t));
+  right: calc(58px + var(--sa-r));
+  left: auto;
+  bottom: auto;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  pointer-events: auto;
+}
+#bsh-root.bsx-touch .bsh-feed {
+  top: calc(56px + var(--sa-t));
+  right: calc(70px + var(--sa-r));
+  max-width: 240px;
+}
+#bsh-root.bsx-touch .bsh-feed > div { font-size: 11.5px; }
+
+/* Joystick (bottom-left) */
+#bsh-root.bsx-touch .bsx-joy {
+  position: absolute;
+  left: calc(16px + var(--sa-l));
+  bottom: calc(22px + var(--sa-b));
+  width: 124px;
+  height: 124px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(16, 32, 48, 0.42), rgba(6, 11, 18, 0.72));
+  border: 2px solid rgba(10, 200, 185, 0.42);
+  touch-action: none;
+  pointer-events: auto;
+}
+#bsh-root.bsx-touch .bsx-knob {
+  position: absolute;
+  left: 34px;
+  top: 34px;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 38% 32%, rgba(94, 242, 230, 0.85), rgba(10, 200, 185, 0.56));
+  border: 2px solid #bffbf6;
+  pointer-events: none;
+}
+
+/* Compact Bottom Status Strip (between Joystick and Attack Pad) */
+#bsh-root.bsx-touch .bsh-panel {
+  left: 50%;
+  bottom: calc(8px + var(--sa-b));
+  width: 288px;
+  height: 60px;
+  padding: 5px 8px;
+  grid-template-columns: 48px 1fr;
+  gap: 7px;
+  transform: translateX(-50%);
+}
+#bsh-root.bsx-touch .bsh-stats,
+#bsh-root.bsx-touch .bsh-slots,
+#bsh-root.bsx-touch .bsh-items,
+#bsh-root.bsx-touch .bsh-right { display: none; }
+#bsh-root.bsx-touch .bsh-who { flex-basis: 46px; width: 46px; height: 46px; }
+#bsh-root.bsx-touch .bsh-ring {
+  -webkit-mask: radial-gradient(circle, transparent 18px, #000 19px);
+  mask: radial-gradient(circle, transparent 18px, #000 19px);
+}
+#bsh-root.bsx-touch .bsh-face { inset: 4px; }
+#bsh-root.bsx-touch .bsh-face svg { width: 36px; height: 36px; }
+#bsh-root.bsx-touch .bsh-lv { min-width: 19px; padding: 0 3px; font-size: 10.5px; }
+#bsh-root.bsx-touch .bsh-mid { gap: 4px; justify-content: center; }
+#bsh-root.bsx-touch .bsh-bar { height: 18px; }
+#bsh-root.bsx-touch .bsh-bar > b { font-size: 10.5px; line-height: 16px; }
+#bsh-root.bsx-touch .bsh-bar.mp { height: 13px; }
+#bsh-root.bsx-touch .bsh-bar.mp > b { font-size: 9.5px; line-height: 11px; }
+
+/* Touch Utility Rail (Recall, CCTV Ward, Mastery Emote M, Shop Quick-Access) */
+#bsh-root.bsx-touch .bsx-util {
+  position: absolute;
+  left: 50%;
+  bottom: calc(74px + var(--sa-b));
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+  z-index: 57;
+}
+#bsh-root.bsx-touch .bsx-ubtn {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 6px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  background: linear-gradient(165deg, rgba(16, 31, 44, 0.96), rgba(6, 11, 18, 0.98));
+  border: 1.5px solid rgba(72, 114, 132, 0.65);
+  color: var(--text-main);
+  touch-action: none;
+  pointer-events: auto;
+  overflow: hidden;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.72);
+}
+#bsh-root.bsx-touch .bsx-ubtn .bsx-uk {
+  position: absolute;
+  right: 2px;
+  bottom: 1px;
+  font: 800 8.5px/1 Consolas, monospace;
+  color: var(--text-dim);
+  pointer-events: none;
+}
+#bsh-root.bsx-touch .bsx-ubtn i {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-style: normal;
+  font: 800 11.5px/1 Consolas, monospace;
+  color: #ffffff;
+  text-shadow: 0 0 3px #000;
+  pointer-events: none;
+}
+#bsh-root.bsx-touch .bsx-ubtn.cd { opacity: 0.54; }
+#bsh-root.bsx-touch .bsx-urecall { border-color: rgba(10, 200, 185, 0.68); }
+#bsh-root.bsx-touch .bsx-urecall.is-active {
+  border-color: #0ac8b9;
+  box-shadow: 0 0 12px rgba(10, 200, 185, 0.68), inset 0 0 8px rgba(10, 200, 185, 0.28);
+}
+#bsh-root.bsx-touch .bsx-uward { border-color: rgba(82, 224, 122, 0.62); }
+#bsh-root.bsx-touch .bsx-umastery { border-color: rgba(240, 213, 138, 0.72); }
+#bsh-root.bsx-touch .bsx-ushop {
+  width: 58px;
+  flex-direction: row;
+  gap: 3px;
+  padding: 0 5px;
+  border-color: var(--gold);
+}
+#bsh-root.bsx-touch .bsx-ugold {
+  font: 800 10.5px/1 Consolas, monospace;
+  color: var(--gold-hi);
+  font-variant-numeric: tabular-nums;
+}
+#bsh-root.bsx-touch .bsx-ushop.can-shop {
+  border-color: #52e07a;
+  background: linear-gradient(165deg, rgba(20, 56, 36, 0.96), rgba(8, 22, 16, 0.98));
+  box-shadow: 0 0 12px rgba(82, 224, 122, 0.54);
+}
+
+/* Touch Radial Ping Button (.bsx-tping) & Cancel Readout */
+#bsh-root.bsx-touch .bsx-tping {
+  position: absolute;
+  right: calc(20px + var(--sa-r));
+  bottom: calc(226px + var(--sa-b));
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 0;
+  background: radial-gradient(circle at 50% 30%, rgba(14, 38, 56, 0.96), rgba(6, 12, 20, 0.98));
+  border: 1.5px solid #38bdf8;
+  color: #e0f2fe;
+  touch-action: none;
+  pointer-events: auto;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.74), 0 0 10px rgba(56, 189, 248, 0.25);
+}
+#bsh-root.bsx-touch .bsx-tping .ic { display: inline-flex; line-height: 0; }
+#bsh-root.bsx-touch .bsx-tping .bsx-mlbl { font: 800 7.5px/1 Consolas, monospace; letter-spacing: 0.05em; color: #bae6fd; }
+#bsh-root.bsx-touch .bsx-tping.is-drag {
+  border-color: #7dd3fc;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.5), 0 0 16px rgba(56, 189, 248, 0.55);
+}
+#bsh-root.bsx-touch .bsx-tping.is-cancel {
+  border-color: #ff5e5e;
+  background: radial-gradient(circle at 50% 30%, rgba(112, 20, 30, 0.96), rgba(34, 8, 12, 0.98));
+}
+#bsh-root .bsx-tping-cancel {
+  position: fixed;
+  left: 50%;
+  top: calc(56px + var(--sa-t));
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 12px;
+  font: 800 11px/1 Consolas, monospace;
+  letter-spacing: 0.09em;
+  color: #ffc2c2;
+  background: rgba(44, 10, 16, 0.95);
+  border: 1.5px solid #ff5e5e;
+  border-radius: 4px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.78);
+  pointer-events: none;
+  z-index: 98;
+}
+
+/* Wild Rift / AoV 3-Button Touch Attack Cluster + Ability Arc (.bsx-pad) */
+#bsh-root.bsx-touch .bsx-pad {
+  position: absolute;
+  right: calc(12px + var(--sa-r));
+  bottom: calc(10px + var(--sa-b));
+  width: 242px;
+  height: 208px;
+  pointer-events: none;
+}
+#bsh-root.bsx-touch .bsx-abtn {
+  position: absolute;
+  border-radius: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 0;
+  border: 2px solid rgba(200, 155, 60, 0.72);
+  background: radial-gradient(circle at 50% 30%, rgba(18, 36, 52, 0.95), rgba(6, 11, 18, 0.98));
+  color: #f1f6f9;
+  touch-action: none;
+  pointer-events: auto;
+  overflow: hidden;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.76);
+}
+#bsh-root.bsx-touch .bsx-abtn .ic { display: inline-flex; align-items: center; justify-content: center; line-height: 0; }
+#bsh-root.bsx-touch .bsx-abtn .kl {
+  position: absolute;
+  right: 5px;
+  bottom: 2px;
+  font: 800 9px/1 Consolas, monospace;
+  color: var(--gold-hi);
+  text-shadow: 0 1px 2px #000;
+  pointer-events: none;
+}
+#bsh-root.bsx-touch .bsx-abtn .bsx-mlbl {
+  font: 800 7.5px/1 Consolas, monospace;
+  letter-spacing: 0.04em;
+  color: #dce8f2;
+  text-shadow: 0 1px 2px #000;
+  pointer-events: none;
+}
+#bsh-root.bsx-touch .bsx-abtn i {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-style: normal;
+  font: 800 15px/1 Consolas, monospace;
+  color: #ffffff;
+  text-shadow: 0 0 4px #000, 0 1px 3px #000;
+  pointer-events: none;
+}
+#bsh-root.bsx-touch .bsx-abtn.cd { opacity: 0.54; filter: saturate(0.55); }
+#bsh-root.bsx-touch .bsx-atk {
+  width: 72px;
+  height: 72px;
+  right: 12px;
+  bottom: 12px;
+  border-color: #ff6b6b;
+  background: radial-gradient(circle at 50% 30%, rgba(140, 28, 36, 0.95), rgba(48, 10, 14, 0.97));
+}
+#bsh-root.bsx-touch .bsx-tchamp {
+  width: 42px;
+  height: 42px;
+  right: 92px;
+  bottom: 0;
+  border-color: rgba(255, 118, 118, 0.72);
+}
+#bsh-root.bsx-touch .bsx-tchamp.is-on {
+  border-color: #ff5e5e;
+  background: radial-gradient(circle at 50% 35%, rgba(176, 26, 40, 0.96), rgba(102, 12, 22, 0.98));
+  box-shadow: 0 0 0 2px rgba(255, 94, 94, 0.55), 0 0 16px rgba(255, 94, 94, 0.65);
+}
+#bsh-root.bsx-touch .bsx-tchamp.is-on .bsx-mlbl { color: #ffe2e2; }
+#bsh-root.bsx-touch .bsx-tobj {
+  width: 42px;
+  height: 42px;
+  right: 0;
+  bottom: 92px;
+  border-color: rgba(126, 217, 87, 0.72);
+}
+#bsh-root.bsx-touch .bsx-tobj.is-struct {
+  border-color: #f5b841;
+  background: radial-gradient(circle at 50% 35%, rgba(92, 62, 14, 0.95), rgba(34, 22, 6, 0.97));
+  box-shadow: 0 0 12px rgba(245, 184, 65, 0.45);
+}
+#bsh-root.bsx-touch .bsx-tobj.is-struct .bsx-mlbl { color: #fde68a; }
+#bsh-root.bsx-touch .bsx-s { width: 52px; height: 52px; }
+#bsh-root.bsx-touch .bsx-q { right: 146px; bottom: 14px; }
+#bsh-root.bsx-touch .bsx-w { right: 132px; bottom: 76px; }
+#bsh-root.bsx-touch .bsx-e { right: 90px; bottom: 128px; }
+#bsh-root.bsx-touch .bsx-r { width: 54px; height: 54px; right: 26px; bottom: 150px; border-color: var(--gold-hi); }
+#bsh-root.bsx-touch .bsx-sp { width: 42px; height: 42px; }
+#bsh-root.bsx-touch .bsx-d { right: 196px; bottom: 78px; border-color: #ffd23f; }
+#bsh-root.bsx-touch .bsx-f { right: 164px; bottom: 132px; border-color: #7ed957; }
+#bsh-root.bsx-touch .bsx-sp .chg {
+  position: absolute;
+  top: 2px;
+  right: 5px;
+  font: 800 9.5px/1 Consolas, monospace;
+  color: var(--gold-hi);
+  text-shadow: 0 1px 2px #000;
+}
+
+/* Touch Quick-Buy & Item Queue Positioning (zero overlap with joystick & pad) */
+#bsh-root.bsx-touch .bsx-qbar,
+#bsh-root.bsx-touch .bsx-qbar.lolq-only {
+  left: calc(148px + var(--sa-l));
+  bottom: calc(122px + var(--sa-b));
+  transform: none;
+  max-width: calc(100vw - 418px);
+  padding: 4px 5px;
+  gap: 5px;
+  border-radius: 5px;
+  animation: none;
+}
+#bsh-root.bsx-touch .bsx-qopen { display: none !important; }
+#bsh-root.bsx-touch .bsx-qcard { min-height: 44px; min-width: 110px; max-width: 148px; padding: 3px 7px 3px 4px; gap: 6px; }
+#bsh-root.bsx-touch .bsx-lolq { min-height: 48px; }
+#bsh-root.bsx-touch .bsh-ccrow { bottom: calc(180px + var(--sa-b)); }
+#bsh-root.bsx-touch .bsh-kit { bottom: calc(218px + var(--sa-b)); }
+#bsh-root.bsx-touch .bsh-recall { bottom: calc(184px + var(--sa-b)); }
+#bsh-root.bsx-touch .bsh-toasts { bottom: calc(228px + var(--sa-b)); }
+#bsh-root.bsx-touch .bsh-chat { left: calc(148px + var(--sa-l)); bottom: calc(178px + var(--sa-b)); width: min(260px, 34vw); }
+
+/* Mobile Portrait (390x844, <= 520px): strict zero-overlap geometry + >= 40px tap targets */
+@media (max-width: 520px) {
+  #bsh-root.bsx-touch .bsx-menubtn { top: calc(8px + var(--sa-t)); right: calc(8px + var(--sa-r)); }
+  #bsh-root.bsx-touch .bsx-chatbtn { top: calc(8px + var(--sa-t)); right: calc(56px + var(--sa-r)); }
+  #bsh-root.bsx-touch .bsh-top { left: 50%; top: calc(54px + var(--sa-t)); transform: translateX(-50%); }
+  #bsh-root.bsx-touch .bsh-mmbox { left: calc(8px + var(--sa-l)); top: calc(102px + var(--sa-t)); width: 104px; height: 104px; }
+  #bsh-root.bsx-touch .bsh-target { left: calc(118px + var(--sa-l)); top: calc(102px + var(--sa-t)); width: 158px; }
+  #bsh-root.bsx-touch .bsh-feed { right: calc(8px + var(--sa-r)); top: calc(212px + var(--sa-t)); max-width: 210px; }
+  #bsh-root.bsx-touch .bsh-left { left: calc(8px + var(--sa-l)); top: calc(212px + var(--sa-t)); width: 156px; }
+  #bsh-root.bsx-touch .bsx-qbar,
+  #bsh-root.bsx-touch .bsx-qbar.lolq-only {
+    left: 50%;
+    bottom: calc(348px + var(--sa-b));
+    transform: translateX(-50%);
+    max-width: calc(100vw - 16px);
+  }
+  #bsh-root.bsx-touch .bsx-util {
+    left: calc(8px + var(--sa-l));
+    bottom: calc(292px + var(--sa-b));
+    transform: none;
+  }
+  #bsh-root.bsx-touch .bsh-champonly-pill {
+    position: fixed;
+    left: 266px;
+    bottom: calc(300px + var(--sa-b));
+    top: auto;
+    transform: translateX(-50%);
+  }
+  #bsh-root.bsx-touch .bsx-tping { right: calc(10px + var(--sa-r)); bottom: calc(290px + var(--sa-b)); }
+  #bsh-root.bsx-touch .bsx-joy {
+    left: calc(10px + var(--sa-l));
+    bottom: calc(86px + var(--sa-b));
+    width: 112px;
+    height: 112px;
+  }
+  #bsh-root.bsx-touch .bsx-knob { left: 30px; top: 30px; width: 52px; height: 52px; }
+  #bsh-root.bsx-touch .bsx-pad {
+    right: calc(8px + var(--sa-r));
+    bottom: calc(86px + var(--sa-b));
+    transform: scale(0.92);
+    transform-origin: 100% 100%;
+  }
+  #bsh-root.bsx-touch .bsx-tchamp,
+  #bsh-root.bsx-touch .bsx-tobj,
+  #bsh-root.bsx-touch .bsx-d,
+  #bsh-root.bsx-touch .bsx-f {
+    width: 44px;
+    height: 44px;
+  }
+  #bsh-root.bsx-touch .bsh-panel {
+    left: 50%;
+    bottom: calc(20px + var(--sa-b));
+    width: calc(100vw - 20px);
+    height: 56px;
+    transform: translateX(-50%);
+  }
+  #bsh-root.bsx-touch .bsh-chat { left: calc(10px + var(--sa-l)); bottom: calc(406px + var(--sa-b)); width: calc(100vw - 20px); }
+  #bsh-root.bsx-touch .bsh-ccrow { bottom: calc(408px + var(--sa-b)); }
+  #bsh-root.bsx-touch .bsh-kit { bottom: calc(448px + var(--sa-b)); }
+  #bsh-root.bsx-touch .bsh-recall { bottom: calc(412px + var(--sa-b)); }
+  #bsh-root.bsx-touch .bsh-toasts { bottom: calc(460px + var(--sa-b)); }
+}
+
 /* ======================= Low-FX / Mobile GPU Fast Path ======================= */
 body.bs-low-fx #bsh-root,
 body.bs-low-fx #bsh-root *,

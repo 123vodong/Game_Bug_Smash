@@ -149,13 +149,13 @@ export const ATK_PROJ_SPEED = 1500;
 // longest champion range (500) + ~40 or ranged champions siege for free.
 export const TOWER = {
   range: 600, atkMs: 1000, dmgChamp: 155, dmgChampByTier: { 1: 155, 2: 195, 3: 260 }, dmgChampRampPct: 0.25, // +25 % per consecutive hit on the same champ
-  dmgMinionPctMaxHp: 0.28, armor: 40,
+  dmgMinionPctMaxHp: 0.28, dmgSiegeBotPctMaxHp: 0.10, armor: 40,
   hp: { 1: 2100, 2: 2500, 3: 2900 },  // tier 1 outer, 2 inner, 3 high-ground core firewall
   tier3RespawnMs: 180000,             // Tier-3 Core Firewalls rebuild 3 minutes after destruction
 };
 export const CORE = {
   hp: 5000, armor: 30,
-  range: 640, atkMs: 950, dmgChamp: 300, dmgChampRampPct: 0.25, dmgMinionPctMaxHp: 0.32,
+  range: 640, atkMs: 950, dmgChamp: 300, dmgChampRampPct: 0.25, dmgMinionPctMaxHp: 0.32, dmgSiegeBotPctMaxHp: 0.10,
 };
 // Structure damage taken without allied minions nearby is reduced ("backdoor" guard).
 export const BACKDOOR_RADIUS = 700;
@@ -164,6 +164,26 @@ export const BACKDOOR_DAMAGE_MUL = 0.4;
 // damage and the backdoor guard is off (bots-only sims had 45-min stalemates at an open core).
 export const CRUNCH_MS = 30 * 60000;
 export const CRUNCH_STRUCT_MUL = 2;
+
+// -- Outer Turret Plating ("Firewall Plating", 0:00-10:00) --
+export const TURRET_PLATES = 5;
+export const TURRET_PLATE_END_MS = 600000;        // 10:00 match time
+export const TURRET_PLATE_GOLD = 125;             // local gold split per broken plate
+export const TURRET_PLATE_SHARE_RADIUS = 1200;    // px around tower for local gold share
+export const TURRET_PLATE_RESIST_PER_LOST = 25;   // bonus armor per broken plate until 10:00
+
+/**
+ * Remaining Firewall Plates (0..TURRET_PLATES) for a structure at matchMs.
+ * Pure deterministic function of existing TeamStructure fields (zero schema changes).
+ */
+export function turretPlatesRemaining(struct, matchMs) {
+  if (!struct || !struct.alive || struct.kind !== 'tower' || struct.tier !== 1) return 0;
+  if ((matchMs || 0) >= TURRET_PLATE_END_MS) return 0;
+  const maxHp = Math.max(1, struct.maxHp || TOWER.hp[1]);
+  const hp = Math.max(0, struct.hp || 0);
+  if (hp <= 0) return 0;
+  return Math.min(TURRET_PLATES, Math.ceil((hp / maxHp) * TURRET_PLATES));
+}
 
 // ── Jungle ("legacy code" zones) + river objectives ──
 // v2: each camp size has a list of `variants`; a camp picks one by its map id
@@ -182,18 +202,120 @@ export const CAMPS = {
 };
 export const CAMP_LEASH_RADIUS = 620;       // monsters reset if pulled further than this
 export const EPICS = {
-  golden: {  // the CEO's golden bug — pure economy objective
+  golden: {
     sprite: 'bug-ladybug', tint: 0xffd700, hp: 2600, dmg: 40, atkMs: 1300, size: 80,
     firstSpawnMs: 180000, respawnMs: 180000, teamGold: 200, xp: 300,
-    title: "✨ THE CEO'S GOLDEN BUG", reward: '+200 gold for the whole team',
+    pit: 'golden',
+    title: "THE CEO'S GOLDEN BUG",
+    reward: '+200 team gold + 1 Sprint Stack (4 = Release Soul)',
   },
-  deadline: { // THE DEADLINE — pure siege / wave objective (no champion PvP combat amp)
+  herald: {
+    sprite: 'bot-ci-runner', tint: 0xff9800, hp: 3600, dmg: 78, atkMs: 1550, size: 112,
+    firstSpawnMs: 360000,    // 6:00 match time
+    despawnMs: 780000,       // 13:00 hard handover window to THE DEADLINE
+    combatGraceMs: 15000,    // max 15s grace (13:15 hard cutoff) if actively engaged at 13:00
+    respawnMs: 0,            // single-spawn objective per match
+    teamGold: 150, xp: 350,
+    pit: 'deadline',         // shares upper river pit { x: 1995, y: 1645 }
+    title: 'CI RUNNER',
+    reward: '+150 team gold + deploys CI Runner Siege Bot in nearest lane',
+  },
+  deadline: {
     sprite: 'boss-deadline', hp: 4500, dmg: 110, atkMs: 1700, size: 150,
-    firstSpawnMs: 360000, respawnMs: 240000, teamGold: 100, xp: 400,
+    firstSpawnMs: 780000,    // 13:00 match time (replaces CI Runner in upper pit)
+    respawnMs: 240000, teamGold: 100, xp: 400,
+    pit: 'deadline',
     buff: { id: 'deadline', ms: 90000, structDmgPct: 0.2, minionBuffPct: 0.4 },
-    title: '⏰ THE DEADLINE', reward: '+20% structure dmg + empowered waves for 90s',
+    title: 'THE DEADLINE',
+    reward: '+20% structure dmg + empowered waves for 90s',
   },
 };
+
+export const CI_BOT = {
+  sprite: 'bot-ci-runner',
+  name: 'CI Runner Siege Bot',
+  hp: 2600,                   // scaled by campScaleAt(matchMs, true).hpMul at deploy time
+  armor: 25,
+  dmg: 95,                    // standard melee hit damage vs minions / champs / structures
+  atkMs: 1600,
+  range: 100,
+  speed: 195,
+  radius: 42,
+  size: 108,
+  gold: 100,                  // kill bounty for enemy champion who destroys the Siege Bot
+  xp: 150,
+  chargeRange: 420,           // triggers ramming charge when vulnerable enemy tower is < 420 px
+  chargeWindupMs: 700,        // telegraph lock before dashing
+  chargeDashSpeed: 780,       // px/s dash into tower
+  chargeCdMs: 4500,           // cooldown between charges
+  slamBaseDmg: 450,           // true damage base on tower slam
+  slamTowerMaxHpPct: 0.18,    // + 18% of target tower's maxHp (true damage, ignores backdoor guard)
+  slamSelfHpCostPct: 0.40,    // Siege Bot loses 40% of its own maxHp per slam (caps at 2 slams)
+  slamSplashRadius: 220,      // enemy champions inside 220 px of tower impact take splash + knockback
+  slamSplashDmg: 120,
+  slamKnockbackPx: 220,
+};
+
+// -- Golden Bug Sprint Stacks & Release Soul --
+export const SPRINT_MAX_STACKS = 4;
+export const SPRINT_TIERS = [
+  { stack: 1, id: 'build_speed',     name: 'Build Speed',     short: '+4% AS / +4% CDR',      asPct: 0.04, hastePct: 0.04 },
+  { stack: 2, id: 'cloud_scale',     name: 'Cloud Scale',     short: '+5% AD / +5% AP',       adPct: 0.05, apPct: 0.05 },
+  { stack: 3, id: 'firewall_harden', name: 'Firewall Harden', short: '+6% Armor / +6% MR',    armorPct: 0.06, mrPct: 0.06 },
+  { stack: 4, id: 'hotfix_regen',    name: 'Hotfix Regen',    short: '+1.2% Max HP / 5s OOC', oocHpRegenPer5s: 0.012 },
+];
+export const RELEASE_SOUL = {
+  stacksRequired: 4,
+  id: 'releaseSoul',
+  name: 'Release Soul',
+  cdMs: 4000,
+  baseDmg: 65,
+  perLevel: 8,
+  adRatio: 0.18,
+  apRatio: 0.22,
+  msPct: 0.15,
+  msDurMs: 1500,
+  desc: 'Every 4s, damaging an enemy champion deals adaptive burst damage and grants +15% Move Speed for 1.5s.',
+};
+
+/**
+ * Cumulative stat bonuses for a team's Golden Bug sprint stack count (0..4).
+ * Pure helper shared by TeamRoom, OfflineSim, and HUD tooltips.
+ */
+export function sprintBonusesFor(stacks) {
+  const n = Math.max(0, Math.min(SPRINT_MAX_STACKS, Math.floor(stacks || 0)));
+  const out = { stacks: n, asPct: 0, hastePct: 0, adPct: 0, apPct: 0, armorPct: 0, mrPct: 0, oocHpRegenPerSec: 0, hasSoul: n >= RELEASE_SOUL.stacksRequired };
+  for (let i = 0; i < n; i++) {
+    const t = SPRINT_TIERS[i];
+    if (t.asPct) out.asPct += t.asPct;
+    if (t.hastePct) out.hastePct += t.hastePct;
+    if (t.adPct) out.adPct += t.adPct;
+    if (t.apPct) out.apPct += t.apPct;
+    if (t.armorPct) out.armorPct += t.armorPct;
+    if (t.mrPct) out.mrPct += t.mrPct;
+    if (t.oocHpRegenPer5s) out.oocHpRegenPerSec += t.oocHpRegenPer5s / 5; // 0.0024 maxHp/s
+  }
+  return out;
+}
+
+/** Safe parser for TeamState.objectivesJson (used by 3D/2D HUD and world/epics.js). */
+export function parseObjectivesState(state) {
+  const raw = typeof state === 'string' ? state : (state && state.objectivesJson);
+  if (!raw) return { b: 0, r: 0, heraldAt: 0, heraldUp: false, heraldDone: false };
+  try {
+    const o = JSON.parse(raw);
+    if (!o || typeof o !== 'object') return { b: 0, r: 0, heraldAt: 0, heraldUp: false, heraldDone: false };
+    return {
+      b: Math.max(0, Math.min(SPRINT_MAX_STACKS, o.b | 0)),
+      r: Math.max(0, Math.min(SPRINT_MAX_STACKS, o.r | 0)),
+      heraldAt: Number(o.heraldAt) || 0,
+      heraldUp: Boolean(o.heraldUp),
+      heraldDone: Boolean(o.heraldDone),
+    };
+  } catch {
+    return { b: 0, r: 0, heraldAt: 0, heraldUp: false, heraldDone: false };
+  }
+}
 
 /** Camp variant for a camp id from map.js CAMPS (e.g. 'blue_bj_small'): top-jungle
  *  camps (tj_*) use variant 0 (robots), bot-jungle camps (bj_*) variant 1 (bugs).
@@ -279,4 +401,89 @@ export function cooldownMs(baseSec, hastePct) {
 export function skillCooldownMs(baseSec, totalHastePct, rank = 1) {
   const rankMul = Math.max(0.65, 1 - Math.max(0, (rank || 1) - 1) * 0.06);
   return Math.round(cooldownMs(baseSec, totalHastePct) * rankMul);
+}
+
+// -- Draft / Ban-Pick, Role Preferences & Mastery Emotes --
+export const DRAFT_MODES = ['blind', 'draft'];
+export const DEFAULT_DRAFT_MODE = 'blind';
+export const BAN_MS = 20000;                  // 20 s simultaneous ban phase
+export const BAN_SLOTS_PER_TEAM = 3;          // up to 3 bans per team (max 6 unique)
+export const BAN_BOT_ACT_MS = [1200, 3800];   // bot ban lock stagger window
+export const BAN_ALL_LOCKED_MS = 1500;        // fast advance once all ban slots lock
+export const ROLE_TAGS = ['top', 'jg', 'mid', 'bot', 'sup'];
+
+// High-threat popular champion pool used by bots during Ban Phase (verified in shared/moba/champions.js).
+export const DRAFT_HIGH_THREAT_BANS = [
+  'zero', 'pixel', 'oncall', 'tester', 'dev', 'ops',
+  'sprint', 'cache', 'lex', 'closer', 'router', 'viral',
+];
+
+// Mastery emote rules (shared by TeamRoom, OfflineSim, and clients).
+export const EMOTE_KINDS = ['mastery'];
+export const EMOTE_COOLDOWN_MS = 4000;
+export const EMOTE_DURATION_MS = 2200;
+
+export function isDraftMode(m) { return m === 'blind' || m === 'draft'; }
+export function normalizeDraftMode(m) { return m === 'draft' ? 'draft' : DEFAULT_DRAFT_MODE; }
+
+/** Normalize short or long lane/role inputs into canonical wire tag: 'top'|'jg'|'mid'|'bot'|'sup'|''. */
+export function normalizeRoleTag(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'top') return 'top';
+  if (s === 'jg' || s === 'jgl' || s === 'jungle') return 'jg';
+  if (s === 'mid' || s === 'middle') return 'mid';
+  if (s === 'bot' || s === 'adc' || s === 'bottom') return 'bot';
+  if (s === 'sup' || s === 'supp' || s === 'support') return 'sup';
+  return '';
+}
+
+/** Map wire tag -> champions.js / MobaBots lane key ('top'|'jungle'|'mid'|'bot'|'support'|''). */
+export function roleTagToLane(tag) {
+  const n = normalizeRoleTag(tag);
+  if (n === 'jg') return 'jungle';
+  if (n === 'sup') return 'support';
+  return n;
+}
+
+/** Map champions.js / MobaBots lane key -> wire tag ('top'|'jg'|'mid'|'bot'|'sup'|''). */
+export function laneToRoleTag(lane) {
+  return normalizeRoleTag(lane);
+}
+
+/** Safe parser for TeamState.draftJson (accepts raw JSON string or state object). */
+export function parseDraftJson(raw) {
+  const empty = { banEndsAt: 0, banSeats: { blue: [], red: [] }, banned: [], roles: {} };
+  const str = typeof raw === 'string' ? raw : (raw && typeof raw.draftJson === 'string' ? raw.draftJson : '');
+  if (!str) return empty;
+  try {
+    const o = JSON.parse(str);
+    if (!o || typeof o !== 'object') return empty;
+    const normSeats = (arr) => (Array.isArray(arr)
+      ? arr.filter((s) => s && typeof s === 'object').map((s) => ({
+        sid: String(s.sid || ''),
+        name: String(s.name || ''),
+        isBot: Boolean(s.isBot),
+        champ: String(s.champ || ''),
+        locked: Boolean(s.locked),
+      }))
+      : []);
+    const roles = {};
+    if (o.roles && typeof o.roles === 'object') {
+      for (const [k, v] of Object.entries(o.roles)) {
+        const tag = normalizeRoleTag(v);
+        if (k && tag) roles[k] = tag;
+      }
+    }
+    return {
+      banEndsAt: Number(o.banEndsAt) || 0,
+      banSeats: {
+        blue: normSeats(o.banSeats?.blue),
+        red: normSeats(o.banSeats?.red),
+      },
+      banned: Array.isArray(o.banned) ? o.banned.map((x) => String(x || '')).filter(Boolean) : [],
+      roles,
+    };
+  } catch {
+    return empty;
+  }
 }

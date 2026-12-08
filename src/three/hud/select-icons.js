@@ -3,7 +3,7 @@
 // Author: Duke Nguyen <duc.nguyen@onethesis.com>
 
 import { CHAMPIONS } from '../../../shared/moba/champions.js';
-import { SPELLS } from '../../../shared/moba/spells.js';
+import { spellIconRichHtml } from './augment-spell-icons.js';
 
 function toHexColor(num, fallback = '#0ac8b9') {
   if (!Number.isFinite(num)) return fallback;
@@ -121,6 +121,8 @@ export const UI_ICONS = {
   range: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="5.6" stroke="currentColor" stroke-width="1.7"/><circle cx="10" cy="10" r="1.6" fill="currentColor"/><line x1="10" y1="2.2" x2="10" y2="5.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><line x1="10" y1="14.8" x2="10" y2="17.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><line x1="2.2" y1="10" x2="5.2" y2="10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><line x1="14.8" y1="10" x2="17.8" y2="10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
 
   speed: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><path d="M4.2 13.8A6.6 6.6 0 1 1 15.8 13.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M10 11.6L13.8 7.8" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="10" cy="12" r="1.4" fill="currentColor"/></svg>',
+
+  banSlash: '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7.2" stroke="currentColor" stroke-width="1.9"/><line x1="4.8" y1="15.2" x2="15.2" y2="4.8" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>',
 };
 
 // Unique 2-letter geometric monograms for all 36 champions.
@@ -171,14 +173,10 @@ export function champCrestSvg(champId, size = 44) {
 }
 
 /**
- * Returns a crisp inline SVG summoner spell icon wrapped with the spell's accent color.
+ * Returns a full-color painted inline SVG summoner spell card scaled cleanly to `size`.
  */
 export function spellIconHtml(spellId, size = 24) {
-  const s = Math.max(12, Math.round(Number(size) || 24));
-  const sp = spellId && SPELLS[spellId] ? SPELLS[spellId] : null;
-  const col = sp ? toHexColor(sp.color, '#ffe066') : '#ffe066';
-  const raw = SPELL_ICONS[spellId] || SPELL_ICONS.flash;
-  return `<span class="bs-sp-ic" style="--sp-col:${col};display:inline-flex;align-items:center;justify-content:center;width:${s}px;height:${s}px;color:${col};line-height:0;flex-shrink:0">${resizeSvg(raw, s)}</span>`;
+  return spellIconRichHtml(spellId, size);
 }
 
 /**
@@ -186,6 +184,126 @@ export function spellIconHtml(spellId, size = 24) {
  */
 export function laneIconHtml(lane, size = 15) {
   const s = Math.max(10, Math.round(Number(size) || 15));
-  const key = lane && Object.hasOwn(LANE_ICONS, lane) ? lane : 'all';
+  const norm = lane === 'jg' ? 'jungle' : lane === 'sup' ? 'support' : lane;
+  const key = norm && Object.hasOwn(LANE_ICONS, norm) ? norm : 'all';
   return resizeSvg(LANE_ICONS[key], s);
+}
+
+const ROLE_META = {
+  top: { lane: 'top', label: 'TOP', color: '#f59e0b' },
+  jg: { lane: 'jungle', label: 'JG', color: '#22c55e' },
+  mid: { lane: 'mid', label: 'MID', color: '#a855f7' },
+  bot: { lane: 'bot', label: 'BOT', color: '#38bdf8' },
+  sup: { lane: 'support', label: 'SUP', color: '#f472b6' },
+};
+
+function normRoleKey(role) {
+  const r = String(role || '').trim().toLowerCase();
+  if (r === 'top') return 'top';
+  if (r === 'jg' || r === 'jgl' || r === 'jungle') return 'jg';
+  if (r === 'mid' || r === 'middle') return 'mid';
+  if (r === 'bot' || r === 'adc' || r === 'bottom') return 'bot';
+  if (r === 'sup' || r === 'supp' || r === 'support') return 'sup';
+  return '';
+}
+
+/**
+ * Returns a crisp Cyber-IDE vector lane icon badge for 'top' | 'jg' | 'mid' | 'bot' | 'sup'
+ * using currentColor so callers control tint seamlessly. Zero raw emojis.
+ */
+export function roleIconHtml(role, size = 14) {
+  const s = Math.max(10, Math.round(Number(size) || 14));
+  const key = normRoleKey(role);
+  const laneKey = key ? ROLE_META[key].lane : 'all';
+  const svg = resizeSvg(LANE_ICONS[laneKey], s);
+  return `<span class="bsi bs-role-ic" data-role="${key || 'all'}" style="display:inline-flex;align-items:center;justify-content:center;width:${s}px;height:${s}px;line-height:0;flex-shrink:0">${svg}</span>`;
+}
+
+/**
+ * Returns a lane-colored role pill badge combining roleIconHtml with optional short label.
+ */
+export function roleBadgeHtml(roleTag, { size = 14, compact = false } = {}) {
+  const key = normRoleKey(roleTag);
+  if (!key) return '';
+  const meta = ROLE_META[key];
+  return `<span class="bs-role-badge" data-role="${key}" title="${meta.label}" style="display:inline-flex;align-items:center;gap:3px;color:${meta.color};font:800 10px/1 Consolas,monospace;letter-spacing:0.06em;flex-shrink:0">${roleIconHtml(key, size)}${compact ? '' : `<span>${meta.label}</span>`}</span>`;
+}
+
+const MASTERY_ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII'];
+const MASTERY_PALETTES = [
+  // Lv 1: Intern (bronze)
+  { outer: '#52341a', rim: '#b07d4f', hi: '#dfa976', core: '#19120c', facet: '#b07d4f', text: '#f6e4d0', pip: '#d9a473', wing: '', wingIn: '', crown: '', star: '' },
+  // Lv 2: Junior Dev (forged bronze)
+  { outer: '#613f1e', rim: '#c99c6b', hi: '#f1d4a7', core: '#1d150e', facet: '#c99c6b', text: '#fff0db', pip: '#f0c792', wing: '', wingIn: '', crown: '', star: '' },
+  // Lv 3: Mid-Level (silver)
+  { outer: '#475569', rim: '#cbd5e1', hi: '#f8fafc', core: '#0f1a26', facet: '#94a3b8', text: '#f8fafc', pip: '#e2e8f0', wing: '', wingIn: '', crown: '', star: '' },
+  // Lv 4: Senior Dev (cyan-gold)
+  { outer: '#7a5916', rim: '#d4aa4f', hi: '#f7df94', core: '#092029', facet: '#0ac8b9', text: '#ecfeff', pip: '#5ef2e6', wing: '#d4aa4f', wingIn: '#0ac8b9', crown: '', star: '' },
+  // Lv 5: Staff Eng (forged gold-cyan)
+  { outer: '#8c6010', rim: '#f5b841', hi: '#fff1b8', core: '#0b2530', facet: '#22d3ee', text: '#fffbeb', pip: '#fde047', wing: '#f5b841', wingIn: '#5ef2e6', crown: '', star: '' },
+  // Lv 6: Principal (amethyst-gold)
+  { outer: '#6b1d7d', rim: '#d946ef', hi: '#ffe394', core: '#1d0c2d', facet: '#f5b841', text: '#fff5d6', pip: '#f0abfc', wing: '#d946ef', wingIn: '#ffe394', crown: '#ffe394', star: '' },
+  // Lv 7: Distinguished Architect (prismatic magenta-gold)
+  { outer: '#7e166c', rim: '#ff3ef2', hi: '#ffe394', core: '#190a2a', facet: '#5ef2e6', text: '#ffffff', pip: '#ffe394', wing: '#ff3ef2', wingIn: '#5ef2e6', crown: '#ffe394', star: '#5ef2e6' },
+];
+
+/**
+ * Generates a self-contained vector SVG Champion Mastery crest for levels 1..7.
+ * Uses clean layered fills/strokes with zero <filter> tags, zero shared <defs> IDs,
+ * and zero raw Unicode emojis so unlimited crests render safely anywhere in the DOM.
+ */
+export function masteryCrestSvg(level = 1, size = 24) {
+  const lv = Math.max(1, Math.min(7, Math.floor(Number(level) || 1)));
+  const s = Math.max(12, Math.round(Number(size) || 24));
+  const p = MASTERY_PALETTES[lv - 1];
+  const roman = MASTERY_ROMAN[lv - 1];
+
+  let wings = '';
+  if (lv >= 4) {
+    wings = `<polygon points="13,22 2.5,16.5 6.8,30.5 3.5,38 13,36" fill="${p.outer}" stroke="${p.wing}" stroke-width="1.6" stroke-linejoin="round"/>`
+      + `<polygon points="51,22 61.5,16.5 57.2,30.5 60.5,38 51,36" fill="${p.outer}" stroke="${p.wing}" stroke-width="1.6" stroke-linejoin="round"/>`
+      + `<path d="M11.8 25.4L5.6 22.2L8.4 30.8M52.2 25.4L58.4 22.2L55.6 30.8" stroke="${p.wingIn}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>`;
+    if (lv >= 6) {
+      wings += `<polygon points="12.5,36.8 5,42.5 11.2,44.2 15.6,41.6" fill="${p.hi}" fill-opacity="0.88" stroke="${p.outer}" stroke-width="1.1" stroke-linejoin="round"/>`
+        + `<polygon points="51.5,36.8 59,42.5 52.8,44.2 48.4,41.6" fill="${p.hi}" fill-opacity="0.88" stroke="${p.outer}" stroke-width="1.1" stroke-linejoin="round"/>`;
+    }
+  }
+
+  let crown = '';
+  if (lv >= 6) {
+    crown = `<polygon points="22.5,11.6 25.8,4.6 32,9.2 38.2,4.6 41.5,11.6" fill="${p.crown}" stroke="${p.outer}" stroke-width="1.4" stroke-linejoin="round"/>`;
+    if (lv >= 7) {
+      crown += `<polygon points="32,1.6 35.2,5.6 32,9.4 28.8,5.6" fill="${p.star}" stroke="#ffffff" stroke-width="0.9" stroke-linejoin="round"/>`;
+    }
+  }
+
+  const fontSize = roman.length >= 3 ? 13.5 : (roman.length === 2 ? 15.5 : 17);
+  const pipCount = lv;
+  const pipSpan = (pipCount - 1) * 5.2;
+  let pips = '';
+  for (let i = 0; i < pipCount; i++) {
+    const px = +(32 - pipSpan / 2 + i * 5.2).toFixed(1);
+    const py = +(49.4 + Math.abs(px - 32) * 0.14).toFixed(1);
+    pips += `<polygon points="${px},${py - 2.1} ${px + 1.8},${py} ${px},${py + 2.1} ${px - 1.8},${py}" fill="${p.pip}" stroke="#060b12" stroke-width="0.65"/>`;
+  }
+
+  const innerRing = lv >= 6
+    ? `<polygon points="32,10.2 50.8,21 50.8,43 32,53.8 13.2,43 13.2,21" fill="none" stroke="${p.hi}" stroke-width="1.35" opacity="0.9"/>`
+    : '';
+  const archStar = lv >= 7
+    ? `<polygon points="32,15.5 34.4,19 32,22.5 29.6,19" fill="${p.star}" opacity="0.92"/>`
+    : '';
+
+  return `<svg viewBox="0 0 64 64" width="${s}" height="${s}" fill="none" aria-hidden="true" style="display:block;flex-shrink:0">`
+    + wings
+    + crown
+    + `<polygon points="32,7.2 53.5,19.6 53.5,44.4 32,56.8 10.5,44.4 10.5,19.6" fill="#060c14" stroke="${p.outer}" stroke-width="2.4" stroke-linejoin="round"/>`
+    + `<polygon points="32,9.8 51.2,20.9 51.2,43.1 32,54.2 12.8,43.1 12.8,20.9" fill="${p.core}" stroke="${p.rim}" stroke-width="2" stroke-linejoin="round"/>`
+    + innerRing
+    + `<polygon points="32,10.8 50,21.2 32,33 14,21.2" fill="${p.facet}" fill-opacity="0.18"/>`
+    + `<polygon points="32,17.5 44.5,24.7 44.5,39.3 32,46.5 19.5,39.3 19.5,24.7" fill="#060b12" fill-opacity="0.45" stroke="${p.hi}" stroke-opacity="0.52" stroke-width="1.15"/>`
+    + archStar
+    + `<text x="32" y="33" text-anchor="middle" dominant-baseline="central" fill="${p.text}" font-family="'Segoe UI',system-ui,sans-serif" font-weight="800" font-size="${fontSize}" letter-spacing="0.4">${roman}</text>`
+    + pips
+    + `</svg>`;
 }

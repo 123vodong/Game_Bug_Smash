@@ -3,6 +3,7 @@
 import { AUGMENTS, RARITY_COLOR, AUGMENT_SYNERGIES } from '../../../shared/moba/augments.js';
 import { t, tText, onLangChange } from '../../core/I18n.js';
 import { FONT_TITLE, FONT_MONO, FONT_UI, hex, pin, drawPanel, makeButton } from './uiKit.js';
+import { ensureAugmentTextures, applyAugmentIcon } from './skillIcons2d.js';
 
 const DEPTH = 92;
 
@@ -14,6 +15,8 @@ export class AugmentPanel {
     this.isOpen = false;
     this._sig = '';
     this._offer = null;
+    this._cardIcons = [];
+    this._unsubAugTex = null;
     this.root = scene.add.container(0, 0).setDepth(DEPTH).setVisible(false);
     pin(this.root);
     this._onKey = (ev) => {
@@ -48,6 +51,7 @@ export class AugmentPanel {
   }
 
   hide() {
+    this._clearAugTex();
     this.isOpen = false;
     this._sig = '';
     this._offer = null;
@@ -55,11 +59,27 @@ export class AugmentPanel {
     this.root.removeAll(true);
   }
 
+  _clearAugTex() {
+    if (this._unsubAugTex) { this._unsubAugTex(); this._unsubAugTex = null; }
+    this._cardIcons = [];
+  }
+
+  _refreshIcons() {
+    if (!this.isOpen || !this.root?.scene || !this.scene?.textures) return;
+    for (let i = 0; i < this._cardIcons.length; i++) {
+      const entry = this._cardIcons[i];
+      if (!entry) continue;
+      applyAugmentIcon(this.scene, entry.img, entry.txt, entry.id, 62, entry.fallback);
+    }
+  }
+
   _render(offer, owned) {
+    this._clearAugTex();
     this.root.removeAll(true);
     const s = this.scene;
     const { width: W, height: H } = s.scale;
     const ownedSet = new Set(owned);
+    this._unsubAugTex = ensureAugmentTextures(s, offer.choices, () => this._refreshIcons());
 
     const dim = s.add.rectangle(0, 0, W, H, 0x050812, 0.72).setOrigin(0).setInteractive();
     dim.on('pointerdown', (p, lx, ly, ev) => ev?.stopPropagation?.());
@@ -98,6 +118,9 @@ export class AugmentPanel {
         fontFamily: FONT_MONO, fontSize: 11, color: hex(col),
       });
       const icon = s.add.text(cardW / 2, 82, a.icon || '⚡', { fontSize: 44 }).setOrigin(0.5);
+      const iconImg = s.add.image(cardW / 2, 82, '__DEFAULT').setVisible(false);
+      this._cardIcons.push({ id: a.id, img: iconImg, txt: icon, fallback: a.icon || '' });
+      applyAugmentIcon(s, iconImg, icon, a.id, 62, a.icon || '');
       const name = s.add.text(cardW / 2, 134, a.name, {
         fontFamily: FONT_TITLE, fontSize: 18, color: '#ffffff', stroke: '#000', strokeThickness: 3, align: 'center', wordWrap: { width: cardW - 24 },
       }).setOrigin(0.5);
@@ -114,7 +137,7 @@ export class AugmentPanel {
         fontFamily: FONT_TITLE, fontSize: 12, color: hex(col),
       }).setOrigin(0.5);
 
-      card.add([bg, rar, icon, name, desc, synTxt, pickHint]);
+      card.add([bg, rar, icon, iconImg, name, desc, synTxt, pickHint]);
       this.root.add(card);
 
       const canRoll = (offer.slotRerolls?.[i] || 0) > 0;
@@ -155,6 +178,7 @@ export class AugmentPanel {
   }
 
   destroy() {
+    this._clearAugTex();
     if (this._onKey) { this.scene?.input?.keyboard?.off('keydown', this._onKey); this._onKey = null; }
     if (this._unsubLang) { this._unsubLang(); this._unsubLang = null; }
     this.root?.destroy();

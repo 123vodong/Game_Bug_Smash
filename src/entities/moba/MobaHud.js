@@ -24,6 +24,7 @@ import { CHAMPIONS, CHAMPION_PASSIVES, resolveSkill, nextStance, parseKitTags, p
 import { ITEMS } from '../../../shared/moba/items.js';
 import {
   TEAM_INFO, TEAM_SIZE, XP_TABLE, MAX_LEVEL, ULT_UNLOCK_LEVEL, RECALL_MS, EPICS,
+  parseObjectivesState, SPRINT_MAX_STACKS, RELEASE_SOUL,
 } from '../../../shared/moba/rules.js';
 import { MAP_W, MAP_H } from '../../../shared/moba/map.js';
 import { SPELLS, spellCooldownMs } from '../../../shared/moba/spells.js';
@@ -32,10 +33,14 @@ import { FONT, MONO, ME_COLOR, LOOKS, teamColor, teamCss, css, fmtTime, toArr } 
 import { b2Chips, b2Mechanics } from './Batch2Hud.js';
 import { b3Chips, b3Mechanics, b3Buttons, b3Minimap } from './Batch3Hud.js';
 import { ensureItemTextures, applyItemIcon } from '../../ui/moba/itemIcons2d.js';
+import {
+  ensureSkillTexturesForChamp, ensureSpellTextures,
+  applySkillIcon, applySpellIcon,
+  skillTexKey, spellTexKey, hasSpellTexture,
+} from '../../ui/moba/skillIcons2d.js';
 import { fillRR, strokeRR, clipName, pin } from '../../ui/moba/uiKit.js';
 
 const CC_ICON = 34, CC_ICON_STEP = 42, CC_ICONS_MAX = 4; // v6.1 status row geometry (px)
-const skillIconTexture = (key) => typeof key === 'string' && /^pixel-[qwer]$/.test(key) ? `skill-${key}` : null;
 
 const sec = (ms) => `${+(Math.max(0, ms || 0) / 1000).toFixed(1)}s`;
 /** "60 (+15/lv) +70% AP" for an amount spec. */
@@ -147,12 +152,14 @@ function kitMechanics(sk, L) {
 }
 
 /** Shared screen-pinned floating tooltip box used by MobaHud and pick scenes. */
-export function showFloatingTip(s, { x, y, title, body, color = 0x39c2ff, W, H, depth = 60, maxWidth = 316, iconKey } = {}) {
+export function showFloatingTip(s, { x, y, title, body, color = 0x39c2ff, W, H, depth = 60, maxWidth = 316, iconKey, texKey } = {}) {
   const sw = W || s.scale?.width || 1280, sh = H || s.scale?.height || 720;
   const col = color ?? 0x39c2ff;
   const c = s.add.container(0, 0).setScrollFactor(0).setDepth(depth);
-  const texture = skillIconTexture(iconKey);
-  const icon = texture && s.textures.exists(texture) ? s.add.image(0, 0, texture).setDisplaySize(36, 36) : null;
+  const resolvedTex = (texKey && s.textures?.exists(texKey))
+    ? texKey
+    : (typeof iconKey === 'string' && s.textures?.exists(`skill-${iconKey}`) ? `skill-${iconKey}` : null);
+  const icon = resolvedTex ? s.add.image(0, 0, resolvedTex).setDisplaySize(36, 36) : null;
   const t1 = s.add.text(0, 0, title || '', { fontFamily: FONT, fontSize: 14, color: css(col), stroke: '#000', strokeThickness: 3 });
   const textX = icon ? 52 : 10, bodyY = icon ? 48 : 30;
   const t2 = s.add.text(0, 22, body || '', { fontFamily: MONO, fontSize: 12, color: '#dfe7f5', wordWrap: { width: maxWidth, useAdvancedWrap: true }, lineSpacing: 3 });
@@ -175,10 +182,12 @@ export function showSkillTipPanel(s, def, slot, opts = {}) {
   const range = sk.at === 'pet' ? ` · radius ${sk.radius}` : sk.range ? ` · range ${sk.range}${sk.radius ? ` · radius ${sk.radius}` : ''}` : (sk.radius ? ` · radius ${sk.radius}` : '');
   const mech = skillMechanics(sk, def);
   const desc = tText(`skill.${def.id}.${slot}${variant}`, sk.desc || '');
-  const title = `${sk.iconKey ? '' : `${sk.icon || '✨'} `}${sk.name}  [${slot.toUpperCase()}]${slot === 'r' ? `  (Lv ${ULT_UNLOCK_LEVEL}+)` : ''}`;
+  const texKey = skillTexKey(def.id, slot, opts.stance || '');
+  const hasTex = !!(texKey && s.textures?.exists(texKey));
+  const title = `${hasTex ? '' : `${sk.icon || '✨'} `}${sk.name}  [${slot.toUpperCase()}]${slot === 'r' ? `  (Lv ${ULT_UNLOCK_LEVEL}+)` : ''}`;
   const nextSt = sk.type === 'stance' && opts.stance ? `\nNext stance: ${nextStance(sk, opts.stance)}` : '';
   const body = `${sk.mana} mana · ${sk.cd}s cooldown${range}\n${desc}${nextSt}${mech.length ? `\n${mech.join('\n')}` : ''}`;
-  return showFloatingTip(s, { ...opts, title, body, color: sk.color ?? 0x39c2ff, iconKey: sk.iconKey });
+  return showFloatingTip(s, { ...opts, title, body, color: sk.color ?? 0x39c2ff, texKey });
 }
 
 const SLOTS = ['q', 'w', 'e', 'r'];
@@ -214,8 +223,14 @@ export class MobaHud {
     this._buildTop();
     this._buildMinimap(opts.map);
     this._buildMisc();
+    this._unsubSkillTex = null;
+    this._unsubSpellTex = null;
     this._unsubItemTex = ensureItemTextures(scene, () => this._refreshItemIcons());
-    scene.events.once('shutdown', () => { this._unsubItemTex?.(); this._unsubItemTex = null; });
+    scene.events.once('shutdown', () => {
+      this._unsubItemTex?.(); this._unsubItemTex = null;
+      this._unsubSkillTex?.(); this._unsubSkillTex = null;
+      this._unsubSpellTex?.(); this._unsubSpellTex = null;
+    });
     if (this.touch) this._buildTouch();
   }
 
@@ -306,6 +321,7 @@ export class MobaHud {
       const c = s.add.container(x, y);
       const frame = s.add.rectangle(0, 0, 58, 58, 0x131b2a, 1).setStrokeStyle(2, 0x3a4a66, 1);
       const icon = s.add.text(0, -1, '·', { fontSize: 28 }).setOrigin(0.5);
+      const iconArt = s.add.image(0, -1, '__DEFAULT').setVisible(false);
       const noMana = s.add.rectangle(0, 0, 56, 56, 0x1d4fb5, 0.4).setVisible(false);
       const dim = s.add.rectangle(0, 0, 56, 56, 0x000000, 0.55).setVisible(false);
       const pie = s.add.graphics();
@@ -336,9 +352,9 @@ export class MobaHud {
       // v6: next stance label (stance toggle keys) + charge ring for held skills
       const sub = s.add.text(26, -27, '', { fontFamily: FONT, fontSize: 9, color: '#bfe6ff', backgroundColor: '#000000cc', padding: { x: 2, y: 0 } }).setOrigin(1, 0).setVisible(false);
       const ring = s.add.graphics();
-      c.add([frame, icon, noMana, dim, pie, cd, lock, key, mana, pips, flash, upBg, upTxt, sub, ring]);
+      c.add([frame, icon, iconArt, noMana, dim, pie, cd, lock, key, mana, pips, flash, upBg, upTxt, sub, ring]);
       root.add(c);
-      this.slots[slot] = { c, frame, icon, iconArt: null, noMana, dim, pie, cd, lock, mana, pips, flash, upBg, upTxt, sub, ring, x, y, spec: null };
+      this.slots[slot] = { c, frame, icon, iconArt, noMana, dim, pie, cd, lock, mana, pips, flash, upBg, upTxt, sub, ring, x, y, spec: null };
     });
 
     // v6 kit chips: one generic row (built from parsed `kit:` tags) above the skills; text pool + one graphics for bars.
@@ -410,6 +426,7 @@ export class MobaHud {
       const c = s.add.container(x, y);
       const frame = s.add.rectangle(0, 0, 48, 48, 0x131b2a, 1).setStrokeStyle(2, 0x3a4a66, 1);
       const icon = s.add.text(0, 0, '·', { fontSize: 22 }).setOrigin(0.5);
+      const iconArt = s.add.image(0, 0, '__DEFAULT').setVisible(false);
       const dim = s.add.rectangle(0, 0, 46, 46, 0x000000, 0.55).setVisible(false);
       const pie = s.add.graphics();
       const cd = s.add.text(0, 1, '', { fontFamily: FONT, fontSize: 16, color: '#ffffff', stroke: '#000', strokeThickness: 4 }).setOrigin(0.5);
@@ -424,9 +441,9 @@ export class MobaHud {
         frame.setInteractive({ useHandCursor: true });
         frame.on('pointerdown', (p, lx, ly, ev) => { ev?.stopPropagation?.(); this.o.onSpell?.(slot, true); });
       }
-      c.add([frame, icon, dim, pie, cd, key, charges, flash]);
+      c.add([frame, icon, iconArt, dim, pie, cd, key, charges, flash]);
       root.add(c);
-      this.spellSlots[slot] = { c, frame, icon, dim, pie, cd, charges, flash, x, y, id: null };
+      this.spellSlots[slot] = { c, frame, icon, iconArt, dim, pie, cd, charges, flash, x, y, id: null };
     });
 
     // Compact +/- HUD scale controls (expanded 36x26 hit area, stacked on right edge of bottom HUD)
@@ -579,6 +596,8 @@ export class MobaHud {
     }
     this.portraitRing.setStrokeStyle(3, ME_COLOR, 1).setFillStyle(teamColor(team) & 0x3f3f3f | 0x101010, 1);
     this._kit = {}; this._kitBuffs = null; this._kitSince = {};
+    this._unsubSkillTex?.();
+    this._unsubSkillTex = ensureSkillTexturesForChamp(this.s, def.id, () => this._refreshSkillIcons());
     for (const slot of SLOTS) this._applySlotSpec(slot, resolveSkill(def, slot, null));
     if (this._hoverKey?.startsWith('skill:')) this._showSkillTip(this._hoverKey.slice(6));
     else if (this._hoverKey === 'champ') this._showChampTip();
@@ -617,7 +636,10 @@ export class MobaHud {
     if (sp.kind === 'blink') L.push('🧱 crosses walls (lands on the nearest free spot)');
     if (sp.kind === 'smite') L.push('🎯 monsters + enemy minions only');
     if (sp.kind === 'dot') L.push('🎯 enemy champions only');
-    this._showTip(this.px + sl.x * sc, this._panelTop() - 8, `${sp.icon} ${sp.name}  [${slot.toUpperCase()}]`, L.join('\n'), sp.color);
+    const texKey = spellTexKey(sp.id);
+    const hasTex = !!(texKey && this.s.textures?.exists(texKey));
+    const title = `${hasTex ? '' : `${sp.icon} `}${sp.name}  [${slot.toUpperCase()}]`;
+    this._showTip(this.px + sl.x * sc, this._panelTop() - 8, title, L.join('\n'), sp.color, texKey);
   }
   _showChampTip() {
     const def = this.def;
@@ -634,21 +656,39 @@ export class MobaHud {
     const stats = Object.entries(it.stats || {}).map(([k, v]) => `${k} ${v < 1 && v > 0 ? `${Math.round(v * 100)}%` : `+${v}`}`).join(' · ');
     this._showTip(x, this._panelTop() - 8, `${it.emoji} ${it.name}`, `${stats ? stats + '\n' : ''}${tText(`item.${it.id}`, it.desc)}`, 0xffd23f);
   }
-  _showTip(x, y, title, body, color) {
+  _showTip(x, y, title, body, color, texKey = null) {
     this._hideTip();
-    this._tip = showFloatingTip(this.s, { x, y, title, body, color, W: this.W, H: this.H, depth: 60 });
+    this._tip = showFloatingTip(this.s, { x, y, title, body, color, W: this.W, H: this.H, depth: 60, texKey });
   }
   _hideTip() { this._tip?.destroy(); this._tip = null; }
 
   // ───────────────────────── top center ─────────────────────────
   _buildTop() {
     const s = this.s, cx = this.W / 2;
-    this._r(cx, 26, 236, 44, 0x0a0f18, 0.55).setStrokeStyle(1.5, 0x2c3a55, 0.55).setDepth(48);
-    this.blueK = this._t(cx - 66, 19, `${TEAM_INFO.blue.emoji} 0`, { fontSize: 16, color: TEAM_INFO.blue.css, stroke: '#000', strokeThickness: 3 }).setAlpha(0.82).setDepth(49);
-    this.redK = this._t(cx + 66, 19, `0 ${TEAM_INFO.red.emoji}`, { fontSize: 16, color: TEAM_INFO.red.css, stroke: '#000', strokeThickness: 3 }).setAlpha(0.82).setDepth(49);
-    this.clock = this._t(cx, 18, '0:00', { fontSize: 13, color: '#ffffff', stroke: '#000', strokeThickness: 2.5 }).setAlpha(0.82).setDepth(49);
-    this.epicT = this._t(cx, 37, '', { fontFamily: MONO, fontSize: 11, color: '#d5e0f2' }).setAlpha(0.82).setDepth(49);
-    this.buffT = this._t(cx, 58, '', { fontSize: 11, stroke: '#000', strokeThickness: 3 }).setAlpha(0.85).setDepth(49);
+    this._r(cx, 27, 340, 48, 0x0a0f18, 0.65).setStrokeStyle(1.5, 0x2c3a55, 0.65).setDepth(48);
+    this.blueK = this._t(cx - 110, 17, `${TEAM_INFO.blue.emoji} 0`, { fontSize: 16, color: TEAM_INFO.blue.css, stroke: '#000', strokeThickness: 3 }).setAlpha(0.86).setDepth(49);
+    this.redK = this._t(cx + 110, 17, `0 ${TEAM_INFO.red.emoji}`, { fontSize: 16, color: TEAM_INFO.red.css, stroke: '#000', strokeThickness: 3 }).setAlpha(0.86).setDepth(49);
+    this.clock = this._t(cx, 16, '0:00', { fontSize: 13, color: '#ffffff', stroke: '#000', strokeThickness: 2.5 }).setAlpha(0.86).setDepth(49);
+    this.epicT = this._t(cx, 37, '', { fontFamily: MONO, fontSize: 11, color: '#d5e0f2' }).setAlpha(0.86).setDepth(49);
+    this.buffT = this._t(cx, 60, '', { fontSize: 11, stroke: '#000', strokeThickness: 3 }).setAlpha(0.85).setDepth(49);
+    // Sprint Stack diamond pips (0..4) + Release Soul badge per team.
+    this._sprintPipsBlue = [];
+    this._sprintPipsRed = [];
+    for (let i = 0; i < SPRINT_MAX_STACKS; i++) {
+      const bp = s.add.rectangle(cx - 154 + i * 11, 38, 6, 6, 0x1a263a, 0.9)
+        .setStrokeStyle(1, 0x4b5f7d, 0.9).setAngle(45).setScrollFactor(0).setDepth(49);
+      const rp = s.add.rectangle(cx + 121 + i * 11, 38, 6, 6, 0x1a263a, 0.9)
+        .setStrokeStyle(1, 0x4b5f7d, 0.9).setAngle(45).setScrollFactor(0).setDepth(49);
+      this._sprintPipsBlue.push(bp);
+      this._sprintPipsRed.push(rp);
+    }
+    this._soulBlue = this._t(cx - 98, 38, 'SOUL', {
+      fontFamily: FONT, fontSize: 9, color: '#ffd700', stroke: '#000', strokeThickness: 2.5,
+    }).setDepth(49).setVisible(false);
+    this._soulRed = this._t(cx + 98, 38, 'SOUL', {
+      fontFamily: FONT, fontSize: 9, color: '#ffd700', stroke: '#000', strokeThickness: 2.5,
+    }).setDepth(49).setVisible(false);
+    this._sprintSig = '';
   }
 
   // ───────────────────────── minimap ─────────────────────────
@@ -715,11 +755,22 @@ export class MobaHud {
     // Squares only: fillCircle would re-tessellate ~100 points per dot every frame.
     st.units?.forEach((u) => {
       if (!u.alive || u.kind === 'pet') return;
-      const epic = u.kind === 'golden' || u.kind === 'deadline';
-      const col = u.team === 'blue' || u.team === 'red' ? teamColor(u.team) : (epic ? (u.kind === 'golden' ? 0xffd700 : 0xff3b3b) : 0xd8b65a);
-      const r = epic ? 4.5 : (u.campId ? 2 : 1.6);
+      const isSiegeBot = u.kind === 'siege_bot';
+      const epic = u.kind === 'golden' || u.kind === 'deadline' || u.kind === 'herald';
+      const col = u.team === 'blue' || u.team === 'red'
+        ? teamColor(u.team)
+        : (u.kind === 'golden' ? 0xffd700 : (u.kind === 'herald' ? 0xff9800 : (u.kind === 'deadline' ? 0xff3b3b : 0xd8b65a)));
+      const r = isSiegeBot ? 5.2 : (epic ? 4.5 : (u.campId ? 2 : 1.6));
+      const ux = x0 + u.x * k, uy = y0 + u.y * k;
       g.fillStyle(col, 1);
-      g.fillRect(x0 + u.x * k - r, y0 + u.y * k - r, r * 2, r * 2);
+      g.fillRect(ux - r, uy - r, r * 2, r * 2);
+      if (isSiegeBot) {
+        g.lineStyle(1.5, 0xffffff, 1);
+        g.strokeRect(ux - r, uy - r, r * 2, r * 2);
+      } else if (u.kind === 'herald') {
+        g.lineStyle(1, 0x1a0e00, 1);
+        g.strokeRect(ux - r, uy - r, r * 2, r * 2);
+      }
     });
     st.champions?.forEach((c, id) => {
       if (c.dead) return;
@@ -1545,7 +1596,8 @@ export class MobaHud {
       const a = (ANG[i] * Math.PI) / 180, R = 112;
       const b = mk(ax + Math.cos(a) * R, ay + Math.sin(a) * R, 31, '·', 0x7ec8ff, () => this.o.onSkill?.(slot, false), 24);
       b.slot = slot;
-      b.iconArt = null;
+      b.iconArt = s.add.image(0, 0, '__DEFAULT').setVisible(false);
+      b.c.addAt(b.iconArt, b.c.getIndex(b.icon) + 1);
       b.cd = s.add.text(0, 0, '', { fontFamily: FONT, fontSize: 16, color: '#ffffff', stroke: '#000', strokeThickness: 4 }).setOrigin(0.5);
       b.dim = s.add.circle(0, 0, 31, 0x000000, 0.55).setVisible(false);
       b.ring = s.add.graphics(); // v6 charge ring
@@ -1560,6 +1612,8 @@ export class MobaHud {
     [['d', W - 238, H - 34], ['f', W - 180, H - 30]].forEach(([slot, x, y]) => {
       const b = mk(x, y, 25, '·', 0x8a94a8, () => this.o.onSpell?.(slot, false), 20);
       b.slot = slot;
+      b.iconArt = s.add.image(0, 0, '__DEFAULT').setVisible(false);
+      b.c.addAt(b.iconArt, b.c.getIndex(b.icon) + 1);
       b.cd = s.add.text(0, 0, '', { fontFamily: FONT, fontSize: 14, color: '#ffffff', stroke: '#000', strokeThickness: 4 }).setOrigin(0.5);
       b.dim = s.add.circle(0, 0, 25, 0x000000, 0.55).setVisible(false);
       b.charges = s.add.text(17, 17, '', {
@@ -1624,8 +1678,28 @@ export class MobaHud {
     this._set('clock', this.clock, fmtTime(t));
     if (now >= (this._slowAt || 0)) {
       this._slowAt = now + 250;
+      const obj = parseObjectivesState(st.objectivesJson);
+      const sprintSig = `${obj.b}:${obj.r}`;
+      if (sprintSig !== this._sprintSig && this._sprintPipsBlue && this._sprintPipsRed) {
+        this._sprintSig = sprintSig;
+        for (let i = 0; i < SPRINT_MAX_STACKS; i++) {
+          const bOn = i < obj.b;
+          this._sprintPipsBlue[i].setFillStyle(bOn ? 0xffd700 : 0x1a263a, bOn ? 1 : 0.9)
+            .setStrokeStyle(1, bOn ? 0xfff3a6 : 0x4b5f7d, 0.95);
+          const rOn = i < obj.r;
+          this._sprintPipsRed[i].setFillStyle(rOn ? 0xffd700 : 0x1a263a, rOn ? 1 : 0.9)
+            .setStrokeStyle(1, rOn ? 0xfff3a6 : 0x4b5f7d, 0.95);
+        }
+        this._soulBlue?.setVisible(obj.b >= RELEASE_SOUL.stacksRequired);
+        this._soulRed?.setVisible(obj.r >= RELEASE_SOUL.stacksRequired);
+      }
       const ep = (kind, at, icon) => (at > srvNow ? `${icon} ${fmtTime(at - srvNow)}` : (st.phase === 'playing' ? `${icon} UP` : `${icon} —`));
-      this._set('epic', this.epicT, `${ep('golden', st.epicGoldenAt || 0, '✨')}    ${ep('deadline', st.epicDeadlineAt || 0, '⏰')}`);
+      const heraldDespawnMs = EPICS.herald?.despawnMs || 780000;
+      const showHerald = !obj.heraldDone && (obj.heraldUp || (obj.heraldAt > 0 && t < heraldDespawnMs));
+      const upperPit = showHerald
+        ? (obj.heraldUp ? 'CI UP' : (obj.heraldAt > srvNow ? `CI ${fmtTime(obj.heraldAt - srvNow)}` : (st.phase === 'playing' ? 'CI UP' : 'CI —')))
+        : ep('deadline', st.epicDeadlineAt || 0, '⏰');
+      this._set('epic', this.epicT, `${ep('golden', st.epicGoldenAt || 0, '✨')}   ${upperPit}`);
       const buffs = [];
       for (const team of ['blue', 'red']) {
         const id = team === 'blue' ? st.buffBlue : st.buffRed, until = team === 'blue' ? st.buffBlueUntil : st.buffRedUntil;
@@ -1653,26 +1727,44 @@ export class MobaHud {
     const sl = this.slots[slot];
     if (!sl || !sk) return;
     sl.spec = sk;
-    this._setSkillIcon(sl, sk);
+    this._setSkillIcon(sl, slot, sk);
     sl.mana.setText(String(sk.mana));
     sl.frame.setStrokeStyle(2, sk.color, 0.85);
     const tb = this._touchSkillMap?.[slot];
-    if (tb?.icon) this._setSkillIcon(tb, sk);
+    if (tb?.icon) this._setSkillIcon(tb, slot, sk);
     if (this._hoverKey === `skill:${slot}`) this._showSkillTip(slot);
   }
 
-  _setSkillIcon(target, sk) {
-    const texture = skillIconTexture(sk.iconKey);
-    const ready = texture && this.s.textures.exists(texture);
-    target.icon.setVisible(!ready).setText(sk.icon || '·');
-    if (!ready) {
-      target.iconArt?.setVisible(false);
-      return;
+  _setSkillIcon(target, slot, sk) {
+    if (!target) return;
+    const size = target.slot ? 38 : 48;
+    applySkillIcon(this.s, target.iconArt, target.icon, this.def?.id || '', slot, size, sk?.icon || '·', this._kit?.stance || '');
+  }
+
+  _refreshSkillIcons() {
+    if (!this.s?.textures || !this.panelRoot?.scene || !this.def) return;
+    const stance = this._kit?.stance || '';
+    for (const slot of SLOTS) {
+      const sl = this.slots?.[slot];
+      const sk = sl?.spec || resolveSkill(this.def, slot, stance);
+      if (sl) applySkillIcon(this.s, sl.iconArt, sl.icon, this.def.id, slot, 48, sk?.icon || '·', stance);
+      const tb = this._touchSkillMap?.[slot];
+      if (tb) applySkillIcon(this.s, tb.iconArt, tb.icon, this.def.id, slot, 38, sk?.icon || '·', stance);
     }
-    if (!target.iconArt) {
-      target.iconArt = this.s.add.image(0, -1, texture).setDisplaySize(target.slot ? 38 : 42, target.slot ? 38 : 42);
-      target.c.addAt(target.iconArt, target.c.getIndex(target.icon) + 1);
-    } else target.iconArt.setTexture(texture).setVisible(true);
+    if (this._hoverKey?.startsWith('skill:')) this._showSkillTip(this._hoverKey.slice(6));
+  }
+
+  _refreshSpellIcons() {
+    if (!this.s?.textures || !this.panelRoot?.scene) return;
+    for (const slot of SPELL_SLOTS) {
+      const sl = this.spellSlots?.[slot];
+      const id = sl?.id || '';
+      const sp = SPELLS[id] || null;
+      if (sl) applySpellIcon(this.s, sl.iconArt, sl.icon, id, 40, sp?.icon || '·');
+      const tb = this._touchSpells?.[slot];
+      if (tb) applySpellIcon(this.s, tb.iconArt, tb.icon, id, 32, sp?.icon || '·');
+    }
+    if (this._hoverKey?.startsWith('spell:')) this._showSpellTip(this._hoverKey.slice(6));
   }
 
   /** Next-stance label on a toggle key + the charge ring on the held slot (panel slot and touch button). */
@@ -1876,6 +1968,7 @@ export class MobaHud {
       sl.dim.setVisible(locked || unlearned || left > 0 || !!me.dead);
       sl.noMana.setVisible(noMana);
       sl.icon.setAlpha(locked || unlearned ? 0.3 : 1);
+      sl.iconArt?.setAlpha(locked || unlearned ? 0.3 : 1);
       if (sl._pie) { sl.pie.clear(); sl._pie = false; }
       if (left > 0 && !locked && !unlearned) {
         sl._pie = true;
@@ -1894,15 +1987,20 @@ export class MobaHud {
     }
     // Summoner spells (cooldowns are NOT reduced by haste → total = spell cd).
     this._lv = lv;
+    let spellChanged = false;
     for (const slot of SPELL_SLOTS) {
       const sl = this.spellSlots[slot], K = slot.toUpperCase();
       const id = me['spell' + K] || '', sp = SPELLS[id] || null;
       const tb = this._touchSpells?.[slot];
       if (sl.id !== id) {
         sl.id = id;
-        sl.icon.setText(sp?.icon || '·');
+        spellChanged = true;
+        applySpellIcon(this.s, sl.iconArt, sl.icon, id, 40, sp?.icon || '·');
         sl.frame.setStrokeStyle(2, sp ? sp.color : 0x3a4a66, sp ? 0.9 : 1);
-        if (tb) { tb.icon.setText(sp?.icon || '·'); tb.bg.setStrokeStyle(3, sp ? sp.color : 0x8a94a8, 0.95); }
+        if (tb) {
+          applySpellIcon(this.s, tb.iconArt, tb.icon, id, 32, sp?.icon || '·');
+          tb.bg.setStrokeStyle(3, sp ? sp.color : 0x8a94a8, 0.95);
+        }
       }
       const readyAt = me['cd' + K] || 0;
       const left = readyAt > srvNow ? readyAt - srvNow : 0;
@@ -1943,6 +2041,13 @@ export class MobaHud {
             if (this._cache[`tchgc_${slot}`] !== cc) { this._cache[`tchgc_${slot}`] = cc; tb.charges.setColor(cc); }
           }
         }
+      }
+    }
+    if (spellChanged) {
+      const equipped = SPELL_SLOTS.map((sKey) => this.spellSlots[sKey]?.id).filter(Boolean);
+      if (equipped.some((sid) => !hasSpellTexture(this.s, sid))) {
+        this._unsubSpellTex?.();
+        this._unsubSpellTex = ensureSpellTextures(this.s, equipped, () => this._refreshSpellIcons());
       }
     }
     // Items, gold, K/D/A, stats.

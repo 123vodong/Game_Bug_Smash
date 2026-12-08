@@ -1,17 +1,28 @@
-// LocalStorage wrapper for persistent flags, high scores, and level progression.
+// LocalStorage wrapper for persistent flags, high scores, progression, and level data.
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
 // Schema keyed under a single localStorage entry so we can wipe/migrate easily.
 //
 // Save migration rule: keys are only ever ADDED, every new key has a default on read,
 // `muted` is never renamed, and `reset()` stays the one wipe.
-//   settings   { volume, shake, flashes, sfxVolume, musicVolume, announcerVolume,
-//                camEdgeSpeed, camLock, castMode, slotCastModes, attackMoveCursor,
-//                targetChampsMode, keybinds, quality, reducedMotion }
-//   flags      { welcomeSeen, coachCampaign, tipsArena, tipsSiege }  (any JSON value; falsy = unset)
-//   levelStars { [levelId]: 0..3 }   — best stars per campaign level
-//   career     += teamPractice, teamTakedowns, bestStreak, campaignLevels, campaignStars
-//                 (campaignLevels / campaignStars are DERIVED from levelStars on read; see careerOf)
-//   story2     { champ, spells, floors: { [floorId]: { clears, bestMs, smashed, champ } } }  (Story Mode 2.0)
+//   settings      { volume, shake, flashes, sfxVolume, musicVolume, announcerVolume,
+//                   camEdgeSpeed, camLock, castMode, slotCastModes, attackMoveCursor,
+//                   targetChampsMode, keybinds, quality, reducedMotion }
+//   flags         { welcomeSeen, coachCampaign, tipsArena, tipsSiege }  (any JSON value; falsy = unset)
+//   levelStars    { [levelId]: 0..3 }   — best stars per campaign level
+//   career        += teamPractice, teamTakedowns, bestStreak, campaignLevels, campaignStars
+//                    (campaignLevels / campaignStars are DERIVED from levelStars on read; see careerOf)
+//   story2        { champ, spells, floors: { [floorId]: { clears, bestMs, smashed, champ } } }  (Story Mode 2.0)
+//   matchHistory  Array<MatchRecord>    — last 20 completed 5v5 Office Siege matches (newest first)
+//   champMastery  { [champId]: { points, games, wins, bestGrade, sCount, lastPlayedAt } }
+//   preferredRole 'top' | 'jg' | 'mid' | 'bot' | 'sup' | ''
 import './FxPrefs.js'; // side effect: camera shake/flash obey settings.shake / settings.flashes
+import {
+  MAX_MATCH_HISTORY,
+  GRADE_RANK,
+  masteryLevelForPoints,
+  recordMatchResult,
+  normalizeRoleTag,
+} from '../../shared/moba/progression.js';
 
 const KEY = 'bugSmashHunter.save.v1';
 const TEAM_FX_KEY = 'bugsmash.team.fx'; // read by TeamModeScene: 'auto' | 'high' | 'low'
@@ -175,6 +186,31 @@ function prevDayKey(day) {
   const [yy, mm, dd] = String(day).split('-').map(Number);
   const prev = new Date(yy, (mm || 1) - 1, (dd || 1) - 1);
   return `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}-${String(prev.getDate()).padStart(2, '0')}`;
+}
+
+function sanitizeMasteryEntry(raw) {
+  const o = (raw && typeof raw === 'object') ? raw : {};
+  return {
+    points: Math.max(0, Math.floor(Number(o.points) || 0)),
+    games: Math.max(0, Math.floor(Number(o.games) || 0)),
+    wins: Math.max(0, Math.floor(Number(o.wins) || 0)),
+    bestGrade: (typeof o.bestGrade === 'string' && GRADE_RANK[o.bestGrade]) ? o.bestGrade : '',
+    sCount: Math.max(0, Math.floor(Number(o.sCount) || 0)),
+    lastPlayedAt: Math.max(0, Math.floor(Number(o.lastPlayedAt) || 0)),
+  };
+}
+
+function sanitizeMatchRecord(raw) {
+  const o = (raw && typeof raw === 'object') ? raw : {};
+  return {
+    ...o,
+    items: Array.isArray(o.items)
+      ? Array.from({ length: 6 }, (_, i) => String(o.items[i] || '').slice(0, 32))
+      : ['', '', '', '', '', ''],
+    spells: Array.isArray(o.spells)
+      ? [String(o.spells[0] || '').slice(0, 16), String(o.spells[1] || '').slice(0, 16)]
+      : ['', ''],
+  };
 }
 
 export const SaveManager = {
@@ -353,9 +389,76 @@ export const SaveManager = {
   getHat() { return read().hat ?? ''; },
   setHat(id) { const d = read(); d.hat = String(id || ''); write(d); },
 
-  // -------- Team Mode: last picked champion (id from shared/moba/champions.js) --------
+  // -------- Team Mode: last picked champion & preferred role --------
   getTeamChamp() { return read().teamChamp ?? ''; },
   setTeamChamp(id) { const d = read(); d.teamChamp = String(id || '').slice(0, 32); write(d); },
+  getPreferredRole() { return normalizeRoleTag(read().preferredRole); },
+  setPreferredRole(role) {
+    const d = read();
+    const norm = normalizeRoleTag(role);
+    d.preferredRole = norm;
+    write(d);
+    return norm;
+  },
+
+  // -------- Team Mode: persistent match history (max 20) & champion mastery --------
+  /** Defensive copy of the newest completed matches (capped at MAX_MATCH_HISTORY = 20). */
+  getMatchHistory() {
+    const raw = read().matchHistory;
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((r) => r && typeof r === 'object')
+      .slice(0, MAX_MATCH_HISTORY)
+      .map(sanitizeMatchRecord);
+  },
+  /** Sanitized map of every recorded champion mastery entry keyed by champId. */
+  getAllChampMastery() {
+    const raw = read().champMastery;
+    const out = {};
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (const [id, entry] of Object.entries(raw)) {
+        const key = String(id || '').trim().slice(0, 32);
+        if (!key) continue;
+        out[key] = sanitizeMasteryEntry(entry);
+      }
+    }
+    return out;
+  },
+  /**
+   * Champion mastery snapshot for `champId` (entry + level/title/progress).
+   * When omitted (`undefined`), returns the full sanitized mastery map.
+   */
+  getChampMastery(champId) {
+    if (champId === undefined) return this.getAllChampMastery();
+    const key = String(champId || '').trim().slice(0, 32);
+    const raw = read().champMastery;
+    const entry = (key && raw && typeof raw === 'object' && !Array.isArray(raw))
+      ? sanitizeMasteryEntry(raw[key])
+      : sanitizeMasteryEntry(null);
+    return { ...entry, ...masteryLevelForPoints(entry.points) };
+  },
+  /** Convenience mastery level getter (1..7) for `champId` (defaults to 1). */
+  getChampMasteryLevel(champId) {
+    return this.getChampMastery(String(champId || '')).level;
+  },
+  /**
+   * Grade and persist a completed 5v5 match into `matchHistory` and `champMastery`,
+   * deduplicated by `matchId`. Writes to localStorage only when a new match is added.
+   */
+  recordMatch(matchRecord) {
+    const d = read();
+    if (!Array.isArray(d.matchHistory)) d.matchHistory = [];
+    if (!d.champMastery || typeof d.champMastery !== 'object' || Array.isArray(d.champMastery)) {
+      d.champMastery = {};
+    }
+    const res = recordMatchResult(d, matchRecord);
+    if (res && res.added) write(d);
+    return res;
+  },
+  /** Alias for recordMatch(matchRecord). */
+  recordMatchProgression(matchRecord) {
+    return this.recordMatch(matchRecord);
+  },
 
   // -------- Story Mode 2.0 (2026-11-25): last pick + best clear per floor --------
   /** { champ, spells: [d, f] | null, floors: { [floorId]: { clears, bestMs, smashed, champ } } } */
@@ -460,3 +563,12 @@ const CAREER_DEFAULTS = {
   bestStreak: 0,                       // best daily-mission streak
   campaignLevels: 0, campaignStars: 0, // derived from levelStars on read (writes are ignored)
 };
+
+export const getMatchHistory = () => SaveManager.getMatchHistory();
+export const getAllChampMastery = () => SaveManager.getAllChampMastery();
+export const getChampMastery = (champId) => SaveManager.getChampMastery(champId);
+export const getChampMasteryLevel = (champId) => SaveManager.getChampMasteryLevel(champId);
+export const recordMatch = (matchRecord) => SaveManager.recordMatch(matchRecord);
+export const recordMatchProgression = (matchRecord) => SaveManager.recordMatchProgression(matchRecord);
+export const getPreferredRole = () => SaveManager.getPreferredRole();
+export const setPreferredRole = (role) => SaveManager.setPreferredRole(role);

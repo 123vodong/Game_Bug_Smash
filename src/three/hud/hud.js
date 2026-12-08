@@ -4,18 +4,24 @@
 // Author: Duke Nguyen <duc.nguyen@onethesis.com>
 import { CHAMPIONS, resolveSkill, nextStance, parseKitTags, parseCcTags, CC_TYPES } from '../../../shared/moba/champions.js';
 import { ITEMS } from '../../../shared/moba/items.js';
-import { TEAM_INFO, XP_TABLE, MAX_LEVEL, ULT_UNLOCK_LEVEL, RECALL_MS } from '../../../shared/moba/rules.js';
+import {
+  TEAM_INFO, XP_TABLE, MAX_LEVEL, ULT_UNLOCK_LEVEL, RECALL_MS,
+  parseObjectivesState, SPRINT_TIERS, SPRINT_MAX_STACKS, RELEASE_SOUL, EMOTE_COOLDOWN_MS,
+} from '../../../shared/moba/rules.js';
+import { parseDraftJson, normalizeDraftMode } from '../../../shared/moba/progression.js';
 import { SPELLS, spellCooldownMs } from '../../../shared/moba/spells.js';
 import { createMinimap } from './minimap.js';
 import { createFeed } from './feed.js';
 import { createTarget } from './target.js';
 import { createExtras } from './extras.js';
-import { createTooltip, skillCardHtml, skillIconUrl, spellCardHtml, champCardHtml, esc } from './tooltip.js';
+import { createTooltip, skillCardHtml, spellCardHtml, champCardHtml, esc } from './tooltip.js';
 import { AudioManager } from '../../core/AudioManager.js';
+import { SaveManager } from '../../core/SaveManager.js';
 import { clearMatch } from '../../core/Identity.js';
 import { t, onLangChange } from '../../core/I18n.js';
-import { createShop, statIconHtml, hudIconHtml, itemIconHtml, skillFallbackSvg, teamIconHtml, shopItemCardHtml, iconHtml } from './shop.js';
-import { champCrestSvg, spellIconHtml } from './select-icons.js';
+import { createShop, statIconHtml, hudIconHtml, itemIconHtml, teamIconHtml, shopItemCardHtml, iconHtml } from './shop.js';
+import { skillIconHtml } from './skill-icons.js';
+import { champCrestSvg, spellIconHtml, masteryCrestSvg } from './select-icons.js';
 import { createChampSelect } from './champselect.js';
 import { createScoreboard } from './scoreboard.js';
 import { createAugments } from './augments.js';
@@ -64,7 +70,102 @@ const setHtml = (e, v) => { if (e._h !== v) { e._h = v; e.innerHTML = v; } };
 const setStyle = (e, k, v) => { const key = `_s${k}`; if (e[key] !== v) { e[key] = v; e.style.setProperty(k, v); } };
 const setHidden = (e, h) => { if (e.hidden !== h) e.hidden = h; };
 
+const HUD_EXT_CSS_ID = 'bsh-obj-v2-css';
+const HUD_EXT_CSS = `
+#bsh-root .bsh-sbox .ic .bsi-skill,
+#bsh-root .bsh-sbox .ic .bsi-spell {
+  display: inline-flex; align-items: center; justify-content: center;
+  line-height: 0; border-radius: 4px; overflow: hidden;
+}
+#bsh-root .tb-sprints {
+  display: inline-flex; align-items: center; gap: 5px;
+  pointer-events: auto;
+}
+#bsh-root .tb-pip {
+  display: inline-block; width: 7px; height: 7px;
+  transform: rotate(45deg);
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(142, 163, 176, 0.36);
+  border-radius: 1px;
+  transition: background-color 0.2s ease, box-shadow 0.2s ease;
+}
+#bsh-root .tb-pip.on {
+  background: #ffd700;
+  border-color: #fff6cc;
+  box-shadow: 0 0 6px rgba(255, 215, 0, 0.78);
+}
+#bsh-root .tb-soul-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 1px 5px; border-radius: 2px;
+  font: 800 9px/1.2 Consolas, monospace; letter-spacing: 0.08em;
+  color: #1c1200;
+  background: linear-gradient(180deg, #fff1a8, #f5b841);
+  border: 1px solid #fff8d6;
+  box-shadow: 0 0 8px rgba(255, 215, 0, 0.65);
+}
+#bsh-root.bsh-compact .tb-sprints { gap: 3px; }
+#bsh-root.bsh-compact .tb-pip { width: 5px; height: 5px; }
+#bsh-root.bsh-compact .tb-soul-badge { font-size: 8px; padding: 0 3px; }
+#bsh-root .bsh-epic .ep-seg.ci-up {
+  color: #ffb74d; font-weight: 800;
+}
+#bsh-root .bsh-epic .ep-seg.ci-soon { color: #ffd180; }
+#bsh-root .bsh-buff .bf-seg.sprint-seg {
+  color: #ffd700;
+  padding: 0 5px;
+  background: rgba(42, 32, 8, 0.82);
+  border: 1px solid rgba(255, 215, 0, 0.42);
+  border-radius: 3px;
+  pointer-events: auto;
+}
+#bsh-root .bsh-buff .bf-seg.sprint-seg.soul {
+  color: #fff5c0;
+  background: rgba(68, 48, 8, 0.92);
+  border-color: #ffd700;
+  box-shadow: 0 0 8px rgba(255, 215, 0, 0.35);
+}
+#bsh-root .bsh-emote-btn {
+  position: relative; overflow: hidden; padding: 0;
+}
+#bsh-root .bsh-emote-btn .em-cd {
+  position: absolute; inset: 0;
+  background: rgba(4, 8, 14, 0.72);
+  pointer-events: none;
+}
+`;
+
+function ensureHudExtCss() {
+  if (typeof document === 'undefined' || document.getElementById(HUD_EXT_CSS_ID)) return;
+  const st = document.createElement('style');
+  st.id = HUD_EXT_CSS_ID;
+  st.textContent = HUD_EXT_CSS;
+  if (document.head && document.head.firstChild) document.head.insertBefore(st, document.head.firstChild);
+  else if (document.head) document.head.appendChild(st);
+}
+
+function sprintSummaryTip(stacks) {
+  const n = Math.max(0, Math.min(SPRINT_MAX_STACKS, stacks | 0));
+  const soul = n >= RELEASE_SOUL.stacksRequired;
+  const tiers = SPRINT_TIERS.map((t0, i) => `${i < n ? '[ON]' : '[  ]'} ${t0.stack}. ${t0.name}: ${t0.short}`).join(' | ');
+  return `${tiers} | ${soul ? `RELEASE SOUL ACTIVE: ${RELEASE_SOUL.desc}` : '4 stacks unlocks Release Soul'}`;
+}
+
+function sprintPipsHtml(team, stacks) {
+  const n = Math.max(0, Math.min(SPRINT_MAX_STACKS, stacks | 0));
+  const soul = n >= RELEASE_SOUL.stacksRequired;
+  let pips = '';
+  for (let i = 0; i < SPRINT_MAX_STACKS; i++) {
+    const tier = SPRINT_TIERS[i];
+    const on = i < n;
+    const pTip = tier ? `${tier.name} (${tier.short})${on ? ' - Active' : ''}` : '';
+    pips += `<i class="tb-pip${on ? ' on' : ''}" title="${esc(pTip)}"></i>`;
+  }
+  const badge = soul ? `<span class="tb-soul-badge" title="${esc(RELEASE_SOUL.desc)}">SOUL</span>` : '';
+  return team === 'blue' ? `${badge}${pips}` : `${pips}${badge}`;
+}
+
 export function createHud({ source, project, mode, opts = {} }) {
+  ensureHudExtCss();
   if (!document.getElementById('bsh-css')) {
     const l = document.createElement('link'); l.id = 'bsh-css'; l.rel = 'stylesheet'; l.href = CSS_URL; document.head.appendChild(l);
     const l2 = document.createElement('link'); l2.id = 'bsh-css2'; l2.rel = 'stylesheet'; l2.href = CSS2_URL; document.head.appendChild(l2);
@@ -81,7 +182,9 @@ export function createHud({ source, project, mode, opts = {} }) {
   // ---- top bar ----
   const top = el(root, 'div', 'bsh-top bsh-stroke');
   const topRow = el(top, 'div', 'bsh-top-row');
+  const sprintBlueEl = el(topRow, 'div', 'tb-sprints tb-sprints-b');
   const kb = el(topRow, 'span', 'bsh-kb'), clockEl = el(topRow, 'span', 'bsh-clock'), kr = el(topRow, 'span', 'bsh-kr');
+  const sprintRedEl = el(topRow, 'div', 'tb-sprints tb-sprints-r');
   const epicEl = el(top, 'div', 'bsh-epic bsh-mono'), buffEl = el(top, 'div', 'bsh-buff');
 
   // ---- left column + minimap + feed + target ----
@@ -252,7 +355,7 @@ export function createHud({ source, project, mode, opts = {} }) {
       box.addEventListener('pointerup', rel);
       box.addEventListener('pointercancel', rel);
     }
-    const o = { s, box, id: null, spec: null, cdTotal: 300, prev: undefined, prevLeft: 0, ready: false };
+    const o = { s, box, id: null, spec: null, champId: '', stance: '', cdTotal: 300, prev: undefined, prevLeft: 0, ready: false };
     for (const c of ['ic', 'dim', 'nm', 'lock', 'cd', 'hold', 'key', 'mana', 'chg']) o[c] = box.querySelector(`.${c}`);
     o.key.textContent = k.toUpperCase();
     o.nm.hidden = o.lock.hidden = o.hold.hidden = o.chg.hidden = true;
@@ -320,13 +423,21 @@ export function createHud({ source, project, mode, opts = {} }) {
     `${hudIconHtml('pingDefault', 12, '#ff5e5e')}<span>CHAMP ONLY</span>`,
   );
   champOnlyPill.hidden = true;
+  let extras = null;
   let targetChampsOnly = false;
   function setTargetChampsOnly(active) {
     targetChampsOnly = !!active;
     setHidden(champOnlyPill, !targetChampsOnly || !!(source && source.isSpectator));
+    if (extras && typeof extras.setTargetChampsOnly === 'function') {
+      extras.setTargetChampsOnly(targetChampsOnly);
+    }
   }
   const bScaleUp = el(scaleBox, 'button', 'bsh-scb', '+'); bScaleUp.title = 'Increase HUD size';
   const bScaleDn = el(scaleBox, 'button', 'bsh-scb', '-'); bScaleDn.title = 'Decrease HUD size';
+  let myMasteryLv = 1, myMasteryChamp = '', emoteCdUntil = 0;
+  const bEmote = el(scaleBox, 'button', 'bsh-scb bsh-emote-btn', `${masteryCrestSvg(1, 16)}<i class="em-cd" hidden></i>`);
+  bEmote.title = 'Flash Mastery Crest (Ctrl+6)';
+  const bEmoteCd = bEmote.querySelector('.em-cd');
   const setUserScale = (delta) => {
     userScale = Math.round(Math.max(0.7, Math.min(1.25, userScale + delta)) * 100) / 100;
     try { localStorage.setItem(SCALE_KEY, String(userScale)); } catch (_) { /* ignore */ }
@@ -335,6 +446,18 @@ export function createHud({ source, project, mode, opts = {} }) {
   };
   bScaleUp.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); setUserScale(0.1); });
   bScaleDn.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); setUserScale(-0.1); });
+  bEmote.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const nowMs = Date.now();
+    if (nowMs < emoteCdUntil || (source && source.isSpectator)) return;
+    if (opts.input && typeof opts.input.triggerEmote === 'function') {
+      opts.input.triggerEmote('mastery');
+    } else {
+      try { source.send('emote', { kind: 'mastery', level: myMasteryLv }); } catch (_) { /* closed */ }
+    }
+    emoteCdUntil = nowMs + EMOTE_COOLDOWN_MS;
+    AudioManager.uiClick?.();
+  });
   let fitted = false; fit(); addEventListener('resize', fit);
 
   // ---- C8 panels: tooltip + shop + scoreboard (TAB) + augment picker + end screen ----
@@ -345,13 +468,16 @@ export function createHud({ source, project, mode, opts = {} }) {
   const sbd = createScoreboard({ root, source });
   const augs = createAugments({ root, source, toast: (m, c, ms) => feeds.toast(m, c, ms) });
   const endScr = createEndScreen({ root, source, hooks: hooksOut, toast: (m, c, ms) => feeds.toast(m, c, ms) });
-  const extras = createExtras({
+  extras = createExtras({
     root, source, opts,
     hudApi: {
       toast: (m, c, i, ms) => feeds.toast(m, c, i, ms),
       setScoreboard: (on) => sbd.set(on),
       scoreboardOpen: () => sbd.isOpen(),
       shop,
+      pingWheel,
+      setTargetChampsOnly,
+      getTargetChampsOnly: () => targetChampsOnly,
       onExit: () => (hooksOut.onExit ? hooksOut.onExit() : (location.href = location.pathname + '?scene=menu&renderer=3d')),
     },
   });
@@ -375,8 +501,18 @@ export function createHud({ source, project, mode, opts = {} }) {
     else location.href = location.pathname + '?scene=menu&renderer=3d';
   };
 
+  let lastDraftRaw = '', lastDraftParsed = parseDraftJson('');
+  function getDraft(st) {
+    const raw = typeof st?.draftJson === 'string' ? st.draftJson : '';
+    if (raw !== lastDraftRaw) {
+      lastDraftRaw = raw;
+      lastDraftParsed = parseDraftJson(raw);
+    }
+    return { raw, draft: lastDraftParsed };
+  }
+
   function updateSelect(st, phase, srvNow) {
-    const on = !!st && (phase === 'select' || phase === 'loading');
+    const on = !!st && (phase === 'ban' || phase === 'select' || phase === 'loading');
     if (!on) { if (cs) { cs.destroy(); cs = null; } return false; }
     csCtx = { st, srvNow };
     if (!cs) {
@@ -386,11 +522,41 @@ export function createHud({ source, project, mode, opts = {} }) {
         spells: mine && mine.spellD && mine.spellF ? [mine.spellD, mine.spellF] : undefined,
         snap: () => {
           const rows = [];
-          csCtx.st.champions.forEach((c, id) => rows.push({ id, team: c.team, champ: c.champ, locked: !!c.locked, name: c.name, isBot: !!c.isBot, spellD: c.spellD, spellF: c.spellF }));
-          return { phase: csCtx.st.phase, selectEndsAt: Number(csCtx.st.selectEndsAt) || 0, loadingEndsAt: Number(csCtx.st.loadingEndsAt) || 0, now: csCtx.srvNow, rows };
+          const draftMode = normalizeDraftMode(csCtx.st.draftMode);
+          const { raw: draftJson, draft } = getDraft(csCtx.st);
+          if (csCtx.st.champions && csCtx.st.champions.forEach) {
+            csCtx.st.champions.forEach((c, id) => rows.push({
+              id,
+              team: c.team,
+              champ: c.champ,
+              locked: !!c.locked,
+              name: c.name,
+              isBot: !!c.isBot,
+              spellD: c.spellD,
+              spellF: c.spellF,
+              role: (draft.roles && draft.roles[id]) || '',
+            }));
+          }
+          return {
+            phase: csCtx.st.phase,
+            draftMode,
+            draftJson,
+            draft,
+            banEndsAt: draft.banEndsAt,
+            banSeats: draft.banSeats,
+            banned: draft.banned,
+            roles: draft.roles,
+            selectEndsAt: Number(csCtx.st.selectEndsAt) || 0,
+            loadingEndsAt: Number(csCtx.st.loadingEndsAt) || 0,
+            now: csCtx.srvNow,
+            rows,
+          };
         },
         onPick: (champ) => { try { source.send('pick', { champ }); } catch (_) { /* closed */ } },
         onLock: () => { try { source.send('lock', {}); } catch (_) { /* closed */ } },
+        onBan: (champ) => { try { source.send('ban', { champ }); } catch (_) { /* closed */ } },
+        onLockBan: () => { try { source.send('lockBan', {}); } catch (_) { /* closed */ } },
+        onRole: (role) => { try { source.send('role', { role }); } catch (_) { /* closed */ } },
         onSpells: (d, f) => { try { source.send('spells', { d, f }); } catch (_) { /* closed */ } },
         onLeave: leaveMatch,
       });
@@ -419,7 +585,7 @@ export function createHud({ source, project, mode, opts = {} }) {
     if (sig === lobbySig) return;
     lobbySig = sig;
     const headIcon = phase === 'loading' ? hudIconHtml('hourglass', 17, '#0ac8b9') : hudIconHtml('coffee', 17, '#f0d58a');
-    const title = phase === 'loading' ? 'LOADING INTO THE OFFICE...' : phase === 'select' ? 'CHAMPION SELECT IN PROGRESS' : 'WAITING IN LOBBY';
+    const title = phase === 'loading' ? 'LOADING INTO THE OFFICE...' : phase === 'ban' ? 'BAN PHASE IN PROGRESS' : phase === 'select' ? 'CHAMPION SELECT IN PROGRESS' : 'WAITING IN LOBBY';
     const listHtml = rows.map(({ id, c }) => {
       const d = CHAMPIONS[c.champ];
       const tc = c.team === 'red' ? '#ff5e5e' : '#39c2ff';
@@ -446,7 +612,10 @@ export function createHud({ source, project, mode, opts = {} }) {
     if ((me.level || 1) >= ULT_UNLOCK_LEVEL) { if (say('ult', '[TIP] Level 6 reached. Your Ultimate (R) is now unlocked.')) return; }
     if (canShop && (me.gold | 0) >= 350) { if (say('fountain_gold', '[TIP] You have gold in the break room - press P to open the Office Supply Store.')) return; }
     const epSoon = (at) => at > srvNow && at - srvNow <= 30000;
-    if (st && (epSoon(st.epicGoldenAt || 0) || epSoon(st.epicDeadlineAt || 0))) { if (say('epic_soon', '[TIP] An Epic objective spawns in the river in <30s. Group with your team.')) return; }
+    const objCoach = st ? getObjectives(st) : null;
+    if (st && (epSoon(st.epicGoldenAt || 0) || epSoon(st.epicDeadlineAt || 0) || (objCoach && !objCoach.heraldDone && epSoon(objCoach.heraldAt || 0)))) {
+      if (say('epic_soon', '[TIP] An Epic objective spawns in the river in <30s. Group with your team.')) return;
+    }
     if (st && st.startedAt && srvNow - st.startedAt > 18000) { say('space_atk', '[TIP] Hold SPACE to attack the nearest enemy or tower, TAB for Standup Board.'); }
   }
 
@@ -522,10 +691,35 @@ export function createHud({ source, project, mode, opts = {} }) {
     cachedRecap = m;
     renderRecap();
   });
+  sub('emote', (m) => {
+    if (!m || m.denied || m.sid !== source.localId) return;
+    emoteCdUntil = Date.now() + EMOTE_COOLDOWN_MS;
+  });
+  sub('banDeny', (m) => {
+    if (cs && typeof cs.onBanDeny === 'function') cs.onBanDeny(m);
+    else if (cs && typeof cs.showError === 'function') cs.showError(m?.reason === 'team_duplicate' ? 'Already banned by a teammate' : 'Ban denied');
+  });
+  sub('pickDeny', (m) => {
+    if (cs && typeof cs.onPickDeny === 'function') cs.onPickDeny(m);
+    else if (cs && typeof cs.showError === 'function') {
+      const msg = m?.reason === 'banned' ? 'That champion was banned'
+        : (m?.reason === 'enemy_locked' ? 'Locked by enemy team (Draft mode)' : 'Champion unavailable');
+      cs.showError(msg);
+    }
+  });
 
   // ---- per-update state ----
   let slowAt = 0, mmAt = 0, endClock = null, hpLag = 1, activeCdTotal = 60000, prevActiveReadyAt = 0;
   let prevBlueKills = -1, prevRedKills = -1, prevGoldVal = -1, prevKdaSig = '';
+  let prevBlueSprints = -1, prevRedSprints = -1, lastObjRaw = null, lastObjParsed = parseObjectivesState('');
+  function getObjectives(st) {
+    const raw = typeof st?.objectivesJson === 'string' ? st.objectivesJson : '';
+    if (raw !== lastObjRaw) {
+      lastObjRaw = raw;
+      lastObjParsed = parseObjectivesState(raw);
+    }
+    return lastObjParsed;
+  }
   let kitBuffs = null, kitTags = {}, kitSince = {}, ccBuffs = null, ccList = [], ccSince = {}, ccIcons = [], kitNodes = [];
   const ccFx = {};
   sub('fx', (m) => {
@@ -535,26 +729,12 @@ export function createHud({ source, project, mode, opts = {} }) {
     else delete ccFx[m.type];
   });
 
-  function applySpec(slot, sk) {
+  function applySpec(slot, sk, champId = '', stance = '') {
     const sl = slots[slot];
     sl.spec = sk;
-    const url = skillIconUrl(sk.iconKey);
-    if (url) {
-      let img = sl.ic.querySelector('img');
-      if (!img) { sl.ic.replaceChildren(); img = document.createElement('img'); img.alt = ''; sl.ic.appendChild(img); }
-      img.src = url;
-      img.onerror = () => {
-        if (sl.ic.dataset.iconKey !== sk.iconKey) return;
-        sl.ic.replaceChildren();
-        sl.ic._h = null;
-        setHtml(sl.ic, skillFallbackSvg(sk, 34));
-      };
-      sl.ic.dataset.iconKey = sk.iconKey;
-    } else {
-      delete sl.ic.dataset.iconKey;
-      sl.ic._h = null;
-      setHtml(sl.ic, skillFallbackSvg(sk, 34));
-    }
+    sl.champId = champId || '';
+    sl.stance = stance || '';
+    setHtml(sl.ic, skillIconHtml(sl.champId, slot, sk, 42, sl.stance));
     setText(sl.mana, String(sk.mana));
     setStyle(sl.box, '--c', hex(sk.color == null ? 0x0ac8b9 : sk.color));
     sl.box.title = '';
@@ -683,11 +863,13 @@ export function createHud({ source, project, mode, opts = {} }) {
 
   function updateSlots(me, def, srvNow, ctx) {
     const lv = me.level || 1, stance = kitTags && kitTags.stance;
+    const cid = (def && def.id) || me.champ || '';
+    const stKey = stance || '';
     const hasRanks = !!me.ranks || Number.isFinite(me.rankQ);
     for (const slot of SLOTS) {
       const sl = slots[slot], sk = resolveSkill(def, slot, stance);
       if (!sk) continue;
-      if (sl.spec !== sk) applySpec(slot, sk);
+      if (sl.spec !== sk || sl.champId !== cid || sl.stance !== stKey) applySpec(slot, sk, cid, stKey);
       const nxt = sk.type === 'stance' && stance ? nextStance(sk, stance) : '';
       setHidden(sl.sub, !nxt);
       if (nxt) setText(sl.sub, `> ${String(nxt).slice(0, 6)}`);
@@ -742,7 +924,7 @@ export function createHud({ source, project, mode, opts = {} }) {
       const sl = slots[slot], K = slot.toUpperCase(), id = me['spell' + K] || '', sp = SPELLS[id] || null;
       if (sl.id !== id) {
         sl.id = id;
-        setHtml(sl.ic, sp ? spellIconHtml(id, 26) : '');
+        setHtml(sl.ic, sp ? spellIconHtml(id, 36) : '');
         setStyle(sl.box, '--c', hex(sp ? sp.color : 0x3a4a66));
         sl.box.title = '';
       }
@@ -773,6 +955,15 @@ export function createHud({ source, project, mode, opts = {} }) {
       face._champ = me.champ;
       setHtml(face, champCrestSvg(me.champ, 68));
     }
+    if (myMasteryChamp !== me.champ) {
+      myMasteryChamp = me.champ || '';
+      const info = SaveManager.getChampMastery ? SaveManager.getChampMastery(myMasteryChamp) : null;
+      myMasteryLv = (info && info.level) || 1;
+      const svgNode = bEmote.querySelector('svg');
+      if (svgNode) svgNode.outerHTML = masteryCrestSvg(myMasteryLv, 16);
+      bEmote.title = `Flash Mastery Lv ${myMasteryLv} Crest (Ctrl+6)`;
+    }
+    if (bEmoteCd) setHidden(bEmoteCd, (ctx.now || Date.now()) >= emoteCdUntil);
     updateKit(me, def, ctx.now);
     updateCc(me, ctx.now);
 
@@ -944,16 +1135,36 @@ export function createHud({ source, project, mode, opts = {} }) {
 
     if (now >= slowAt) {
       slowAt = now + 250;
-      const ep = (at, icon) => `<span class="ep-seg">${icon}<span>${at > srvNow ? fmtTime(at - srvNow) : (phase === 'playing' ? 'UP' : '-')}</span></span>`;
+      const obj = getObjectives(st);
+      if (prevBlueSprints !== obj.b) {
+        prevBlueSprints = obj.b;
+        setHtml(sprintBlueEl, sprintPipsHtml('blue', obj.b));
+        sprintBlueEl.title = `Blue Sprint Stacks (${obj.b}/${SPRINT_MAX_STACKS}): ${sprintSummaryTip(obj.b)}`;
+      }
+      if (prevRedSprints !== obj.r) {
+        prevRedSprints = obj.r;
+        setHtml(sprintRedEl, sprintPipsHtml('red', obj.r));
+        sprintRedEl.title = `Red Sprint Stacks (${obj.r}/${SPRINT_MAX_STACKS}): ${sprintSummaryTip(obj.r)}`;
+      }
+
+      const ep = (at, icon, tip) => `<span class="ep-seg" title="${esc(tip)}">${icon}<span>${at > srvNow ? fmtTime(at - srvNow) : (phase === 'playing' ? 'UP' : '-')}</span></span>`;
+      let ciHtml = '';
+      if (phase === 'playing' && !obj.heraldDone && (obj.heraldUp || obj.heraldAt > 0)) {
+        const ciLive = obj.heraldUp || obj.heraldAt <= srvNow;
+        ciHtml = ciLive
+          ? `<span class="ep-seg ci-up" title="CI Runner live in upper river pit - deploys Siege Bot">${hudIconHtml('bot', 13, '#ff9800')}<span>CI UP</span></span>`
+          : `<span class="ep-seg ci-soon" title="CI Runner spawns in upper river pit (6:00-13:00)">${hudIconHtml('bot', 13, '#ff9800')}<span>${fmtTime(obj.heraldAt - srvNow)}</span></span>`;
+      }
       let tb = 0, tr = 0;
       if (st.structures && st.structures.forEach) {
         st.structures.forEach((s) => { if (s.kind === 'tower' && s.alive !== false) { if (s.team === 'blue') tb++; else tr++; } });
       }
       setHtml(
         epicEl,
-        `${ep(st.epicGoldenAt || 0, hudIconHtml('goldenBug', 13, '#f0d58a'))}`
-        + `${ep(st.epicDeadlineAt || 0, hudIconHtml('deadlineClock', 13, '#ff5e5e'))}`
-        + `<span class="ep-seg">${statIconHtml('tower', 13, '#8ea3b0')}<span>${tb}:${tr}</span></span>`,
+        `${ep(st.epicGoldenAt || 0, hudIconHtml('goldenBug', 13, '#f0d58a'), "The CEO's Golden Bug (Lower Pit) - Sprint Stacks")}`
+        + ciHtml
+        + `${ep(st.epicDeadlineAt || 0, hudIconHtml('deadlineClock', 13, '#ff5e5e'), 'THE DEADLINE (Upper Pit)')}`
+        + `<span class="ep-seg" title="Standing Towers (Blue : Red)">${statIconHtml('tower', 13, '#8ea3b0')}<span>${tb}:${tr}</span></span>`,
       );
 
       const buffs = [];
@@ -962,11 +1173,20 @@ export function createHud({ source, project, mode, opts = {} }) {
         const until = team === 'blue' ? st.buffBlueUntil : st.buffRedUntil;
         if (id && until > srvNow) {
           const label = id === 'deadline' ? 'THE DEADLINE buff' : id;
-          buffs.push({ team, html: `<span class="bf-seg">${teamIconHtml(team, 13)}<span>${esc(label)} ${fmtTime(until - srvNow)}</span></span>` });
+          const col = TEAM_INFO[team] ? TEAM_INFO[team].css : (team === 'red' ? '#ff5e5e' : '#39c2ff');
+          buffs.push(`<span class="bf-seg" style="color:${col}">${teamIconHtml(team, 13)}<span>${esc(label)} ${fmtTime(until - srvNow)}</span></span>`);
         }
       }
-      setHtml(buffEl, buffs.map((b) => b.html).join(''));
-      if (buffs.length) setStyle(buffEl, 'color', TEAM_INFO[buffs[0].team].css);
+      const myStacks = myTeam === 'blue' ? obj.b : (myTeam === 'red' ? obj.r : 0);
+      if (myStacks > 0 && phase === 'playing') {
+        const hasSoul = myStacks >= RELEASE_SOUL.stacksRequired;
+        buffs.push(
+          `<span class="bf-seg sprint-seg${hasSoul ? ' soul' : ''}" title="${esc(sprintSummaryTip(myStacks))}">`
+          + `${hudIconHtml('goldenBug', 12, '#ffd700')}<span>${hasSoul ? 'RELEASE SOUL' : `SPRINT x${myStacks}`}</span>`
+          + `</span>`,
+        );
+      }
+      setHtml(buffEl, buffs.join(''));
     }
 
     const isSpec = !!(source && source.isSpectator);
@@ -989,6 +1209,7 @@ export function createHud({ source, project, mode, opts = {} }) {
       setHidden(kit, true);
       setHidden(ccRow, true);
       setHidden(champOnlyPill, true);
+      if (targetChampsOnly && extras && typeof extras.setTargetChampsOnly === 'function') extras.setTargetChampsOnly(false);
       tooltip.hide();
     } else {
       setHidden(top, false);

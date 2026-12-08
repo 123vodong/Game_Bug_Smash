@@ -1,11 +1,16 @@
 // hud/tooltip.js - rich tooltip cards (items, skills, spells, champion) shared by the shop detail pane and HUD hover tooltips.
 // itemCardHtml(id, items, gold, boughtAt, now) | skillCardHtml(def, slot, stance, me) | spellCardHtml(sp, slot, lv) | champCardHtml(def, me)
 // createTooltip(root) -> {show(html, anchorEl, opts), hide(), dispose()}
+// Zero raw Unicode emojis anywhere. Author: Duke Nguyen <duc.nguyen@onethesis.com>
 import { ITEMS, SHOP_ORDER, recipePlan } from '../../../shared/moba/items.js';
 import { resolveSkill, nextStance } from '../../../shared/moba/champions.js';
 import { ULT_UNLOCK_LEVEL } from '../../../shared/moba/rules.js';
 import { spellCooldownMs } from '../../../shared/moba/spells.js';
 import { t, tText } from '../../core/I18n.js';
+import { skillIconHtml } from './skill-icons.js';
+import { spellIconRichHtml } from './augment-spell-icons.js';
+import { champCrestSvg } from './select-icons.js';
+import { itemIconHtml, statIconHtml, hudIconHtml } from './shop.js';
 
 export const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 export const TIER_CSS = { consumable: '#7ed957', basic: '#7ec8ff', core: '#ffd23f' };
@@ -71,52 +76,52 @@ function kitMechanics(sk, L) {
 export function skillMechanics(sk, def) {
   const L = [];
   const petName = def?.pet?.name || 'your pet';
-  if (sk.dmg) L.push(`⚔ ${amountText(sk.dmg)} dmg${sk.type === 'zone' ? ' per tick' : ''}`);
-  if (sk.heal) L.push(`💚 heal ${amountText(sk.heal)}${sk.type === 'zone' ? ' per tick to allies inside' : ''}`);
-  if (sk.shield) L.push(`🛡 shield ${amountText(sk.shield)}`);
-  if (sk.type === 'zone') L.push(`🟦 Zone lasts ${sec(sk.duration)} · ticks every ${sec(sk.tickMs)}`);
-  if ((sk.count | 0) > 1) L.push(`📱 Fan of ${sk.count} across ${sk.spread || 0}° · each enemy hit once`);
-  if (sk.boomerang) L.push(`🪃 Boomerang: returns to you${sk.returnTrueDmg ? ' dealing True Damage' : ''}`);
-  if (sk.chain) L.push(`⚡ Chains up to ${sk.chain.bounces || 2} nearby enemies`);
-  if (sk.pull) L.push('🪝 Hook: pulls enemy toward you');
-  if (sk.pullIn) L.push('🌀 Pulls enemies inward toward center');
-  if (sk.trap) L.push(`💣 Trap: arms briefly, lasts ${sec(sk.trap.durationMs || 25000)} (max ${sk.trap.maxActive || 3})`);
-  if (sk.behindTarget) L.push('🗡 Blinks directly behind target');
-  if (sk.invisMs) L.push(`👻 Stealth for ${sec(sk.invisMs)}`);
-  if (sk.spellShieldMs) L.push(`🛡️ Spell Shield blocks next enemy skill (${sec(sk.spellShieldMs)})`);
-  if (sk.killReset) L.push('♻ Resets cooldown on champion kill');
-  if (sk.healOnHit) L.push(`💚 Heals ${amountText(sk.healOnHit)} per champion hit`);
-  if (sk.cdRefundOnHit) L.push(`⏩ Refunds ${sec(sk.cdRefundOnHit.ms || 1000)} CD on champion hit`);
-  if (sk.pierce) L.push('➡ pierces every enemy in the line');
-  if (sk.champOnly) L.push('🎯 flies past minions');
-  if (sk.knockback) L.push(`💨 Knockback ${sk.knockback.dist}px${sk.wallStun ? ` · into a WALL → stun ${sec(sk.wallStun.ms)}` : ''}`);
-  if (sk.at === 'pet') L.push(`🤖 Centered on ${petName}`);
-  if (sk.buff?.petPct) L.push(`🤖 ${petName}: +${Math.round(sk.buff.petPct * 100)}% dmg & attack speed`);
-  if (sk.stun) L.push(`💫 Stun ${sec(sk.stun.ms)}`);
-  if (sk.root) L.push(`🌿 Root ${sec(sk.root.ms)}`);
-  if (sk.slow) L.push(`🐌 Slow ${Math.round(sk.slow.pct * 100)}% for ${sec(sk.slow.ms)}`);
-  if (sk.silence) L.push(`🔇 Silence ${sec(sk.silence.ms)}`);
-  if (sk.charm) L.push(`💘 Charm ${sec(sk.charm.ms)}`);
-  if (sk.fear) L.push(`😱 Fear ${sec(sk.fear.ms)}`);
-  if (sk.taunt) L.push(`🤬 Taunt ${sec(sk.taunt.ms)}`);
-  if (sk.blind) L.push(`🙈 Blind ${sec(sk.blind.ms)}`);
-  if (sk.disarm) L.push(`🚫 Disarm ${sec(sk.disarm.ms)}`);
-  if (sk.suppress) L.push(`⛓ Suppress ${sec(sk.suppress.ms)}`);
-  if (sk.airborne) L.push(`🌪 Airborne ${sec(sk.airborne.ms)}`);
-  if (sk.untarget) L.push(`👻 Untargetable ${sec(sk.untarget.ms)}`);
-  if (sk.reviveGuard) L.push(`🪽 Revive guard ${sec(sk.reviveGuard.ms)} (${Math.round((sk.reviveGuard.hpPct || 0.3) * 100)}% HP)`);
-  if (sk.execute) L.push(`☠ +${Math.round(sk.execute.missingHpPct * 100)}% of missing HP`);
-  if (sk.delay) L.push(`⏳ lands after ${sec(sk.delay)}`);
-  if (sk.duration && sk.type !== 'zone') L.push(`⏱ lasts ${sec(sk.duration)}`);
-  if (sk.recast) L.push(sk.recast.mode === 'back' ? `🔁 Press again within ${sec(sk.recast.ms)}: return to start (free)` : `🔁 Press again within ${sec(sk.recast.ms)}: cast again (free)`);
-  if (sk.type === 'swap') L.push('🔄 Swap places with an allied champion');
-  if (sk.trail) L.push(`🌊 Leaves a ${sec(sk.trail.duration)} zone behind`);
-  if (sk.mark) L.push(`🏷 Applies ${sk.mark.tag} mark (max ${sk.mark.max || 1}, ${sec(sk.mark.ms)})`);
-  if (sk.detonate) L.push(`💥 Consumes ${sk.detonate.tag} marks: +${Math.round(sk.detonate.pctPerStack * 100)}% true dmg per stack`);
-  if (sk.stasis) L.push(`⏳ Stasis ${sec(sk.stasis.ms)}: invulnerable, cannot act`);
-  if (sk.phase) L.push('🧱 Crosses thin walls');
-  else if (sk.type === 'dash') L.push('🧱 stops at walls');
-  if (sk.type === 'blink') L.push('🧱 lands beside walls');
+  if (sk.dmg) L.push(`[DMG] ${amountText(sk.dmg)} dmg${sk.type === 'zone' ? ' per tick' : ''}`);
+  if (sk.heal) L.push(`[HEAL] ${amountText(sk.heal)}${sk.type === 'zone' ? ' per tick to allies inside' : ''}`);
+  if (sk.shield) L.push(`[SHIELD] ${amountText(sk.shield)}`);
+  if (sk.type === 'zone') L.push(`[ZONE] Lasts ${sec(sk.duration)} · ticks every ${sec(sk.tickMs)}`);
+  if ((sk.count | 0) > 1) L.push(`[FAN] ${sk.count} across ${sk.spread || 0} deg · each enemy hit once`);
+  if (sk.boomerang) L.push(`[RETURN] Boomerang: returns to you${sk.returnTrueDmg ? ' dealing True Damage' : ''}`);
+  if (sk.chain) L.push(`[CHAIN] Bounces up to ${sk.chain.bounces || 2} nearby enemies`);
+  if (sk.pull) L.push('[HOOK] Pulls enemy toward you');
+  if (sk.pullIn) L.push('[PULL] Pulls enemies inward toward center');
+  if (sk.trap) L.push(`[TRAP] Arms briefly, lasts ${sec(sk.trap.durationMs || 25000)} (max ${sk.trap.maxActive || 3})`);
+  if (sk.behindTarget) L.push('[BLINK] Blinks directly behind target');
+  if (sk.invisMs) L.push(`[STEALTH] Invisible for ${sec(sk.invisMs)}`);
+  if (sk.spellShieldMs) L.push(`[SPELL SHIELD] Blocks next enemy skill (${sec(sk.spellShieldMs)})`);
+  if (sk.killReset) L.push('[RESET] Resets cooldown on champion kill');
+  if (sk.healOnHit) L.push(`[HEAL] Heals ${amountText(sk.healOnHit)} per champion hit`);
+  if (sk.cdRefundOnHit) L.push(`[CD] Refunds ${sec(sk.cdRefundOnHit.ms || 1000)} CD on champion hit`);
+  if (sk.pierce) L.push('[PIERCE] Pierces every enemy in the line');
+  if (sk.champOnly) L.push('[TARGET] Flies past minions');
+  if (sk.knockback) L.push(`[KNOCKBACK] ${sk.knockback.dist}px${sk.wallStun ? ` · into a WALL -> stun ${sec(sk.wallStun.ms)}` : ''}`);
+  if (sk.at === 'pet') L.push(`[PET] Centered on ${petName}`);
+  if (sk.buff?.petPct) L.push(`[PET] ${petName}: +${Math.round(sk.buff.petPct * 100)}% dmg & attack speed`);
+  if (sk.stun) L.push(`[STUN] ${sec(sk.stun.ms)}`);
+  if (sk.root) L.push(`[ROOT] ${sec(sk.root.ms)}`);
+  if (sk.slow) L.push(`[SLOW] ${Math.round(sk.slow.pct * 100)}% for ${sec(sk.slow.ms)}`);
+  if (sk.silence) L.push(`[SILENCE] ${sec(sk.silence.ms)}`);
+  if (sk.charm) L.push(`[CHARM] ${sec(sk.charm.ms)}`);
+  if (sk.fear) L.push(`[FEAR] ${sec(sk.fear.ms)}`);
+  if (sk.taunt) L.push(`[TAUNT] ${sec(sk.taunt.ms)}`);
+  if (sk.blind) L.push(`[BLIND] ${sec(sk.blind.ms)}`);
+  if (sk.disarm) L.push(`[DISARM] ${sec(sk.disarm.ms)}`);
+  if (sk.suppress) L.push(`[SUPPRESS] ${sec(sk.suppress.ms)}`);
+  if (sk.airborne) L.push(`[AIRBORNE] ${sec(sk.airborne.ms)}`);
+  if (sk.untarget) L.push(`[UNTARGET] Untargetable ${sec(sk.untarget.ms)}`);
+  if (sk.reviveGuard) L.push(`[REVIVE] Guard ${sec(sk.reviveGuard.ms)} (${Math.round((sk.reviveGuard.hpPct || 0.3) * 100)}% HP)`);
+  if (sk.execute) L.push(`[EXEC] +${Math.round(sk.execute.missingHpPct * 100)}% of missing HP`);
+  if (sk.delay) L.push(`[DELAY] Lands after ${sec(sk.delay)}`);
+  if (sk.duration && sk.type !== 'zone') L.push(`[DUR] Lasts ${sec(sk.duration)}`);
+  if (sk.recast) L.push(sk.recast.mode === 'back' ? `[RECAST] Press again within ${sec(sk.recast.ms)}: return to start (free)` : `[RECAST] Press again within ${sec(sk.recast.ms)}: cast again (free)`);
+  if (sk.type === 'swap') L.push('[SWAP] Swap places with an allied champion');
+  if (sk.trail) L.push(`[TRAIL] Leaves a ${sec(sk.trail.duration)} zone behind`);
+  if (sk.mark) L.push(`[MARK] Applies ${sk.mark.tag} mark (max ${sk.mark.max || 1}, ${sec(sk.mark.ms)})`);
+  if (sk.detonate) L.push(`[DETONATE] Consumes ${sk.detonate.tag} marks: +${Math.round(sk.detonate.pctPerStack * 100)}% true dmg per stack`);
+  if (sk.stasis) L.push(`[STASIS] ${sec(sk.stasis.ms)}: invulnerable, cannot act`);
+  if (sk.phase) L.push('[WALL] Crosses thin walls');
+  else if (sk.type === 'dash') L.push('[WALL] Stops at walls');
+  if (sk.type === 'blink') L.push('[WALL] Lands beside walls');
   kitMechanics(sk, L);
   return L;
 }
@@ -132,8 +137,7 @@ export function skillCardHtml(def, slot, stance, me) {
   const mech = skillMechanics(sk, def);
   const ultBadge = slot === 'r' ? `<span class="sk-badge">Lv ${ULT_UNLOCK_LEVEL}+</span>` : '';
   const stBadge = isVariant ? `<span class="sk-badge st">${esc(stance)}</span>` : '';
-  const iconUrl = skillIconUrl(sk.iconKey);
-  const icon = iconUrl ? `<img class="sk-icon-art" src="${esc(iconUrl)}" data-fallback="${esc(sk.icon || '✨')}" alt="">` : `<span class="e">${esc(sk.icon || '✨')}</span>`;
+  const icon = `<span class="e">${skillIconHtml(cid, slot, sk, 36, stance)}</span>`;
   return `<div class="ic-h">${icon}<div><div class="ic-n">${esc(sk.name || '')} <span class="sk-badge">[${esc(slot.toUpperCase())}]</span>${ultBadge}${stBadge}</div><div class="sk-meta">${sk.mana || 0} mana · ${sk.cd || 0}s CD${esc(range)}${esc(nextSt)}</div></div></div>`
     + (desc ? `<div class="sk-desc">${esc(desc)}</div>` : '')
     + (mech.length ? `<div class="sk-mech">${mech.map((m) => `<div>${esc(m)}</div>`).join('')}</div>` : '');
@@ -145,7 +149,7 @@ export function spellCardHtml(sp, slot, lv) {
   const cdSec = +(spellCooldownMs(sp, lv || 1) / 1000).toFixed(1);
   const chg = sp.maxCharges > 1 ? ` · ${sp.maxCharges} charges (${sp.castCd || 10}s cast CD)` : '';
   const rng = sp.range ? ` · range ${sp.range}` : (sp.radius ? ` · radius ${sp.radius}` : '');
-  return `<div class="ic-h"><span class="e">${esc(sp.icon || '✨')}</span><div><div class="ic-n">${esc(sp.name || sp.id || '')} <span class="sk-badge">[${esc(slot.toUpperCase())}]</span></div><div class="sk-meta">${cdSec}s CD${esc(chg)}${esc(rng)}</div></div></div>`
+  return `<div class="ic-h"><span class="e">${spellIconRichHtml(sp.id, 34)}</span><div><div class="ic-n">${esc(sp.name || sp.id || '')} <span class="sk-badge">[${esc(slot.toUpperCase())}]</span></div><div class="sk-meta">${cdSec}s CD${esc(chg)}${esc(rng)}</div></div></div>`
     + (desc ? `<div class="sk-desc">${esc(desc)}</div>` : '');
 }
 
@@ -156,7 +160,7 @@ export function champCardHtml(def, me) {
   if (def.kit?.stance) kitParts.push(`Stances: ${(def.kit.stance.names || []).join(' / ')}`);
   if (def.kit?.mix) kitParts.push(`Mix kit (max ${def.kit.mix.max})`);
   if (def.kit?.pkg) kitParts.push('Package delivery tip kit');
-  if (def.pet) kitParts.push(`Pet: ${def.pet.emoji || '🤖'} ${def.pet.name}`);
+  if (def.pet) kitParts.push(`Pet: ${def.pet.name}`);
   const b = def.base || {};
   const hp = me ? `${Math.round(me.hp || 0)}/${Math.round(me.maxHp || 0)}` : String(b.hp || 0);
   const ad = me ? (me.ad | 0) : (b.ad | 0);
@@ -168,30 +172,35 @@ export function champCardHtml(def, me) {
   const stats = [
     ['HP', hp], ['AD', ad], ['AP', ap], ['Armor', ar], ['AS', as], ['Range', rg], ['MS', ms],
   ].map(([k, v]) => `<span class="st"><b>${esc(v)}</b> ${k}</span>`).join('');
-  return `<div class="ic-h"><span class="e">${esc(def.emoji || '🐞')}</span><div><div class="ic-n">${esc(def.name || '')} ${def.title ? `<span class="sk-badge st">${esc(def.title)}</span>` : ''}</div><div class="sk-meta">${esc(def.role || '')}</div></div></div>`
+  return `<div class="ic-h"><span class="e">${champCrestSvg(def.id, 36)}</span><div><div class="ic-n">${esc(def.name || '')} ${def.title ? `<span class="sk-badge st">${esc(def.title)}</span>` : ''}</div><div class="sk-meta">${esc(def.role || '')}</div></div></div>`
     + (def.blurb ? `<div class="sk-desc">${esc(def.blurb)}</div>` : '')
-    + (kitParts.length ? `<div class="sk-mech">${kitParts.map((p) => `<div>✦ ${esc(p)}</div>`).join('')}</div>` : '')
+    + (kitParts.length ? `<div class="sk-mech">${kitParts.map((p) => `<div>- ${esc(p)}</div>`).join('')}</div>` : '')
     + `<div class="ic-st">${stats}</div>`;
 }
 
 /** Recipe tree (components with owned marks) + builds-into row. */
 function recipeHtml(it, items) {
   if (!it.recipe) return '';
-  const pool = items.slice(), comp = it.recipe.map((c) => { const ci = ITEMS[c], k = pool.indexOf(c), have = k >= 0; if (have) pool[k] = null; return `<span class="rc${have ? ' have' : ''}" title="${esc(ci && ci.name)} (${ci ? ci.cost : 0}g)">${ci ? ci.emoji : '?'}<i>${have ? '✓' : (ci ? ci.cost : '')}</i></span>`; }).join('<u>+</u>');
-  return `<div class="ic-rec"><span class="lab">${esc(t('shop.requires'))}</span>${comp}<u>=</u><span class="rc fin">${it.emoji}</span></div>`;
+  const pool = items.slice(), comp = it.recipe.map((c) => {
+    const ci = ITEMS[c], k = pool.indexOf(c), have = k >= 0;
+    if (have) pool[k] = null;
+    const badge = have ? hudIconHtml('check', 10, '#7ed957') : (ci ? String(ci.cost) : '');
+    return `<span class="rc${have ? ' have' : ''}" title="${esc(ci && ci.name)} (${ci ? ci.cost : 0}g)">${ci ? itemIconHtml(c, 22) : '?'}<i>${badge}</i></span>`;
+  }).join('<u>+</u>');
+  return `<div class="ic-rec"><span class="lab">${esc(t('shop.requires'))}</span>${comp}<u>=</u><span class="rc fin">${itemIconHtml(it.id, 22)}</span></div>`;
 }
 
 export function itemCardHtml(id, items, gold, boughtAt, now) {
   const it = ITEMS[id]; if (!it) return '';
   const plan = recipePlan(items, id), cost = it.consumable ? it.cost : plan.cost;
   const stats = it.stats ? Object.entries(it.stats).map(([k, v]) => fmtStat(k, v)).join('') : '';
-  const eff = it.effect ? `<div class="ic-pas">Use: heal ${it.effect.heal || 0} HP, ${it.effect.mana || 0} mana over ${(it.effect.ms || 0) / 1000}s</div>` : '';
-  const pas = it.passive ? `<div class="ic-pas">${it.active ? '⚡ ' : '✦ '}${esc(it.passive.desc)}</div>` : '';
+  const eff = it.effect ? `<div class="ic-pas">${hudIconHtml('active', 13, '#52e07a')}<span>Use: heal ${it.effect.heal || 0} HP, ${it.effect.mana || 0} mana over ${(it.effect.ms || 0) / 1000}s</span></div>` : '';
+  const pas = it.passive ? `<div class="ic-pas">${hudIconHtml(it.active ? 'active' : 'passive', 13, it.active ? '#0ac8b9' : '#f0d58a')}<span>${esc(it.passive.desc)}</span></div>` : '';
   const into = !it.consumable && it.tier !== 'core' ? buildsInto(id) : [];
-  const intoHtml = into.length ? `<div class="ic-rec"><span class="lab">${esc(t('shop.buildsInto'))}</span>${into.map((o) => `<span class="rc" title="${esc(ITEMS[o].name)}">${ITEMS[o].emoji}</span>`).join('')}</div>` : '';
+  const intoHtml = into.length ? `<div class="ic-rec"><span class="lab">${esc(t('shop.buildsInto'))}</span>${into.map((o) => `<span class="rc" title="${esc(ITEMS[o].name)}">${itemIconHtml(o, 22)}</span>`).join('')}</div>` : '';
   const tier = it.tier === 'consumable' ? 'CONSUMABLE' : it.tier === 'basic' ? 'BASIC' : 'CORE' + (it.group ? ' · ' + it.group.toUpperCase() : '');
   const desc = tText(`item.${id}`, it.desc || '');
-  return `<div class="ic-h"><span class="e">${it.emoji}</span><div><div class="ic-n">${esc(it.name)}</div><div class="ic-t" style="color:${TIER_CSS[it.tier] || '#fff'}">${tier}</div></div><div class="ic-c">🪙 ${cost}${plan.discount ? ` <s>${it.cost}</s>` : ''}</div></div>`
+  return `<div class="ic-h"><span class="e">${itemIconHtml(id, 36)}</span><div><div class="ic-n">${esc(it.name)}</div><div class="ic-t" style="color:${TIER_CSS[it.tier] || '#fff'}">${tier}</div></div><div class="ic-c">${statIconHtml('gold', 14, '#f0d58a')}<span>${cost}</span>${plan.discount ? ` <s>${it.cost}</s>` : ''}</div></div>`
     + (stats ? `<div class="ic-st">${stats}</div>` : '') + eff + pas + recipeHtml(it, items) + intoHtml
     + `<div class="ic-d">${esc(desc)}</div>`;
 }
@@ -202,14 +211,7 @@ export function createTooltip(root) {
   return {
     show(html, anchor, opts = {}) {
       if (!html || !anchor) return;
-      if (html !== sig) {
-        sig = html; tip.innerHTML = html;
-        for (const img of tip.querySelectorAll('img.sk-icon-art')) img.addEventListener('error', () => {
-          const fallback = document.createElement('span');
-          fallback.className = 'e'; fallback.textContent = img.dataset.fallback || '✨';
-          img.replaceWith(fallback);
-        }, { once: true });
-      }
+      if (html !== sig) { sig = html; tip.innerHTML = html; }
       tip.style.borderColor = opts.color || '#ffd23f';
       tip.hidden = false;
       const r = anchor.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight, W = window.innerWidth, H = window.innerHeight;

@@ -12,6 +12,8 @@ import { createTurretBurst } from './turret-burst.js';
 import { createSkillPresentation } from './skill-presentation.js';
 import { createStatusFx } from './statusfx.js'; // roster-expansion event kinds (bleed, firewall, duel ring, grapple, ...)
 import { createSeededRng, createVfxTextureAtlas, createVfxPoolRegistry } from './vfx-kit/index.js';
+import { AudioManager } from '../../core/AudioManager.js';
+import { flashStructurePlate } from '../units/structures.js';
 
 const S = 0.01; // mirrors world scale used by Renderer.js
 const fin = (...v) => v.every(Number.isFinite);
@@ -105,6 +107,24 @@ const MAX_RECALLS = 10;
 const TOWER_COLLAPSE_CULL_DIST = 2600;
 const MAX_PING_BEACONS = 8;
 const PING_LIFETIME = 2.2;
+const MAX_MASTERY_EMOTES = 10;
+const MASTERY_LIFETIME = 1.8;
+const MASTERY_ROMAN = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII'];
+const MASTERY_TIERS = [
+  null,
+  { rimA: '#e2b68a', rimB: '#8a5b32', core: '#d49a6a', glow: 'rgba(176,125,79,0.42)', sparkA: 0xc99c6b, sparkB: 0xffe0b2, ring: 0xb07d4f },
+  { rimA: '#f1d2ab', rimB: '#8e643a', core: '#e6b880', glow: 'rgba(201,156,107,0.46)', sparkA: 0xd9ad7c, sparkB: 0xfff0d4, ring: 0xc99c6b },
+  { rimA: '#f8fafc', rimB: '#64748b', core: '#38bdf8', glow: 'rgba(203,213,225,0.48)', sparkA: 0xcbd5e1, sparkB: 0x7dd3fc, ring: 0xcbd5e1 },
+  { rimA: '#f0d58a', rimB: '#9e7426', core: '#0ac8b9', glow: 'rgba(10,200,185,0.52)', sparkA: 0x0ac8b9, sparkB: 0xf0d58a, ring: 0x0ac8b9 },
+  { rimA: '#ffe394', rimB: '#b87f1e', core: '#22e6d6', glow: 'rgba(245,184,65,0.56)', sparkA: 0xf5b841, sparkB: 0x22e6d6, ring: 0xf5b841 },
+  { rimA: '#ffe394', rimB: '#b92ed6', core: '#e879f9', glow: 'rgba(217,70,239,0.58)', sparkA: 0xd946ef, sparkB: 0xffe394, ring: 0xd946ef },
+  { rimA: '#ffe89c', rimB: '#ff3ef2', core: '#5ef2e6', glow: 'rgba(255,62,242,0.62)', sparkA: 0xff3ef2, sparkB: 0x5ef2e6, ring: 0xffe394 },
+];
+function hasBuffTag(buffs, tok) {
+  if (!buffs) return false;
+  const s = String(buffs);
+  return s === tok || s.startsWith(tok + ',') || s.endsWith(',' + tok) || s.includes(',' + tok + ',');
+}
 const RECALL_BEAM_ALLY = {
   dark: '#042530', mid: '#0ac8b9', core: '#e8ffff',
   scrollSpeed: 2.4, contactWidth: 0.55, hdrBoost: 1.0, additive: true,
@@ -878,6 +898,164 @@ export function createFx({
         floatNumber(p.x * S, p.y * S, 1.85, 'MISS', '#ced4da');
         break;
       }
+      case 'plateBreak': {
+        const tp = fin(m.x, m.y) ? { x: m.x, y: m.y } : pos(m.id);
+        if (!tp) return;
+        flashStructurePlate(m.id || tp, 0.50);
+        const wx = tp.x * S, wz = tp.y * S;
+        sh.add({ type: SH.FLASH, x: wx, y: wz, z: 2.1, sx: 1.55, dur: 0.24, color: 0xfff3b0, alpha: 0.96, prio: 1 });
+        sh.add({ type: SH.RING, x: wx, y: wz, z: 0.14, sx: 2.45, dur: 0.48, color: 0xffd23f, alpha: 0.95, prio: 1 });
+        sh.add({ type: SH.HEX, x: wx, y: wz, z: 1.8, sx: 1.65, dur: 0.38, color: 0xffb833, alpha: 0.88, prio: 1 });
+        const plateShards = rawBurstCount(14, 9, 5);
+        vfxPool.spawnEffect({
+          dur: 0.72,
+          onInit(ctx) {
+            ctx.burstInstanced('shard', {
+              origin: { x: wx, y: 2.0, z: wz },
+              count: plateShards,
+              spreadRadius: 0.48,
+              speedMin: 2.2,
+              speedMax: 5.4,
+              upMin: 1.8,
+              upMax: 4.4,
+              scaleMin: 0.16,
+              scaleMax: 0.32,
+              life: 0.64,
+              drag: 1.8,
+              gravity: 9.0,
+              floorClamp: true,
+              colorA: 0xffd23f,
+              colorB: 0xff8c24,
+              hdr: reducedMotion ? 1.15 : 1.75,
+            });
+          },
+        });
+        parts.burst(wx, 1.9, wz, 0xffd23f, scaleCount(12, 4), 3.4, 0.13, 0.50);
+        light(wx, 2.2, wz, 0xffd23f, 14, 0.32);
+        AudioManager.plateBreak?.();
+        break;
+      }
+      case 'releaseSoul':
+      case 'soulProc': {
+        const tp = fin(m.x, m.y) ? { x: m.x, y: m.y } : pos(m.id || m.tid || m.sid);
+        if (!tp) return;
+        const sp = m.sid ? pos(m.sid) : null;
+        const wx = tp.x * S, wz = tp.y * S;
+        const cMain = 0xffd700;
+        const cPrism = m.dmgType === 'magic' ? 0x5ef2e6 : 0xff3ef2;
+        if (sp && Math.hypot(tp.x - sp.x, tp.y - sp.y) > 60) {
+          beam(sp.x, sp.y, tp.x, tp.y, cMain, 0.95, 14, 0.05, { c2: cPrism });
+        }
+        sh.add({ type: SH.FLASH, x: wx, y: wz, z: 0.85, sx: 1.45, dur: 0.26, color: 0xfff8d6, alpha: 0.96, prio: 1 });
+        sh.add({ type: SH.RING, x: wx, y: wz, z: 0.12, sx: 2.15, dur: 0.46, color: cMain, alpha: 0.94, prio: 1 });
+        sh.add({ type: SH.RING, x: wx, y: wz, z: 0.14, sx: 1.55, dur: 0.40, delay: 0.05, color: cPrism, alpha: 0.86, prio: 1 });
+        sh.add({ type: SH.RAYS, x: wx, y: wz, z: 0.92, rot: rnd(3.14), sx: 1.75, dur: 0.38, color: cMain, alpha: 0.92, prio: 1 });
+        sh.add({ type: SH.STREAK, x: wx, y: wz, z: 1.45, rot: 1.5708, sx: 1.35, sz: 0.26, dur: 0.30, color: cPrism, alpha: 0.88, prio: 1 });
+        const soulGlints = rawBurstCount(12, 7, 3);
+        if (soulGlints > 0) {
+          vfxPool.spawnEffect({
+            dur: 0.62,
+            onInit(ctx) {
+              ctx.burstInstanced('glint', {
+                origin: { x: wx, y: 0.85, z: wz },
+                count: soulGlints,
+                spreadRadius: 0.30,
+                speedMin: 2.0,
+                speedMax: 4.8,
+                upMin: 1.8,
+                upMax: 4.2,
+                scaleMin: 0.14,
+                scaleMax: 0.28,
+                life: 0.55,
+                drag: 2.0,
+                gravity: 2.5,
+                floorClamp: true,
+                colorA: cMain,
+                colorB: cPrism,
+                hdr: reducedMotion ? 1.15 : 1.75,
+              });
+            },
+          });
+        }
+        for (let i = 0, n = scaleCount(10, 4); i < n; i++) {
+          const a = rnd(6.283), spd = rnd(1.4, 3.2);
+          parts.puff(wx, 0.55, wz, Math.cos(a) * spd, rnd(1.8, 3.6), Math.sin(a) * spd, rnd(0.32, 0.52), 0.13, mix(cMain, cPrism), 0.95, -1.5, 0.9);
+        }
+        light(wx, 1.3, wz, cMain, 12, 0.28);
+        AudioManager.releaseSoul?.();
+        break;
+      }
+      case 'siegeRam':
+      case 'heraldSlam': {
+        const ix = fin(m.tx, m.ty) ? m.tx : m.x;
+        const iy = fin(m.tx, m.ty) ? m.ty : m.y;
+        if (!fin(ix, iy)) return;
+        const wx = ix * S, wz = iy * S;
+        const rW = Math.max(1.8, Math.min(3.8, (m.r || 220) * S));
+        const ramCol = m.team === 'blue' ? 0x39c2ff : (m.team === 'red' ? 0xff5e5e : 0xff9800);
+        if (fin(m.x, m.y) && Math.hypot(ix - m.x, iy - m.y) > 25) {
+          dashTrail(m.x, m.y, ix, iy, ramCol, { c2: 0xffb833, g: -2, v: 1.1, up: 1, sz: 1.1, head: SH.CHEVRON });
+        }
+        sh.add({ type: SH.FLASH, x: wx, y: wz, z: 1.15, sx: rW * 0.95, dur: 0.26, color: 0xffffff, alpha: 0.98, prio: 1 });
+        sh.add({ type: SH.RING, x: wx, y: wz, z: 0.12, sx: rW * 1.25, dur: 0.56, color: 0xff9800, alpha: 0.96, prio: 1 });
+        sh.add({ type: SH.RING, x: wx, y: wz, z: 0.14, sx: rW * 0.88, dur: 0.48, delay: 0.06, color: ramCol, alpha: 0.92, prio: 1 });
+        sh.add({ type: SH.RAYS, x: wx, y: wz, z: 0.85, rot: rnd(3.14), sx: rW * 1.10, dur: 0.44, color: 0xffe066, alpha: 0.92, prio: 1 });
+        const ramDebris = rawBurstCount(18, 11, 5);
+        vfxPool.spawnEffect({
+          dur: 0.90,
+          onInit(ctx) {
+            ctx.burstInstanced('debris', {
+              origin: { x: wx, y: 1.25, z: wz },
+              count: ramDebris,
+              spreadRadius: 0.52,
+              speedMin: 2.6,
+              speedMax: 6.4,
+              upMin: 2.6,
+              upMax: 5.8,
+              scaleMin: 0.16,
+              scaleMax: 0.34,
+              life: 0.80,
+              drag: 1.6,
+              gravity: 10.0,
+              floorClamp: true,
+              colorA: 0xff9800,
+              colorB: 0x94a3b8,
+              hdr: reducedMotion ? 1.15 : 1.7,
+            });
+          },
+        });
+        for (let i = 0, n = scaleCount(18, 6); i < n; i++) {
+          const a = rnd(6.283), spd = rnd(2.2, 5.2);
+          parts.puff(wx, 0.95 + rnd(0.8), wz, Math.cos(a) * spd, rnd(1.8, 4.4), Math.sin(a) * spd, rnd(0.38, 0.65), 0.15, mix(0xffb833, 0x72f6ff), 0.96, -7.5, 1.3);
+        }
+        light(wx, 1.9, wz, 0xff9800, 18, 0.42);
+        addLocalTrauma(0.22, ix, iy, 1600);
+        if (typeof AudioManager.siegeRam === 'function') AudioManager.siegeRam();
+        else AudioManager.heraldSlam?.();
+        break;
+      }
+      case 'heraldCharge': {
+        if (!fin(m.x, m.y, m.tx, m.ty)) return;
+        const dx = m.tx - m.x, dy = m.ty - m.y;
+        const len = Math.max(80, Math.hypot(dx, dy));
+        const ang = Math.atan2(dy, dx);
+        const cCol = m.team === 'blue' ? 0x39c2ff : (m.team === 'red' ? 0xff5e5e : 0xff9800);
+        const delay = Math.max(0.25, (m.durMs || 700) / 1000);
+        tg.tele({ x: m.x, y: m.y, mode: 2, a: len * S, b: 0.58, ext: len * S * 1.05, rot: -ang, color: cCol, delay });
+        sh.add({ type: SH.CHEVRON, x: m.x * S, y: m.y * S, z: 0.28, rot: ang, sx: 1.1, sz: 1.1, dur: delay, color: 0xffb833, alpha: 0.92, prio: 1 });
+        break;
+      }
+      case 'heraldSpawn': {
+        if (!fin(m.x, m.y)) return;
+        const wx = m.x * S, wz = m.y * S;
+        const hCol = m.team === 'blue' ? 0x39c2ff : (m.team === 'red' ? 0xff5e5e : 0xff9800);
+        sh.add({ type: SH.FLASH, x: wx, y: wz, z: 0.9, sx: 1.8, dur: 0.34, color: 0xffe08a, alpha: 0.95, prio: 1 });
+        sh.add({ type: SH.RING, x: wx, y: wz, z: 0.12, sx: 2.8, dur: 0.60, color: hCol, alpha: 0.95, prio: 1 });
+        sh.add({ type: SH.HEX, x: wx, y: wz, z: 0.14, sx: 1.9, dur: 0.52, color: 0x38e8ff, alpha: 0.85, prio: 1 });
+        parts.burst(wx, 0.7, wz, hCol, scaleCount(16, 5), 3.2, 0.14, 0.56);
+        light(wx, 1.5, wz, hCol, 14, 0.38);
+        break;
+      }
       default:
         if (QUIET.has(m.k)) return;
         if (fin(m.x, m.y)) ringAt(m.x, m.y, col, 1.3, 0.45, 0.8);
@@ -1274,6 +1452,39 @@ export function createFx({
       sh.add({ type: SH.RAYS, x: wx, y: wz, z: 0.72, sx: 2.2, dur: 0.52, color: 0xffd23f, alpha: 0.95, prio: 1 });
       parts.burst(wx, 0.7, wz, 0xffd23f, 14, 3.2, 0.14, 0.52);
       light(wx, 1.5, wz, 0xffd23f, 14, 0.38);
+      return;
+    }
+    if (k === 'herald' || k === 'siege_bot') {
+      const hCol = k === 'herald' ? 0xff9800 : (team === 'blue' ? 0x39c2ff : 0xff5e5e);
+      const scrapRaw = rawBurstCount(18, 10, 4);
+      vfxPool.spawnEffect({
+        dur: 0.86,
+        onInit(ctx) {
+          ctx.burstInstanced('debris', {
+            origin: { x: wx, y: 0.95, z: wz },
+            count: scrapRaw,
+            spreadRadius: 0.40,
+            speedMin: 2.4,
+            speedMax: 5.6,
+            upMin: 2.2,
+            upMax: 4.8,
+            scaleMin: 0.16,
+            scaleMax: 0.32,
+            life: 0.76,
+            drag: 1.7,
+            gravity: 9.0,
+            floorClamp: true,
+            colorA: hCol,
+            colorB: 0x38e8ff,
+            hdr: reducedMotion ? 1.15 : 1.75,
+          });
+        },
+      });
+      sh.add({ type: SH.RING, x: wx, y: wz, z: 0.12, sx: k === 'herald' ? 3.0 : 2.3, dur: 0.56, color: hCol, alpha: 0.95, prio: 1 });
+      sh.add({ type: SH.HEX, x: wx, y: wz, z: 0.14, sx: 1.9, dur: 0.46, color: 0x38e8ff, alpha: 0.88, prio: 1 });
+      parts.burst(wx, 0.8, wz, hCol, scaleCount(16, 5), 3.4, 0.15, 0.52);
+      light(wx, 1.6, wz, hCol, 15, 0.38);
+      if (k === 'herald') addLocalTrauma(0.10, x, y, 1400);
       return;
     }
     if (k === 'siege' || k === 'big') {
@@ -1958,6 +2169,11 @@ export function createFx({
       } else if (kind === 'golden') { // CEO's Golden Bug: gold sparkGold glint
         sh.add({ type: SH.RAYS, x: tx, y: tz, z: 0.72, rot: rnd(3), sx: 0.82, dur: 0.24, color: 0xffd23f, prio: 0 });
         spr.play('sparkGold', tx, tz, { size: 1.2, dur: 0.28, color: 0xffd23f, z: 0.72 });
+      } else if (kind === 'herald' || kind === 'siege_bot') { // CI Runner / CI Siege Bot: heavy cyber-plow bash
+        const hCol = kind === 'herald' ? 0xff9800 : (isBlue ? 0x39c2ff : 0xff5e5e);
+        sh.add({ type: SH.CHEVRON, x: (fx + tx) * 0.5, y: (fz + tz) * 0.5, z: 0.65, rot: ang, sx: 1.05, sz: 1.15, dur: 0.24, color: hCol, prio: 0 });
+        sh.add({ type: SH.RING, x: tx, y: tz, z: 0.12, sx: 1.25, dur: 0.28, color: 0xffb833, prio: 0 });
+        if (!isLite) parts.burst(tx, 0.65, tz, hCol, 6, 2.4, 0.11, 0.32);
       } else if (kind === 'deadline') { // THE DEADLINE boss: crimson burstBlood + ringOrange clock slam
         sh.add({ type: SH.RING, x: tx, y: tz, z: 0.14, sx: 1.45, dur: 0.34, color: 0xff2e4c, prio: 0 });
         sh.add({ type: SH.RAYS, x: tx, y: tz, z: 0.75, rot: ang, sx: 1.2, dur: 0.28, color: 0xff8c42, prio: 0 });
@@ -2240,7 +2456,458 @@ export function createFx({
     }
   }
 
-  const offs = [source.on('fx', onFx), source.on('atk', onAtk), source.on('gold', onGold)].filter((o) => typeof o === 'function');
+  // -- Pooled 3D Floating Holographic Mastery Crest Billboards (Lv 1..7, cached Canvas2D vector textures) --
+  const masteryTexMap = new Map();
+  const masteryEmotes = [];
+  let masteryCursor = 0;
+  const _emotePos = new THREE.Vector3();
+
+  function getMasteryCrestTex(level) {
+    const lv = Math.max(1, Math.min(7, Math.floor(Number(level) || 1)));
+    let tex = masteryTexMap.get(lv);
+    if (tex || typeof document === 'undefined') return tex || null;
+    const tier = MASTERY_TIERS[lv] || MASTERY_TIERS[1];
+    const sz = 192;
+    const cx = sz * 0.5;
+    const cy = sz * 0.50;
+    const cv = document.createElement('canvas');
+    cv.width = sz;
+    cv.height = sz;
+    const g = cv.getContext('2d');
+    g.clearRect(0, 0, sz, sz);
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+
+    // 1. Holographic radial glow aura
+    const aura = g.createRadialGradient(cx, cy, 12, cx, cy, 86);
+    aura.addColorStop(0.0, tier.glow);
+    aura.addColorStop(0.65, 'rgba(10, 18, 30, 0.18)');
+    aura.addColorStop(1.0, 'rgba(10, 18, 30, 0.0)');
+    g.fillStyle = aura;
+    g.beginPath();
+    g.arc(cx, cy, 86, 0, Math.PI * 2);
+    g.fill();
+
+    const rimGrad = g.createLinearGradient(cx - 56, cy - 62, cx + 56, cy + 62);
+    rimGrad.addColorStop(0.0, tier.rimA);
+    rimGrad.addColorStop(0.5, lv >= 7 ? '#5ef2e6' : tier.rimA);
+    rimGrad.addColorStop(1.0, tier.rimB);
+
+    // 2. Flanking cyber wing-fins (Lv 4..7) & layered outer wing blades (Lv 6..7)
+    if (lv >= 4) {
+      for (const s of [-1, 1]) {
+        g.beginPath();
+        g.moveTo(cx + s * 36, cy - 18);
+        g.lineTo(cx + s * 76, cy - 34);
+        g.lineTo(cx + s * 66, cy - 4);
+        g.lineTo(cx + s * 38, cy + 8);
+        g.closePath();
+        g.fillStyle = 'rgba(10, 18, 28, 0.88)';
+        g.fill();
+        g.strokeStyle = rimGrad;
+        g.lineWidth = 3.2;
+        g.stroke();
+
+        g.beginPath();
+        g.moveTo(cx + s * 44, cy - 14);
+        g.lineTo(cx + s * 68, cy - 23);
+        g.strokeStyle = tier.core;
+        g.lineWidth = 2.4;
+        g.stroke();
+
+        if (lv >= 6) {
+          g.beginPath();
+          g.moveTo(cx + s * 40, cy + 4);
+          g.lineTo(cx + s * 74, cy + 12);
+          g.lineTo(cx + s * 60, cy + 28);
+          g.lineTo(cx + s * 34, cy + 22);
+          g.closePath();
+          g.fillStyle = 'rgba(14, 18, 34, 0.88)';
+          g.fill();
+          g.strokeStyle = tier.core;
+          g.lineWidth = 2.6;
+          g.stroke();
+        }
+      }
+    }
+
+    // 3. Upper crown spire (Lv 6..7)
+    if (lv >= 6) {
+      g.beginPath();
+      g.moveTo(cx, cy - 82);
+      g.lineTo(cx + 15, cy - 52);
+      g.lineTo(cx, cy - 44);
+      g.lineTo(cx - 15, cy - 52);
+      g.closePath();
+      g.fillStyle = tier.rimA;
+      g.fill();
+      g.strokeStyle = tier.core;
+      g.lineWidth = 2.4;
+      g.stroke();
+      if (lv >= 7) {
+        for (const s of [-1, 1]) {
+          g.beginPath();
+          g.moveTo(cx + s * 22, cy - 72);
+          g.lineTo(cx + s * 30, cy - 48);
+          g.lineTo(cx + s * 14, cy - 46);
+          g.closePath();
+          g.fillStyle = '#5ef2e6';
+          g.fill();
+        }
+      }
+    }
+
+    // 4. Central beveled Hexagonal Chevron Shield
+    const hexPts = [
+      [cx, cy - 54],
+      [cx + 46, cy - 26],
+      [cx + 42, cy + 26],
+      [cx, cy + 58],
+      [cx - 42, cy + 26],
+      [cx - 46, cy - 26],
+    ];
+    g.beginPath();
+    hexPts.forEach((p, idx) => (idx ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])));
+    g.closePath();
+    const bgGrad = g.createLinearGradient(cx, cy - 54, cx, cy + 58);
+    bgGrad.addColorStop(0.0, '#101d2e');
+    bgGrad.addColorStop(0.55, '#070f1a');
+    bgGrad.addColorStop(1.0, '#152236');
+    g.fillStyle = bgGrad;
+    g.fill();
+    g.strokeStyle = rimGrad;
+    g.lineWidth = 6.5;
+    g.stroke();
+
+    // Inner holographic circuit bevel & top code-chevron bracket
+    g.beginPath();
+    hexPts.forEach((p, idx) => {
+      const ix = cx + (p[0] - cx) * 0.80;
+      const iy = cy + (p[1] - cy) * 0.80;
+      if (idx) g.lineTo(ix, iy);
+      else g.moveTo(ix, iy);
+    });
+    g.closePath();
+    g.strokeStyle = tier.core;
+    g.globalAlpha = 0.72;
+    g.lineWidth = 2.2;
+    g.stroke();
+    g.globalAlpha = 1;
+
+    // Top geometric chevron accent
+    g.beginPath();
+    g.moveTo(cx - 16, cy - 27);
+    g.lineTo(cx, cy - 38);
+    g.lineTo(cx + 16, cy - 27);
+    g.strokeStyle = tier.rimA;
+    g.lineWidth = 3.4;
+    g.stroke();
+
+    // Central code-diamond crest core (Lv 7 star-diamond accent)
+    if (lv >= 5) {
+      g.beginPath();
+      g.moveTo(cx, cy - 30);
+      g.lineTo(cx + 6, cy - 24);
+      g.lineTo(cx, cy - 18);
+      g.lineTo(cx - 6, cy - 24);
+      g.closePath();
+      g.fillStyle = tier.core;
+      g.fill();
+    }
+
+    // 5. Crisp Roman numeral (I..VII)
+    const roman = MASTERY_ROMAN[lv] || String(lv);
+    g.font = `900 ${roman.length >= 3 ? 34 : 42}px "Segoe UI", Arial, sans-serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.lineWidth = 7;
+    g.strokeStyle = 'rgba(4, 9, 16, 0.94)';
+    g.strokeText(roman, cx, cy + 6);
+    const txtGrad = g.createLinearGradient(cx, cy - 16, cx, cy + 26);
+    txtGrad.addColorStop(0.0, '#ffffff');
+    txtGrad.addColorStop(0.55, tier.rimA);
+    txtGrad.addColorStop(1.0, tier.core);
+    g.fillStyle = txtGrad;
+    g.fillText(roman, cx, cy + 6);
+
+    // 6. Bottom level pips (1..7 rotated vector diamonds)
+    const pipStep = lv >= 6 ? 11.5 : 13.5;
+    const pipY = cy + 69;
+    const startX = cx - ((lv - 1) * pipStep) * 0.5;
+    for (let i = 0; i < lv; i++) {
+      const px = startX + i * pipStep;
+      const py = pipY - Math.abs(i - (lv - 1) * 0.5) * 1.4;
+      g.beginPath();
+      g.moveTo(px, py - 4.2);
+      g.lineTo(px + 4.2, py);
+      g.lineTo(px, py + 4.2);
+      g.lineTo(px - 4.2, py);
+      g.closePath();
+      g.fillStyle = i % 2 === 0 ? tier.rimA : tier.core;
+      g.fill();
+      g.strokeStyle = '#060c14';
+      g.lineWidth = 1.4;
+      g.stroke();
+    }
+
+    tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    masteryTexMap.set(lv, tex);
+    return tex;
+  }
+
+  function acquireMasterySlot(sid) {
+    // Reuse existing active crest for the same champion so repeated emotes never overlap.
+    if (sid != null) {
+      for (let i = 0; i < masteryEmotes.length; i++) {
+        if (masteryEmotes[i].active && masteryEmotes[i].sid === sid) return masteryEmotes[i];
+      }
+    }
+    for (let i = 0; i < masteryEmotes.length; i++) {
+      if (!masteryEmotes[i].active) return masteryEmotes[i];
+    }
+    if (masteryEmotes.length < MAX_MASTERY_EMOTES) {
+      const sMat = new THREE.SpriteMaterial({
+        transparent: true,
+        depthTest: false,
+        toneMapped: false,
+      });
+      const sprite = new THREE.Sprite(sMat);
+      sprite.renderOrder = 62;
+      sprite.visible = false;
+      root.add(sprite);
+      const slot = { active: false, age: 0, dur: MASTERY_LIFETIME, sid: null, level: 1, wx: 0, wy: 1.6, wz: 0, sprite };
+      masteryEmotes.push(slot);
+      return slot;
+    }
+    const slot = masteryEmotes[masteryCursor % MAX_MASTERY_EMOTES];
+    masteryCursor = (masteryCursor + 1) % MAX_MASTERY_EMOTES;
+    return slot;
+  }
+
+  function playMasteryEmote(m) {
+    if (disposed || !m || m.denied === true) return;
+    if (m.kind && m.kind !== 'mastery') return;
+    const p = m.sid != null ? pos(m.sid) : null;
+    const simX = fin(m.x) ? m.x : (p ? p.x : NaN);
+    const simY = fin(m.y) ? m.y : (p ? p.y : NaN);
+    if (!fin(simX, simY)) return;
+    const isLocal = m.sid != null && m.sid === source.localId;
+    if (!isLocal && !isNearCamSim(simX, simY)) return;
+
+    const level = Math.max(1, Math.min(7, Math.floor(Number(m.level) || 1)));
+    const tier = MASTERY_TIERS[level] || MASTERY_TIERS[1];
+    const tex = getMasteryCrestTex(level);
+    const slot = acquireMasterySlot(m.sid);
+
+    let wx = simX * S;
+    let wy = 1.65;
+    let wz = simY * S;
+    if (m.sid != null && units && typeof units.getSocketWorldPos === 'function' && units.getSocketWorldPos(m.sid, 'head', _emotePos)) {
+      wx = _emotePos.x;
+      wy = _emotePos.y;
+      wz = _emotePos.z;
+    }
+
+    slot.active = true;
+    slot.age = 0;
+    slot.dur = MASTERY_LIFETIME;
+    slot.sid = m.sid != null ? m.sid : null;
+    slot.level = level;
+    slot.wx = wx;
+    slot.wy = wy;
+    slot.wz = wz;
+
+    slot.sprite.material.map = tex;
+    slot.sprite.material.needsUpdate = true;
+    slot.sprite.material.opacity = 1;
+    slot.sprite.position.set(wx, wy + (reducedMotion ? 0.78 : 0.52), wz);
+    const baseSc = level >= 6 ? 1.38 : (level >= 4 ? 1.24 : 1.12);
+    slot.sprite.scale.set(baseSc * 0.25, baseSc * 0.25, 1);
+    slot.sprite.visible = !!tex;
+
+    if (!reducedMotion) {
+      const burstN = level >= 6 ? 20 : (level >= 4 ? 13 : 8);
+      for (let i = 0, n = scaleCount(burstN, 3); i < n; i++) {
+        const a = rnd(6.283), spd = rnd(0.9, 2.5);
+        parts.puff(
+          wx, wy + 0.58, wz,
+          Math.cos(a) * spd, rnd(0.8, 2.2), Math.sin(a) * spd,
+          rnd(0.36, 0.62), 0.11 + (level >= 6 ? 0.03 : 0),
+          mix(tier.sparkA, tier.sparkB), 0.95, -1.2, 0.8,
+        );
+      }
+      sh.add({ type: SH.RING, x: wx, y: wz, z: 0.14, sx: level >= 6 ? 1.75 : 1.35, dur: 0.50, color: tier.ring, alpha: 0.88, prio: 1 });
+      if (level >= 4) {
+        sh.add({ type: SH.RAYS, x: wx, y: wz, z: wy + 0.55, rot: rnd(3.14), sx: level >= 6 ? 1.55 : 1.20, dur: 0.42, color: tier.sparkB, alpha: 0.90, prio: 1 });
+      }
+      if (level >= 6) {
+        sh.add({ type: SH.RING, x: wx, y: wz, z: 0.16, sx: 2.25, dur: 0.58, delay: 0.08, color: tier.sparkA, alpha: 0.82, prio: 1 });
+      }
+    }
+    AudioManager.masteryEmote?.(level);
+  }
+
+  function stepMasteryEmotes(dt) {
+    for (let i = 0; i < masteryEmotes.length; i++) {
+      const slot = masteryEmotes[i];
+      if (!slot.active) continue;
+      slot.age += dt;
+      if (slot.age >= slot.dur) {
+        slot.active = false;
+        slot.sprite.visible = false;
+        continue;
+      }
+      if (slot.sid != null) {
+        if (units && typeof units.getSocketWorldPos === 'function' && units.getSocketWorldPos(slot.sid, 'head', _emotePos)) {
+          slot.wx = _emotePos.x;
+          slot.wy = _emotePos.y;
+          slot.wz = _emotePos.z;
+        } else {
+          const e = ent(slot.sid);
+          if (e && fin(e.x, e.y)) {
+            slot.wx = e.x * S;
+            slot.wy = 1.65;
+            slot.wz = e.y * S;
+          }
+        }
+      }
+      const u = slot.age / slot.dur;
+      const baseSc = slot.level >= 6 ? 1.38 : (slot.level >= 4 ? 1.24 : 1.12);
+      const fadeIn = Math.min(1, slot.age / 0.10);
+      const fadeOut = u > 0.75 ? Math.max(0, 1 - (u - 0.75) / 0.25) : 1;
+      slot.sprite.material.opacity = fadeIn * fadeOut;
+
+      if (reducedMotion) {
+        slot.sprite.position.set(slot.wx, slot.wy + 0.78, slot.wz);
+        slot.sprite.scale.set(baseSc, baseSc, 1);
+      } else {
+        const rise = 0.52 + 0.78 * (1 - (1 - u) * (1 - u));
+        let scMul = 1.0;
+        if (slot.age < 0.22) {
+          const p = slot.age / 0.22;
+          scMul = p < 0.65 ? (0.20 + (p / 0.65) * 0.98) : (1.18 - ((p - 0.65) / 0.35) * 0.18);
+        } else if (u > 0.75) {
+          scMul = 1.0 + ((u - 0.75) / 0.25) * 0.16;
+        } else {
+          scMul = 1.0 + 0.04 * Math.sin(slot.age * 9.0);
+        }
+        slot.sprite.position.set(slot.wx, slot.wy + rise, slot.wz);
+        const s = baseSc * scMul;
+        slot.sprite.scale.set(s, s, 1);
+      }
+    }
+  }
+
+  function disposeMasteryEmotes() {
+    for (let i = 0; i < masteryEmotes.length; i++) {
+      const slot = masteryEmotes[i];
+      root.remove(slot.sprite);
+      slot.sprite.material.dispose();
+    }
+    masteryEmotes.length = 0;
+    for (const tex of masteryTexMap.values()) tex.dispose();
+    masteryTexMap.clear();
+  }
+
+  // -- Persistent Release Soul Orbiting Cyber-Glint (champions with 'releaseSoul' in c.buffs) --
+  const soulAuraMap = new Map();
+  const soulSeenIds = new Set();
+
+  function releaseSoulHandles(entry) {
+    if (!entry) return;
+    if (entry.ringH) { sh.kill(entry.ringH); entry.ringH = null; }
+    if (entry.hexH) { sh.kill(entry.hexH); entry.hexH = null; }
+  }
+
+  function clearReleaseSouls() {
+    for (const entry of soulAuraMap.values()) releaseSoulHandles(entry);
+    soulAuraMap.clear();
+    soulSeenIds.clear();
+  }
+
+  function stepReleaseSouls(dt) {
+    const st = source && source.state ? source.state() : null;
+    if (!st || !st.champions || !st.champions.forEach || st.phase !== 'playing') {
+      if (soulAuraMap.size > 0) clearReleaseSouls();
+      return;
+    }
+    const myTeam = getMyTeam(st);
+    soulSeenIds.clear();
+    st.champions.forEach((ch, key) => {
+      if (!ch || !fin(ch.x, ch.y)) return;
+      const id = ch.id || key;
+      const hidden = ch.dead || (ch.stealthed && myTeam !== 'all' && ch.team !== myTeam);
+      const hasSoul = !hidden && hasBuffTag(ch.buffs, 'releaseSoul') && isNearCamSim(ch.x, ch.y);
+      if (!hasSoul) return;
+      soulSeenIds.add(id);
+      let entry = soulAuraMap.get(id);
+      if (!entry) {
+        if (soulAuraMap.size >= 10) return;
+        entry = { ringH: null, hexH: null, ph: rnd(6.283), glintAcc: 0 };
+        soulAuraMap.set(id, entry);
+      }
+      entry.ph += dt * (reducedMotion ? 0.55 : 2.1);
+      const wx = ch.x * S, wz = ch.y * S;
+      const pulse = reducedMotion ? 0.62 : (0.56 + 0.16 * Math.sin(entry.ph * 2.0));
+
+      if (!entry.ringH || !entry.ringH.live) {
+        entry.ringH = sh.add({ type: SH.RING, x: wx, y: wz, z: 0.085, rot: 0, sx: 1.32, sz: 1.32, color: 0xffd700, alpha: pulse, dur: 0, prio: 0 });
+      }
+      if (entry.ringH) {
+        sh.set(entry.ringH, wx, wz, 0.085, entry.ph * 0.45);
+        entry.ringH.a = pulse;
+      }
+
+      if (isLite) {
+        if (entry.hexH) { sh.kill(entry.hexH); entry.hexH = null; }
+      } else {
+        if (!entry.hexH || !entry.hexH.live) {
+          entry.hexH = sh.add({ type: SH.HEX, x: wx, y: wz, z: 0.09, rot: 0, sx: 1.02, sz: 1.02, color: 0xffe880, alpha: 0.32, dur: 0, prio: 0 });
+        }
+        if (entry.hexH) {
+          sh.set(entry.hexH, wx, wz, 0.09, -entry.ph * 0.75);
+          entry.hexH.a = reducedMotion ? 0.28 : (0.26 + 0.10 * Math.sin(entry.ph * 2.4));
+        }
+        if (!reducedMotion) {
+          const cadence = isMed ? 0.12 : 0.07;
+          entry.glintAcc += dt;
+          if (entry.glintAcc >= cadence) {
+            entry.glintAcc -= cadence;
+            const a = entry.ph * 1.65;
+            const rad = 0.72;
+            const gy = 0.86 + Math.sin(entry.ph * 2.6) * 0.16;
+            parts.puff(
+              wx + Math.cos(a) * rad, gy, wz + Math.sin(a) * rad,
+              -Math.sin(a) * 0.35, 0.32, Math.cos(a) * 0.35,
+              0.28, 0.085, 0xffd700, 0.82, 0.0, 0.5,
+            );
+            if (!isMed) {
+              const a2 = a + Math.PI;
+              parts.puff(
+                wx + Math.cos(a2) * rad, 0.86 - Math.sin(entry.ph * 2.6) * 0.16, wz + Math.sin(a2) * rad,
+                -Math.sin(a2) * 0.35, 0.28, Math.cos(a2) * 0.35,
+                0.26, 0.075, 0x5ef2e6, 0.76, 0.0, 0.5,
+              );
+            }
+          }
+        }
+      }
+    });
+    for (const [id, entry] of soulAuraMap) {
+      if (!soulSeenIds.has(id)) {
+        releaseSoulHandles(entry);
+        soulAuraMap.delete(id);
+      }
+    }
+  }
+
+  const offs = [
+    source.on('fx', onFx),
+    source.on('atk', onAtk),
+    source.on('gold', onGold),
+    source.on('emote', playMasteryEmote),
+  ].filter((o) => typeof o === 'function');
 
   function seed(n) {
     const s = (n | 0) || 1;
@@ -2338,7 +3005,7 @@ export function createFx({
       vfxPool.setCamera(cameraRef);
       if (pausedForScreenshot) return;
       dtSec = Math.min(0.1, dtSec || 0);
-      tg.update(dtSec); stepBolts(dtSec); stepAtkHits(dtSec); stepZones(dtSec); stepCC(dtSec); stepNums(dtSec); stepObjs(dtSec); stepRecalls(dtSec); stepPingBeacons(dtSec); objects.update(dtSec); pollHp(dtSec); stepStructures(); spr.update(dtSec); parts.step(dtSec); sh.update(dtSec);
+      tg.update(dtSec); stepBolts(dtSec); stepAtkHits(dtSec); stepZones(dtSec); stepCC(dtSec); stepNums(dtSec); stepObjs(dtSec); stepRecalls(dtSec); stepPingBeacons(dtSec); stepMasteryEmotes(dtSec); stepReleaseSouls(dtSec); objects.update(dtSec); pollHp(dtSec); stepStructures(); spr.update(dtSec); parts.step(dtSec); sh.update(dtSec);
       vfxPool.update(dtSec, cameraRef);
       turretBurst.update(dtSec);
       presentation?.update(dtSec);
@@ -2368,7 +3035,7 @@ export function createFx({
     dispose() {
       disposed = true; preloadedSkills.clear(); for (const o of offs) { try { o(); } catch (_) { /* ignore */ } }
       for (let i = 0; i < MAX_ATK_HITS; i++) { atkHits[i].active = false; atkHits[i].handler = null; atkHits[i].a = null; }
-      clearRecalls(); clearUnitSeen(); structAliveSeen.clear(); coreCollapseFired = false; disposePingBeacons();
+      clearRecalls(); clearReleaseSouls(); clearUnitSeen(); structAliveSeen.clear(); coreCollapseFired = false; disposePingBeacons(); disposeMasteryEmotes();
       bolts.length = 0; objs.length = 0; hpSeen.clear(); lvSeen.clear(); deadSeen.clear(); zones.length = 0; ccs.length = 0;
       for (const n of nums) root.remove(n.sp); for (const s of [...nums.map((n) => n.sp), ...numFree]) s.material.dispose(); nums.length = 0; numFree.length = 0;
       for (const t of numTex.values()) t.dispose(); numTex.clear();

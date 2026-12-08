@@ -998,6 +998,240 @@ function ultHorn({ family = 'cyber', gain = 0.095, spatial = null, delayMs = 0, 
   }
 }
 
+/**
+ * Crisp metallic armor-plate shatter transient: resonant bandpass crack + sharp highpass
+ * snap + bright steel ring sweep.
+ */
+function metallicCrack({
+  f0 = 2400,
+  f1 = 940,
+  durMs = 75,
+  gain = 0.085,
+  spatial = null,
+  delayMs = 0,
+  bus = 'sfx',
+} = {}) {
+  const c = ready(spatial, bus);
+  if (!c) return;
+  const baseDelay = Math.max(0, delayMs || 0);
+
+  noiseBurst({
+    durMs: Math.min(24, durMs * 0.35),
+    gain: gain * 0.72,
+    filterType: 'highpass',
+    f0: 3400,
+    q: 1.8,
+    pink: false,
+    attackMs: 1,
+    spatial,
+    delayMs: baseDelay,
+    bus,
+  });
+
+  noiseBurst({
+    durMs,
+    gain: gain * 0.9,
+    filterType: 'bandpass',
+    f0,
+    f1,
+    q: 5.5,
+    pink: false,
+    attackMs: 1,
+    spatial,
+    delayMs: baseDelay + 2,
+    bus,
+  });
+
+  sweep(f0 * 0.78, Math.max(240, f1 * 1.15), durMs * 0.9, 'triangle', gain * 0.42, spatial, baseDelay + 4, 2, bus);
+}
+
+/**
+ * Prismatic harmonic shimmer chord: detuned sine/triangle voices + gentle high-air glint.
+ */
+function shimmerChord({
+  notes = [523.3, 784, 1046.5, 1568],
+  durMs = 360,
+  gain = 0.052,
+  detuneCents = 7,
+  spatial = null,
+  delayMs = 0,
+  bus = 'sfx',
+} = {}) {
+  const c = ready(spatial, bus);
+  if (!c || !Array.isArray(notes) || notes.length === 0) return;
+  const baseDelay = Math.max(0, delayMs || 0);
+  const t0 = c.currentTime + baseDelay / 1000;
+  const dur = safeDur(durMs);
+  const att = Math.min(dur * 0.35, 0.022);
+  const perVoice = safeGain(gain / Math.sqrt(notes.length));
+
+  for (let i = 0; i < notes.length; i++) {
+    const f = notes[i];
+    if (!Number.isFinite(f)) continue;
+    const oscA = c.createOscillator();
+    const oscB = c.createOscillator();
+    const g = c.createGain();
+
+    oscA.type = 'sine';
+    oscB.type = 'triangle';
+    const start = t0 + i * 0.012;
+    const fSafe = safeFreq(f);
+    oscA.frequency.setValueAtTime(fSafe, start);
+    oscB.frequency.setValueAtTime(fSafe, start);
+    if (oscB.detune && typeof oscB.detune.setValueAtTime === 'function') {
+      oscB.detune.setValueAtTime(detuneCents, start);
+    }
+
+    g.gain.setValueAtTime(0.0001, start);
+    g.gain.linearRampToValueAtTime(perVoice, start + att);
+    g.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+
+    oscA.connect(g);
+    oscB.connect(g);
+    if (!connectOut(c, g, spatial, bus)) continue;
+    attachCleanup(oscA, [oscB, g]);
+
+    oscA.start(start);
+    oscB.start(start);
+    oscA.stop(start + dur + 0.02);
+    oscB.stop(start + dur + 0.02);
+  }
+
+  noiseBurst({
+    durMs: durMs * 0.78,
+    gain: gain * 0.36,
+    filterType: 'bandpass',
+    f0: 3400,
+    f1: 5400,
+    q: 4.2,
+    pink: false,
+    attackMs: 18,
+    spatial,
+    delayMs: baseDelay + 12,
+    bus,
+  });
+}
+
+/**
+ * Energetic cyber-synth powerup swell: dual detuned filtered oscillators sweeping upward
+ * + rising sub anchor + airy pink-noise lift.
+ */
+function powerSwell({
+  f0 = 196,
+  f1 = 784,
+  durMs = 340,
+  gain = 0.075,
+  spatial = null,
+  delayMs = 0,
+  bus = 'sfx',
+} = {}) {
+  const c = ready(spatial, bus);
+  if (!c) return;
+  const baseDelay = Math.max(0, delayMs || 0);
+  const t0 = c.currentTime + baseDelay / 1000;
+  const dur = safeDur(durMs);
+  const peak = safeGain(gain);
+
+  const osc1 = c.createOscillator();
+  const osc2 = c.createOscillator();
+  const lp = c.createBiquadFilter();
+  const g = c.createGain();
+
+  osc1.type = 'sawtooth';
+  osc2.type = 'triangle';
+  osc1.frequency.setValueAtTime(safeFreq(f0), t0);
+  osc1.frequency.exponentialRampToValueAtTime(safeFreq(f1), t0 + dur);
+  osc2.frequency.setValueAtTime(safeFreq(f0 * 1.5), t0);
+  osc2.frequency.exponentialRampToValueAtTime(safeFreq(f1 * 1.5), t0 + dur);
+
+  lp.type = 'lowpass';
+  lp.Q.setValueAtTime(2.6, t0);
+  lp.frequency.setValueAtTime(safeFreq(Math.max(360, f0 * 2.4)), t0);
+  lp.frequency.exponentialRampToValueAtTime(safeFreq(Math.min(7200, f1 * 5.2)), t0 + dur);
+
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.linearRampToValueAtTime(peak * 0.85, t0 + dur * 0.72);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+  osc1.connect(lp);
+  osc2.connect(lp);
+  lp.connect(g);
+  if (!connectOut(c, g, spatial, bus)) return;
+  attachCleanup(osc1, [osc2, lp, g]);
+
+  osc1.start(t0);
+  osc2.start(t0);
+  osc1.stop(t0 + dur + 0.02);
+  osc2.stop(t0 + dur + 0.02);
+
+  sweep(76, 152, durMs * 0.88, 'sine', gain * 0.72, spatial, baseDelay, Math.round(durMs * 0.4), bus);
+  whoosh({
+    f0: 340,
+    f1: 3200,
+    q: 2.5,
+    durMs: durMs * 0.92,
+    gain: gain * 0.62,
+    pink: true,
+    spatial,
+    delayMs: baseDelay,
+    bus,
+  });
+}
+
+/**
+ * Heavy low-end metallic tower-ram impact: deep sub-bass thump + structural debris crunch
+ * + resonant steel-anvil clang.
+ */
+function metalRam({
+  subF0 = 95,
+  subF1 = 34,
+  durMs = 360,
+  gain = 0.125,
+  spatial = null,
+  delayMs = 0,
+  bus = 'sfx',
+} = {}) {
+  const c = ready(spatial, bus);
+  if (!c) return;
+  const baseDelay = Math.max(0, delayMs || 0);
+
+  // Layer 1: Deep sub-bass impact thump + mid-low punch body
+  sweep(subF0, subF1, durMs, 'sine', gain * 1.15, spatial, baseDelay, 2, bus);
+  sweep(subF0 * 2.1, Math.max(32, subF1 * 1.4), durMs * 0.55, 'triangle', gain * 0.55, spatial, baseDelay, 2, bus);
+
+  // Layer 2: Heavy structural debris crunch
+  noiseBurst({
+    durMs: durMs * 0.92,
+    gain: gain * 0.76,
+    filterType: 'lowpass',
+    f0: 1250,
+    f1: 185,
+    q: 1.5,
+    pink: true,
+    attackMs: 2,
+    spatial,
+    delayMs: baseDelay,
+    bus,
+  });
+
+  // Layer 3: Metallic steel-ram clang & high-Q armor resonance
+  noiseBurst({
+    durMs: durMs * 0.45,
+    gain: gain * 0.64,
+    filterType: 'bandpass',
+    f0: 2150,
+    f1: 820,
+    q: 6.5,
+    pink: false,
+    attackMs: 1,
+    spatial,
+    delayMs: baseDelay + 4,
+    bus,
+  });
+  sweep(640, 280, durMs * 0.42, 'triangle', gain * 0.44, spatial, baseDelay + 2, 1, bus);
+  sweep(1280, 510, durMs * 0.28, 'sawtooth', gain * 0.22, spatial, baseDelay + 4, 1, bus);
+}
+
 export const AudioSynth = {
   getCtx,
   getContext,
@@ -1035,4 +1269,8 @@ export const AudioSynth = {
   digital,
   trapSnap,
   ultHorn,
+  metallicCrack,
+  shimmerChord,
+  powerSwell,
+  metalRam,
 };
