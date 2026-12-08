@@ -225,7 +225,7 @@ Team structures use diagonal mirroring. Camps, walls, and bushes on the red side
   - Default scale is `0.65` (persisted via `localStorage['bugsmash.hud.scale']`, adjustable `0.65`–`1.15` via `-` / `+` buttons).
   - `_syncScaledHud()` dynamically repositions `buyNudge`, `recallBox`, `hideBox`, toasts, and hover tooltips against `_panelTop()` and `_hudScale` so no widget floats detached at any scale.
 - **Shop Tile Layout (`ShopPanel.js`, `uiKit.js`):** `41` items render across 9 rows (`1` consumable + `2` basic + `6` core) inside `1174 x 682` panel bounds, showing recipe discounts (`⚒️` green badge), `Builds from:` component checklists, and compact stat tags (`MR`, `Pen`, `MPen`, `MP/s`).
-- **Optional Three.js Renderer:** The `?renderer=3d` path is opt-in; Phaser 2D remains the default. Browser/device QA and gameplay parity are incomplete, and the current 3D presentation has not been approved as a visual replacement. See [ART_QUALITY_PASS.md](../.claude/context/tasks/ART_QUALITY_PASS.md) and [TASK_STATUS.md](../.claude/context/tasks/TASK_STATUS.md).
+- **Optional Three.js Renderer:** The `?renderer=3d` path is opt-in; Phaser 2D remains the default. See [06_3D_RENDERER_AND_VFX_ARCHITECTURE.md](./06_3D_RENDERER_AND_VFX_ARCHITECTURE.md) for the 3D render pipeline, quality tiers, world/VFX architecture, and QA scorecard.
 
 
 ---
