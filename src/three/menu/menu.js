@@ -68,8 +68,16 @@ export async function startMenu({ params = new URLSearchParams(location.search),
   loadCss();
   document.getElementById('bs3d-menu')?.remove();
   AudioManager.applySaved();
-  let dead = false, starting = false, backdrop = null;
-  const timers = [], unsubs = [];
+  let dead = false, starting = false, backdrop = null, onlineCtrl = null;
+  const timers = [], timeouts = new Set(), unsubs = [];
+  const later = (fn, ms) => {
+    const id = setTimeout(() => {
+      timeouts.delete(id);
+      if (!dead) fn();
+    }, ms);
+    timeouts.add(id);
+    return id;
+  };
 
   // ---------------------------------------------------------------- DOM
   const i18n = []; // [el, key] pairs refreshed on language change
@@ -204,22 +212,29 @@ export async function startMenu({ params = new URLSearchParams(location.search),
   };
   renderTip();
   timers.push(setInterval(() => {
-    if (document.hidden) return;
+    if (dead || document.hidden) return;
     tipP.style.opacity = '0';
-    setTimeout(() => { if (!dead) { renderTip(); tipP.style.opacity = '1'; } }, 300);
+    later(() => { renderTip(); tipP.style.opacity = '1'; }, 300);
   }, 6000));
 
   // online count (Presence = GET /api/stats), polled every 10 s, paused when hidden
   async function refreshOnline() {
     if (dead || document.hidden) return;
+    if (onlineCtrl) { try { onlineCtrl.abort(); } catch (_) { /* ignore */ } onlineCtrl = null; }
+    const ctrl = new AbortController();
+    onlineCtrl = ctrl;
+    const tm = later(() => ctrl.abort(), 3000);
     try {
-      const ctrl = new AbortController(), tm = setTimeout(() => ctrl.abort(), 3000);
       const res = await fetch(apiUrl('/api/stats'), { signal: ctrl.signal, cache: 'no-store' });
-      clearTimeout(tm); const s = await res.json(); if (dead) return;
+      clearTimeout(tm); timeouts.delete(tm);
+      if (onlineCtrl === ctrl) onlineCtrl = null;
+      const s = await res.json(); if (dead) return;
       const n = s.online | 0;
       onlineEl.className = 'bsm-online ' + (n > 0 ? 'ok' : '');
       onlineTxt.textContent = n > 0 ? `${n === 1 ? '1 dev' : `${n} devs`} online now · AI coworkers on duty` : 'arena is open · AI coworkers waiting for you';
     } catch (_) {
+      clearTimeout(tm); timeouts.delete(tm);
+      if (onlineCtrl === ctrl) onlineCtrl = null;
       if (dead) return;
       onlineEl.className = 'bsm-online off'; onlineTxt.textContent = 'multiplayer server offline (start: node server/index.js)';
     }
@@ -250,8 +265,7 @@ export async function startMenu({ params = new URLSearchParams(location.search),
     if (modalOpen() && target !== 'campaign') return;
     starting = true; AudioManager.uiClick?.();
     fade.classList.add('on');
-    setTimeout(() => {
-      if (dead) return;
+    later(() => {
       try { navigate?.(target, opts); } catch (e) {
         console.error('[menu] navigate failed', e); starting = false; fade.classList.remove('on'); toast('Could not start. Try again.'); return;
       }
@@ -299,7 +313,10 @@ export async function startMenu({ params = new URLSearchParams(location.search),
   function stop() {
     if (dead) return; dead = true;
     window.removeEventListener('keydown', onKey);
-    timers.forEach(clearInterval); unsubs.forEach((u) => u());
+    timers.forEach(clearInterval); timers.length = 0;
+    timeouts.forEach(clearTimeout); timeouts.clear();
+    if (onlineCtrl) { try { onlineCtrl.abort(); } catch (_) { /* ignore */ } onlineCtrl = null; }
+    unsubs.forEach((u) => u()); unsubs.length = 0;
     backdrop?.stop(); backdrop = null; root.remove(); fade.remove();
   }
 
@@ -308,15 +325,15 @@ export async function startMenu({ params = new URLSearchParams(location.search),
     const c = SaveManager.getCareer();
     const veteran = SaveManager.getPlayerName() || c.sessions > 0 || c.teamGames > 0 || c.teamPractice > 0 || SaveManager.getUnlockedIndex() > 0;
     if (veteran) SaveManager.setFlag('welcomeSeen', true);
-    else setTimeout(() => {
-      if (dead || starting) return;
+    else later(() => {
+      if (starting) return;
       openWelcome({ mode: 'welcome', onClose: after, onChoice: (choice) => { after(); if (choice === 'campaign') go('campaign', { levelIndex: 0 }); else if (choice === 'online') go('personal'); } });
     }, 350);
   }
 
   // deep links: ?room=<id> -> custom room join
   const room = params.get('room');
-  if (room && /^[A-Za-z0-9_-]{1,32}$/.test(room)) setTimeout(() => go('custom', { joinCode: room, name: SaveManager.getPlayerName() || '' }), 0);
+  if (room && /^[A-Za-z0-9_-]{1,32}$/.test(room)) later(() => go('custom', { joinCode: room, name: SaveManager.getPlayerName() || '' }), 0);
 
   return { stop, root, get backdrop() { return backdrop; } };
 }

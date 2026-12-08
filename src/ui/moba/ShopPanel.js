@@ -342,7 +342,7 @@ export class ShopPanel {
   }
 
   _refreshLang() {
-    this._titleText?.setText(`🛒 ${t('shop.title')}`);
+    this._titleText?.setText(`[SHOP] ${t('shop.title')}`);
     this._intoLabel?.setText(t('shop.buildsInto'));
     this._reqLabel?.setText(t('shop.requires'));
     this._reqHint?.setText(t('shop.reqHint'));
@@ -363,18 +363,18 @@ export class ShopPanel {
     g.lineStyle(1, 0xffffff, 0.08);
     g.lineBetween(RX - 9, RIGHT_Y, RX - 9, PH - 14);
 
-    const title = this._titleText = s.add.text(20, 27, `🛒 ${t('shop.title')}`, {
+    const title = this._titleText = s.add.text(20, 27, `[SHOP] ${t('shop.title')}`, {
       fontFamily: FONT_TITLE, fontSize: 20, color: '#ffffff', stroke: '#000000', strokeThickness: 4,
     }).setOrigin(0, 0.5);
     title.x -= glow(title, NEON.yellow, 8);
 
-    this._goldText = s.add.text(PW - 56, 27, '💰 0', {
+    this._goldText = s.add.text(PW - 56, 27, '0 G', {
       fontFamily: FONT_TITLE, fontSize: 20, color: '#ffd23f', stroke: '#000000', strokeThickness: 4,
       padding: { y: 3 },
     }).setOrigin(1, 0.5);
 
     const cbg = s.add.circle(PW - 28, 27, 15, 0x1a0a10, 1).setStrokeStyle(2, NEON.red, 0.9);
-    const cx = s.add.text(PW - 28, 27, '✕', {
+    const cx = s.add.text(PW - 28, 27, 'X', {
       fontFamily: FONT_UI, fontSize: 16, fontStyle: 'bold', color: '#ff8a8a',
     }).setOrigin(0.5);
     const chit = s.add.rectangle(PW - 28, 27, 38, 38, 0xffffff, 0).setInteractive({ useHandCursor: true });
@@ -550,7 +550,7 @@ export class ShopPanel {
     const bg = s.add.graphics();
     const img = s.add.image(22, 20, '__DEFAULT').setDisplaySize(32, 32).setVisible(false);
     const emoji = s.add.text(22, 20, it.emoji, { fontSize: 20, padding: { y: 2 } }).setOrigin(0.5);
-    const pinMark = s.add.text(4, 2, '★', {
+    const pinMark = s.add.text(4, 2, '*', {
       fontFamily: FONT_UI, fontSize: 10, color: '#ffd23f', stroke: '#000000', strokeThickness: 3,
     }).setOrigin(0, 0).setVisible(false);
     const cost = s.add.text(22, 46, `${it.cost}g`, {
@@ -804,7 +804,7 @@ export class ShopPanel {
   _buildRecommended() {
     const s = this.scene, B = this._body;
     const y0 = REC_Y;
-    this._recLabel = s.add.text(RX + 2, y0, `⭐ ${t('shop.recommended')}`, {
+    this._recLabel = s.add.text(RX + 2, y0, `[REC] ${t('shop.recommended')}`, {
       fontFamily: FONT_TITLE, fontSize: 11, color: '#ffd23f', padding: { y: 3 },
     }).setOrigin(0, 0.5);
     this._recG = s.add.graphics();
@@ -1017,7 +1017,7 @@ export class ShopPanel {
       this._flashFeedback(this._sel, tr('shop.unqueueToast', 'Removed {item} from queue', { item: it.name }), '#9fb6d4', 1800);
     } else if (!this._slots.includes(id) && !buyBlocker(this._slots, id)?.startsWith('already own')) {
       this._pinned = id;
-      this._flashFeedback(this._sel, `★ ${tr('shop.queuedToast', 'Queued {item} on HUD', { item: it.name })}`, '#ffd23f', 2000);
+      this._flashFeedback(this._sel, `[PIN] ${tr('shop.queuedToast', 'Queued {item} on HUD', { item: it.name })}`, '#ffd23f', 2000);
     } else {
       this._pinned = '';
     }
@@ -1101,7 +1101,7 @@ export class ShopPanel {
         this._pinned = id;
         AudioManager.uiClick();
         const msg = tr('shop.queuedToast', 'Queued {item} on HUD', { item: it.name });
-        this._flashFeedback(this._sel, `★ ${msg}`, '#ffd23f', 2200);
+        this._flashFeedback(this._sel, `[PIN] ${msg}`, '#ffd23f', 2200);
         this._dirty = true;
         if (this._open) this._render();
         return;
@@ -1109,9 +1109,9 @@ export class ShopPanel {
       AudioManager.failure?.() ?? AudioManager.skillExpire?.();
       this._activeActionBtn().shake();
       if (blk && blk.startsWith('already own')) {
-        this._flashFeedback(this._sel, `⛔ ${localizeBlocker(blk)}`, '#ff8a8a', 1800);
+        this._flashFeedback(this._sel, `[!] ${localizeBlocker(blk)}`, '#ff8a8a', 1800);
       } else {
-        this._flashFeedback(this._sel, `🏠 ${t('shop.returnShop')}`, '#ffcf8a', 1800);
+        this._flashFeedback(this._sel, `[BASE] ${t('shop.returnShop')}`, '#ffcf8a', 1800);
       }
       return;
     }
@@ -1142,7 +1142,7 @@ export class ShopPanel {
       const msg = tr('shop.boughtPart', 'Bought {part} (-{cost}g) for {target}', {
         part: partNames, cost: fmtGold(sbp.cost), target: it.name,
       });
-      this._flashFeedback(this._sel, `⚒ ${msg}`, '#5be9ff', 2400);
+      this._flashFeedback(this._sel, `[BUILD] ${msg}`, '#5be9ff', 2400);
       try { this.onBuy?.(id, true); } catch (e) { console.warn('[ShopPanel] onBuy failed', e); }
       this._dirty = true;
       if (this._open) this._render();
@@ -1153,7 +1153,7 @@ export class ShopPanel {
       this._pinned = id;
       AudioManager.uiClick();
       const msg = tr('shop.queuedToast', 'Queued {item} on HUD', { item: it.name });
-      this._flashFeedback(this._sel, `★ ${msg}`, '#ffd23f', 2200);
+      this._flashFeedback(this._sel, `[PIN] ${msg}`, '#ffd23f', 2200);
       this._dirty = true;
       if (this._open) this._render();
       return;
@@ -1162,11 +1162,11 @@ export class ShopPanel {
     AudioManager.failure?.() ?? AudioManager.skillExpire?.();
     this._activeActionBtn().shake();
     if (sbp.mode === 'blocked') {
-      this._flashFeedback(this._sel, `⛔ ${localizeBlocker(sbp.reason)}`, '#ff8a8a', 1800);
+      this._flashFeedback(this._sel, `[!] ${localizeBlocker(sbp.reason)}`, '#ff8a8a', 1800);
       return;
     }
     const needFull = Number.isFinite(sbp.goldShort) ? sbp.goldShort : Math.max(1, (sbp.fullCost || it.cost) - this._gold);
-    this._flashFeedback(this._sel, `💰 ${t('shop.needGold', { gold: fmtGold(needFull) })}`, '#ff8a8a', 1800);
+    this._flashFeedback(this._sel, `[GOLD] ${t('shop.needGold', { gold: fmtGold(needFull) })}`, '#ff8a8a', 1800);
   }
 
   _sellValue(i) {
@@ -1180,7 +1180,7 @@ export class ShopPanel {
     if (!this._canShop) {
       AudioManager.failure?.() ?? AudioManager.skillExpire?.();
       this._sellBtn.shake();
-      this._flashFeedback(this._sel, `🏠 ${t('shop.returnSell')}`, '#ffcf8a', 1800);
+      this._flashFeedback(this._sel, `[BASE] ${t('shop.returnSell')}`, '#ffcf8a', 1800);
       return;
     }
     const sl = this._inv[i];
@@ -1338,8 +1338,8 @@ export class ShopPanel {
       strokeRR(this._recBannerG, GRID_X, CATALOG_TOP, bW, REC_BANNER_H, 6);
       const customTag = this._isCustomBuild ? ` · ${tr('shop.customBuild', 'CUSTOM BUILD').toUpperCase()}` : '';
       const chLabel = c
-        ? `${c.emoji || '⭐'} ${c.name.toUpperCase()}${c.role ? ` · ${c.role.toUpperCase()}` : ''}${customTag}`
-        : `⭐ ${t('shop.recommended')}${customTag}`;
+        ? `${c.emoji || '[REC]'} ${c.name.toUpperCase()}${c.role ? ` · ${c.role.toUpperCase()}` : ''}${customTag}`
+        : `[REC] ${t('shop.recommended')}${customTag}`;
       this._recBannerTitle.setText(chLabel);
       this._recBannerTip.setText(this._editBuild
         ? 'Dbl-click an item or use + ADD to customize build'
@@ -1420,7 +1420,7 @@ export class ShopPanel {
   _render() {
     if (!this.root.scene) return;
     this._dirty = false;
-    this._goldText.setText(`💰 ${fmtGold(this._gold)}`);
+    this._goldText.setText(`${fmtGold(this._gold)} G`);
     this._paintStatus();
     this._paintFilterBar();
     this._layoutAndPaintCatalog();
@@ -1437,13 +1437,13 @@ export class ShopPanel {
       fillRR(g, 16, 49, PW - 32, 22, 7);
       g.lineStyle(1, 0x7ed957, 0.35);
       strokeRR(g, 16, 49, PW - 32, 22, 7);
-      this._statusText.setText(`✅ ${t('shop.inBase')}`).setColor('#7ed957');
+      this._statusText.setText(`[OK] ${t('shop.inBase')}`).setColor('#7ed957');
     } else {
       g.fillStyle(0x3a2006, 0.95);
       fillRR(g, 16, 49, PW - 32, 22, 7);
       g.lineStyle(1.5, NEON.orange, 0.95);
       strokeRR(g, 16, 49, PW - 32, 22, 7);
-      this._statusText.setText(`🏠 ${t('shop.outBase')}`).setColor('#ffcf8a');
+      this._statusText.setText(`[BASE] ${t('shop.outBase')}`).setColor('#ffcf8a');
     }
   }
 
@@ -1510,18 +1510,18 @@ export class ShopPanel {
 
     // Top-right badge
     if (owned > 0 && (it.tier === 'core' || it.group === 'boots' || it.group === 'active')) {
-      tile.badge.setText(owned > 1 ? `✓${owned}` : '✓').setColor('#7ed957');
+      tile.badge.setText(owned > 1 ? `OK x${owned}` : 'OK').setColor('#7ed957');
     } else if (canPart) {
       const cnt = sbp.buyIds?.length || 1;
       tile.badge.setText(cnt > 1 ? `+${cnt} ${tr('shop.buyPartShort', 'PART')}` : `+${tr('shop.buyPartShort', 'PART')}`).setColor('#5be9ff');
     } else if (owned > 0) {
-      tile.badge.setText(owned > 1 ? `×${owned}` : '✓').setColor('#7ed957');
+      tile.badge.setText(owned > 1 ? `×${owned}` : 'OK').setColor('#7ed957');
     } else if (blocked) {
-      tile.badge.setText('⛔').setColor('#ff7b7b');
+      tile.badge.setText('[!]').setColor('#ff7b7b');
     } else if (it.active) {
       tile.badge.setText(tr('shop.actShort', 'ACT')).setColor('#00e5ff');
     } else if (plan.discount > 0) {
-      tile.badge.setText('⚒').setColor('#7ed957');
+      tile.badge.setText('BUILD').setColor('#7ed957');
     } else {
       tile.badge.setText('');
     }
@@ -1536,7 +1536,7 @@ export class ShopPanel {
     if (!show) return;
 
     const pinned = this._pinned === id;
-    const label = pinned ? `★ ${tr('shop.queued', 'QUEUED')}` : `☆ ${tr('shop.queue', 'QUEUE')}`;
+    const label = pinned ? `[PIN] ${tr('shop.queued', 'QUEUED')}` : `[+] ${tr('shop.queue', 'QUEUE')}`;
     pb.txt.setText(label).setColor(pinned ? '#09101f' : (this._pinHover ? '#ffffff' : '#ffd23f'));
     const w = Math.max(46, Math.min(92, Math.ceil(pb.txt.width) + 12));
     const h = pb.h;
@@ -1653,7 +1653,7 @@ export class ShopPanel {
       const iconAlpha = owned ? 0.55 : 1;
       nd.img.setAlpha(iconAlpha);
       nd.icon.setAlpha(iconAlpha);
-      nd.check.setText(owned ? '✓' : '');
+      nd.check.setText(owned ? 'OK' : '');
       nd.cost.setText(owned ? t('shop.owned') : fmtGold(comp.cost))
         .setColor(owned ? '#7ed957' : (this._gold >= comp.cost ? '#5be9ff' : '#ff6b6b'));
     }
@@ -1704,7 +1704,7 @@ export class ShopPanel {
     ub.c.setVisible(show);
     if (!show) return;
     const raw = tr('shop.undoAction', 'UNDO');
-    const base = raw.startsWith('↩') ? raw : `↩ ${raw}`;
+    const base = raw.startsWith('<-') ? raw : `<- ${raw}`;
     const label = this._undoCount > 1 ? `${base} (${this._undoCount})` : base;
     ub.txt.setText(label).setColor(this._undoHover ? '#ffffff' : '#ffd23f');
     const w = Math.max(58, Math.min(118, Math.ceil(ub.txt.width) + 14));
@@ -1739,7 +1739,7 @@ export class ShopPanel {
     const labelBase = this._isCustomBuild
       ? tr('shop.customBuild', 'CUSTOM')
       : (c ? clipName(c.name.toUpperCase(), 11) : t('shop.recommended'));
-    this._recLabel.setText(this._editBuild ? 'EDIT BUILD' : `⭐ ${labelBase}`)
+    this._recLabel.setText(this._editBuild ? 'EDIT BUILD' : `[REC] ${labelBase}`)
       .setColor(this._editBuild ? '#00e5ff' : (this._isCustomBuild ? '#7ec8ff' : '#ffd23f'));
 
     this._customBtn.c.setVisible(!!c);
@@ -1805,7 +1805,7 @@ export class ShopPanel {
       const a = have ? 0.5 : 1;
       r.img.setAlpha(a);
       r.t.setAlpha(a);
-      r.check.setText(have ? '✓' : (isPinned ? '★' : '')).setColor(have ? '#7ed957' : '#ffd23f');
+      r.check.setText(have ? 'OK' : (isPinned ? '*' : '')).setColor(have ? '#7ed957' : '#ffd23f');
       r.id = it.id;
     });
 
@@ -1828,17 +1828,17 @@ export class ShopPanel {
     if (this._pinned && ITEMS[this._pinned]) {
       const pit = ITEMS[this._pinned];
       const pCost = pit.consumable ? pit.cost : recipePlan(this._slots, pit.id).cost;
-      this._recNext.setText(`★ ${tr('shop.queued', 'QUEUED')}: ${clipName(pit.name, 15)} · ${fmtGold(pCost)}g`)
+      this._recNext.setText(`[PIN] ${tr('shop.queued', 'QUEUED')}: ${clipName(pit.name, 15)} · ${fmtGold(pCost)}g`)
         .setColor(this._gold >= pCost ? '#ffd23f' : '#9fb3c8');
     } else if (next) {
       const it = ITEMS[next.id];
       const cost = it.consumable ? it.cost : recipePlan(this._slots, it.id).cost;
       ring.lineStyle(2.5, NEON.yellow, 1);
       strokeRR(ring, next.x - 3, next.y - 3, next.size + 6, next.size + 6, 9);
-      this._recNext.setText(`▶ ${clipName(it.name, 19)} · ${fmtGold(cost)}g`)
+      this._recNext.setText(`> ${clipName(it.name, 19)} · ${fmtGold(cost)}g`)
         .setColor(this._gold >= cost ? '#ffd23f' : '#9fb3c8');
     } else if (this._build.length) {
-      this._recNext.setText(`✓ ${t('shop.complete')}`).setColor('#7ed957');
+      this._recNext.setText(`[OK] ${t('shop.complete')}`).setColor('#7ed957');
     } else {
       this._recNext.setText('').setColor('#5a6f8c');
     }
@@ -1871,7 +1871,7 @@ export class ShopPanel {
 
     if (!it) {
       applyItemIcon(this.scene, this._dImg, this._dEmoji, '', 40, '');
-      this._dEmoji.setText('🛒').setVisible(true);
+      this._dEmoji.setText('[+]').setVisible(true);
       this._dName.setWordWrapWidth(RW - 72, true).setFontSize(13).setText(t('shop.pickItem'));
       this._dMeta.setText('');
       this._dStats.setText('');
@@ -1925,7 +1925,7 @@ export class ShopPanel {
       if (flashValid) {
         this._dReason.setText(this._flashReason.text).setColor(this._flashReason.color);
       } else {
-        this._dReason.setText(!this._canShop ? `🏠 ${t('shop.returnSell')}` : `💸 ${t('shop.sellHint')}`)
+        this._dReason.setText(!this._canShop ? `[BASE] ${t('shop.returnSell')}` : `[SELL] ${t('shop.sellHint')}`)
           .setColor(!this._canShop ? '#ffcf8a' : '#ffb347');
       }
       this._renderInlineRecipeTree();
@@ -1942,7 +1942,7 @@ export class ShopPanel {
       if (flashValid) {
         this._dReason.setText(this._flashReason.text).setColor(this._flashReason.color);
       } else {
-        this._dReason.setText(`🏠 ${t('shop.returnShop')}`).setColor('#ffcf8a');
+        this._dReason.setText(`[BASE] ${t('shop.returnShop')}`).setColor('#ffcf8a');
       }
       this._renderInlineRecipeTree();
       return;
@@ -1957,7 +1957,7 @@ export class ShopPanel {
       if (flashValid) {
         this._dReason.setText(this._flashReason.text).setColor(this._flashReason.color);
       } else {
-        this._dReason.setText(it.consumable ? `☕ ${t('shop.instant')}` : (plan.discount > 0 ? `⚒ ${t('shop.combines')}` : `✓ ${t('shop.ready')}`))
+        this._dReason.setText(it.consumable ? `[USE] ${t('shop.instant')}` : (plan.discount > 0 ? `[BUILD] ${t('shop.combines')}` : `[OK] ${t('shop.ready')}`))
           .setColor('#7ed957');
       }
     } else if (sbp.mode === 'component' && Array.isArray(sbp.buyIds) && sbp.buyIds.length > 0 && ITEMS[sbp.buyId]) {
@@ -1975,10 +1975,10 @@ export class ShopPanel {
         this._dReason.setText(this._flashReason.text).setColor(this._flashReason.color);
       } else if (cnt > 1) {
         const partNames = sbp.buyIds.map((cid) => ITEMS[cid]?.name || cid).join(' + ');
-        this._dReason.setText(`⚒ ${partNames} (-${costTag})`).setColor('#5be9ff');
+        this._dReason.setText(`[BUILD] ${partNames} (-${costTag})`).setColor('#5be9ff');
       } else {
         const partHint = tr('shop.buyPart', 'BUY PART: {item}', { item: comp.name });
-        this._dReason.setText(`⚒ ${partHint} (-${costTag})`).setColor('#5be9ff');
+        this._dReason.setText(`[BUILD] ${partHint} (-${costTag})`).setColor('#5be9ff');
       }
     } else if (sbp.mode === 'blocked') {
       this._partBtn.root.setVisible(false);
@@ -1988,7 +1988,7 @@ export class ShopPanel {
       if (flashValid) {
         this._dReason.setText(this._flashReason.text).setColor(this._flashReason.color);
       } else {
-        this._dReason.setText(`⛔ ${localizeBlocker(sbp.reason)}`).setColor('#ff8a8a');
+        this._dReason.setText(`[!] ${localizeBlocker(sbp.reason)}`).setColor('#ff8a8a');
       }
     } else {
       this._partBtn.root.setVisible(false);
@@ -2007,9 +2007,9 @@ export class ShopPanel {
           const msg = tr('shop.needPartToast', 'Need +{partGold}g for {part} (+{fullGold}g full)', {
             partGold: fmtGold(needPart), part: nextComp.name, fullGold: fmtGold(needFull),
           });
-          this._dReason.setText(`💰 ${msg}`).setColor('#ff9e9e');
+          this._dReason.setText(`[GOLD] ${msg}`).setColor('#ff9e9e');
         } else {
-          this._dReason.setText(`💰 ${t('shop.needGold', { gold: fmtGold(needFull) })}`).setColor('#ff8a8a');
+          this._dReason.setText(`[GOLD] ${t('shop.needGold', { gold: fmtGold(needFull) })}`).setColor('#ff8a8a');
         }
       }
     }

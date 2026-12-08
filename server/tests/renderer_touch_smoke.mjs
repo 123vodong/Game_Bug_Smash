@@ -399,6 +399,56 @@ try {
       assert.equal(emojiRe.test(txt), false, `${rel} must contain zero raw Unicode emojis`);
     }
   }
+
+  // =========================================================================
+  // 5. Round 19: Full-Stack Zero-Emoji Hygiene Gate & 5/5 WebGLRenderer Context-Loss Guard
+  // =========================================================================
+  {
+    const walkJs = (dirRel) => {
+      const out = [];
+      const walk = (absDir) => {
+        for (const ent of fs.readdirSync(absDir, { withFileTypes: true })) {
+          const full = path.join(absDir, ent.name);
+          if (ent.isDirectory()) walk(full);
+          else if (/\.(js|mjs)$/.test(ent.name)) out.push(path.relative(ROOT, full).replace(/\\/g, '/'));
+        }
+      };
+      walk(path.join(ROOT, dirRel));
+      return out.sort();
+    };
+
+    // 5a. Zero raw Unicode emojis across src/three/, src/story2/, src/ui/moba/, server/game/, server/rooms/
+    const fullStackEmojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu;
+    const scanRoots = ['src/three', 'src/story2', 'src/ui/moba', 'server/game', 'server/rooms'];
+    const violations = [];
+    for (const dirRel of scanRoots) {
+      for (const rel of walkJs(dirRel)) {
+        let txt = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+        // Wire-frozen schema.js cannot be edited; scan its non-comment code only
+        if (rel === 'server/game/moba/schema.js') {
+          txt = txt.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+        }
+        const hits = txt.match(fullStackEmojiRe);
+        if (hits && hits.length) violations.push(`${rel} (${hits.length}: ${[...new Set(hits)].slice(0, 4).join(' ')})`);
+      }
+    }
+    assert.deepEqual(violations, [], `Full-stack zero-emoji gate failed: ${violations.join('; ')}`);
+
+    // 5b. Every WebGLRenderer module in src/three/ (5/5) must handle webglcontextlost,
+    // webglcontextrestored, forceContextLoss(), and dispose()
+    const glFiles = walkJs('src/three').filter((rel) => {
+      const txt = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      return /new\s+THREE\.WebGLRenderer\b/.test(txt);
+    });
+    assert.ok(glFiles.length >= 5, `expected >= 5 WebGLRenderer modules in src/three/, found ${glFiles.length}`);
+    for (const rel of glFiles) {
+      const txt = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      assert.ok(/webglcontextlost/.test(txt), `${rel} must listen for webglcontextlost`);
+      assert.ok(/webglcontextrestored/.test(txt), `${rel} must listen for webglcontextrestored`);
+      assert.ok(/forceContextLoss\s*\(/.test(txt), `${rel} must call forceContextLoss() on teardown`);
+      assert.ok(/\.dispose\s*\(/.test(txt), `${rel} must dispose WebGLRenderer`);
+    }
+  }
 } finally {
   Date.now = REAL_DATE_NOW;
   console.log = origLog;

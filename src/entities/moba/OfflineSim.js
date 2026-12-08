@@ -4586,20 +4586,35 @@ export class OfflineSim {
     fx({ k: 'rewind', sid: c.id, slot, r: rw.radius, list: list.slice(0, 6), color: sk.color });
   }
 
-  // ── Tester drone ──
+  // ── Tester drone / Clip ring light (wall-clamped parity with Rewind.js) ──
   _summon(ctx) {
     const { c, t, towardRange } = ctx, sk = ctx.getSk(), sm = sk.summon;
     if (c._droneId) { const old = this.state.units.get(c._droneId); if (old) { old.alive = false; this.state.units.delete(old.id); } }
-    const tr = towardRange(sk.range), id = this._addUnit({ x: c.x, y: c.y, team: c.team, kind: 'pet', hp: 1, owner: c.id, spec: { ...CHAMPIONS[c.champ].pet } });
+    const start = this.nav.nearestFree(c.x, c.y, 18);
+    const rawTgt = towardRange(sk.range);
+    const clipped = this.nav.clipMove(start.x, start.y, rawTgt.x, rawTgt.y, 18);
+    const tgt = this.nav.nearestFree(clipped.x, clipped.y, 18);
+    const id = this._addUnit({ x: start.x, y: start.y, team: c.team, kind: 'pet', hp: 1, owner: c.id, spec: { ...CHAMPIONS[c.champ].pet } });
     const u = this.state.units.get(id);
-    u._drone = { tx: tr.x, ty: tr.y, speed: sm.speed, until: t + sm.ms, vision: sm.vision, mark: sm.mark, aura: sm.aura, markAt: 0 };
+    const pushed = this.nav.pushOut(u.x, u.y, u.radius || 16);
+    u.x = pushed.x; u.y = pushed.y;
+    u._drone = { tx: tgt.x, ty: tgt.y, speed: sm.speed, until: t + sm.ms, vision: sm.vision, mark: sm.mark, aura: sm.aura, markAt: 0 };
     c._droneId = id;
-    if (sm.aura) this.emit('fx', { k: 'summon', sid: c.id, id, kind: sm.kind, x: Math.round(tr.x), y: Math.round(tr.y), ms: sm.ms, r: sm.aura.radius, color: sk.color }); // Clip ring light
+    if (sm.aura) this.emit('fx', { k: 'summon', sid: c.id, id, kind: sm.kind, x: Math.round(tgt.x), y: Math.round(tgt.y), ms: sm.ms, r: sm.aura.radius, color: sk.color }); // Clip ring light
   }
   _droneTick(u, dt) {
     const d = u._drone, t = this.t, ow = this.state.champions.get(u.owner);
     if (t >= d.until) { u.alive = false; this.state.units.delete(u.id); if (ow && ow._droneId === u.id) ow._droneId = null; return; }
-    this._step(u, { x: d.tx, y: d.ty }, d.speed, dt); // flies in a straight line over walls
+    const dx = d.tx - u.x, dy = d.ty - u.y, distTo = Math.hypot(dx, dy);
+    const dr = u.radius || 16;
+    if (distTo > 1) {
+      const st = Math.min(distTo, d.speed * dt);
+      const m = this.nav.clipMove(u.x, u.y, u.x + (dx / distTo) * st, u.y + (dy / distTo) * st, dr);
+      u.x = m.x; u.y = m.y;
+      if (m.hit) { d.tx = u.x; d.ty = u.y; }
+    }
+    const pushed = this.nav.pushOut(u.x, u.y, dr);
+    u.x = pushed.x; u.y = pushed.y;
     if (t >= d.markAt && d.aura) { // Clip ring light: allies attack faster, enemy champions are marked
       d.markAt = t + 500;
       for (const e of this.state.champions.values()) {

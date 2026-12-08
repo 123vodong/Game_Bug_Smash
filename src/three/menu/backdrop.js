@@ -84,20 +84,29 @@ function keyboardTexture() {
   return tex(c);
 }
 
-function stickTexture(done) {
+function stickTexture(done, isDead) {
   const c = canvas(128, 160), g = c.getContext('2d');
   const t = tex(c);
   const draw = () => { // fallback stickman
+    if (isDead?.()) return;
     g.clearRect(0, 0, 128, 160); g.strokeStyle = '#fff'; g.lineWidth = 7; g.lineCap = 'round';
     g.beginPath(); g.arc(64, 34, 18, 0, 7); g.moveTo(64, 52); g.lineTo(64, 106); g.moveTo(64, 70); g.lineTo(34, 92); g.moveTo(64, 70); g.lineTo(94, 92);
     g.moveTo(64, 106); g.lineTo(40, 148); g.moveTo(64, 106); g.lineTo(88, 148); g.stroke(); t.needsUpdate = true;
   };
   const img = new Image();
-  img.onload = () => { g.clearRect(0, 0, 128, 160); const s = Math.min(128 / img.width, 160 / img.height); g.drawImage(img, (128 - img.width * s) / 2, (160 - img.height * s) / 2, img.width * s, img.height * s); t.needsUpdate = true; done?.(); };
+  img.onload = () => {
+    if (isDead?.()) return;
+    g.clearRect(0, 0, 128, 160); const s = Math.min(128 / img.width, 160 / img.height);
+    g.drawImage(img, (128 - img.width * s) / 2, (160 - img.height * s) / 2, img.width * s, img.height * s);
+    t.needsUpdate = true; done?.();
+  };
   img.onerror = draw;
   draw();
   img.src = new URL('../../../assets/characters/stickman/idle.svg', import.meta.url).href;
-  return t;
+  return {
+    texture: t,
+    cancel() { img.onload = null; img.onerror = null; },
+  };
 }
 
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -105,6 +114,7 @@ const rnd = (a, b) => a + Math.random() * (b - a);
 
 export function createBackdrop(host, { quality = 'low' } = {}) {
   let q = PRESET[quality] ? quality : 'low';
+  let dead = false, contextLost = false;
   const P = () => PRESET[q];
   const canvasEl = document.createElement('canvas');
   canvasEl.className = 'bsm-canvas';
@@ -149,7 +159,8 @@ export function createBackdrop(host, { quality = 'low' } = {}) {
   duck.add(dB, dH, dK); duck.position.set(-4.8, 0.5, 0.5); duck.rotation.y = -0.5; scene.add(duck);
 
   // stickman idle (billboard)
-  const stickMat = own(new THREE.SpriteMaterial({ map: own(stickTexture()), fog: false }));
+  const stickLoad = stickTexture(null, () => dead);
+  const stickMat = own(new THREE.SpriteMaterial({ map: own(stickLoad.texture), fog: false }));
   const stick = new THREE.Sprite(stickMat); stick.scale.set(1.7, 2.1, 1); stick.position.set(-3.2, 1.2, 1.6); scene.add(stick);
 
   // bugs
@@ -186,6 +197,7 @@ export function createBackdrop(host, { quality = 'low' } = {}) {
   build();
 
   function resize() {
+    if (dead) return;
     const w = Math.max(2, host.clientWidth), h = Math.max(2, host.clientHeight);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2) * (q === 'low' ? P().pr : 1) * (q === 'low' ? 1 : P().pr / 1.25));
     renderer.setSize(w, h, false);
@@ -197,7 +209,7 @@ export function createBackdrop(host, { quality = 'low' } = {}) {
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
   ro?.observe(host);
 
-  let raf = 0, last = performance.now(), t = 0, dead = false, contextLost = false;
+  let raf = 0, last = performance.now(), t = 0;
   const onContextLost = (e) => {
     if (e && typeof e.preventDefault === 'function') e.preventDefault();
     contextLost = true;
@@ -254,9 +266,10 @@ export function createBackdrop(host, { quality = 'low' } = {}) {
 
   return {
     canvas: canvasEl,
-    setQuality(next) { if (PRESET[next] && next !== q) { q = next; build(); resize(); } },
+    setQuality(next) { if (!dead && PRESET[next] && next !== q) { q = next; build(); resize(); } },
     stop() {
       if (dead) return; dead = true; cancelAnimationFrame(raf);
+      stickLoad.cancel();
       document.removeEventListener('visibilitychange', onVis); ro?.disconnect();
       canvasEl.removeEventListener('webglcontextlost', onContextLost, false);
       canvasEl.removeEventListener('webglcontextrestored', onContextRestored, false);

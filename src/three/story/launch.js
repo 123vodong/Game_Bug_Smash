@@ -27,6 +27,22 @@ import { createStoryUi } from './ui.js';
 export const FLOORS = { f1: F1, f2: F2, f3: F3, f4: F4, f5: F5 }; // mirrors StoryWorldScene.FLOORS
 const getHat = () => { try { return SaveManager.getHat?.() || ''; } catch (_) { return ''; } };
 
+let pendingTransition = null;
+function clearPendingTransition() {
+  if (pendingTransition !== null) {
+    clearTimeout(pendingTransition);
+    pendingTransition = null;
+  }
+}
+function scheduleTransition(fn) {
+  clearPendingTransition();
+  if (!fn) return;
+  pendingTransition = setTimeout(() => {
+    pendingTransition = null;
+    fn();
+  }, 0);
+}
+
 function resolveFloorId(reqFloor) {
   if (reqFloor && FLOORS[reqFloor]) return reqFloor;
   try {
@@ -185,6 +201,7 @@ function openStoryChampPicker(currentChamp, currentFloorId, onPick) {
 }
 
 export async function launchStory(opts = {}, deps = {}, onStop = null, ctl = {}) {
+  clearPendingTransition();
   const { Renderer } = deps;
   const floorId = resolveFloorId(opts.floor);
   const runOpts = { ...opts, floor: floorId };
@@ -193,11 +210,11 @@ export async function launchStory(opts = {}, deps = {}, onStop = null, ctl = {})
   const qs = new URLSearchParams(location.search);
   const quality = qs.get('q') || (typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches ? 'low' : 'med');
   const renderer = Renderer.createRenderer({ canvas, source, mode: 'story', opts: { quality } });
-  let handle = null, closePicker = null;
+  let handle = null, closePicker = null, disposeRun = null;
   const stopTo = (fn) => () => {
-    const h = handle;
-    if (h) h.stop();
-    if (fn) setTimeout(fn, 0);
+    if (disposeRun) disposeRun();
+    else if (handle) handle.stop();
+    scheduleTransition(fn);
   };
 
   const nextId = typeof nextStoryFloorAfter === 'function' ? nextStoryFloorAfter(floorDef.id) : null;
@@ -215,11 +232,11 @@ export async function launchStory(opts = {}, deps = {}, onStop = null, ctl = {})
     onNextFloor: nextId && FLOORS[nextId]
       ? () => {
         const carryOver = extractCarryOver(source);
-        const h = handle;
-        if (h) h.stop();
-        setTimeout(() => {
+        if (disposeRun) disposeRun();
+        else if (handle) handle.stop();
+        scheduleTransition(() => {
           launchStory({ ...runOpts, floor: nextId, carryOver }, deps, onStop, ctl);
-        }, 0);
+        });
       }
       : null,
     onAgain: stopTo(() => launchStory({ ...runOpts, carryOver: null }, deps, onStop, ctl)),
@@ -230,7 +247,7 @@ export async function launchStory(opts = {}, deps = {}, onStop = null, ctl = {})
         stopTo(() => launchStory({ ...runOpts, champ: id, floor: nextFl || floorDef.id, carryOver: null }, deps, onStop, ctl))();
       });
     },
-    onMenu: () => { try { location.href = location.pathname + '?scene=menu&renderer=3d'; } catch (_) { /* ignore */ } },
+    onMenu: () => { clearPendingTransition(); try { location.href = location.pathname + '?scene=menu&renderer=3d'; } catch (_) { /* ignore */ } },
   });
 
   const offDoor = source.on('story', (m) => {
@@ -317,24 +334,29 @@ export async function launchStory(opts = {}, deps = {}, onStop = null, ctl = {})
   };
   raf = requestAnimationFrame(loop);
 
+  disposeRun = () => {
+    if (dead) return; dead = true; cancelAnimationFrame(raf);
+    if (closePicker) { try { closePicker(); } catch (_) { /* ignore */ } closePicker = null; }
+    try {
+      offDoor();
+      ui.dispose();
+      bugs.setVfx(null);
+      storyVfx.dispose();
+      bugs.dispose();
+      pickups.dispose();
+      floorV.dispose();
+    } catch (_) { /* ignore */ }
+    try { renderer.dispose(); } catch (_) { /* ignore */ }
+    try { source.dispose(); } catch (_) { /* ignore */ }
+    canvas.remove();
+    if (window.__three && window.__three.source === source) window.__three = null;
+  };
+
   handle = {
     renderer, source, canvas, ui, bugs, pickups, floor: floorV, vfx: storyVfx,
     stop() {
-      if (dead) return; dead = true; cancelAnimationFrame(raf);
-      if (closePicker) { try { closePicker(); } catch (_) { /* ignore */ } closePicker = null; }
-      try {
-        offDoor();
-        ui.dispose();
-        bugs.setVfx(null);
-        storyVfx.dispose();
-        bugs.dispose();
-        pickups.dispose();
-        floorV.dispose();
-      } catch (_) { /* ignore */ }
-      try { renderer.dispose(); } catch (_) { /* ignore */ }
-      try { source.dispose(); } catch (_) { /* ignore */ }
-      canvas.remove();
-      if (window.__three && window.__three.source === source) window.__three = null;
+      clearPendingTransition();
+      disposeRun();
     },
   };
   window.__three = { renderer, source, story: handle };

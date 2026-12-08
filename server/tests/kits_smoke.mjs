@@ -469,6 +469,50 @@ const T0 = 1_000_000;
     });
     assert.ok(rLint.blueBot.cd.r > rLint.now && rLint.blueBot._npin === 0, 'MobaBots casts lint.r resolve detonating live pin');
     rLint.tr.onDispose();
+
+    // 10. Round 19: OfflineSim summon wall-clamp parity (_summon + _droneTick mirror Rewind.js)
+    {
+      let wx = 0, wy = 0, minX = 0, found = false;
+      for (const w of WALLS) {
+        if (!w.pts?.length) continue;
+        let sx = 0, sy = 0, mx = Infinity;
+        for (const [px, py] of w.pts) { sx += px; sy += py; if (px < mx) mx = px; }
+        const cx = sx / w.pts.length, cy = sy / w.pts.length;
+        if (isBlocked(cx, cy, 13)) { wx = cx; wy = cy; minX = mx; found = true; break; }
+      }
+      assert.ok(found, 'OfflineSim summon test located solid polygon wall');
+
+      for (const champId of ['clip', 'tester']) {
+        const os = new OfflineSim({ champ: champId, name: 'OffDrone', emit: () => {}, lobbyMs: 0, sandbox: false });
+        os.receive('startNow');
+        const oMe = os.state.champions.get(os.localId);
+        const startPos = os.nav.nearestFree(minX - 120, wy, 36);
+        oMe.x = startPos.x; oMe.y = startPos.y;
+        oMe.mana = oMe.maxMana;
+        oMe.cdW = 0;
+
+        const sk = CHAMPIONS[champId].skills.w;
+        os._summon({
+          c: oMe,
+          t: os.t,
+          getSk: () => sk,
+          towardRange: (r) => {
+            const d = Math.hypot(wx - oMe.x, wy - oMe.y) || 1;
+            const reach = Math.min(r || 800, d);
+            return os.world.clampToMap(oMe.x + ((wx - oMe.x) / d) * reach, oMe.y + ((wy - oMe.y) / d) * reach, 24);
+          },
+        });
+        const du = os.state.units.get(oMe._droneId);
+        assert.ok(du && du._drone, `OfflineSim ${champId}.w spawns drone`);
+        assert.equal(os.nav.isBlocked(du.x, du.y, 13), false, `OfflineSim ${champId}.w starts outside solid wall`);
+        assert.equal(os.nav.isBlocked(du._drone.tx, du._drone.ty, 13), false, `OfflineSim ${champId}.w target snapped outside solid wall`);
+        for (let step = 1; step <= 15; step++) {
+          os.t += 50;
+          os._droneTick(du, 0.05);
+          assert.equal(os.nav.isBlocked(du.x, du.y, 13), false, `OfflineSim ${champId}.w step ${step} stays outside solid wall`);
+        }
+      }
+    }
   } finally {
     console.log = origLog;
   }
