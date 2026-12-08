@@ -9,7 +9,6 @@
 //             ?scene=custom[&room=<id>] or ?room=<id> -> 3D Custom Rooms screen.
 //             anything else (scene=lobby, scene=select) -> 3D War Room pre-lobby select screen.
 
-import { IS_MOBILE } from '../core/Quality.js';
 import { CHAMPIONS, CHAMPION_IDS, ROLE_ORDER, isChampionId } from '../../../shared/moba/champions.js';
 import { SPELLS, SPELL_IDS, DEFAULT_SPELLS, ROLE_SPELLS, validSpellPair } from '../../../shared/moba/spells.js';
 import { SaveManager } from '../../core/SaveManager.js';
@@ -39,7 +38,7 @@ const ROSTER_ORDER = [...CHAMPION_IDS].sort((a, b) => {
   return (la - lb) || (CHAMPION_IDS.indexOf(a) - CHAMPION_IDS.indexOf(b));
 });
 
-let root = null, running = null, rootCleanup = null;
+let root = null, running = null, rootCleanup = null, activeMenu = null;
 
 const getName = () => { try { return SaveManager.getPlayerName?.() || ''; } catch (_) { return ''; } };
 const getHat = () => { try { return SaveManager.getHat?.() || ''; } catch (_) { return ''; } };
@@ -81,6 +80,7 @@ function makeCanvas() {
 }
 
 function closeRoot() {
+  if (activeMenu) { const m = activeMenu; activeMenu = null; try { m.stop(); } catch (_) { /* ignore */ } }
   if (rootCleanup) { try { rootCleanup(); } catch (_) { /* ignore */ } rootCleanup = null; }
   if (root) { root.remove(); root = null; }
 }
@@ -93,6 +93,7 @@ function message(text) {
 }
 
 async function runMatch(source, { Renderer, mode = 'team' }, onStop, matchOpts = {}) {
+  if (running) running.stop(true);
   closeRoot();
   const canvas = makeCanvas();
   let handle = null;
@@ -115,15 +116,12 @@ async function runMatch(source, { Renderer, mode = 'team' }, onStop, matchOpts =
   });
   window.__three = { renderer, source };
   let raf = 0, last = performance.now(), dead = false;
-  // The default Low preset targets weak machines: cap rendering at 30 FPS.
-  // Input and server state remain responsive; only visual frames are throttled.
+  // Run at native display refresh rate across all quality tiers; clamp dt to avoid tab-switch spikes.
   const loop = (now) => {
     if (dead) return;
     raf = requestAnimationFrame(loop);
     if (document.hidden) { last = now; return; } // tab hidden: do not simulate or render
-    const dt = now - last;
-    const minGap = renderer.quality?.level === 'low' || IS_MOBILE ? 1000 / 30 : 0;
-    if (dt < minGap) return;
+    const dt = Math.min(Math.max(0, now - last), 50);
     last = now;
     try { source.update(dt); renderer.frame(dt); } catch (e) { console.error('[three] frame', e); }
   };
@@ -1324,12 +1322,14 @@ export async function start({ scene, params, Renderer, Room } = {}) {
   const deps = { Renderer, Room, toMenu };
 
   if (scene === 'hunt') { // SP campaign in 3D (src/three/hunt/launch.js)
+    closeRoot();
     try {
       const { launchHunt } = await import('../hunt/launch.js');
       return await launchHunt({ levelIndex: Number(p.get('level')) || 0, onExit: toMenu });
     } catch (e) { console.error('[three] hunt launch failed', e); message('Campaign in 3D failed: ' + String(e && e.message || e).slice(0, 120)); return null; }
   }
   if (scene === 'arena') { // Personal arena in 3D (src/three/arena/launch.js); online path is unverified
+    closeRoot();
     try {
       const { launchArena } = await import('../arena/launch.js');
       return await launchArena({ onExit: toMenu, params: p });
@@ -1361,11 +1361,14 @@ export async function start({ scene, params, Renderer, Room } = {}) {
       return showSelect(deps, { champ, name });
     };
     try {
+      closeRoot();
       const { startMenu } = await import('../menu/menu.js');
-      return await startMenu({ params: p, navigate });
+      activeMenu = await startMenu({ params: p, navigate });
+      return activeMenu;
     } catch (e) { console.error('[three] menu failed, using select screen', e); showSelect(deps, { champ, name }); return null; }
   }
   if (scene === 'story') { // C11: Story floor 1 in 3D (src/three/story/launch.js)
+    closeRoot();
     let saved = ''; try { saved = SaveManager.getStory2?.().champ || ''; } catch (_) { /* ignore */ }
     const sc = isChampionId(champ) ? champ : (isChampionId(saved) ? saved : 'dev');
     const back = () => showSelect(deps, { champ: sc, name });

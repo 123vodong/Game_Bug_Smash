@@ -1,4 +1,5 @@
-// units/proc.js - Procedural non-boxy 8-archetype character rig (3-role PBR materials,
+// units/proc.js - Procedural non-boxy 8-archetype character rig (single-draw-call aPbr
+// MeshStandardMaterial + ultra-fast MeshLambertMaterial lite tier, built-in Fresnel rim,
 // unified 6-socket API, toggleable stances, LOD0/LOD1 switching, and state-machine animation).
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 
@@ -38,20 +39,152 @@ export function disposeProc() {
   disposeArchetypeCache();
 }
 
+function injectPbrCore(shader, pbrUniforms) {
+  shader.uniforms.uAccentColor = pbrUniforms.uAccentColor;
+  shader.uniforms.uAccentEmissive = pbrUniforms.uAccentEmissive;
+  if (!shader.vertexShader.includes('attribute vec3 aPbr')) {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nattribute vec3 aPbr;\nvarying vec3 vPbr;'
+      )
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nvPbr = aPbr;'
+      );
+  }
+  if (!shader.fragmentShader.includes('varying vec3 vPbr')) {
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying vec3 vPbr;\nuniform vec3 uAccentColor;\nuniform float uAccentEmissive;'
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        '#include <roughnessmap_fragment>\nroughnessFactor = vPbr.x;'
+      )
+      .replace(
+        '#include <metalnessmap_fragment>',
+        '#include <metalnessmap_fragment>\nmetalnessFactor = vPbr.y;'
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        '#include <emissivemap_fragment>\ntotalEmissiveRadiance += uAccentColor * (vPbr.z * uAccentEmissive);'
+      );
+  }
+}
+
+function injectRimCore(shader, rimUniforms) {
+  shader.uniforms.uRimColor = rimUniforms.uRimColor;
+  shader.uniforms.uRimIntensity = rimUniforms.uRimIntensity;
+  if (!shader.fragmentShader.includes('uRimIntensity')) {
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nuniform vec3 uRimColor;\nuniform float uRimIntensity;'
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+if (uRimIntensity > 0.001) {
+  vec3 _rimN = normalize(normal + vec3(1e-5));
+  vec3 _rimV = normalize(vViewPosition + vec3(1e-5));
+  float _rimF = pow(max(0.0001, 1.0 - abs(dot(_rimN, _rimV))), 2.6);
+  totalEmissiveRadiance += uRimColor * (_rimF * uRimIntensity);
+}`
+      );
+  }
+}
+
+/**
+ * Patch a single MeshStandardMaterial with per-vertex aPbr (roughness, metalness, accent emissive)
+ * plus built-in Fresnel rim support (uRimColor, uRimIntensity) under a single shared shader program.
+ * Composes safely even if an external caller assigns mat.onBeforeCompile / mat.customProgramCacheKey.
+ */
+export function applyPbrRimPatch(mat, uniforms) {
+  if (!mat || !mat.isMeshStandardMaterial) return mat;
+  const src = uniforms || {};
+  const pbrUniforms = {
+    uAccentColor: src.uAccentColor || { value: new THREE.Color(0x39c2ff) },
+    uAccentEmissive: src.uAccentEmissive || { value: 0.72 },
+    uRimColor: src.uRimColor || { value: new THREE.Color(0xffffff) },
+    uRimIntensity: src.uRimIntensity || { value: 0.0 },
+  };
+  mat.userData.pbrUniforms = pbrUniforms;
+  mat.userData.rimUniforms = {
+    uRimColor: pbrUniforms.uRimColor,
+    uRimIntensity: pbrUniforms.uRimIntensity,
+  };
+  mat.userData.hasBuiltInRim = true;
+
+  let extCompile = null;
+  let extKeyFn = null;
+
+  const composedCompile = (shader, renderer) => {
+    injectPbrCore(shader, pbrUniforms);
+    if (extCompile) extCompile(shader, renderer);
+    if (!shader.fragmentShader.includes('uRimIntensity')) {
+      injectRimCore(shader, pbrUniforms);
+    }
+  };
+
+  const composedKey = () => {
+    if (extKeyFn) {
+      const k = extKeyFn();
+      if (k && k !== 'bs-champ-rim-v1' && k !== 'bs-champ-pbr-rim-v1') {
+        return `bs-champ-pbr-rim-v1:${k}`;
+      }
+    }
+    return 'bs-champ-pbr-rim-v1';
+  };
+
+  Object.defineProperty(mat, 'onBeforeCompile', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      return composedCompile;
+    },
+    set(fn) {
+      if (typeof fn === 'function' && fn !== composedCompile) {
+        extCompile = fn;
+      } else if (!fn) {
+        extCompile = null;
+      }
+    },
+  });
+
+  Object.defineProperty(mat, 'customProgramCacheKey', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      return composedKey;
+    },
+    set(fn) {
+      if (typeof fn === 'function' && fn !== composedKey) {
+        extKeyFn = fn;
+      } else if (!fn) {
+        extKeyFn = null;
+      }
+    },
+  });
+
+  return mat;
+}
+
 function makeMesh(geo, material, castShadow) {
   const m = new THREE.Mesh(geo, material);
   m.castShadow = castShadow;
   m.receiveShadow = false;
-  m.frustumCulled = false;
+  m.frustumCulled = true;
   return m;
 }
 
 /**
- * Procedural character rig with unified 6-socket contract and 3-role PBR material array.
+ * Procedural character rig with unified 6-socket contract and single-draw-call aPbr / Lambert materials.
  * Exposes: .model, .bones { head, chest, 'handslot.r', 'handslot.l', weapon_tip, feet },
- * .mat (matte backward-compat), .mats [matte, metal, accent], setStance(), setLite(),
- * once(), triggerAttack(), triggerCast(), triggerFlinch(), triggerFidget(),
- * triggerShowcase(), evaluatePose(), update(), dispose().
+ * .matPbr, .matLite, .mat (active material), .mats [matPbr, matLite], .rimUniforms,
+ * setRim(), setStance(), setLite(), once(), triggerAttack(), triggerCast(), triggerFlinch(),
+ * triggerFidget(), triggerShowcase(), evaluatePose(), update(), dispose().
  */
 export class ProcRig {
   constructor(champId, kind, pal, variant = '', opts = null) {
@@ -69,39 +202,53 @@ export class ProcRig {
     this.profile = entry.profile;
     this.pal = entry.pal;
 
-    // 3 Pooled PBR Materials (shared shader cache key patched by champions.js patchChampRim)
+    // Single-draw-call per-vertex PBR material + ultra-fast Lambert lite material
     this._accentCol = new THREE.Color(entry.pal.accent);
     this._emissiveIdle = Math.min(0.85, entry.pal.emissiveIdle);
     this._emissiveCast = entry.pal.emissiveCast;
 
-    this.matMatte = new THREE.MeshStandardMaterial({
+    this._pbrUniforms = {
+      uAccentColor: { value: this._accentCol.clone() },
+      uAccentEmissive: { value: this._emissiveIdle },
+      uRimColor: { value: new THREE.Color(0xffffff) },
+      uRimIntensity: { value: 0.0 },
+    };
+
+    this.matPbr = new THREE.MeshStandardMaterial({
       vertexColors: true,
       roughness: 0.78,
       metalness: 0.06,
-      envMapIntensity: 0.35,
+      envMapIntensity: 0.65,
       emissive: new THREE.Color(0x000000),
     });
-    this.matMetal = new THREE.MeshStandardMaterial({
+    applyPbrRimPatch(this.matPbr, this._pbrUniforms);
+    this.rimUniforms = this.matPbr.userData.rimUniforms;
+
+    this.matLite = new THREE.MeshLambertMaterial({
       vertexColors: true,
-      roughness: 0.32,
-      metalness: 0.80,
-      envMapIntensity: 0.85,
       emissive: new THREE.Color(0x000000),
     });
-    this.matAccent = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.42,
-      metalness: 0.15,
-      envMapIntensity: 1.00,
-      emissive: this._accentCol.clone(),
-      emissiveIntensity: this._emissiveIdle,
-    });
-    this.matAccent.userData.isAccentRole = true;
 
-    this.mat = this.matMatte;
-    this.mats = [this.matMatte, this.matMetal, this.matAccent];
+    // Backward-compat material references; matAccent proxies per-vertex accent uniforms cleanly
+    const pbrU = this._pbrUniforms;
+    this.matMatte = this.matPbr;
+    this.matMetal = this.matPbr;
+    this.matAccent = {
+      isAccentProxy: true,
+      emissive: pbrU.uAccentColor.value,
+      get emissiveIntensity() {
+        return pbrU.uAccentEmissive.value;
+      },
+      set emissiveIntensity(v) {
+        pbrU.uAccentEmissive.value = v;
+      },
+      dispose() {},
+    };
 
-    const activeMat = this.lite ? this.mat : this.mats;
+    this.mat = this.lite ? this.matLite : this.matPbr;
+    this.mats = [this.matPbr, this.matLite];
+
+    const activeMat = this.mat;
     const castShadow = !this.lite;
     const K = this.K;
 
@@ -111,6 +258,7 @@ export class ProcRig {
     this.model.add(this.hips);
 
     this._meshes = []; // tracked for LOD swap (keyed descriptors)
+    this._limbMeshes = {};
     const addPivot = (parent, x, y, z) => {
       const g = new THREE.Group();
       g.position.set(x, y, z);
@@ -121,6 +269,7 @@ export class ProcRig {
       if (!geo) return null;
       const m = makeMesh(geo, activeMat, castShadow);
       pivot.add(m);
+      this._limbMeshes[slotKey] = m;
       this._meshes.push({ mesh: m, group: 'limbs', key: slotKey });
       return m;
     };
@@ -151,6 +300,19 @@ export class ProcRig {
     attachLimb(this.legR, 'legR', entry.limbs.legR);
     this.shinR = addPivot(this.legR, 0, -K.kneeY, 0);
     attachLimb(this.shinR, 'shinR', entry.limbs.shinR);
+
+    this._limbPivots = {
+      torso: this.torso,
+      head: this.headG,
+      armL: this.armL,
+      forearmL: this.forearmL,
+      armR: this.armR,
+      forearmR: this.forearmR,
+      legL: this.legL,
+      shinL: this.shinL,
+      legR: this.legR,
+      shinR: this.shinR,
+    };
 
     // Secondary archetype pivots
     const coatY = K.coatStyle === 'tail' ? K.shY - 0.14 : K.hipY + 0.06;
@@ -277,29 +439,48 @@ export class ProcRig {
     this.stance = key;
     const active = this._stanceGroups[key];
     const def = this._stanceGroups.default;
+    const activeHasR = !!(active.weaponR && !active.weaponR.userData._lodHidden);
+    const activeHasL = !!(active.weaponL && !active.weaponL.userData._lodHidden);
+    const activeHasBP = !!(active.backProp && !active.backProp.userData._lodHidden);
 
     for (const sk of Object.keys(this._stanceGroups)) {
       const g = this._stanceGroups[sk];
       const isAct = sk === key;
-      if (g.weaponR) g.weaponR.visible = isAct || (sk === 'default' && !active.weaponR);
-      if (g.weaponL) g.weaponL.visible = isAct || (sk === 'default' && !active.weaponL);
-      if (g.backProp) g.backProp.visible = isAct || (sk === 'default' && !active.backProp);
+      if (g.weaponR) g.weaponR.visible = !g.weaponR.userData._lodHidden && (isAct || (sk === 'default' && !activeHasR));
+      if (g.weaponL) g.weaponL.visible = !g.weaponL.userData._lodHidden && (isAct || (sk === 'default' && !activeHasL));
+      if (g.backProp) g.backProp.visible = !g.backProp.userData._lodHidden && (isAct || (sk === 'default' && !activeHasBP));
       for (const secKey in g.secondary) {
-        g.secondary[secKey].visible = isAct;
+        const sm = g.secondary[secKey];
+        sm.visible = !sm.userData._lodHidden && isAct;
       }
     }
 
-    // Hide base secondary mesh only if active stance supplies an override for that pivot
+    // Hide base secondary mesh only if active stance supplies a visible override for that pivot
     for (const secKey in this._baseSecMeshes) {
-      this._baseSecMeshes[secKey].visible = !(active.secondary && active.secondary[secKey]);
+      const bm = this._baseSecMeshes[secKey];
+      const ov = active.secondary && active.secondary[secKey];
+      bm.visible = !bm.userData._lodHidden && !(ov && !ov.userData._lodHidden);
     }
 
     const tip = active.tipOffset || def.tipOffset;
     this.bones.weapon_tip.position.set(tip[0], tip[1], tip[2]);
     this._accentCol.setHex(active.accentColor);
     this._emissiveIdle = Math.min(0.85, active.emissiveIdle);
-    this.matAccent.emissive.copy(this._accentCol);
-    this.matAccent.emissiveIntensity = this._emissiveIdle;
+    this._pbrUniforms.uAccentColor.value.copy(this._accentCol);
+    this._pbrUniforms.uAccentEmissive.value = this._emissiveIdle;
+  }
+
+  setRim(colorHex, intensity = 0) {
+    const ru = this.rimUniforms;
+    if (!ru) return;
+    if (colorHex !== undefined && colorHex !== null) {
+      if (colorHex.isColor) ru.uRimColor.value.copy(colorHex);
+      else if (typeof colorHex === 'string') ru.uRimColor.value.set(colorHex);
+      else if (Number.isFinite(colorHex)) ru.uRimColor.value.setHex(colorHex);
+    }
+    if (Number.isFinite(intensity)) {
+      ru.uRimIntensity.value = Math.max(0, intensity);
+    }
   }
 
   setStance(stanceKey, opts = null) {
@@ -319,23 +500,106 @@ export class ProcRig {
     this.lite = next;
     const entry = buildArchetypeGeos(this.champId, this._kindArg, this._palArg, this._variantArg, next);
     this._entry = entry;
-    const mat = next ? this.mat : this.mats;
+    const mat = next ? this.matLite : this.matPbr;
+    this.mat = mat;
     const castShadow = !next;
 
-    for (let i = 0; i < this._meshes.length; i++) {
-      const rec = this._meshes[i];
-      let geo = null;
-      if (rec.group === 'limbs') geo = entry.limbs[rec.key];
-      else if (rec.group === 'secondary') geo = entry.secondary[rec.key];
-      else if (rec.group === 'stance') geo = entry.stances[rec.stanceKey] && entry.stances[rec.stanceKey][rec.key];
-      else if (rec.group === 'stanceSec') {
-        const st = entry.stances[rec.stanceKey];
-        geo = st && st.secondary && st.secondary[rec.key];
+    // 1. Core limbs (lazy-create forearm/shin meshes on lite->high, hide on high->lite)
+    for (const slotKey in this._limbPivots) {
+      const geo = entry.limbs[slotKey];
+      let mesh = this._limbMeshes[slotKey];
+      if (geo) {
+        if (!mesh) {
+          mesh = makeMesh(geo, mat, castShadow);
+          this._limbPivots[slotKey].add(mesh);
+          this._limbMeshes[slotKey] = mesh;
+          this._meshes.push({ mesh, group: 'limbs', key: slotKey });
+        } else {
+          mesh.geometry = geo;
+          mesh.material = mat;
+          mesh.castShadow = castShadow;
+          mesh.visible = true;
+        }
+      } else if (mesh) {
+        mesh.visible = false;
       }
-      if (geo) rec.mesh.geometry = geo;
-      rec.mesh.material = mat;
-      rec.mesh.castShadow = castShadow;
     }
+
+    // 2. Base secondary rigs
+    for (const secKey in this._secPivots) {
+      const geo = entry.secondary[secKey];
+      let mesh = this._baseSecMeshes[secKey];
+      if (geo) {
+        if (!mesh) {
+          mesh = makeMesh(geo, mat, castShadow);
+          this._secPivots[secKey].add(mesh);
+          this._baseSecMeshes[secKey] = mesh;
+          this._meshes.push({ mesh, group: 'secondary', key: secKey });
+        } else {
+          mesh.geometry = geo;
+          mesh.material = mat;
+          mesh.castShadow = castShadow;
+        }
+        mesh.userData._lodHidden = false;
+      } else if (mesh) {
+        mesh.userData._lodHidden = true;
+        mesh.visible = false;
+      }
+    }
+
+    // 3. Stance weapons, back props, and stance-specific secondary overrides
+    const stanceParents = {
+      weaponR: this.weaponRGroup,
+      weaponL: this.weaponLGroup,
+      backProp: this.packRig,
+    };
+    for (const stanceKey of Object.keys(this._stanceGroups)) {
+      const rec = this._stanceGroups[stanceKey];
+      const st = entry.stances[stanceKey];
+      if (!st) continue;
+      for (const propKey of ['weaponR', 'weaponL', 'backProp']) {
+        const geo = st[propKey];
+        let mesh = rec[propKey];
+        if (geo) {
+          if (!mesh) {
+            mesh = makeMesh(geo, mat, castShadow);
+            stanceParents[propKey].add(mesh);
+            rec[propKey] = mesh;
+            this._meshes.push({ mesh, group: 'stance', stanceKey, key: propKey });
+          } else {
+            mesh.geometry = geo;
+            mesh.material = mat;
+            mesh.castShadow = castShadow;
+          }
+          mesh.userData._lodHidden = false;
+        } else if (mesh) {
+          mesh.userData._lodHidden = true;
+          mesh.visible = false;
+        }
+      }
+      for (const secKey in this._secPivots) {
+        const sgeo = st.secondary && st.secondary[secKey];
+        let sm = rec.secondary[secKey];
+        if (sgeo) {
+          if (!sm) {
+            sm = makeMesh(sgeo, mat, castShadow);
+            this._secPivots[secKey].add(sm);
+            rec.secondary[secKey] = sm;
+            this._meshes.push({ mesh: sm, group: 'stanceSec', stanceKey, key: secKey });
+          } else {
+            sm.geometry = sgeo;
+            sm.material = mat;
+            sm.castShadow = castShadow;
+          }
+          sm.userData._lodHidden = false;
+        } else if (sm) {
+          sm.userData._lodHidden = true;
+          sm.visible = false;
+        }
+      }
+    }
+
+    this._commitStance(this.stance);
   }
 
   setReducedMotion(bool) {
@@ -375,8 +639,7 @@ export class ProcRig {
   }
 
   dispose() {
-    this.matMatte.dispose();
-    this.matMetal.dispose();
-    this.matAccent.dispose();
+    this.matPbr.dispose();
+    this.matLite.dispose();
   }
 }

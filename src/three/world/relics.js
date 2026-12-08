@@ -303,13 +303,18 @@ function makePadArcMaterial(uTime) {
 }
 
 export function makeRelics() {
-  const pedMat = makeStandardGlowMaterial(0.44, 0.48);
-  const pedestal = new THREE.InstancedMesh(buildPedestalGeo(), pedMat, CAP);
+  const sharedLiteMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+
+  const pedStdMat = makeStandardGlowMaterial(0.44, 0.48);
+  const pedestal = new THREE.InstancedMesh(buildPedestalGeo(), pedStdMat, CAP);
   pedestal.name = 'relic-pedestal';
   pedestal.receiveShadow = true;
   pedestal.castShadow = false;
   pedestal.frustumCulled = false;
   pedestal.count = 0;
+  pedestal.matrixAutoUpdate = false;
+  pedestal.updateMatrix();
+  pedestal.userData._altMat = sharedLiteMat;
 
   const uTime = { value: 0 };
   const padGeo = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
@@ -324,8 +329,12 @@ export function makeRelics() {
 
   const padArc = new THREE.InstancedMesh(padGeo, makePadArcMaterial(uTime), CAP);
   padArc.name = 'relic-pad-arc';
+  padArc.castShadow = false;
+  padArc.receiveShadow = false;
   padArc.frustumCulled = false;
   padArc.count = 0;
+  padArc.matrixAutoUpdate = false;
+  padArc.updateMatrix();
 
   const holoMat = new THREE.MeshBasicMaterial({
     color: 0xffffff,
@@ -338,18 +347,35 @@ export function makeRelics() {
   });
   const holoRing = new THREE.InstancedMesh(buildWireframeHoloGeo(), holoMat, CAP);
   holoRing.name = 'relic-holo-ring';
+  holoRing.castShadow = false;
+  holoRing.receiveShadow = false;
   holoRing.frustumCulled = false;
   holoRing.count = 0;
+  holoRing.matrixAutoUpdate = false;
+  holoRing.updateMatrix();
 
-  const iconCoffee = new THREE.InstancedMesh(buildCoffeeIconGeo(), makeStandardGlowMaterial(0.32, 0.22), CAP);
-  const iconDuck = new THREE.InstancedMesh(buildDuckIconGeo(), makeStandardGlowMaterial(0.30, 0.32), CAP);
-  const iconPatch = new THREE.InstancedMesh(buildPatchIconGeo(), makeStandardGlowMaterial(0.34, 0.42), CAP);
+  const coffeeStdMat = makeStandardGlowMaterial(0.32, 0.22);
+  const duckStdMat = makeStandardGlowMaterial(0.30, 0.32);
+  const patchStdMat = makeStandardGlowMaterial(0.34, 0.42);
+  const iconCoffee = new THREE.InstancedMesh(buildCoffeeIconGeo(), coffeeStdMat, CAP);
+  const iconDuck = new THREE.InstancedMesh(buildDuckIconGeo(), duckStdMat, CAP);
+  const iconPatch = new THREE.InstancedMesh(buildPatchIconGeo(), patchStdMat, CAP);
   iconCoffee.name = 'relic-icon-coffee';
   iconDuck.name = 'relic-icon-duck';
   iconPatch.name = 'relic-icon-patch';
+  iconCoffee.castShadow = iconDuck.castShadow = iconPatch.castShadow = false;
+  iconCoffee.receiveShadow = iconDuck.receiveShadow = iconPatch.receiveShadow = false;
   iconCoffee.frustumCulled = iconDuck.frustumCulled = iconPatch.frustumCulled = false;
   iconCoffee.count = iconDuck.count = iconPatch.count = 0;
+  iconCoffee.matrixAutoUpdate = iconDuck.matrixAutoUpdate = iconPatch.matrixAutoUpdate = false;
+  iconCoffee.updateMatrix();
+  iconDuck.updateMatrix();
+  iconPatch.updateMatrix();
+  iconCoffee.userData._altMat = sharedLiteMat;
+  iconDuck.userData._altMat = sharedLiteMat;
+  iconPatch.userData._altMat = sharedLiteMat;
   const iconMeshes = [iconCoffee, iconDuck, iconPatch];
+  const iconStdMats = [coffeeStdMat, duckStdMat, patchStdMat];
   const iconCounts = new Int32Array(3);
 
   // Pre-allocated math & easing state (zero per-frame allocations)
@@ -375,8 +401,37 @@ export function makeRelics() {
   group.name = 'relics';
   group.add(pedestal, padArc, holoRing, iconCoffee, iconDuck, iconPatch);
 
+  let isLiteMode = false;
+  let curHasShadow = true;
+  const setLite = (lt) => {
+    const isLite = !!lt;
+    isLiteMode = isLite;
+    pedestal.material = isLite ? sharedLiteMat : pedStdMat;
+    pedestal.userData._altMat = isLite ? pedStdMat : sharedLiteMat;
+    pedestal.castShadow = false;
+    pedestal.receiveShadow = !isLite && curHasShadow;
+    holoRing.visible = !isLite;
+    for (let i = 0; i < 3; i++) {
+      const im = iconMeshes[i];
+      const sm = iconStdMats[i];
+      im.material = isLite ? sharedLiteMat : sm;
+      im.userData._altMat = isLite ? sm : sharedLiteMat;
+      im.castShadow = false;
+      im.receiveShadow = false;
+    }
+  };
+  const setQuality = (s) => {
+    const isLite = !!(s && s.lite);
+    curHasShadow = !isLite && (!s || s.shadow !== 'off');
+    setLite(isLite);
+  };
+  group.userData.setLite = setLite;
+  group.userData.setQuality = setQuality;
+
   return {
     group,
+    setLite,
+    setQuality,
     update(ctx) {
       const st = ctx && ctx.state;
       if (!st) return;
@@ -455,15 +510,17 @@ export function makeRelics() {
           const liftOut = (1 - smooth) * 0.12;
           const baseY = 0.36 + bob + liftOut;
 
-          // Wireframe holo-ring orbiting on a gently precessing tilt
-          _qY.setFromAxisAngle(_up, t * 1.35 + i * 1.1);
-          _qTilt.setFromAxisAngle(_axX, 0.42 + 0.18 * Math.sin(t * 1.1 + i));
-          _qSpin.setFromAxisAngle(_axZ, t * 0.85);
-          _qY.multiply(_qTilt).multiply(_qSpin);
-          _m.compose(_p.set(x, baseY, z), _qY, _s.set(popScale, popScale, popScale));
-          holoRing.setMatrixAt(holoCount, _m);
-          holoRing.setColorAt(holoCount, _c.setRGB(tint[0], tint[1], tint[2]));
-          holoCount++;
+          // Wireframe holo-ring orbiting on a gently precessing tilt (skipped on lite)
+          if (!isLiteMode) {
+            _qY.setFromAxisAngle(_up, t * 1.35 + i * 1.1);
+            _qTilt.setFromAxisAngle(_axX, 0.42 + 0.18 * Math.sin(t * 1.1 + i));
+            _qSpin.setFromAxisAngle(_axZ, t * 0.85);
+            _qY.multiply(_qTilt).multiply(_qSpin);
+            _m.compose(_p.set(x, baseY, z), _qY, _s.set(popScale, popScale, popScale));
+            holoRing.setMatrixAt(holoCount, _m);
+            holoRing.setColorAt(holoCount, _c.setRGB(tint[0], tint[1], tint[2]));
+            holoCount++;
+          }
 
           // Sculpted 3D dev-prop icon rotating smoothly inside the holo-ring
           _qY.setFromAxisAngle(_up, t * 1.65 + i * 1.2 + (1 - smooth) * 2.6);

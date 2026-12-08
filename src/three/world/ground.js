@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MAP_W, LANES, LANE_WIDTH, BASE_RADIUS, CAMPS, EPIC_SPOTS, RIVER, RIVER_PATH, FOUNTAIN, distToSeg } from '../../../shared/moba/map.js';
+import { IS_MOBILE } from '../core/Quality.js';
 
 export const S = 0.01; // mirrors Renderer.js scale
 export const TEAM_COL = { blue: 0x39a8ff, red: 0xff4d5e, neutral: 0xffd23f };
@@ -19,7 +20,9 @@ export function disposeTree(obj) {
       o.geometry.dispose();
     }
     const mats = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];
-    for (const m of mats) {
+    const alt = o.userData && Array.isArray(o.userData._altMaterials) ? o.userData._altMaterials : null;
+    const allMats = alt ? mats.concat(alt) : mats;
+    for (const m of allMats) {
       if (!m || seenMat.has(m)) continue;
       seenMat.add(m);
       for (const k of Object.keys(m)) {
@@ -640,6 +643,8 @@ function makeRiverWater(world, uniforms, tFlowNoise, lite) {
   const water = new THREE.Mesh(geo, mat);
   water.name = 'river-water';
   water.renderOrder = 2;
+  water.matrixAutoUpdate = false;
+  water.updateMatrix();
   return water;
 }
 
@@ -717,6 +722,8 @@ function makeRiverArchitecture(world) {
   if (mesh) {
     mesh.receiveShadow = true;
     mesh.castShadow = false;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
   }
   return mesh;
 }
@@ -732,12 +739,20 @@ float gLane, gJ, gBase, gRiver, gLaneEdge, gConduit, gBaseSpoke, gWet, gRedSide,
 vec2 gUv;
 `;
 
+const GROUND_LITE_FRAG_HEAD = `
+varying vec3 vWPos;
+uniform sampler2D tSplat, tTile;
+uniform float uTeamSplit;
+uniform vec2 uWorld;
+`;
+
 /** -> Mesh; mesh.userData.uniforms.uTime and .uLow are updated by world/index.js. */
-export function makeGround(world, aniso = 8, lite = false) {
+export function makeGround(world, aniso = 8, lite = false, highDetail = !lite && !IS_MOBILE) {
   const W = (world && world.w) || MAP_W;
   const H = (world && world.h) || MAP_W;
   const apron = is5v5(world) ? 48 : 24;
-  const texSize = lite ? 256 : 512;
+  // Bake 512 textures only on desktop high; med/low/mobile use 256 to cut CPU startup cost 4x
+  const texSize = (!lite && highDetail && !IS_MOBILE) ? 512 : 256;
 
   const tileSet = bakeRaisedTile(texSize, aniso, !lite);
   const deckSet = bakeDeckTile(texSize, aniso, !lite);
@@ -756,12 +771,11 @@ export function makeGround(world, aniso = 8, lite = false) {
     uTeamSplit: { value: is5v5(world) ? 1 : 0 },
   };
 
-  const mat = lite
-    ? new THREE.MeshLambertMaterial({ color: 0xffffff })
-    : new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, metalness: 0.04 });
-  mat.userData.uniforms = uniforms;
+  const stdMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, metalness: 0.04 });
+  stdMat.userData.uniforms = uniforms;
+  stdMat.customProgramCacheKey = () => 'ground-std-v1';
 
-  mat.onBeforeCompile = (sh) => {
+  stdMat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, uniforms);
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
@@ -898,6 +912,61 @@ export function makeGround(world, aniso = 8, lite = false) {
       `);
   };
 
+  // Ultra-fast Lambert shader for low/mobile: 1-tap tSplat + 1-tap tTile, zero normal/PBR/emissive scroll
+  const liteUniforms = {
+    tSplat: uniforms.tSplat,
+    tTile: uniforms.tTile,
+    uWorld: uniforms.uWorld,
+    uTeamSplit: uniforms.uTeamSplit,
+  };
+  const liteMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  liteMat.userData.uniforms = liteUniforms;
+  liteMat.customProgramCacheKey = () => 'ground-lite-v1';
+
+  liteMat.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, liteUniforms);
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\n' + GROUND_LITE_FRAG_HEAD)
+      .replace('#include <map_fragment>', `
+        vec2 suv = clamp(vWPos.xz / max(uWorld, vec2(0.0001)), vec2(0.0), vec2(1.0));
+        vec4 sp = texture2D(tSplat, suv);
+        vec2 edgeDelta = max(max(-vWPos.xz, vWPos.xz - uWorld), vec2(0.0));
+        float outside = max(edgeDelta.x, edgeDelta.y);
+        float edgeBlend = smoothstep(0.0, 4.2, outside);
+
+        float gBase = smoothstep(0.04, 0.72, sp.g);
+        float rawLane = sp.r * (1.0 - gBase);
+        float gLane = smoothstep(0.05, 0.68, rawLane);
+        float gConduit = max(smoothstep(0.85, 0.96, sp.r) * (1.0 - gBase), smoothstep(0.84, 0.96, sp.g)) * (1.0 - edgeBlend);
+        float gLaneEdge = smoothstep(0.08, 0.28, rawLane) * (1.0 - smoothstep(0.48, 0.76, rawLane)) * (1.0 - edgeBlend);
+        float gRiver = sp.b * (1.0 - gBase) * (1.0 - gLane);
+        float gJ = clamp(1.0 - gBase - gLane - gRiver, 0.0, 1.0);
+        float gRedSide = smoothstep(-2.0, 2.0, vWPos.x - vWPos.z) * uTeamSplit;
+
+        vec3 sTile = texture2D(tTile, vec2(vWPos.x, -vWPos.z) * 0.34).rgb;
+
+        vec3 cJungle = sTile * vec3(0.42, 0.48, 0.54) + vec3(0.022, 0.028, 0.036);
+        vec3 laneTone = mix(vec3(0.64, 0.70, 0.78), vec3(0.72, 0.64, 0.67), gRedSide * 0.55);
+        vec3 cLane = sTile * laneTone + vec3(0.060, 0.068, 0.078);
+        vec3 baseTint = mix(vec3(0.48, 0.66, 0.84), vec3(0.78, 0.48, 0.52), gRedSide);
+        vec3 cBase = sTile * baseTint + vec3(0.034, 0.042, 0.052);
+        vec3 cRiverBed = sTile * vec3(0.18, 0.32, 0.40) + vec3(0.02, 0.055, 0.075);
+
+        vec3 albedo = cLane * gLane + cJungle * gJ + cBase * gBase + cRiverBed * gRiver;
+        albedo = mix(albedo, vec3(0.28, 0.34, 0.41), gLaneEdge * 0.65);
+        vec3 conduitTint = mix(vec3(0.16, 0.54, 0.84), vec3(0.84, 0.28, 0.34), gRedSide);
+        albedo = mix(albedo, conduitTint * 0.55, gConduit * 0.65);
+
+        vec3 outskirtsCol = (sTile * vec3(0.15, 0.19, 0.24) + vec3(0.015, 0.022, 0.030))
+          * (1.0 - smoothstep(6.0, 42.0, outside) * 0.48);
+        diffuseColor.rgb = mix(albedo, outskirtsCol, edgeBlend);
+      `);
+  };
+
   const segs = is5v5(world) ? (lite ? 48 : 92) : 24;
   const geo = new THREE.PlaneGeometry(W * S + apron * 2, H * S + apron * 2, segs, segs);
   geo.rotateX(-Math.PI / 2);
@@ -909,20 +978,38 @@ export function makeGround(world, aniso = 8, lite = false) {
   }
   geo.computeVertexNormals();
 
-  const m = new THREE.Mesh(geo, mat);
+  const m = new THREE.Mesh(geo, lite ? liteMat : stdMat);
   m.name = 'ground-terrain';
-  m.receiveShadow = true;
+  m.receiveShadow = !lite;
+  m.matrixAutoUpdate = false;
+  m.updateMatrix();
   m.userData.uniforms = uniforms;
+  m.userData._altMaterials = [stdMat, liteMat];
 
+  let arch = null;
   if (is5v5(world)) {
     const water = makeRiverWater(world, uniforms, flowNoise, lite);
     m.add(water);
     m.userData.water = water;
     if (!lite) {
-      const arch = makeRiverArchitecture(world);
+      arch = makeRiverArchitecture(world);
       if (arch) m.add(arch);
     }
   }
+
+  m.userData.setLite = (isLite) => {
+    const flag = !!isLite;
+    m.material = flag ? liteMat : stdMat;
+    uniforms.uLow.value = flag ? 1 : 0;
+    m.receiveShadow = !flag;
+    if (is5v5(world)) {
+      if (!flag && !arch) {
+        arch = makeRiverArchitecture(world);
+        if (arch) m.add(arch);
+      }
+      if (arch) arch.visible = !flag;
+    }
+  };
   return m;
 }
 
@@ -980,7 +1067,7 @@ function appendOctagonPad(solid, glow, x, z, r, y, rimCol, emitCol, innerEmitCol
 }
 
 /** Merged architectural floor inlays: fountains, jungle camp grates, and epic pit bezels (2 draw calls). */
-export function makePads(world) {
+export function makePads(world, lite = false) {
   const g = new THREE.Group();
   g.name = 'floor-pads';
   const solid = [];
@@ -1009,10 +1096,14 @@ export function makePads(world) {
     }
   }
 
-  const solidMat = new THREE.MeshStandardMaterial({
+  const solidStdMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.48,
     metalness: 0.45,
+    flatShading: true,
+  });
+  const solidLiteMat = new THREE.MeshLambertMaterial({
+    vertexColors: true,
     flatShading: true,
   });
   const glowMat = new THREE.MeshBasicMaterial({
@@ -1023,9 +1114,35 @@ export function makePads(world) {
     toneMapped: true,
   });
 
-  const solidMesh = mergeIntoMesh(solid, solidMat, 'pads-solid');
+  const solidMesh = mergeIntoMesh(solid, lite ? solidLiteMat : solidStdMat, 'pads-solid');
   const glowMesh = mergeIntoMesh(glow, glowMat, 'pads-inlay');
-  if (solidMesh) { solidMesh.receiveShadow = true; g.add(solidMesh); }
-  if (glowMesh) { glowMesh.renderOrder = 1; g.add(glowMesh); }
+  if (solidMesh) {
+    solidMesh.receiveShadow = !lite;
+    solidMesh.matrixAutoUpdate = false;
+    solidMesh.updateMatrix();
+    solidMesh.userData._altMaterials = [solidStdMat, solidLiteMat];
+    g.add(solidMesh);
+  } else {
+    solidStdMat.dispose();
+    solidLiteMat.dispose();
+  }
+  if (glowMesh) {
+    glowMesh.renderOrder = 1;
+    glowMesh.matrixAutoUpdate = false;
+    glowMesh.updateMatrix();
+    g.add(glowMesh);
+  } else {
+    glowMat.dispose();
+  }
+  g.matrixAutoUpdate = false;
+  g.updateMatrix();
+
+  g.userData.setLite = (isLite) => {
+    const flag = !!isLite;
+    if (solidMesh) {
+      solidMesh.material = flag ? solidLiteMat : solidStdMat;
+      solidMesh.receiveShadow = !flag;
+    }
+  };
   return g;
 }

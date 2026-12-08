@@ -268,16 +268,20 @@ export function makeEpics(world) {
   })));
   for (let i = 0; i < parts.length; i++) parts[i].dispose();
 
-  const decorMat = new THREE.MeshStandardMaterial({
+  const decorStdMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.46,
     metalness: 0.40,
   });
-  const decor = new THREE.Mesh(mergedGeo, decorMat);
+  const decorLiteMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const decor = new THREE.Mesh(mergedGeo, decorStdMat);
   decor.name = 'epic-decor';
   decor.castShadow = true;
   decor.receiveShadow = true;
   decor.frustumCulled = false;
+  decor.matrixAutoUpdate = false;
+  decor.updateMatrix();
+  decor.userData._altMat = decorLiteMat;
 
   const uni = {
     uTime: { value: 0 },
@@ -316,12 +320,33 @@ export function makeEpics(world) {
   });
   const pad = new THREE.Mesh(padGeo, padMat);
   pad.name = 'epic-pad';
+  pad.castShadow = false;
+  pad.receiveShadow = false;
   pad.renderOrder = 6;
   pad.frustumCulled = false;
+  pad.matrixAutoUpdate = false;
+  pad.updateMatrix();
 
   const group = new THREE.Group();
   group.name = 'epics';
   group.add(decor, pad);
+
+  let curHasShadow = true;
+  const setLite = (lt) => {
+    const isLite = !!lt;
+    const sh = !isLite && curHasShadow;
+    decor.material = isLite ? decorLiteMat : decorStdMat;
+    decor.userData._altMat = isLite ? decorStdMat : decorLiteMat;
+    decor.castShadow = sh;
+    decor.receiveShadow = sh;
+  };
+  const setQuality = (s) => {
+    const isLite = !!(s && s.lite);
+    curHasShadow = !isLite && (!s || s.shadow !== 'off');
+    setLite(isLite);
+  };
+  group.userData.setLite = setLite;
+  group.userData.setQuality = setQuality;
 
   const setTimer = (v, at, now) => {
     if (at > now) {
@@ -335,6 +360,8 @@ export function makeEpics(world) {
 
   return {
     group,
+    setLite,
+    setQuality,
     update(ctx) {
       const st = ctx.state;
       if (!st) return;

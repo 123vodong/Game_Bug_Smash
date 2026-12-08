@@ -98,23 +98,40 @@ function emitDisplayPanel(scr, bez, cx, cy, cz, rx, ry, rz, ux, uy, uz, nx, ny, 
   const hh = height * 0.5;
   const eps = 0.004;
 
-  // Screen glass quad sits slightly proud of the bezel backing
+  // Screen glass quad(s) sit slightly proud of the bezel backing.
+  // Subdivide tiled panels into per-tile quads with direct atlas UVs so MeshBasicMaterial
+  // renders crisp snippets on lite mode with zero fragment shader cost.
   const sx = cx + nx * eps, sy = cy + ny * eps, sz = cz + nz * eps;
-  const p0x = sx - rx * hw - ux * hh, p0y = sy - ry * hw - uy * hh, p0z = sz - rz * hw - uz * hh;
-  const p1x = sx + rx * hw - ux * hh, p1y = sy + ry * hw - uy * hh, p1z = sz + rz * hw - uz * hh;
-  const p2x = sx + rx * hw + ux * hh, p2y = sy + ry * hw + uy * hh, p2z = sz + rz * hw + uz * hh;
-  const p3x = sx - rx * hw + ux * hh, p3y = sy - ry * hw + uy * hh, p3z = sz - rz * hw + uz * hh;
-
-  scr.pos.push(
-    p0x, p0y, p0z,  p1x, p1y, p1z,  p2x, p2y, p2z,
-    p0x, p0y, p0z,  p2x, p2y, p2z,  p3x, p3y, p3z,
-  );
-  scr.uv.push(
-    0, 0,  tiles, 0,  tiles, 1,
-    0, 0,  tiles, 1,  0, 1,
-  );
   const cu = 1 / COLS, cv = 1 / ROWS;
-  for (let i = 0; i < 6; i++) scr.cell.push(cellU0, cellV0, cu, cv);
+  const uMin = cellU0 + 0.015 * cu;
+  const uMax = cellU0 + 0.985 * cu;
+  const vMin = cellV0 + 0.015 * cv;
+  const vMax = cellV0 + 0.985 * cv;
+  const tileCount = Math.max(1, tiles | 0);
+  const tileW = width / tileCount;
+  const tileHw = tileW * 0.5;
+
+  for (let t = 0; t < tileCount; t++) {
+    const offR = (t + 0.5) * tileW - hw;
+    const tx = sx + rx * offR, ty = sy + ry * offR, tz = sz + rz * offR;
+    const p0x = tx - rx * tileHw - ux * hh, p0y = ty - ry * tileHw - uy * hh, p0z = tz - rz * tileHw - uz * hh;
+    const p1x = tx + rx * tileHw - ux * hh, p1y = ty + ry * tileHw - uy * hh, p1z = tz + rz * tileHw - uz * hh;
+    const p2x = tx + rx * tileHw + ux * hh, p2y = ty + ry * tileHw + uy * hh, p2z = tz + rz * tileHw + uz * hh;
+    const p3x = tx - rx * tileHw + ux * hh, p3y = ty - ry * tileHw + uy * hh, p3z = tz - rz * tileHw + uz * hh;
+
+    scr.pos.push(
+      p0x, p0y, p0z,  p1x, p1y, p1z,  p2x, p2y, p2z,
+      p0x, p0y, p0z,  p2x, p2y, p2z,  p3x, p3y, p3z,
+    );
+    scr.uv.push(
+      uMin, vMin,  uMax, vMin,  uMax, vMax,
+      uMin, vMin,  uMax, vMax,  uMin, vMax,
+    );
+    scr.localUv.push(
+      0, 0,  1, 0,  1, 1,
+      0, 0,  1, 1,  0, 1,
+    );
+  }
 
   if (!addBezel) return;
 
@@ -160,7 +177,7 @@ function emitDisplayPanel(scr, bez, cx, cy, cz, rx, ry, rz, ux, uy, uz, nx, ny, 
 
 /** Build framed IDE glass code-wall displays across world.walls. Returns Group/Mesh (1-2 draw calls) or null. */
 export function makeCodeWalls(world, lite = false) {
-  const scr = { pos: [], uv: [], cell: [] };
+  const scr = { pos: [], uv: [], localUv: [] };
   const bez = { pos: [], norm: [], col: [] };
   const addBezel = !lite;
 
@@ -284,20 +301,20 @@ export function makeCodeWalls(world, lite = false) {
   const scrGeo = new THREE.BufferGeometry();
   scrGeo.setAttribute('position', new THREE.Float32BufferAttribute(scr.pos, 3));
   scrGeo.setAttribute('uv', new THREE.Float32BufferAttribute(scr.uv, 2));
-  scrGeo.setAttribute('aCell', new THREE.Float32BufferAttribute(scr.cell, 4));
+  scrGeo.setAttribute('aLocalUv', new THREE.Float32BufferAttribute(scr.localUv, 2));
 
   const atlasTex = buildCodeAtlas(lite);
   const uni = { map: { value: atlasTex }, uTime: { value: 0 } };
-  const scrMat = new THREE.ShaderMaterial({
+  const scrStdMat = new THREE.ShaderMaterial({
     uniforms: uni,
     toneMapped: true,
     vertexShader: `
-      attribute vec4 aCell;
+      attribute vec2 aLocalUv;
       varying vec2 vUv;
-      varying vec4 vCell;
+      varying vec2 vLocalUv;
       void main() {
         vUv = uv;
-        vCell = aCell;
+        vLocalUv = aLocalUv;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }
     `,
@@ -306,12 +323,12 @@ export function makeCodeWalls(world, lite = false) {
       uniform sampler2D map;
       uniform float uTime;
       varying vec2 vUv;
-      varying vec4 vCell;
+      varying vec2 vLocalUv;
       void main() {
-        vec2 f = clamp(fract(vUv), 0.015, 0.985);
-        vec3 col = texture2D(map, vCell.xy + f * vCell.zw).rgb;
+        vec2 f = vLocalUv;
+        vec3 col = texture2D(map, vUv).rgb;
         // Subtle LCD scanlines & dark IDE glass diagonal specular sheen
-        float scan = 0.94 + 0.06 * sin(vUv.y * 180.0 + uTime * 2.0);
+        float scan = 0.94 + 0.06 * sin(f.y * 180.0 + uTime * 2.0);
         float diag = smoothstep(0.18, 0.24, abs(f.x * 0.75 + f.y * 0.55 - 0.62));
         float sheen = (1.0 - diag) * 0.055;
         vec2 vigUv = f * 2.0 - 1.0;
@@ -327,32 +344,76 @@ export function makeCodeWalls(world, lite = false) {
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
-  scrMat.userData.uniforms = uni;
+  scrStdMat.userData.uniforms = uni;
 
-  const scrMesh = new THREE.Mesh(scrGeo, scrMat);
+  // Lite mode uses pure MeshBasicMaterial (1 draw call total, zero custom fragment shader cost)
+  const scrLiteMat = new THREE.MeshBasicMaterial({
+    map: atlasTex,
+    color: 0xbcbcbc,
+    toneMapped: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+
+  const scrMesh = new THREE.Mesh(scrGeo, lite ? scrLiteMat : scrStdMat);
   scrMesh.name = 'code-screen';
+  scrMesh.castShadow = false;
+  scrMesh.receiveShadow = false;
   scrMesh.frustumCulled = false;
+  scrMesh.matrixAutoUpdate = false;
+  scrMesh.updateMatrix();
+  scrMesh.userData._altMat = lite ? scrStdMat : scrLiteMat;
   group.add(scrMesh);
 
   // Draw Call 2 (desktop): Angled brushed-metal monitor bezels
+  let bezMesh = null;
+  let bezStdMat = null;
+  let bezLiteMat = null;
   if (addBezel && bez.pos.length) {
     const bezGeo = new THREE.BufferGeometry();
     bezGeo.setAttribute('position', new THREE.Float32BufferAttribute(bez.pos, 3));
     bezGeo.setAttribute('normal', new THREE.Float32BufferAttribute(bez.norm, 3));
     bezGeo.setAttribute('color', new THREE.Float32BufferAttribute(bez.col, 3));
-    const bezMat = new THREE.MeshStandardMaterial({
+    bezStdMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
       roughness: 0.36,
       metalness: 0.72,
     });
-    const bezMesh = new THREE.Mesh(bezGeo, bezMat);
+    bezLiteMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    bezMesh = new THREE.Mesh(bezGeo, bezStdMat);
     bezMesh.name = 'code-bezel';
     bezMesh.castShadow = false;
     bezMesh.receiveShadow = true;
     bezMesh.frustumCulled = false;
+    bezMesh.matrixAutoUpdate = false;
+    bezMesh.updateMatrix();
+    bezMesh.userData._altMat = bezLiteMat;
     group.add(bezMesh);
   }
 
+  let curHasShadow = !lite;
+  const setLite = (lt) => {
+    const isLite = !!lt;
+    scrMesh.material = isLite ? scrLiteMat : scrStdMat;
+    scrMesh.userData._altMat = isLite ? scrStdMat : scrLiteMat;
+    if (bezMesh) {
+      bezMesh.visible = !isLite;
+      bezMesh.material = isLite ? bezLiteMat : bezStdMat;
+      bezMesh.userData._altMat = isLite ? bezStdMat : bezLiteMat;
+      bezMesh.castShadow = false;
+      bezMesh.receiveShadow = !isLite && curHasShadow;
+    }
+  };
+  const setQuality = (s) => {
+    const isLite = !!(s && s.lite);
+    curHasShadow = !isLite && (!s || s.shadow !== 'off');
+    setLite(isLite);
+  };
+  setLite(lite);
+
   group.userData.uni = uni;
+  group.userData.setLite = setLite;
+  group.setQuality = setQuality;
   return group;
 }

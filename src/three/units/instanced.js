@@ -11,16 +11,35 @@ const INK = 0x14171f;
 const STEEL = 0x8b98ae;
 const COPPER = 0xb87344;
 
+function makeCompanionLiteMat(material) {
+  if (!material || !material.isMeshStandardMaterial) return material;
+  return new THREE.MeshLambertMaterial({
+    vertexColors: !!material.vertexColors,
+    emissive: material.emissive ? material.emissive.clone() : new THREE.Color(0x000000),
+    emissiveIntensity: material.emissiveIntensity != null ? material.emissiveIntensity : 1,
+    transparent: !!material.transparent,
+    opacity: material.opacity != null ? material.opacity : 1,
+    depthWrite: material.depthWrite !== undefined ? material.depthWrite : true,
+    blending: material.blending !== undefined ? material.blending : THREE.NormalBlending,
+    toneMapped: material.toneMapped !== undefined ? material.toneMapped : true,
+  });
+}
+
 export class Batch {
-  constructor(scene, geometry, material, max, { shadow = true } = {}) {
+  constructor(scene, geometry, material, max, { shadow = true, liteMaterial = null } = {}) {
     this.max = max;
     this.n = 0;
-    this.inst = new THREE.InstancedMesh(geometry, material, max);
+    this._wantShadow = !!shadow;
+    this._lite = false;
+    this.stdMat = material;
+    this.liteMat = liteMaterial || makeCompanionLiteMat(material);
+    this.inst = new THREE.InstancedMesh(geometry, this.stdMat, max);
+    this.mesh = this.inst;
     this.inst.count = 0;
     this.inst.visible = false;
     this.inst.frustumCulled = false;
-    this.inst.castShadow = shadow;
-    this.inst.receiveShadow = shadow;
+    this.inst.castShadow = this._wantShadow;
+    this.inst.receiveShadow = this._wantShadow;
     this.inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.inst.setColorAt(0, WHITE);
     this.inst.instanceColor.setUsage(THREE.DynamicDrawUsage);
@@ -32,6 +51,14 @@ export class Batch {
     this._s = new THREE.Vector3();
     this._c = new THREE.Color();
     this._up = new THREE.Vector3(0, 1, 0);
+  }
+
+  setLite(isLite) {
+    const next = !!isLite;
+    this._lite = next;
+    this.mesh.material = next ? this.liteMat : this.stdMat;
+    this.mesh.castShadow = !next && this._wantShadow;
+    this.mesh.receiveShadow = !next && this._wantShadow;
   }
 
   begin() {
@@ -59,18 +86,20 @@ export class Batch {
   }
 
   end() {
-    this.inst.count = this.n;
-    this.inst.visible = this.n > 0;
-    if (this.n > 0) {
-      this.inst.instanceMatrix.needsUpdate = true;
-      this.inst.instanceColor.needsUpdate = true;
+    const count = this.n;
+    this.mesh.count = count;
+    this.mesh.visible = count > 0;
+    if (count > 0) {
+      this.mesh.instanceMatrix.needsUpdate = true;
+      if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
     }
   }
 
   dispose() {
     if (this.inst.parent) this.inst.parent.remove(this.inst);
     this.inst.geometry.dispose();
-    this.inst.material.dispose();
+    if (this.stdMat) this.stdMat.dispose();
+    if (this.liteMat && this.liteMat !== this.stdMat) this.liteMat.dispose();
     this.inst.dispose();
   }
 }

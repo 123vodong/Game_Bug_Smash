@@ -227,76 +227,89 @@ export function makeBushes(world, lite = false) {
   const UP = new THREE.Vector3(0, 1, 0);
 
   // Draw Call 1 (desktop): Instanced architectural office planter base curbs
+  let baseIm = null;
+  let baseStdMat = null;
+  let baseLiteMat = null;
   if (!lite && bases.length) {
     const baseGeo = buildPlanterBaseGeo();
-    const baseMat = new THREE.MeshStandardMaterial({
+    baseStdMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
       roughness: 0.76,
       metalness: 0.14,
     });
-    const baseIm = new THREE.InstancedMesh(baseGeo, baseMat, bases.length);
+    baseLiteMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    baseIm = new THREE.InstancedMesh(baseGeo, baseStdMat, bases.length);
     baseIm.name = 'planter-bases';
     baseIm.castShadow = false;
     baseIm.receiveShadow = true;
+    baseIm.userData._altMat = baseLiteMat;
     for (let i = 0; i < bases.length; i++) {
       const b = bases[i];
       m.compose(p.set(b.x, 0, b.z), q.setFromAxisAngle(UP, b.yaw), s.set(b.sx, 1, b.sz));
       baseIm.setMatrixAt(i, m);
     }
     baseIm.instanceMatrix.needsUpdate = true;
+    baseIm.matrixAutoUpdate = false;
+    baseIm.updateMatrix();
     group.add(baseIm);
   }
 
   // Draw Call 2 (1 on lite): Instanced multi-tier cyber-fern frond clusters with wind sway & champion parting
   const frondGeo = buildFrondClusterGeo(lite);
-  const frondMat = lite
-    ? new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true })
-    : new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.70,
-      metalness: 0.02,
-      side: THREE.DoubleSide,
-      transparent: true,
-    });
+  const frondStdMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.70,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+    transparent: true,
+  });
+  // Lite companion material: opaque MeshLambertMaterial with zero PBR/wind/Fresnel/rustle shader cost
+  const frondLiteMat = new THREE.MeshLambertMaterial({
+    vertexColors: true,
+    side: THREE.DoubleSide,
+  });
 
   const NR = 8;
   const uR = Array.from({ length: NR }, () => new THREE.Vector4(0, 0, 0, 0));
-  const uni = { uTime: { value: 0 }, uR: { value: uR } };
+  const uni = { uTime: { value: 0 }, uLow: { value: lite ? 1 : 0 }, uR: { value: uR } };
 
-  frondMat.onBeforeCompile = (sh) => {
+  frondStdMat.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = uni.uTime;
+    sh.uniforms.uLow = uni.uLow;
     sh.uniforms.uR = uni.uR;
     sh.vertexShader = sh.vertexShader
       .replace(
         '#include <common>',
-        '#include <common>\nuniform float uTime;\nuniform vec4 uR[8];\nvarying float vOcc;\nvarying float vLocal;\nvarying float vRim;',
+        '#include <common>\nuniform float uTime;\nuniform float uLow;\nuniform vec4 uR[8];\nvarying float vOcc;\nvarying float vLocal;\nvarying float vRim;',
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-        float tipW = smoothstep(0.05, 0.55, position.y);
-        float phase = instanceMatrix[3].x * 2.3 + instanceMatrix[3].z * 1.7;
-        float draft = sin(uTime * 1.4 + phase) * 0.065;
-        float flutter = sin(uTime * 3.8 + phase * 1.9 + position.x * 6.0) * 0.022;
-        transformed.x += (draft + flutter) * tipW;
-        transformed.z += (draft * 0.65 - flutter * 0.5) * tipW;
         float occ = 0.0;
         float loc = 0.0;
-        for (int i = 0; i < 8; i++) {
-          vec4 r = uR[i];
-          vec2 away = instanceMatrix[3].xz - r.xy;
-          float d = length(away);
-          float w = r.z * (1.0 - smoothstep(0.22, 0.95, d));
-          occ = max(occ, w);
-          float rustle = sin(uTime * 20.0 + float(i) * 1.7 + instanceMatrix[3].z * 4.8) * 0.075 * w * tipW;
-          transformed.x += rustle;
-          transformed.z += rustle * 0.5;
-          if (r.w > 0.01) {
-            float part = r.w * (1.0 - smoothstep(0.20, 1.45, d));
-            loc = max(loc, part);
-            vec2 dir = away / max(0.001, d);
-            transformed.xz += dir * part * 0.30 * smoothstep(0.02, 0.45, position.y);
-            transformed.y *= (1.0 - part * 0.24);
+        if (uLow < 0.5) {
+          float tipW = smoothstep(0.05, 0.55, position.y);
+          float phase = instanceMatrix[3].x * 2.3 + instanceMatrix[3].z * 1.7;
+          float draft = sin(uTime * 1.4 + phase) * 0.065;
+          float flutter = sin(uTime * 3.8 + phase * 1.9 + position.x * 6.0) * 0.022;
+          transformed.x += (draft + flutter) * tipW;
+          transformed.z += (draft * 0.65 - flutter * 0.5) * tipW;
+          for (int i = 0; i < 8; i++) {
+            vec4 r = uR[i];
+            vec2 away = instanceMatrix[3].xz - r.xy;
+            float d = length(away);
+            float w = r.z * (1.0 - smoothstep(0.22, 0.95, d));
+            occ = max(occ, w);
+            float rustle = sin(uTime * 20.0 + float(i) * 1.7 + instanceMatrix[3].z * 4.8) * 0.075 * w * tipW;
+            transformed.x += rustle;
+            transformed.z += rustle * 0.5;
+            if (r.w > 0.01) {
+              float part = r.w * (1.0 - smoothstep(0.20, 1.45, d));
+              loc = max(loc, part);
+              vec2 dir = away / max(0.001, d);
+              transformed.xz += dir * part * 0.30 * smoothstep(0.02, 0.45, position.y);
+              transformed.y *= (1.0 - part * 0.24);
+            }
           }
         }
         vOcc = occ;
@@ -305,8 +318,12 @@ export function makeBushes(world, lite = false) {
       .replace(
         '#include <project_vertex>',
         `#include <project_vertex>
-        float ndv = abs(dot(normalize(transformedNormal + vec3(1e-5)), normalize(-mvPosition.xyz + vec3(1e-5))));
-        vRim = pow(max(0.0001, 1.0 - ndv), 2.5);`,
+        if (uLow < 0.5) {
+          float ndv = abs(dot(normalize(transformedNormal + vec3(1e-5)), normalize(-mvPosition.xyz + vec3(1e-5))));
+          vRim = pow(max(0.0001, 1.0 - ndv), 2.5);
+        } else {
+          vRim = 0.0;
+        }`,
       );
 
     sh.fragmentShader = sh.fragmentShader
@@ -323,8 +340,9 @@ export function makeBushes(world, lite = false) {
       );
   };
 
-  const frondIm = new THREE.InstancedMesh(frondGeo, frondMat, clusters.length);
+  const frondIm = new THREE.InstancedMesh(frondGeo, lite ? frondLiteMat : frondStdMat, clusters.length);
   frondIm.name = 'planter-fronds';
+  frondIm.userData._altMat = lite ? frondStdMat : frondLiteMat;
   const yBase = lite ? 0.0 : 0.06;
 
   for (let i = 0; i < clusters.length; i++) {
@@ -343,13 +361,26 @@ export function makeBushes(world, lite = false) {
   frondIm.instanceMatrix.needsUpdate = true;
   if (frondIm.instanceColor) frondIm.instanceColor.needsUpdate = true;
   frondIm.castShadow = !lite;
-  frondIm.receiveShadow = true;
+  frondIm.receiveShadow = !lite;
+  frondIm.matrixAutoUpdate = false;
+  frondIm.updateMatrix();
   group.add(frondIm);
 
   // Zero-allocation champion rustle & local stealth parting controller
   const track = new Map(); // id -> { b, k, lw, x, z }
+  let isLiteMode = !!lite;
+  let curHasShadow = !lite;
+  let curNoSmallShadow = !!lite;
+  let rustleAccum = 0;
+
   const fx = {
     update(ctx, dt) {
+      if (isLiteMode) {
+        rustleAccum += dt;
+        if (rustleAccum < 0.16) return;
+        dt = rustleAccum;
+        rustleAccum = 0;
+      }
       const st = ctx && ctx.state;
       if (!st || !st.champions || !st.champions.forEach) return;
       const myId = ctx.localId || (typeof window !== 'undefined' && window.__three && window.__three.source && window.__three.source.localId) || null;
@@ -387,7 +418,33 @@ export function makeBushes(world, lite = false) {
     },
   };
 
+  const setLite = (lt) => {
+    const isLite = !!lt;
+    isLiteMode = isLite;
+    uni.uLow.value = isLite ? 1 : 0;
+    if (baseIm) {
+      baseIm.visible = !isLite;
+      baseIm.material = isLite ? baseLiteMat : baseStdMat;
+      baseIm.userData._altMat = isLite ? baseStdMat : baseLiteMat;
+      baseIm.castShadow = false;
+      baseIm.receiveShadow = !isLite && curHasShadow;
+    }
+    frondIm.material = isLite ? frondLiteMat : frondStdMat;
+    frondIm.userData._altMat = isLite ? frondStdMat : frondLiteMat;
+    frondIm.castShadow = !isLite && !curNoSmallShadow && curHasShadow;
+    frondIm.receiveShadow = !isLite && curHasShadow;
+  };
+  const setQuality = (s) => {
+    const isLite = !!(s && s.lite);
+    curHasShadow = !isLite && (!s || s.shadow !== 'off');
+    curNoSmallShadow = isLite || !!(s && (s.lodMode === 'med' || s.lodMode === 'low' || s.shadow === 'low' || s.shadow === 'off'));
+    setLite(isLite);
+  };
+  setLite(lite);
+
   group.userData.uni = uni;
   group.userData.fx = fx;
+  group.userData.setLite = setLite;
+  group.setQuality = setQuality;
   return group;
 }

@@ -192,7 +192,9 @@ function applyMeshPalette(slot, pal) {
  * @param {object} [opts={}] - { mobile, lite, camera }.
  */
 export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {}) {
-  const isLow = !!(opts.mobile || opts.lite);
+  const isLow = !!(opts.mobile || opts.lite || opts.lodMode === 'low');
+  let isLowMode = isLow;
+  let particleScale = isLow ? 0.35 : (opts.lodMode === 'med' ? 0.65 : 1.0);
   const poolGroup = new THREE.Group();
   poolGroup.name = 'vfx-kit-pool';
   if (vfxRootGroup) vfxRootGroup.add(poolGroup);
@@ -501,6 +503,8 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
 
   const banks = {};
   const bankList = [];
+  let totalBankActiveCount = 0;
+  let anyBankDirty = false;
 
   for (let b = 0; b < bankConfigs.length; b += 1) {
     const cfg = bankConfigs[b];
@@ -563,6 +567,7 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
       outArr[i] = bank.freeStack[bank.freeTop];
     }
     bank.activeCount += take;
+    totalBankActiveCount += take;
     if (bank.activeCount > 0) bank.mesh.visible = true;
     return take;
   }
@@ -574,12 +579,16 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
       bank.freeStack[bank.freeTop] = idx;
       bank.freeTop += 1;
     }
-    bank.activeCount = Math.max(0, bank.activeCount - count);
+    const released = Math.min(bank.activeCount, count);
+    bank.activeCount -= released;
+    totalBankActiveCount = Math.max(0, totalBankActiveCount - released);
     bank.dirtyMatrix = true;
+    anyBankDirty = true;
     if (bank.activeCount === 0) bank.mesh.visible = false;
   }
 
   function flushDirtyBanks() {
+    if (!anyBankDirty) return;
     for (let i = 0; i < bankList.length; i += 1) {
       const bank = bankList[i];
       if (bank.dirtyMatrix) {
@@ -591,6 +600,7 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
         bank.dirtyColor = false;
       }
     }
+    anyBankDirty = false;
   }
 
   // ---------------------------------------------------------------------------
@@ -610,6 +620,7 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
         bank.mesh.setMatrixAt(g.indices[i], _zeroMat);
       }
       bank.dirtyMatrix = true;
+      anyBankDirty = true;
       return;
     }
 
@@ -654,6 +665,7 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
       }
       bank.dirtyMatrix = true;
       bank.dirtyColor = true;
+      anyBankDirty = true;
       return;
     }
 
@@ -759,6 +771,7 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
     }
     bank.dirtyMatrix = true;
     bank.dirtyColor = true;
+    anyBankDirty = true;
   }
 
   function releaseGroup(g) {
@@ -846,6 +859,7 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
         _mat.compose(_pos2, _quat, _scl);
         g.bank.mesh.setMatrixAt(bankIdx, _mat);
         g.bank.dirtyMatrix = true;
+        anyBankDirty = true;
         if (colorHex !== undefined && colorHex !== null) {
           _colTmp.set(colorHex).multiplyScalar(hdrMul !== undefined ? hdrMul : g.hdr);
           g.bank.mesh.setColorAt(bankIdx, _colTmp);
@@ -871,7 +885,9 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
     const g = acquireGroupSlot();
     if (!g) return null;
     const o = opts || {};
-    const req = Math.max(1, Math.min(MAX_PER_GROUP, o.count !== undefined ? o.count : 14));
+    const rawCount = o.count !== undefined ? o.count : 14;
+    const scaledCount = rawCount <= 2 ? rawCount : Math.max(2, Math.round(rawCount * particleScale));
+    const req = Math.max(1, Math.min(MAX_PER_GROUP, scaledCount));
     const got = allocBankIndices(bank, req, g.indices);
     if (got <= 0) return null;
 
@@ -937,7 +953,9 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
     const g = acquireGroupSlot();
     if (!g) return null;
     const o = opts || {};
-    const req = Math.max(1, Math.min(MAX_PER_GROUP, o.count !== undefined ? o.count : 12));
+    const rawCount = o.count !== undefined ? o.count : 12;
+    const scaledCount = rawCount <= 2 ? rawCount : Math.max(2, Math.round(rawCount * particleScale));
+    const req = Math.max(1, Math.min(MAX_PER_GROUP, scaledCount));
     const got = allocBankIndices(bank, req, g.indices);
     if (got <= 0) return null;
 
@@ -987,6 +1005,7 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
   // 6. Scrubbable Effect Timeline Runner (Pre-Allocated Slots)
   // ---------------------------------------------------------------------------
   const MAX_EFFECTS = isLow ? 28 : 64;
+  let maxActiveEffects = Math.max(1, Math.min(MAX_EFFECTS, opts.maxActiveVfx || (isLowMode ? 8 : 28)));
   const effectSlots = new Array(MAX_EFFECTS);
   let activeEffectCount = 0;
 
@@ -1127,24 +1146,41 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
     effectSlots[i] = slot;
   }
 
-  function acquireEffectSlot() {
+  function findOldestActiveEffect() {
     let oldest = null;
     let maxProgress = -1;
     for (let i = 0; i < MAX_EFFECTS; i += 1) {
       const s = effectSlots[i];
-      if (!s.active) return s;
+      if (!s.active) continue;
       const p = s.age / Math.max(0.05, s.dur);
-      if (p > maxProgress) {
+      if (p > maxProgress || (p === maxProgress && oldest && s.id < oldest.id)) {
         maxProgress = p;
         oldest = s;
       }
     }
+    return oldest;
+  }
+
+  function acquireEffectSlot() {
+    if (activeEffectCount >= maxActiveEffects) {
+      const oldest = findOldestActiveEffect();
+      if (oldest) {
+        releaseEffectSlot(oldest);
+        return oldest;
+      }
+    }
+    for (let i = 0; i < MAX_EFFECTS; i += 1) {
+      const s = effectSlots[i];
+      if (!s.active) return s;
+    }
+    const oldest = findOldestActiveEffect();
     if (oldest) releaseEffectSlot(oldest);
     return oldest;
   }
 
   function spawnEffect(spec) {
     if (!spec) return null;
+    syncCamera(cameraRef);
     const slot = acquireEffectSlot();
     if (!slot) return null;
 
@@ -1189,27 +1225,33 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
   }
 
   function update(dt, camera) {
+    if (activeEffectCount === 0 && totalBankActiveCount === 0 && !anyBankDirty) {
+      if (camera) cameraRef = camera;
+      return;
+    }
     syncCamera(camera);
     if (paused) {
       flushDirtyBanks();
       return;
     }
     const step = dt > 0 ? Math.min(dt, 0.1) : 0;
-    for (let i = 0; i < MAX_EFFECTS; i += 1) {
-      const slot = effectSlots[i];
-      if (!slot.active) continue;
-      slot.age += step;
-      if (slot.age >= slot.dur) {
-        releaseEffectSlot(slot);
-        continue;
-      }
-      evaluateFiveBeat(slot.age, slot.beatSpec, slot.beats);
-      if (slot.onUpdate) {
-        slot.onUpdate(slot.age, step, slot.beats, slot.ctx);
-      }
-      for (let gIdx = 0; gIdx < slot.ownedGroups.length; gIdx += 1) {
-        const g = slot.ownedGroups[gIdx];
-        if (!g.manual) evaluateGroup(g, slot.age);
+    if (activeEffectCount > 0) {
+      for (let i = 0; i < MAX_EFFECTS; i += 1) {
+        const slot = effectSlots[i];
+        if (!slot.active) continue;
+        slot.age += step;
+        if (slot.age >= slot.dur) {
+          releaseEffectSlot(slot);
+          continue;
+        }
+        evaluateFiveBeat(slot.age, slot.beatSpec, slot.beats);
+        if (slot.onUpdate) {
+          slot.onUpdate(slot.age, step, slot.beats, slot.ctx);
+        }
+        for (let gIdx = 0; gIdx < slot.ownedGroups.length; gIdx += 1) {
+          const g = slot.ownedGroups[gIdx];
+          if (!g.manual) evaluateGroup(g, slot.age);
+        }
       }
     }
     flushDirtyBanks();
@@ -1241,6 +1283,21 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
 
   function setCamera(cam) {
     syncCamera(cam);
+  }
+
+  function setQuality(settings) {
+    if (!settings || typeof settings !== 'object') return;
+    const low = !!(settings.lite || settings.lodMode === 'low');
+    isLowMode = low;
+    const targetMax = settings.maxActiveVfx || (low ? 8 : 28);
+    maxActiveEffects = Math.max(1, Math.min(MAX_EFFECTS, targetMax | 0));
+    particleScale = low ? 0.35 : (settings.lodMode === 'med' ? 0.65 : 1.0);
+    while (activeEffectCount > maxActiveEffects) {
+      const oldest = findOldestActiveEffect();
+      if (!oldest) break;
+      releaseEffectSlot(oldest);
+    }
+    flushDirtyBanks();
   }
 
   function seed(n) {
@@ -1324,6 +1381,7 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
     evaluateAt,
     setPaused,
     setCamera,
+    setQuality,
     seed,
     clear,
     stats,

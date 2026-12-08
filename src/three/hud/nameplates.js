@@ -7,6 +7,7 @@ import { CHAMPIONS, parseCcTags, parseKitTags, CC_TYPES } from '../../../shared/
 import { RECALL_MS } from '../../../shared/moba/rules.js';
 import { hatById } from '../../data/cosmetics.js';
 import { hudIconHtml, iconHtml } from './shop.js';
+import { IS_MOBILE } from '../core/Quality.js';
 
 const UNIT_NAMES = {
   dummy: 'Training Dummy', big: 'Memory Leak', medium: 'Stubborn Bug',
@@ -67,7 +68,17 @@ const statusGlyph = (key, col = '') => iconHtml(STATUS_SVG[key] || STATUS_SVG.st
 
 const MAX_CHIPS = 5;
 const MAX_PLATES = 90;
+const LOW_FX_MAX_MINIONS = 14;
 const T_PX = 12;
+
+function resolveLowFx(settings) {
+  if (typeof settings === 'string') return settings === 'low' || IS_MOBILE;
+  if (!settings) return IS_MOBILE;
+  if (typeof settings.lowFx === 'boolean') return settings.lowFx;
+  return !!(settings.lite || settings.lodMode === 'low' || settings.level === 'low' || IS_MOBILE);
+}
+
+const isOnScreen = (pr, vw, vh) => !!(pr && pr.visible && pr.x >= -96 && pr.x <= vw + 96 && pr.y >= -48 && pr.y <= vh + 140);
 
 function heatColor(k) {
   const c = Math.max(0, Math.min(1, k));
@@ -83,6 +94,13 @@ const sHtml = (e, v) => { if (e._h !== v) { e._h = v; e.innerHTML = v; } };
 const sSty = (e, k, v) => { const key = '_' + k; if (e[key] !== v) { e[key] = v; e.style.setProperty(k, v); } };
 const sHid = (e, h) => { if (e.hidden !== h) e.hidden = h; };
 const sCls = (e, c) => { if (e._c !== c) { e._c = c; e.className = c; } };
+const sPct = (e, prop, f) => {
+  const q = Math.round(f * 1000);
+  const qk = '_q' + prop;
+  if (e[qk] === q) return;
+  e[qk] = q;
+  sSty(e, prop, `${(q * 0.1).toFixed(1)}%`);
+};
 
 export function createNameplates({ source, project, root }) {
   const layer = mk(root, 'div', 'bsh-np-layer');
@@ -110,7 +128,8 @@ export function createNameplates({ source, project, root }) {
   if (flags.hud.hideChampBars == null) flags.hud.hideChampBars = true;
 
   let raf = 0, last = 0, disposed = false, suppressed = false, mePos = null, pxScale = 1;
-  const onResize = () => {};
+  let lowFx = IS_MOBILE, vw = innerWidth, vh = innerHeight;
+  const onResize = () => { vw = innerWidth; vh = innerHeight; };
   addEventListener('resize', onResize);
 
   function build(kind) {
@@ -199,10 +218,13 @@ export function createNameplates({ source, project, root }) {
     p.sx = p.x;
     p.sy = p.y - offPx;
     p.offPx = offPx;
-    const t = `translate3d(${Math.round(p.sx)}px,${Math.round(p.sy)}px,0) translate(-50%,-100%)`;
-    if (p._t !== t) { p._t = t; p.el.style.transform = t; }
-    const zs = String(zIndex);
-    if (p._z !== zs) { p._z = zs; p.el.style.zIndex = zs; }
+    const rx = Math.round(p.sx), ry = Math.round(p.sy);
+    if (p._rx !== rx || p._ry !== ry) {
+      p._rx = rx;
+      p._ry = ry;
+      p.el.style.transform = `translate3d(${rx}px,${ry}px,0) translate(-50%,-100%)`;
+    }
+    if (p._z !== zIndex) { p._z = zIndex; p.el.style.zIndex = String(zIndex); }
     sHid(p.el, false);
   };
 
@@ -215,6 +237,9 @@ export function createNameplates({ source, project, root }) {
   }
 
   function applyTicks(elTicks, barW, mhp) {
+    if (elTicks._tw === barW && elTicks._tm === mhp) return;
+    elTicks._tw = barW;
+    elTicks._tm = mhp;
     const minorUnit = mhp > 3500 ? 500 : mhp > 1600 ? 250 : 100;
     const majorUnit = mhp > 3500 ? 1000 : 500;
     const tk = Math.max(4, (barW * minorUnit) / mhp);
@@ -224,16 +249,13 @@ export function createNameplates({ source, project, root }) {
   }
 
   const visibleChamps = [];
+  const minionQueue = [];
 
   function champPlate(c, id, myId, myTeam, srvNow, nowMs, scale, tick) {
     const sx = (id === myId && mePos) ? mePos.x : c.x;
     const sy = (id === myId && mePos) ? mePos.y : c.y;
     const pr = project(sx, sy);
-    if (!pr || !pr.visible) {
-      const q = plates.get(id);
-      if (q) sHid(q.el, true);
-      return;
-    }
+    if (!isOnScreen(pr, vw, vh)) return;
     const p = getPlate(id, 'champ');
     if (!p) return;
     p.seen = tick;
@@ -242,14 +264,18 @@ export function createNameplates({ source, project, root }) {
     sCls(p.el, `bsh-np champ ${rel}`);
     sText(p.lv, String(c.level | 0));
 
-    // Vector badge tags (bot / rank crown / hat) - zero emojis
-    const hat = c.hat ? hatById(c.hat) : null;
-    let tgHtml = '';
-    if (c.isBot) tgHtml += hudIconHtml('bot', 12, '#8ea3b0');
-    if (c.rank && /Principal|Lead|Staff/i.test(c.rank)) tgHtml += hudIconHtml('crown', 12, '#f0d58a');
-    if (hat && hat.id) tgHtml += `<span class="np-hat" title="${hat.name || ''}">${iconHtml(HAT_SVG_BADGE, 12, 'np-ic', '#0ac8b9')}</span>`;
-    sHtml(p.tg, tgHtml);
-    sHid(p.tg, !tgHtml);
+    // Vector badge tags (bot / rank crown / hat) - zero emojis, dirty-checked signature
+    const tgSig = `${c.isBot ? 1 : 0}|${c.rank || ''}|${c.hat || ''}`;
+    if (p._tgSig !== tgSig) {
+      p._tgSig = tgSig;
+      const hat = c.hat ? hatById(c.hat) : null;
+      let tgHtml = '';
+      if (c.isBot) tgHtml += hudIconHtml('bot', 12, '#8ea3b0');
+      if (c.rank && /Principal|Lead|Staff/i.test(c.rank)) tgHtml += hudIconHtml('crown', 12, '#f0d58a');
+      if (hat && hat.id) tgHtml += `<span class="np-hat" title="${hat.name || ''}">${iconHtml(HAT_SVG_BADGE, 12, 'np-ic', '#0ac8b9')}</span>`;
+      sHtml(p.tg, tgHtml);
+      sHid(p.tg, !tgHtml);
+    }
     sText(p.nt, c.name || (def && def.name) || '?');
 
     // Segmented HP + damage trail lag + overflow-safe shield
@@ -258,31 +284,33 @@ export function createNameplates({ source, project, root }) {
     const sh = Math.max(0, c.shield || 0);
     const f = Math.min(1, hp / mhp);
     const lag = updateLag(p, f);
-    sSty(p.hp, 'width', `${(f * 100).toFixed(2)}%`);
-    sSty(p.lag, 'width', `${(lag * 100).toFixed(2)}%`);
+    sPct(p.hp, 'width', f);
+    sPct(p.lag, 'width', lag);
 
     if (sh > 0) {
       const shFrac = Math.min(1, sh / mhp);
       const ovf = f + shFrac > 1;
-      p.sh.classList.toggle('ovf', ovf);
+      if (p._ovf !== ovf) { p._ovf = ovf; p.sh.classList.toggle('ovf', ovf); }
       if (ovf) {
+        p.sh._qleft = undefined;
         sSty(p.sh, 'left', 'auto');
         sSty(p.sh, 'right', '0px');
-        sSty(p.sh, 'width', `${(shFrac * 100).toFixed(2)}%`);
+        sPct(p.sh, 'width', shFrac);
       } else {
         sSty(p.sh, 'right', 'auto');
-        sSty(p.sh, 'left', `${(f * 100).toFixed(2)}%`);
-        sSty(p.sh, 'width', `${(shFrac * 100).toFixed(2)}%`);
+        sPct(p.sh, 'left', f);
+        sPct(p.sh, 'width', shFrac);
       }
     } else {
-      sSty(p.sh, 'width', '0%');
+      if (p._ovf) { p._ovf = false; p.sh.classList.remove('ovf'); }
+      sPct(p.sh, 'width', 0);
     }
 
     applyTicks(p.ticks, 114, mhp);
 
     const showMp = (me || ally) && c.maxMana > 0;
     sHid(p.mb, !showMp);
-    if (showMp) sSty(p.mp, 'width', `${(frac(c.mana || 0, c.maxMana) * 100).toFixed(2)}%`);
+    if (showMp) sPct(p.mp, 'width', frac(c.mana || 0, c.maxMana));
 
     // Dedicated Hard-CC status banner + duration bar
     const tags = c.buffs || '';
@@ -315,10 +343,11 @@ export function createNameplates({ source, project, root }) {
     sHid(p.ccBar, !activeHardCc);
     if (activeHardCc) {
       sSty(p.ccBar, '--ccc', activeHardCc.col);
-      sHtml(p.ccBarIc, statusGlyph(activeHardCc.key, activeHardCc.col));
+      const ccIcKey = `${activeHardCc.key}|${activeHardCc.col}`;
+      if (p._ccIc !== ccIcKey) { p._ccIc = ccIcKey; sHtml(p.ccBarIc, statusGlyph(activeHardCc.key, activeHardCc.col)); }
       sText(p.ccBarLb, activeHardCc.label);
       sText(p.ccBarTm, activeHardCc.left > 0 ? `${(activeHardCc.left / 1000).toFixed(1)}s` : '');
-      sSty(p.ccBarFill, 'width', `${(activeHardCc.frac * 100).toFixed(1)}%`);
+      sPct(p.ccBarFill, 'width', activeHardCc.frac);
     }
 
     // Compact secondary status chips (max 5, zero raw emojis)
@@ -327,8 +356,9 @@ export function createNameplates({ source, project, root }) {
       if (n >= MAX_CHIPS) return;
       const ch = p.chips[n++];
       sHid(ch, false);
-      sHtml(ch.firstChild, statusGlyph(iconKey, accent || ''));
-      ch.title = label;
+      const ik = `${iconKey}|${accent || ''}`;
+      if (ch._ik !== ik) { ch._ik = ik; sHtml(ch.firstChild, statusGlyph(iconKey, accent || '')); }
+      if (ch._tt !== label) { ch._tt = label; ch.title = label; }
       sText(ch.lastChild, until > 0 ? (until >= 1000 ? String(Math.ceil(until / 1000)) : (until / 1000).toFixed(1)) : '');
       sSty(ch, 'border-color', accent || '');
       sSty(ch, 'color', accent || '');
@@ -373,7 +403,7 @@ export function createNameplates({ source, project, root }) {
     sHid(p.cs, !rec);
     if (rec) {
       const l = c.recallUntil - srvNow;
-      sSty(p.csf, 'width', `${(Math.max(0, 1 - l / RECALL_MS) * 100).toFixed(1)}%`);
+      sPct(p.csf, 'width', Math.max(0, 1 - l / RECALL_MS));
       sText(p.cst, `Recall ${(l / 1000).toFixed(1)}s`);
     }
 
@@ -384,13 +414,9 @@ export function createNameplates({ source, project, root }) {
     visibleChamps.push(p);
   }
 
-  function smallPlate(key, e, kind, myTeam, scale, tick, myAd) {
-    const pr = project(e.x, e.y);
-    if (!pr || !pr.visible) {
-      const q = plates.get(key);
-      if (q) sHid(q.el, true);
-      return;
-    }
+  function smallPlate(key, e, kind, myTeam, scale, tick, myAd, prArg) {
+    const pr = prArg || project(e.x, e.y);
+    if (!isOnScreen(pr, vw, vh)) return;
     const p = getPlate(key, 'small');
     if (!p) return;
     p.seen = tick;
@@ -402,11 +428,17 @@ export function createNameplates({ source, project, root }) {
     sCls(p.el, `bsh-np small ${rel}${big ? ' big' : ''}${isEpic ? ' epic' : ''}${isStruct ? ' struct' : ''}${lastHit ? ' exec' : ''}`);
 
     if (isStruct) {
-      const lockIcon = e.invulnerable ? hudIconHtml('shieldLock', 12, '#0ac8b9') : '';
-      const label = k === 'core' ? 'Production Server' : 'Server Rack';
-      sHtml(p.nt, `${lockIcon}<span>${label}</span>`);
+      const stSig = `${k}|${e.invulnerable ? 1 : 0}`;
+      if (p._stSig !== stSig) {
+        p._stSig = stSig;
+        p.nt._v = undefined;
+        const lockIcon = e.invulnerable ? hudIconHtml('shieldLock', 12, '#0ac8b9') : '';
+        const label = k === 'core' ? 'Production Server' : 'Server Rack';
+        sHtml(p.nt, `${lockIcon}<span>${label}</span>`);
+      }
       sHid(p.nt, false);
     } else {
+      if (p._stSig) { p._stSig = ''; p.nt._h = undefined; }
       const name = big ? UNIT_NAMES[k] || '' : '';
       sText(p.nt, name);
       sHid(p.nt, !name);
@@ -415,8 +447,8 @@ export function createNameplates({ source, project, root }) {
     const mhp = Math.max(1, e.maxHp || 1);
     const f = frac(e.hp || 0, mhp);
     const lag = updateLag(p, f);
-    sSty(p.hp, 'width', `${(f * 100).toFixed(2)}%`);
-    sSty(p.lag, 'width', `${(lag * 100).toFixed(2)}%`);
+    sPct(p.hp, 'width', f);
+    sPct(p.lag, 'width', lag);
     sHid(p.ticks, !big);
     if (big) applyTicks(p.ticks, isEpic ? 150 : isStruct ? 100 : 84, mhp);
 
@@ -432,11 +464,7 @@ export function createNameplates({ source, project, root }) {
 
   function objPlate(key, id, u, st, myTeam, scale, tick) {
     const pr = project(u.x, u.y);
-    if (!pr || !pr.visible) {
-      const q = plates.get(key);
-      if (q) sHid(q.el, true);
-      return;
-    }
+    if (!isOnScreen(pr, vw, vh)) return;
     const p = getPlate(key, 'obj');
     if (!p) return;
     p.seen = tick;
@@ -445,8 +473,8 @@ export function createNameplates({ source, project, root }) {
     sHid(p.nt, true);
     const f = frac(u.hp || 0, u.maxHp || 1);
     const lag = updateLag(p, f);
-    sSty(p.hp, 'width', `${(f * 100).toFixed(2)}%`);
-    sSty(p.lag, 'width', `${(lag * 100).toFixed(2)}%`);
+    sPct(p.hp, 'width', f);
+    sPct(p.lag, 'width', lag);
 
     const extH = window.__threeObjHeat && window.__threeObjHeat.get ? window.__threeObjHeat.get(id) : undefined;
     const hVal = extH !== undefined ? extH : objHeat.get(id);
@@ -455,7 +483,7 @@ export function createNameplates({ source, project, root }) {
     sHid(p.heatWrap, !isTurret);
     if (isTurret) {
       const k = Math.max(0, Math.min(1, (hVal || 0) / 10));
-      sSty(p.heatFill, 'width', `${(k * 100).toFixed(1)}%`);
+      sPct(p.heatFill, 'width', k);
       sSty(p.heatFill, 'background', heatColor(k));
     }
     const yTie = Math.max(0, Math.min(30, Math.round(pr.y * 0.03)));
@@ -476,9 +504,12 @@ export function createNameplates({ source, project, root }) {
         }
       }
       if (lift > 0.5) {
-        const ny = cur.sy - lift;
-        const t = `translate3d(${Math.round(cur.sx)}px,${Math.round(ny)}px,0) translate(-50%,-100%)`;
-        if (cur._t !== t) { cur._t = t; cur.el.style.transform = t; }
+        const rx = Math.round(cur.sx), ry = Math.round(cur.sy - lift);
+        if (cur._rx !== rx || cur._ry !== ry) {
+          cur._rx = rx;
+          cur._ry = ry;
+          cur.el.style.transform = `translate3d(${rx}px,${ry}px,0) translate(-50%,-100%)`;
+        }
       }
     }
   }
@@ -486,7 +517,8 @@ export function createNameplates({ source, project, root }) {
   let tickN = 0;
   function frame(t) {
     raf = requestAnimationFrame(frame);
-    if (disposed || document.hidden || t - last < 33) return;
+    const minInterval = lowFx ? 50 : 33;
+    if (disposed || document.hidden || t - last < minInterval) return;
     last = t;
     if (suppressed) { layer.hidden = true; return; }
     const st = source.state && source.state();
@@ -508,28 +540,55 @@ export function createNameplates({ source, project, root }) {
     if (st.champions) {
       st.champions.forEach((c, key) => {
         const id = c.id || key;
-        if (c.dead || (c.stealthed && c.team !== myTeam)) {
-          const q = plates.get(id);
-          if (q) sHid(q.el, true);
-          return;
-        }
+        if (c.dead || (c.stealthed && c.team !== myTeam)) return;
         champPlate(c, id, myId, myTeam, srvNow, nowMs, scale, tick);
       });
     }
     separateChampions();
 
-    if (st.units) {
-      st.units.forEach((u, key) => {
-        if (u.alive === false || u.kind === 'pet' || u.kind === 'ward' || !(u.maxHp > 0)) return;
-        if (u.kind === 'obj') { objPlate('u' + key, u.id || key, u, st, myTeam, scale, tick); return; }
-        smallPlate('u' + key, u, 'unit', myTeam, scale, tick, myAd);
-      });
-    }
     if (st.structures) {
       st.structures.forEach((s, key) => {
         if (s.alive === false || !(s.maxHp > 0)) return;
-        smallPlate('s' + key, s, 'struct', myTeam, scale, tick, 0);
+        smallPlate('s' + key, s, 'struct', myTeam, scale, tick, 0, null);
       });
+    }
+
+    if (st.units) {
+      minionQueue.length = 0;
+      const cx = vw * 0.5, cy = vh * 0.5;
+      st.units.forEach((u, key) => {
+        if (u.alive === false || u.kind === 'pet' || u.kind === 'ward' || !(u.maxHp > 0)) return;
+        if (u.kind === 'obj') { objPlate('u' + key, u.id || key, u, st, myTeam, scale, tick); return; }
+        const k = u.kind;
+        const isPriority = k === 'deadline' || k === 'golden' || k === 'big' || k === 'dummy';
+        if (!lowFx || isPriority) {
+          smallPlate('u' + key, u, 'unit', myTeam, scale, tick, myAd, null);
+          return;
+        }
+        const pr = project(u.x, u.y);
+        if (!isOnScreen(pr, vw, vh)) return;
+        const isFoe = !!u.team && u.team !== 'neutral' && u.team !== myTeam;
+        const mhp = u.maxHp || 1;
+        const hp = u.hp || 0;
+        const damaged = hp < mhp;
+        const lastHit = isFoe && myAd > 0 && hp > 0 && hp <= myAd;
+        const score = (lastHit ? 140 : 0)
+          + (isFoe && damaged ? 100 : 0)
+          + (isFoe ? 60 : 0)
+          + (damaged ? 50 : 0)
+          + (k === 'siege' ? 20 : 0)
+          + (damaged ? (1 - hp / mhp) * 20 : 0)
+          - (Math.abs(pr.x - cx) + Math.abs(pr.y - cy)) * 0.01;
+        minionQueue.push({ key: 'u' + key, u, pr: { x: pr.x, y: pr.y, visible: true }, score });
+      });
+      if (minionQueue.length > LOW_FX_MAX_MINIONS) {
+        minionQueue.sort((x, y) => y.score - x.score);
+        minionQueue.length = LOW_FX_MAX_MINIONS;
+      }
+      for (let i = 0; i < minionQueue.length; i++) {
+        const it = minionQueue[i];
+        smallPlate(it.key, it.u, 'unit', myTeam, scale, tick, myAd, it.pr);
+      }
     }
     for (const [id, p] of plates) if (p.seen !== tick) release(id);
   }
@@ -538,6 +597,7 @@ export function createNameplates({ source, project, root }) {
   return {
     setMePos(p) { mePos = p; },
     setHidden(on) { suppressed = !!on; if (suppressed) layer.hidden = true; },
+    setQuality(settings) { lowFx = resolveLowFx(settings); },
     dispose() {
       disposed = true;
       cancelAnimationFrame(raf);
@@ -546,6 +606,7 @@ export function createNameplates({ source, project, root }) {
       layer.remove();
       plates.clear();
       free.length = 0;
+      minionQueue.length = 0;
       objHeat.clear();
       ccFxByChamp.clear();
     },

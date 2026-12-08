@@ -11,7 +11,7 @@ import { S, TEAM_COL, disposeTree } from '../world/ground.js';
 import { makeBatches } from './instanced.js';
 import { FX } from './geo.js';
 import { HpBars } from './hpbars.js';
-import { syncStructures } from './structures.js';
+import { syncStructures, setStructuresLite, disposeStructures } from './structures.js';
 import { loadChampionModels, ChampView, SOCKET_HEIGHT, SOCKET_FWD, SOCKET_RIGHT } from './champions.js';
 import { ChampIcons } from './icons.js';
 import { loadSkillModels } from '../assets/skill-assets.js';
@@ -21,6 +21,10 @@ const each = (m, fn) => { if (m && m.forEach) m.forEach(fn); };
 
 const HOVER_COL = { enemy: 0xff4a4a, ally: 0x5fe36a, neutral: 0xffd23f };
 const HOVER_R = { champ: 0.62, core: 1.45, tower: 1.0, deadline: 1.3, golden: 0.9 };
+const CHAMP_CULL_LITE_SQ = 20 * 20;
+const CHAMP_CULL_STD_SQ = 28 * 28;
+const UNIT_UI_CULL_SQ = 24 * 24;
+const STRUCTURE_SHADOW_KEYS = new Set(['tBody', 'tCrystal', 'cBody', 'cCrystal', 'rubble']);
 
 const CAMP_BATCH = Object.freeze({
   small: 'drone',
@@ -82,8 +86,8 @@ export function createUnits({
   const b = makeBatches(scene);
   const hp = new HpBars(overlayRoot);
   const icons = new ChampIcons(overlayRoot);
-  const batchList = Object.values(b);
-  const shadowBatches = batchList.filter((batch) => batch && batch.inst && batch.inst.castShadow);
+  const batchEntries = Object.entries(b).filter(([, batch]) => batch && batch.inst);
+  const batchList = batchEntries.map(([, batch]) => batch);
 
   const seen = new Set();
   const seenU = new Set();
@@ -93,8 +97,11 @@ export function createUnits({
   const lunges = new Map();
   const hpLag = new Map();
   const _hpOpts = { shield: 0, maxHp: 0, lag: 0 }; // Reused every frame (zero heap allocations).
+  const _structOpts = { lite: false, camX: 0, camZ: 0, hasCam: false };
+  const _camFocus = { x: 0, z: 0, valid: false };
 
   let curLite = !!(quality && (quality.lite || quality.lodMode === 'low'));
+  let curMed = !curLite && !!(quality && (quality.lodMode === 'med' || quality.shadow === 'low'));
   let curShadows = !(quality && quality.shadow === 'off');
   let curReducedMotion = !!(quality && quality.reducedMotion);
   let disposed = false;
@@ -209,18 +216,79 @@ export function createUnits({
     return next;
   }
 
+  function resolveCameraFocus(ctx, me, pred, out) {
+    const raw = (ctx && ctx.camera)
+      || camera
+      || (typeof window !== 'undefined' && window.__three && (window.__three.camera || (window.__three.renderer && window.__three.renderer.camera)))
+      || null;
+    const threeCam = raw && raw.isCamera
+      ? raw
+      : (raw && raw.camera && raw.camera.isCamera ? raw.camera : null);
+    if (threeCam && threeCam.position && threeCam.matrixWorld) {
+      const e = threeCam.matrixWorld.elements;
+      const pos = threeCam.position;
+      if (pos.y > 0.1 && e[9] > 0.15) {
+        const dist = pos.y / e[9];
+        const fx = pos.x - e[8] * dist;
+        const fz = pos.z - e[10] * dist;
+        if (Number.isFinite(fx) && Number.isFinite(fz)) {
+          out.x = fx;
+          out.z = fz;
+          out.valid = true;
+          return out;
+        }
+      }
+    }
+    if (pred && me && !me.dead && Number.isFinite(pred.x) && Number.isFinite(pred.y)) {
+      out.x = pred.x * S;
+      out.z = pred.y * S;
+      out.valid = true;
+      return out;
+    }
+    if (me && Number.isFinite(me.x) && Number.isFinite(me.y)) {
+      out.x = me.x * S;
+      out.z = me.y * S;
+      out.valid = true;
+      return out;
+    }
+    if (threeCam && threeCam.position && Number.isFinite(threeCam.position.x) && Number.isFinite(threeCam.position.z)) {
+      out.x = threeCam.position.x;
+      out.z = threeCam.position.z;
+      out.valid = true;
+      return out;
+    }
+    out.valid = false;
+    return out;
+  }
+
   function applyBatchQuality() {
     b._lite = curLite;
-    for (let i = 0; i < shadowBatches.length; i++) {
-      const inst = shadowBatches[i].inst;
-      inst.castShadow = curShadows;
-      inst.receiveShadow = curShadows;
+    setStructuresLite(curLite);
+    for (let i = 0; i < batchEntries.length; i++) {
+      const key = batchEntries[i][0];
+      const batch = batchEntries[i][1];
+      if (typeof batch.setLite === 'function') {
+        batch.setLite(curLite);
+      }
+      const wantShadow = batch._wantShadow !== undefined ? batch._wantShadow : true;
+      if (!curShadows || curLite) {
+        batch.inst.castShadow = false;
+        batch.inst.receiveShadow = false;
+      } else if (curMed) {
+        const isStruct = STRUCTURE_SHADOW_KEYS.has(key);
+        batch.inst.castShadow = isStruct && wantShadow;
+        batch.inst.receiveShadow = isStruct && wantShadow;
+      } else {
+        batch.inst.castShadow = wantShadow;
+        batch.inst.receiveShadow = wantShadow;
+      }
     }
   }
 
   function setQuality(settings) {
     if (!settings) return;
     curLite = !!(settings.lite || settings.lodMode === 'low');
+    curMed = !curLite && !!(settings.lodMode === 'med' || settings.shadow === 'low');
     curShadows = settings.shadow !== 'off';
     if (settings.reducedMotion !== undefined) {
       curReducedMotion = !!settings.reducedMotion;
@@ -246,6 +314,7 @@ export function createUnits({
   }
 
   if (quality) setQuality(quality);
+  else applyBatchQuality();
 
   function setHover(info) {
     if (hoverId && (!info || info.id !== hoverId)) {
@@ -277,10 +346,17 @@ export function createUnits({
     hp.begin();
     icons.begin();
 
-    const team = myTeam(st);
     const myId = source ? source.localId : null;
+    const me = myId && st.champions && st.champions.get ? st.champions.get(myId) : null;
+    const team = me ? me.team : 'blue';
     const srvNow = (source && typeof source.srvNow === 'function') ? source.srvNow() : Date.now();
     const hideChampBars = !!(typeof window !== 'undefined' && window.__three && window.__three.hud && window.__three.hud.hideChampBars);
+
+    resolveCameraFocus(ctx, me, pred, _camFocus);
+    const hasCam = _camFocus.valid;
+    const camX = _camFocus.x;
+    const camZ = _camFocus.z;
+    const champCullSq = curLite ? CHAMP_CULL_LITE_SQ : CHAMP_CULL_STD_SQ;
 
     // Champions
     seen.clear();
@@ -326,8 +402,12 @@ export function createUnits({
       }
 
       const pc = pred && id === myId && !c.dead ? Object.assign(Object.create(c), { x: pred.x, y: pred.y }) : c;
+      const cwx = pc.x * S;
+      const cwz = pc.y * S;
+      const culled = hasCam && ((cwx - camX) * (cwx - camX) + (cwz - camZ) * (cwz - camZ) > champCullSq);
+      v.setCulled(culled);
       v.update(pc, dt, srvNow);
-      const visible = !(c.stealthed && c.team !== team);
+      const visible = !culled && !(c.stealthed && c.team !== team);
       v.root.visible = visible && !(hideLocal && id === myId) && !hideActor?.(id);
 
       if (!c.dead && visible) {
@@ -338,9 +418,9 @@ export function createUnits({
           _hpOpts.maxHp = c.maxHp || 0;
           _hpOpts.lag = lagFrac;
           hp.add(
-            pc.x * S,
+            cwx,
             1.5,
-            pc.y * S,
+            cwz,
             0.95,
             0.11,
             hpFrac,
@@ -348,7 +428,7 @@ export function createUnits({
             _hpOpts,
           );
         }
-        if (showIcons) icons.add(c.champ, pc.x * S, 1.9, pc.y * S);
+        if (showIcons) icons.add(c.champ, cwx, 1.9, cwz);
       } else if (c.dead) {
         hpLag.set(id, 0);
       }
@@ -449,7 +529,8 @@ export function createUnits({
         w = 0.4;
       }
 
-      if ((u.hp < u.maxHp || u.team === 'neutral') && !hideChampBars) {
+      const unitNearCam = !hasCam || ((px - camX) * (px - camX) + (pz - camZ) * (pz - camZ) <= UNIT_UI_CULL_SQ);
+      if (unitNearCam && (u.hp < u.maxHp || u.team === 'neutral') && !hideChampBars) {
         const uFrac = u.maxHp > 0 ? u.hp / u.maxHp : 0;
         const isBoss = u.kind === 'deadline' || u.kind === 'golden' || u.kind === 'big';
         if (isBoss) {
@@ -478,7 +559,11 @@ export function createUnits({
     }
 
     // Server-rack towers, Production Core Nexus, progressive damage states, and VFX-root overlays.
-    syncStructures(st, b, hp, flashes, dt, t, team, COLS, overlayRoot);
+    _structOpts.lite = curLite;
+    _structOpts.camX = camX;
+    _structOpts.camZ = camZ;
+    _structOpts.hasCam = hasCam;
+    syncStructures(st, b, hp, flashes, dt, t, team, COLS, overlayRoot, _structOpts);
 
     if (hoverId) {
       const he = entity(hoverId);
@@ -661,6 +746,7 @@ export function createUnits({
       hoverRing.geometry.dispose();
       hoverRing.material.dispose();
       if (hoverRing.parent) hoverRing.parent.remove(hoverRing);
+      disposeStructures(overlayRoot);
       for (let i = 0; i < batchList.length; i++) batchList[i].dispose();
       hp.dispose();
       icons.dispose();

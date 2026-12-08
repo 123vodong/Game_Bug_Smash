@@ -317,7 +317,23 @@ function makeChasmHaze(W, H) {
   mesh.name = 'outskirts-haze';
   mesh.renderOrder = 1;
   mesh.frustumCulled = false;
+  mesh.matrixAutoUpdate = false;
+  mesh.updateMatrix();
   return mesh;
+}
+
+let pooledLiteCampusMat = null;
+function getPooledLiteCampusMat() {
+  if (!pooledLiteCampusMat) {
+    pooledLiteCampusMat = new THREE.MeshLambertMaterial({
+      vertexColors: true,
+      flatShading: true,
+    });
+    pooledLiteCampusMat.addEventListener('dispose', () => {
+      pooledLiteCampusMat = null;
+    });
+  }
+  return pooledLiteCampusMat;
 }
 
 function sumVerts(parts) {
@@ -335,6 +351,8 @@ function mergeBatch(parts, material, name) {
   mesh.castShadow = false;
   mesh.receiveShadow = false;
   mesh.frustumCulled = false;
+  mesh.matrixAutoUpdate = false;
+  mesh.updateMatrix();
   return mesh;
 }
 
@@ -348,11 +366,11 @@ export function makeOutskirts(world, lite = false) {
   const solidInner = [], glowInner = [];
   const solidOuter = [], glowOuter = [];
 
-  // 1. Terraced retaining walls & sunken courtyard ledges around arena perimeter
+  // 1. Terraced retaining walls & sunken courtyard ledges around arena perimeter (always visible)
   buildRetainingWalls(solidInner, glowInner, W, H, is5v5);
 
-  // 2. Glowing fiber-optic aqueduct bridges spanning chasm
-  buildAqueductBridges(solidInner, glowInner, W, H, is5v5);
+  // 2. Glowing fiber-optic aqueduct bridges spanning chasm (non-essential on lite)
+  buildAqueductBridges(solidOuter, glowOuter, W, H, is5v5);
 
   // Helper to sample non-overlapping perimeter slots around all 4 sides + corners
   const placed = [];
@@ -371,6 +389,7 @@ export function makeOutskirts(world, lite = false) {
 
   // 3. Server cooling-tower & HVAC chiller courtyard clusters (mid-depth 7..16)
   const siloTarget = is5v5 ? 24 : 12;
+  const siloLiteCap = Math.ceil(siloTarget * 0.35);
   for (let i = 0, made = 0; i < siloTarget * 6 && made < siloTarget; i++) {
     const [x, z] = sampleBand(7.2, 15.8, true);
     if (placed.some((p) => Math.hypot(p[0] - x, p[1] - z) < 5.6)) continue;
@@ -378,13 +397,14 @@ export function makeOutskirts(world, lite = false) {
     made++;
     const yBase = terrainHeight(x, z, world);
     const red = isRedBiome(x, z, W, H, is5v5);
-    const dstS = made <= Math.ceil(siloTarget * 0.55) ? solidInner : solidOuter;
-    const dstG = made <= Math.ceil(siloTarget * 0.55) ? glowInner : glowOuter;
+    const dstS = made <= siloLiteCap ? solidInner : solidOuter;
+    const dstG = made <= siloLiteCap ? glowInner : glowOuter;
     addCoolingTowerCluster(dstS, dstG, x, z, yBase, red, random);
   }
 
-  // 4. Inner skyline office towers (offset 14..26, forms core parallax silhouette in both lite & high)
+  // 4. Inner skyline office towers (sparse silhouettes kept on lite; rest hidden on lite)
   const innerTowers = is5v5 ? 40 : 22;
+  const innerLiteCap = Math.ceil(innerTowers * 0.25);
   for (let i = 0, made = 0; i < innerTowers * 6 && made < innerTowers; i++) {
     const [x, z] = sampleBand(14.5, 26.5, true);
     if (placed.some((p) => Math.hypot(p[0] - x, p[1] - z) < 5.4)) continue;
@@ -396,7 +416,9 @@ export function makeOutskirts(world, lite = false) {
     const d = 3.0 + random() * 2.6;
     const h = 5.5 + random() * 8.5;
     const yaw = ((random() * 4) | 0) * (Math.PI * 0.5) + (random() - 0.5) * 0.08;
-    addSkyscraper(solidInner, glowInner, x, z, yBase, w, d, h, red, yaw, random);
+    const dstS = made <= innerLiteCap ? solidInner : solidOuter;
+    const dstG = made <= innerLiteCap ? glowInner : glowOuter;
+    addSkyscraper(dstS, dstG, x, z, yBase, w, d, h, red, yaw, random);
   }
 
   // 5. Outer tall tech-campus skyline skyscrapers (offset 25..43, high quality parallax depth)
@@ -422,6 +444,8 @@ export function makeOutskirts(world, lite = false) {
 
   const root = new THREE.Group();
   root.name = 'outskirts';
+  root.matrixAutoUpdate = false;
+  root.updateMatrix();
 
   const campusMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -434,21 +458,31 @@ export function makeOutskirts(world, lite = false) {
     toneMapped: true,
   });
 
-  const solidMesh = mergeBatch(allSolid, campusMat, 'outskirts-campus');
+  const solidMesh = mergeBatch(allSolid, lite ? getPooledLiteCampusMat() : campusMat, 'outskirts-campus');
   const glowMesh = mergeBatch(allGlow, lightsMat, 'outskirts-lights');
   const hazeMesh = makeChasmHaze(W, H);
 
-  if (solidMesh) root.add(solidMesh);
+  if (solidMesh) {
+    solidMesh.userData._altMaterials = [campusMat];
+    root.add(solidMesh);
+  } else {
+    campusMat.dispose();
+  }
   if (glowMesh) root.add(glowMesh);
+  else lightsMat.dispose();
   if (hazeMesh) root.add(hazeMesh);
 
   const fullSolidVerts = solidMesh ? solidMesh.geometry.attributes.position.count : 0;
   const fullGlowVerts = glowMesh ? glowMesh.geometry.attributes.position.count : 0;
 
   root.userData.setLite = (isLite) => {
-    if (solidMesh) solidMesh.geometry.setDrawRange(0, isLite ? liteSolidVerts : fullSolidVerts);
-    if (glowMesh) glowMesh.geometry.setDrawRange(0, isLite ? liteGlowVerts : fullGlowVerts);
-    if (hazeMesh) hazeMesh.visible = !isLite;
+    const flag = !!isLite;
+    if (solidMesh) {
+      solidMesh.material = flag ? getPooledLiteCampusMat() : campusMat;
+      solidMesh.geometry.setDrawRange(0, flag ? liteSolidVerts : fullSolidVerts);
+    }
+    if (glowMesh) glowMesh.geometry.setDrawRange(0, flag ? liteGlowVerts : fullGlowVerts);
+    if (hazeMesh) hazeMesh.visible = !flag;
   };
   root.userData.setLite(lite);
   return root;

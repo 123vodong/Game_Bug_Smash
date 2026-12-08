@@ -112,7 +112,8 @@ export function createFx({
   setReducedMotion,
   setPausedForScreenshot,
 }) {
-  const lite = !(quality && quality.lite === false), Q = quality || {};
+  const Q = quality || {};
+  let isLite = !(quality && quality.lite === false);
   const vfxTarget = vfxRootGroup || scene;
   let cameraRef = camera || null;
   const root = new THREE.Group(); root.name = 'fx'; vfxTarget.add(root);
@@ -123,8 +124,8 @@ export function createFx({
   const mix = (a, b) => (rngFn() < 0.5 ? a : b);
 
   const isSkillUpgraded = (champ, slot) => { const s = resolveSkill(champ, slot); return !!(s && s.upgraded); };
-  const atlas = createVfxTextureAtlas(lite || !!(Q && Q.pr <= 1.25));
-  const vfxPool = createVfxPoolRegistry(root, atlas, depthShared || null, { mobile: lite, lite, camera: cameraRef });
+  const atlas = createVfxTextureAtlas(isLite || !!(Q && Q.pr <= 1.25));
+  const vfxPool = createVfxPoolRegistry(root, atlas, depthShared || null, { mobile: isLite, lite: isLite, lodMode: Q.lodMode, maxActiveVfx: Q.maxActiveVfx, camera: cameraRef });
   const turretBurst = createTurretBurst(root);
   const presentation = mode === 'team' ? createSkillPresentation(root, source, { isUpgraded: isSkillUpgraded }) : null;
   const themedTurrets = new Set();
@@ -132,15 +133,44 @@ export function createFx({
   const sh = createShapes(THREE, vfxTarget, { cap: Math.max(72, (Q.flips || 18) * 4) + 90 });
   const tg = createTelegraphs(THREE, vfxTarget, { cap: Q.teles || 10, S });
   const bolts = [], objs = [], nums = [], numFree = [], numTex = new Map(), ccs = [], zones = [];
-  const MAX_BOLTS = lite ? 24 : 60, MAX_NUMS = lite ? 10 : 24;
+  let maxBolts = isLite ? 24 : (Q.lodMode === 'med' ? 40 : 60);
+  let maxNums = isLite ? 10 : (Q.lodMode === 'med' ? 16 : 24);
+  let particleScale = isLite ? 0.35 : (Q.lodMode === 'med' ? 0.65 : 1.0);
+  const scaleCount = (n, min = 1) => (n <= min ? n : Math.max(min, Math.round(n * particleScale)));
   let shake = 0, disposed = false, pausedForScreenshot = false, reducedMotion = false;
 
-  const lightCount = Number.isFinite(Q.vfxLights) ? Q.vfxLights : (lite ? 0 : 3);
-  const lights = []; for (let i = 0; i < lightCount; i++) { const l = new THREE.PointLight(0xffffff, 0, 6, 1.6); l.userData = { t: 0, dur: 1, peak: 0 }; root.add(l); lights.push(l); }
+  const lights = [];
+  let activeLightCap = 0;
+  function syncLightPool(cap) {
+    const n = Math.max(0, cap | 0);
+    activeLightCap = n;
+    while (lights.length < n) {
+      const l = new THREE.PointLight(0xffffff, 0, 6, 1.6);
+      l.visible = true;
+      l.userData = { t: 1, dur: 1, peak: 0 };
+      root.add(l);
+      lights.push(l);
+    }
+    for (let i = 0; i < lights.length; i++) {
+      const l = lights[i];
+      if (i >= n) {
+        l.intensity = 0;
+        l.visible = false;
+        l.userData.t = l.userData.dur;
+        l.userData.peak = 0;
+      } else {
+        l.visible = true;
+      }
+    }
+  }
+  syncLightPool(isLite ? 0 : (Number.isFinite(Q.vfxLights) ? Q.vfxLights : 3));
   function light(x, y, z, color, peak, dur) {
-    if (!lights.length) return;
-    let l = lights[0]; for (const k of lights) if (k.intensity < l.intensity) l = k;
-    l.position.set(x, y, z); l.color.set(color); l.userData = { t: 0, dur, peak }; l.intensity = peak;
+    if (activeLightCap <= 0 || isLite) return;
+    let l = lights[0];
+    for (let i = 1; i < activeLightCap; i++) if (lights[i].intensity < l.intensity) l = lights[i];
+    l.position.set(x, y, z); l.color.set(color);
+    const u = l.userData; u.t = 0; u.dur = dur > 0 ? dur : 0.25; u.peak = peak;
+    l.intensity = peak; l.visible = true;
   }
   const addShake = (a) => {
     if (reducedMotion) { shake = 0; return; }
@@ -161,7 +191,7 @@ export function createFx({
     return { ...fallback, c2: id.secondary, head: shape, identity: id };
   };
   const kit = createKit({
-    sh, parts, SH, S, rng, rnd, mix, lite, pos, ent,
+    sh, parts, SH, S, rng, rnd, mix, lite: isLite, pos, ent,
     units: units || null,
     vfxPool,
     impactController: impactController || null,
@@ -173,7 +203,7 @@ export function createFx({
     getCamera: () => cameraRef,
   });
   const statusFx = createStatusFx({ pos, kit });
-  const spr = createSprites({ THREE, scene: vfxTarget, S, lite, ent, pos, source });
+  const spr = createSprites({ THREE, scene: vfxTarget, S, lite: isLite, ent, pos, source });
   const objects = createObjects({ THREE, scene: vfxTarget, source, sh, SH, tg, S, ent, CHAMPIONS, addShake, flair: (sid) => flairOf(sid).c2, depthShared: depthShared || null, atlas, rng });
   const styleOf = (m) => { if (!m || !m.sid || !m.slot) return null; const c = ent(m.sid); return (c && c.champ && resolveSkill(c.champ, m.slot)) || null; };
   const castStyle = (st, m) => { if (!st || !st.cast) return false; try { return st.cast(kit, m) === true; } catch (_) { return false; } };
@@ -216,12 +246,13 @@ export function createFx({
 
   // champion-flavoured particle burst (physics + secondary colour from FLAIR)
   function pburst(wx, wy, wz, color, fl, n, speed, size, life) {
-    for (let i = 0; i < n; i++) { const a = rnd(6.283), s = rnd(0.3, 1) * speed * fl.v; parts.puff(wx, wy, wz, Math.cos(a) * s, (rnd(0.2, 1) * 1.6 * fl.up + 0.4), Math.sin(a) * s, rnd(0.6, 1) * life, rnd(0.6, 1.2) * size * fl.sz, mix(color, fl.c2), 1, fl.g, 1.2); }
+    const count = scaleCount(n, 1);
+    for (let i = 0; i < count; i++) { const a = rnd(6.283), s = rnd(0.3, 1) * speed * fl.v; parts.puff(wx, wy, wz, Math.cos(a) * s, (rnd(0.2, 1) * 1.6 * fl.up + 0.4), Math.sin(a) * s, rnd(0.6, 1) * life, rnd(0.6, 1.2) * size * fl.sz, mix(color, fl.c2), 1, fl.g, 1.2); }
   }
 
   // bolts: persistent shape (streak + champion head shape) + particle glow head + trail. No draw calls of their own.
   function bolt({ x, y, dx, dy, speed, range, color, size = 0.3, z = 0.75, tx, onEnd, pierce = false, sid = '', fl = FL0, small = false, sprM = null, headType = null, headCol = null, headSz = 1.2, tailLen = null, tailW = 0.8, spin = 6, trail = null }) {
-    if (bolts.length >= MAX_BOLTS) { onEnd && onEnd(x + dx * range, y + dy * range); return; }
+    if (bolts.length >= maxBolts) { onEnd && onEnd(x + dx * range, y + dy * range); return; }
     const rot = Math.atan2(dy, dx), tMul = tailLen || (small ? 2.2 : 3.4);
     const tail = sh.add({ type: SH.STREAK, x: x * S, y: y * S, z: 0.5, rot, sx: size * tMul, sz: size * tailW, color, alpha: 0.95, dur: 0, prio: 0 });
     const hType = headType !== null ? headType : (small ? null : fl.head);
@@ -243,7 +274,7 @@ export function createFx({
         if (o.head) sh.set(o.head, wx, wz, 0.55, rot + o.t * o.spin);
         parts.puff(wx, o.z, wz, 0, 0, 0, 0.07, o.size * (o.small ? 2.2 : 3.2), o.color, 1, 0, 0); // glow head (billboard point)
         if (!o.small) parts.puff(wx, o.z, wz, 0, 0, 0, 0.07, o.size * 1.1, 0xffffff, 1, 0, 0); // hot core
-        if (o.trail && (!lite || !o.small)) parts.puff(wx - o.dx * 0.12 + rnd(-0.06, 0.06), o.z + rnd(-0.06, 0.1), wz - o.dy * 0.12 + rnd(-0.06, 0.06), rnd(-0.2, 0.2), o.fl.g * -0.05, rnd(-0.2, 0.2), rnd(0.24, 0.44), o.size * rnd(0.85, 1.4) * o.fl.sz, mix(o.color, o.fl.c2), 0.9, o.fl.g * 0.4, 1.5);
+        if (o.trail && (!isLite || !o.small)) parts.puff(wx - o.dx * 0.12 + rnd(-0.06, 0.06), o.z + rnd(-0.06, 0.1), wz - o.dy * 0.12 + rnd(-0.06, 0.06), rnd(-0.2, 0.2), o.fl.g * -0.05, rnd(-0.2, 0.2), rnd(0.24, 0.44), o.size * rnd(0.85, 1.4) * o.fl.sz, mix(o.color, o.fl.c2), 0.9, o.fl.g * 0.4, 1.5);
       } else { if (o.spr) o.spr.kill = true; sh.kill(o.tail); sh.kill(o.head); bolts[i] = bolts[bolts.length - 1]; bolts.pop(); }
     }
   }
@@ -265,7 +296,7 @@ export function createFx({
     return t;
   }
   function floatNumber(x, y, z, txt, color) {
-    if (nums.length >= MAX_NUMS) return;
+    if (nums.length >= maxNums) return;
     const sp = numFree.pop() || (() => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: false, toneMapped: false })); s.renderOrder = 60; return s; })();
     const bw = txt.length > 5 ? 1.85 : 0.9;
     sp.material.map = numberTex(txt, color); sp.material.needsUpdate = true; sp.material.opacity = 1; sp.scale.set(bw, 0.45, 1); sp.position.set(x, z, y); root.add(sp);
@@ -299,8 +330,9 @@ export function createFx({
     const a = Math.atan2(y1 - y0, x1 - x0), L = Math.hypot(x1 - x0, y1 - y0) * S;
     const w = fl.identity ? Math.max(0.12, fl.identity.tailWidth * 0.22) : 0.16;
     sh.add({ type: SH.STREAK, x: ((x0 + x1) / 2) * S, y: ((y0 + y1) / 2) * S, z: h, rot: a, sx: L / 2, sz: w, dur: 0.3, color, prio: 1 });
-    for (let i = 0; i <= n; i++) {
-      const t = i / n;
+    const steps = scaleCount(n, 4);
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
       const pcol = fl !== FL0 && (i & 1) ? fl.c2 : color;
       parts.puff((x0 + (x1 - x0) * t) * S + rnd(-jitter, jitter), h + Math.sin(t * 3.14) * 0.2, (y0 + (y1 - y0) * t) * S + rnd(-jitter, jitter), 0, rnd(-0.1, 0.4), 0, 0.28 + t * 0.2, 0.16, pcol, 1, 0, 3);
     }
@@ -316,7 +348,7 @@ export function createFx({
     sh.add({ type: SH.STREAK, x: mx, y: my, z: 0.5, rot: a, sx: L / 2 + 0.2, sz: tw, dur: 0.38, color });
     sh.add({ type: SH.STREAK, x: mx, y: my, z: 0.52, rot: a, sx: L / 2, sz: tw * 0.45, dur: 0.3, color: 0xffffff, alpha: 0.8 });
     sh.add({ type: fl.head || SH.RAYS, x: x1 * S, y: y1 * S, z: 0.54, rot: a, sx: 0.95, sz: 0.95, dur: 0.32, color: fl.c2 || color, alpha: 0.9 });
-    const n = 16; for (let i = 0; i <= n; i++) { const t = i / n; parts.puff((x0 + (x1 - x0) * t) * S, 0.4 + rnd(0.5), (y0 + (y1 - y0) * t) * S, rnd(-0.3, 0.3), rnd(0, 0.5), rnd(-0.3, 0.3), 0.25 + 0.4 * t, 0.2 * fl.sz, mix(color, fl.c2), 0.9, fl.g * 0.3, 3); }
+    const n = scaleCount(16, 4); for (let i = 0; i <= n; i++) { const t = i / n; parts.puff((x0 + (x1 - x0) * t) * S, 0.4 + rnd(0.5), (y0 + (y1 - y0) * t) * S, rnd(-0.3, 0.3), rnd(0, 0.5), rnd(-0.3, 0.3), 0.25 + 0.4 * t, 0.2 * fl.sz, mix(color, fl.c2), 0.9, fl.g * 0.3, 3); }
   }
   function circleBurst(x, y, R, col, fl) {
     const wx = x * S, wz = y * S, rot = fl.identity ? fl.identity.spin * 0.12 : rnd(3);
@@ -324,7 +356,7 @@ export function createFx({
     sh.add({ type: SH.RING, x: wx, y: wz, sx: R * 0.7, dur: 0.4, delay: 0.06, color: fl.c2, alpha: 0.8 });
     sh.add({ type: SH.FLASH, x: wx, y: wz, z: 0.5, sx: Math.max(0.8, R * 0.9), dur: 0.4, color: col });
     sh.add({ type: fl.head || SH.RAYS, x: wx, y: wz, z: 0.55, sx: Math.max(0.9, R), sz: Math.max(0.9, R), rot, dur: 0.5, color: fl.c2 });
-    if (!lite && fl.identity && Math.abs(fl.identity.spin) >= 6) {
+    if (!isLite && fl.identity && Math.abs(fl.identity.spin) >= 6) {
       sh.add({ type: fl.head || SH.RING, x: wx, y: wz, z: 0.57, sx: Math.max(0.7, R * 0.78), sz: Math.max(0.7, R * 0.78), rot: -rot + 0.785, delay: 0.07, dur: 0.44, color: col, alpha: 0.65 });
     }
     pburst(wx, 0.3, wz, col, fl, Math.min(30, 12 + Math.round(R * 12)), R * 3, 0.12, 0.7);
@@ -389,7 +421,7 @@ export function createFx({
             if (cone) { for (let k = 1; k <= 3; k++) sh.add({ type: SH.CHEVRON, x: ox + cx * len * k * 0.3, y: oz + cz * len * k * 0.3, z: 0.5, rot: ang, sx: len * 0.22 * (0.6 + k * 0.25), sz: len * 0.22 * k * 0.6 * Math.max(0.8, tw), dur: 0.35, delay: k * 0.04, color: k % 2 ? col : fl.c2 }); }
             else { sh.add({ type: SH.STREAK, x: ox + cx * len * 0.5, y: oz + cz * len * 0.5, z: 0.5, rot: ang, sx: len * 0.5, sz: Math.max(0.3, wd * Math.max(0.85, tw)), dur: 0.35, color: col }); sh.add({ type: SH.STREAK, x: ox + cx * len * 0.5, y: oz + cz * len * 0.5, z: 0.52, rot: ang, sx: len * 0.5, sz: Math.max(0.15, wd * 0.4), dur: 0.28, color: fl.c2 || 0xffffff, alpha: 0.85 }); }
             sh.add({ type: fl.head || SH.RAYS, x: ox + cx * len * 0.85, y: oz + cz * len * 0.85, z: 0.5, rot: ang, sx: Math.max(0.8, wd * 1.2), sz: Math.max(0.8, wd * 1.2), dur: 0.35, color: fl.c2 });
-            for (let i = 0; i < 20; i++) { const t = rng(); parts.puff(ox + cx * len * t + rnd(-wd, wd) * 0.6, 0.4, oz + cz * len * t + rnd(-wd, wd) * 0.6, cx * 3, rnd(0.3, 1.5), cz * 3, 0.5, 0.16 * fl.sz, mix(col, fl.c2), 1, fl.g, 1); }
+            for (let i = 0, n = scaleCount(20, 5); i < n; i++) { const t = rng(); parts.puff(ox + cx * len * t + rnd(-wd, wd) * 0.6, 0.4, oz + cz * len * t + rnd(-wd, wd) * 0.6, cx * 3, rnd(0.3, 1.5), cz * 3, 0.5, 0.16 * fl.sz, mix(col, fl.c2), 1, fl.g, 1); }
             light(ox + cx * len * 0.5, 1, oz + cz * len * 0.5, col, 10, 0.25); addShake(0.08);
           }
           landStyle(st, m, m.x + Math.cos(ang) * len / S * 0.5, m.y + Math.sin(ang) * len / S * 0.5);
@@ -424,7 +456,7 @@ export function createFx({
         const heal = m.k === 'heal', c = heal ? 0x7ed957 : col, fo = id ? () => pos(id) : null;
         sh.add({ type: heal ? SH.PLUS : (fl.head || SH.HEX), x: p.x * S, y: p.y * S, z: 0.1, sx: heal ? 1.0 : 1.2, dur: 0.7, color: c, follow: fo });
         sh.add({ type: SH.RING, x: p.x * S, y: p.y * S, sx: 1.3, dur: 0.55, color: heal ? c : (fl.c2 || c), follow: fo });
-        for (let i = 0; i < 12; i++) { const a = rnd(6.283), r = rnd(0.2, 0.55); parts.puff(p.x * S + Math.cos(a) * r, 0.1, p.y * S + Math.sin(a) * r, 0, rnd(0.8, 1.8), 0, rnd(0.6, 1), 0.12, heal ? c : mix(c, fl.c2), 1, 0, 0.3); } break;
+        for (let i = 0, n = scaleCount(12, 4); i < n; i++) { const a = rnd(6.283), r = rnd(0.2, 0.55); parts.puff(p.x * S + Math.cos(a) * r, 0.1, p.y * S + Math.sin(a) * r, 0, rnd(0.8, 1.8), 0, rnd(0.6, 1), 0.12, heal ? c : mix(c, fl.c2), 1, 0, 0.3); } break;
       }
       case 'cc': {
         const ms = Math.min(1.8, (m.ms || 800) / 1000), ty = m.type || 'stun', ccCol = CC_COL[ty] ?? 0xffe14a; let o = null; for (const k of ccs) if (k.id === m.id) { o = k; break; }
@@ -480,7 +512,7 @@ export function createFx({
         const sc = Number.isFinite(m.color) ? m.color : 0xffd27a;
         ringAt(p.x, p.y, sc, 2.2, 0.6);
         sh.add({ type: SH.RING, x: p.x * S, y: p.y * S, z: 0.25, sx: 1.4, dur: 0.5, color: 0xfff2cc, alpha: 0.8 });
-        for (let i = 0; i < 14; i++) { const a = rnd(6.283), r = rnd(0.2, 0.8); parts.puff(p.x * S + Math.cos(a) * r, 0.2, p.y * S + Math.sin(a) * r, 0, rnd(1.0, 2.2), 0, rnd(0.5, 0.9), 0.15, mix(sc, 0xfff2cc), 0.9, 0, 0.4); }
+        for (let i = 0, n = scaleCount(14, 4); i < n; i++) { const a = rnd(6.283), r = rnd(0.2, 0.8); parts.puff(p.x * S + Math.cos(a) * r, 0.2, p.y * S + Math.sin(a) * r, 0, rnd(1.0, 2.2), 0, rnd(0.5, 0.9), 0.15, mix(sc, 0xfff2cc), 0.9, 0, 0.4); }
         break;
       }
       case 'stance': {
@@ -585,7 +617,7 @@ export function createFx({
           ringAt(e.x, e.y, 0xffd23f, 2.4, 0.7, 1);
           sh.add({ type: SH.RING, x: e.x * S, y: e.y * S, z: 0.14, sx: 1.6, dur: 0.55, delay: 0.08, color: 0xfff3a8, alpha: 0.9, prio: 1 });
           sh.add({ type: SH.RAYS, x: e.x * S, y: e.y * S, z: 0.85, sx: 1.9, dur: 0.65, color: 0xffd23f, prio: 1 });
-          for (let i = 0; i < 16; i++) {
+          for (let i = 0, n = scaleCount(16, 5); i < n; i++) {
             const a = rnd(6.283), r = rnd(0.15, 0.65);
             parts.puff(e.x * S + Math.cos(a) * r, 0.15, e.y * S + Math.sin(a) * r, 0, rnd(1.5, 3.0), 0, rnd(0.55, 0.95), 0.14, mix(0xffd23f, 0xffffff), 1, 0, 0.3);
           }
@@ -597,7 +629,7 @@ export function createFx({
           ringAt(e.x, e.y, 0x39e8ff, 2.4, 0.75, 1);
           sh.add({ type: SH.RING, x: e.x * S, y: e.y * S, z: 0.14, sx: 1.6, dur: 0.6, delay: 0.1, color: 0xffd23f, alpha: 0.9, prio: 1 });
           sh.add({ type: SH.RAYS, x: e.x * S, y: e.y * S, z: 1.0, sx: 2.1, dur: 0.7, color: 0x39e8ff, prio: 1 });
-          for (let i = 0; i < 16; i++) {
+          for (let i = 0, n = scaleCount(16, 5); i < n; i++) {
             const a = rnd(6.283), r = rnd(0.15, 0.6);
             parts.puff(e.x * S + Math.cos(a) * r, 0.2, e.y * S + Math.sin(a) * r, Math.cos(a) * 0.6, rnd(1.4, 2.8), Math.sin(a) * 0.6, rnd(0.55, 0.9), 0.14, mix(0x39e8ff, 0xffd23f), 1, 0, 0.4);
           }
@@ -654,7 +686,7 @@ export function createFx({
         sh.add({ type: SH.STREAK, x: tx0, y: tz0, z: 0.7, rot: ang + rnd(-0.4, 0.4), sx: 0.6, sz: 0.2, dur: 0.18, color: col, prio: 0 });
     }
     if (st.hitFb) spr.play(st.hitFb, tx, tz, { size: st.hitSz || 1.2, dur: 0.26, color: st.hitCol !== null && st.hitCol !== undefined ? st.hitCol : col, z: 0.72, rot: ang });
-    if (!lite) pburst(tx, 0.65, tz, col, { c2, g: -2, v: 0.8, up: 0.8, sz: 0.75 }, 3, 1.8, 0.09, 0.28);
+    if (!isLite) pburst(tx, 0.65, tz, col, { c2, g: -2, v: 0.8, up: 0.8, sz: 0.75 }, 3, 1.8, 0.09, 0.28);
   }
 
   function onAtk(arr) {
@@ -698,12 +730,12 @@ export function createFx({
             x: f.x, y: f.y, dx, dy, speed: st.speed || 1600, range: dist, tx: a.t, color: col,
             size: st.size || 0.23, z: 0.82, small: true, fl,
             headType: st.head !== undefined ? st.head : fl.head, headCol: c2, headSz: 1.35,
-            tailLen: st.tLen || 2.5, tailW: st.tW || 0.75, spin: st.spin !== undefined ? st.spin : 5, trail: !lite,
+            tailLen: st.tLen || 2.5, tailW: st.tW || 0.75, spin: st.spin !== undefined ? st.spin : 5, trail: !isLite,
             onEnd: (x, y) => {
               const wx = x * S, wz = y * S;
               sh.add({ type: st.hitSh || SH.FLASH, x: wx, y: wz, z: 0.65, rot: ang, sx: 0.58, dur: 0.18, color: hitCol, alpha: 0.8, prio: 0 });
               if (st.hitFb) spr.play(st.hitFb, wx, wz, { size: st.hitSz || 1.15, dur: 0.26, color: hitCol, z: 0.72, rot: ang });
-              if (!lite) pburst(wx, 0.65, wz, col, fl, 3, 1.6, 0.08, 0.25);
+              if (!isLite) pburst(wx, 0.65, wz, col, fl, 3, 1.6, 0.08, 0.25);
             },
           });
         } else {
@@ -727,7 +759,7 @@ export function createFx({
             sh.add({ type: SH.FLASH, x: wx, y: wz, z: 0.7, sx: 0.95, dur: 0.2, color: 0xffffff, alpha: 0.85, prio: 0 });
             spr.play(isBlue ? 'vfCharged' : 'fireball', wx, wz, { size: isCore ? 1.55 : 1.35, dur: 0.3, color: col, z: 0.8 });
             spr.play(isBlue ? 'burstBlue' : 'burstFire', wx, wz, { size: isCore ? 1.7 : 1.45, dur: 0.32, color: col, ground: 1 });
-            if (!lite) light(wx, 1.0, wz, col, 7, 0.22);
+            if (!isLite) light(wx, 1.0, wz, col, 7, 0.22);
           },
         });
       } else if (kind === 'siege') {
@@ -735,7 +767,7 @@ export function createFx({
         sh.add({ type: SH.FLASH, x: fx + dx * 0.32, y: fz + dy * 0.32, z: 0.65, sx: 0.45, dur: 0.16, color: 0xffd23f, alpha: 0.85, prio: 0 });
         bolt({
           x: f.x, y: f.y, dx, dy, speed: 1250, range: dist, tx: a.t, color: col,
-          size: 0.33, z: 0.7, small: true, headType: SH.FLASH, headCol: 0xffd23f, headSz: 1.2, tailLen: 2.5, tailW: 1.0, trail: !lite,
+          size: 0.33, z: 0.7, small: true, headType: SH.FLASH, headCol: 0xffd23f, headSz: 1.2, tailLen: 2.5, tailW: 1.0, trail: !isLite,
           onEnd: (x, y) => {
             const wx = x * S, wz = y * S;
             sh.add({ type: SH.RING, x: wx, y: wz, z: 0.1, sx: 0.95, dur: 0.24, color: 0xff9800, prio: 0 });
@@ -816,7 +848,7 @@ export function createFx({
     sh.add({ type: SH.RING, x: wx, y: wz, z: 0.1, sx: 2.2, dur: 0.75, color: col, alpha: 0.95, prio: 1 });
     sh.add({ type: SH.RING, x: wx, y: wz, z: 0.11, sx: 3.1, dur: 0.9, delay: 0.18, color: col, alpha: 0.85, prio: 1 });
     sh.add({ type: SH.RAYS, x: wx, y: wz, z: 0.2, sx: 1.2, dur: 0.5, color: col, alpha: 0.85, prio: 1 });
-    floatNumber(wx, wz, 1.75, enemy ? '⚔ ATTACK!' : '📍 ON MY WAY', enemy ? '#ff5e5e' : '#39c2ff');
+    floatNumber(wx, wz, 1.75, enemy ? 'ATTACK!' : 'ON MY WAY', enemy ? '#ff5e5e' : '#39c2ff');
   }
 
   const offs = [source.on('fx', onFx), source.on('atk', onAtk), source.on('gold', onGold)].filter((o) => typeof o === 'function');
@@ -848,6 +880,24 @@ export function createFx({
     if (typeof setBloomEnabled === 'function') setBloomEnabled(on);
     else if (bloomPass) bloomPass.enabled = on;
   }
+  function setQuality(settings) {
+    if (!settings || typeof settings !== 'object') return;
+    const lod = settings.lodMode;
+    isLite = settings.lite !== undefined ? !!settings.lite : (lod === 'low');
+    const isLow = isLite || lod === 'low';
+    const isMed = !isLow && lod === 'med';
+    particleScale = isLow ? 0.35 : (isMed ? 0.65 : 1.0);
+    maxBolts = isLow ? 24 : (isMed ? 40 : 60);
+    maxNums = isLow ? 10 : (isMed ? 16 : 24);
+    const reqLights = (isLite || (settings.vfxLights !== undefined && (settings.vfxLights || 0) <= 0))
+      ? 0
+      : (Number.isFinite(settings.vfxLights) ? Math.max(0, settings.vfxLights | 0) : (isLow ? 0 : (isMed ? 1 : 3)));
+    syncLightPool(reqLights);
+    kit.lite = isLite;
+    vfxPool.setQuality(settings);
+    parts.setQuality(settings);
+  }
+  if (quality) setQuality(Q);
   function stats() {
     return {
       particles: parts.count,
@@ -879,7 +929,11 @@ export function createFx({
       vfxPool.update(dtSec, cameraRef);
       turretBurst.update(dtSec);
       presentation?.update(dtSec);
-      for (const l of lights) { const u = l.userData; if (u.t < u.dur) { u.t += dtSec; l.intensity = u.peak * Math.max(0, 1 - u.t / u.dur) ** 2; } else l.intensity = 0; }
+      for (let i = 0; i < activeLightCap; i++) {
+        const l = lights[i]; const u = l.userData;
+        if (u.t < u.dur) { u.t += dtSec; l.intensity = u.peak * Math.max(0, 1 - u.t / u.dur) ** 2; }
+        else if (l.intensity !== 0) l.intensity = 0;
+      }
       shake *= Math.max(0, 1 - dtSec * 9);
     },
     clickMark,
@@ -889,6 +943,7 @@ export function createFx({
     setPausedForScreenshot: setPausedForScreenshotFn,
     setReducedMotion: setReducedMotionFn,
     setBloomEnabled: setBloomEnabledFn,
+    setQuality,
     setCamera(cam) { cameraRef = cam || cameraRef; vfxPool.setCamera(cameraRef); },
     fxDebug,
     get shakeAmt() { return reducedMotion ? 0 : shake; },
