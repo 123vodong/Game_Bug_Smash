@@ -1,26 +1,55 @@
-// story/launch.js - Story Mode 2.0 floor 1 launcher in 3D (replaces story2/launch.js under ?renderer=3d).
+// story/launch.js - Story Mode 2.0 3D launcher (Floor 1 & Floor 2, replaces story2/launch.js under ?renderer=3d).
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 //
-//   launchStory({ champ, name, floor, spells }, { Renderer }, onStop?, ctl?) -> { renderer, source, canvas, stop() }
+//   launchStory({ champ, name, floor, spells, carryOver }, { Renderer }, onStop?, ctl?) -> { renderer, source, canvas, stop() }
 // Builds a StorySim (renderer-free, extends OfflineSim) on the floor's makeWorld() world, wraps it in OfflineSource,
 // runs the frame loop, and mounts the 3D Story layer: floor dressing + hazard strips, sculpted bestiary & bosses,
 // pooled combat/boss VFX (with shared VfxPool hook), magnetized pickups, and zero-emoji Cyber-IDE UI.
 import { IS_MOBILE } from '../core/Quality.js';
 import { OfflineSource } from '../core/SimSource.js';
 import { StorySim } from '../../story2/StorySim.js';
+import { STORY_FLOORS, nextStoryFloor, nextStoryFloorAfter, fmtRunTime } from '../../story2/catalog.js';
 import { makeWorld } from '../../entities/moba/world.js';
 import { SaveManager } from '../../core/SaveManager.js';
 import { CHAMPIONS, CHAMPION_IDS } from '../../../shared/moba/champions.js';
 import { hudIconHtml } from '../hud/shop.js';
 import { champCrestSvg } from '../hud/select-icons.js';
 import F1 from '../../story2/floors/f1.js';
+import F2 from '../../story2/floors/f2.js';
 import { createFloor } from './floor.js';
 import { createBugs, createStoryVfx } from './bugs.js';
 import { createPickups } from './pickups.js';
 import { createStoryUi } from './ui.js';
 
-export const FLOORS = { f1: F1 }; // mirrors StoryWorldScene.FLOORS
+export const FLOORS = { f1: F1, f2: F2 }; // mirrors StoryWorldScene.FLOORS
 const getHat = () => { try { return SaveManager.getHat?.() || ''; } catch (_) { return ''; } };
+
+function resolveFloorId(reqFloor) {
+  if (reqFloor && FLOORS[reqFloor]) return reqFloor;
+  try {
+    const save = SaveManager.getStory2?.();
+    const def = nextStoryFloor(save?.floors || {});
+    if (def && FLOORS[def.id]) return def.id;
+  } catch (_) { /* fallback to f1 */ }
+  return 'f1';
+}
+
+function extractCarryOver(source) {
+  try {
+    const me = source && source.sim && source.sim.state && source.sim.state.champions
+      ? source.sim.state.champions.get(source.localId)
+      : null;
+    if (!me) return null;
+    const items = Array.isArray(me.items) ? me.items.filter(Boolean) : Array.from(me.items || []).filter(Boolean);
+    return {
+      level: Math.max(1, Number(me.level) || 1),
+      gold: Math.max(0, Math.round(Number(me.gold) || 0)),
+      items,
+    };
+  } catch (_) {
+    return null;
+  }
+}
 
 function makeCanvas() {
   const c = document.createElement('canvas'); c.id = 'bs3d-canvas';
@@ -30,7 +59,7 @@ function makeCanvas() {
 }
 
 /** StorySim on a floor, offline. Same world construction as StoryWorldScene._makeWorld. */
-export function createStorySource({ floor = 'f1', champ = 'dev', name = 'Intern', spells = null } = {}) {
+export function createStorySource({ floor = 'f1', champ = 'dev', name = 'Intern', spells = null, carryOver = null } = {}) {
   const f = FLOORS[floor] || F1;
   const world = makeWorld({
     id: f.id, w: f.w, h: f.h, bushes: f.bushes, doors: f.doors || [],
@@ -38,26 +67,70 @@ export function createStorySource({ floor = 'f1', champ = 'dev', name = 'Intern'
     walls: f.walls.map((w, i) => ({ ...w, id: w.id || `${f.id}_w${i}` })),
   });
   let src = null;
-  const sim = new StorySim({ floor: f, world, champ, name, spells, hat: getHat(), emit: (type, m) => { if (src) src._dispatch(type, m ?? {}); } });
+  const sim = new StorySim({ floor: f, world, champ, name, spells, hat: getHat(), carryOver, emit: (type, m) => { if (src) src._dispatch(type, m ?? {}); } });
   src = new OfflineSource(sim);
   sim.receive('hello');
   return { source: src, floorDef: f };
 }
 
-function openStoryChampPicker(currentChamp, onPick) {
+function openStoryChampPicker(currentChamp, currentFloorId, onPick) {
   const prev = document.getElementById('bs3d-story-pick');
   if (prev) prev.remove();
+  let selectedFloor = FLOORS[currentFloorId] ? currentFloorId : 'f1';
+  let saveFloors = {};
+  try { saveFloors = SaveManager.getStory2?.()?.floors || {}; } catch (_) { saveFloors = {}; }
+
   const wrap = document.createElement('div');
   wrap.id = 'bs3d-story-pick';
   wrap.style.cssText = 'position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;background:rgba(4,7,14,.86);backdrop-filter:blur(5px);padding:16px;font:14px Consolas,"Courier New",monospace;color:#eef3ff';
   const box = document.createElement('div');
-  box.style.cssText = 'width:min(820px,96vw);max-height:90vh;overflow-y:auto;overflow-x:hidden;scrollbar-width:none;overscroll-behavior:contain;background:rgba(8,15,25,.97);border:2px solid #ffd23f;border-radius:8px;padding:18px 16px;text-align:center;box-sizing:border-box;box-shadow:0 18px 48px rgba(0,0,0,.72)';
+  box.style.cssText = 'width:min(840px,96vw);max-height:90vh;overflow-y:auto;overflow-x:hidden;scrollbar-width:none;overscroll-behavior:contain;background:rgba(8,15,25,.97);border:2px solid #ffd23f;border-radius:8px;padding:18px 16px;text-align:center;box-sizing:border-box;box-shadow:0 18px 48px rgba(0,0,0,.72)';
   const h = document.createElement('h2');
-  h.innerHTML = `${hudIconHtml('clipboard', 20, '#ffd23f')}<span>CHOOSE STORY CHAMPION</span>`;
+  h.innerHTML = `${hudIconHtml('clipboard', 20, '#ffd23f')}<span>STORY MODE &middot; FLOOR &amp; CHAMPION</span>`;
   h.style.cssText = 'margin:0 0 6px;display:inline-flex;align-items:center;justify-content:center;gap:8px;font:900 20px "Segoe UI",Arial,sans-serif;letter-spacing:.08em;color:#ffd23f';
   const sub = document.createElement('div');
-  sub.textContent = `Pick any of the ${CHAMPION_IDS.length} office heroes to run Floor 1 in 3D`;
-  sub.style.cssText = 'font-size:12px;color:#9fb0d0;margin-bottom:14px;letter-spacing:.03em';
+  sub.textContent = `Select a floor and any of the ${CHAMPION_IDS.length} office heroes to run in 3D`;
+  sub.style.cssText = 'font-size:12px;color:#9fb0d0;margin-bottom:12px;letter-spacing:.03em';
+
+  // Floor selector cards (F1 Basement, F2 1F Open Office, and upcoming floors)
+  const floorRow = document.createElement('div');
+  floorRow.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:8px;margin-bottom:14px';
+  const floorBtns = [];
+  const paintFloorBtns = () => {
+    for (const item of floorBtns) {
+      const active = item.id === selectedFloor;
+      item.btn.style.borderColor = active ? '#00d9ff' : (item.ready ? '#334866' : '#1f293b');
+      item.btn.style.background = active ? 'rgba(0, 217, 255, 0.14)' : (item.ready ? '#0c1526' : '#080e1a');
+      item.btn.style.boxShadow = active ? '0 0 0 1px rgba(0,217,255,.45)' : 'none';
+    }
+  };
+  for (const fl of STORY_FLOORS) {
+    const ready = !!(fl.ready && FLOORS[fl.id]);
+    const rec = saveFloors[fl.id];
+    const fb = document.createElement('button');
+    fb.type = 'button';
+    fb.disabled = !ready;
+    fb.style.cssText = `display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:8px 10px;border-radius:5px;border:1.5px solid #334866;color:${ready ? '#eef3ff' : '#64748b'};text-align:left;cursor:${ready ? 'pointer' : 'not-allowed'};opacity:${ready ? '1' : '0.58'};font:inherit;transition:border-color .12s,background .12s`;
+    const topL = document.createElement('div');
+    topL.style.cssText = 'display:flex;align-items:center;justify-content:space-between;width:100%;font-size:11px;font-weight:800;letter-spacing:.06em';
+    topL.innerHTML = `<span style="color:${ready ? '#ffd23f' : '#64748b'}">FLOOR ${fl.n} &middot; ${fl.name}</span><span style="color:#94a3b8">${fl.clock}</span>`;
+    const midL = document.createElement('div');
+    midL.textContent = fl.sub || '';
+    midL.style.cssText = 'font:700 12px "Segoe UI",Arial,sans-serif;color:#ffffff';
+    const footL = document.createElement('div');
+    footL.style.cssText = 'font-size:10.5px;color:#7ed957';
+    if (!ready) { footL.textContent = 'Coming soon'; footL.style.color = '#64748b'; }
+    else if (rec?.clears > 0) footL.textContent = `Cleared ${rec.clears}x | Best ${fmtRunTime(rec.bestMs)}`;
+    else { footL.textContent = 'Ready to deploy'; footL.style.color = '#39c2ff'; }
+    fb.append(topL, midL, footL);
+    if (ready) {
+      fb.onclick = () => { selectedFloor = fl.id; paintFloorBtns(); };
+    }
+    floorBtns.push({ id: fl.id, ready, btn: fb });
+    floorRow.appendChild(fb);
+  }
+  paintFloorBtns();
+
   const grid = document.createElement('div');
   grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:8px;margin-bottom:14px';
   const close = () => { window.removeEventListener('keydown', onEsc); wrap.remove(); };
@@ -81,7 +154,7 @@ function openStoryChampPicker(currentChamp, onPick) {
     rl.textContent = c.role || '';
     rl.style.cssText = 'font-size:11px;color:#9fb0d0';
     btn.append(em, nm, rl);
-    btn.onclick = () => { close(); onPick(id); };
+    btn.onclick = () => { close(); onPick(id, selectedFloor); };
     grid.appendChild(btn);
   }
 
@@ -90,7 +163,7 @@ function openStoryChampPicker(currentChamp, onPick) {
   cancel.textContent = 'CANCEL (ESC)';
   cancel.style.cssText = 'padding:9px 22px;border-radius:4px;border:1.5px solid #556280;background:#101a2e;color:#cfd8f0;font:800 13px "Segoe UI",Arial,sans-serif;letter-spacing:.06em;cursor:pointer';
   cancel.onclick = close;
-  box.append(h, sub, grid, cancel);
+  box.append(h, sub, floorRow, grid, cancel);
   wrap.appendChild(box);
   wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
   document.body.appendChild(wrap);
@@ -99,25 +172,48 @@ function openStoryChampPicker(currentChamp, onPick) {
 
 export async function launchStory(opts = {}, deps = {}, onStop = null, ctl = {}) {
   const { Renderer } = deps;
-  const { source, floorDef } = createStorySource(opts);
+  const floorId = resolveFloorId(opts.floor);
+  const runOpts = { ...opts, floor: floorId };
+  const { source, floorDef } = createStorySource(runOpts);
   const canvas = makeCanvas();
   const qs = new URLSearchParams(location.search);
   const quality = qs.get('q') || (typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches ? 'low' : 'med');
   const renderer = Renderer.createRenderer({ canvas, source, mode: 'story', opts: { quality } });
   let handle = null, closePicker = null;
-  const stopTo = (fn) => () => { const h = handle; if (h) h.stop(); fn && fn(); };
+  const stopTo = (fn) => () => {
+    const h = handle;
+    if (h) h.stop();
+    if (fn) setTimeout(fn, 0);
+  };
+
+  const nextId = typeof nextStoryFloorAfter === 'function' ? nextStoryFloorAfter(floorDef.id) : null;
+  const curCatalogIdx = STORY_FLOORS.findIndex((fl) => fl.id === floorDef.id);
+  const nextFloorMeta = nextId
+    ? STORY_FLOORS.find((fl) => fl.id === nextId) || null
+    : (curCatalogIdx >= 0 ? (STORY_FLOORS[curCatalogIdx + 1] || null) : null);
 
   const floorV = createFloor({ scene: renderer.scene, floor: floorDef });
   const bugs = createBugs({ scene: renderer.scene, source });
   const pickups = createPickups({ scene: renderer.scene, source });
   const ui = createStoryUi({
     source, floor: floorDef, project: (x, y) => renderer.project(x, y),
-    onAgain: stopTo(() => launchStory(opts, deps, onStop, ctl)),
+    nextFloor: nextFloorMeta,
+    onNextFloor: nextId && FLOORS[nextId]
+      ? () => {
+        const carryOver = extractCarryOver(source);
+        const h = handle;
+        if (h) h.stop();
+        setTimeout(() => {
+          launchStory({ ...runOpts, floor: nextId, carryOver }, deps, onStop, ctl);
+        }, 0);
+      }
+      : null,
+    onAgain: stopTo(() => launchStory({ ...runOpts, carryOver: null }, deps, onStop, ctl)),
     onChampion: () => {
-      closePicker = openStoryChampPicker(opts.champ || 'dev', (id) => {
+      closePicker = openStoryChampPicker(runOpts.champ || 'dev', floorDef.id, (id, nextFl) => {
         closePicker = null;
-        try { SaveManager.setStory2Pick?.(id, opts.spells || null); } catch (_) { /* ignore */ }
-        stopTo(() => launchStory({ ...opts, champ: id }, deps, onStop, ctl))();
+        try { SaveManager.setStory2Pick?.(id, runOpts.spells || null); } catch (_) { /* ignore */ }
+        stopTo(() => launchStory({ ...runOpts, champ: id, floor: nextFl || floorDef.id, carryOver: null }, deps, onStop, ctl))();
       });
     },
     onMenu: () => { try { location.href = location.pathname + '?scene=menu&renderer=3d'; } catch (_) { /* ignore */ } },

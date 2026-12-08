@@ -1925,14 +1925,19 @@ export async function start({ scene, params, Renderer, Room } = {}) {
       return activeMenu;
     } catch (e) { console.error('[three] menu failed, using select screen', e); showSelect(deps, { champ, name }); return null; }
   }
-  if (scene === 'story') { // C11: Story floor 1 in 3D (src/three/story/launch.js)
+  if (scene === 'story') { // Story Mode 2.0 in 3D (src/three/story/launch.js)
     closeRoot();
-    let saved = ''; try { saved = SaveManager.getStory2?.().champ || ''; } catch (_) { /* ignore */ }
+    let storySave = {}; try { storySave = SaveManager.getStory2?.() || {}; } catch (_) { /* ignore */ }
+    const saved = storySave.champ || '';
     const sc = isChampionId(champ) ? champ : (isChampionId(saved) ? saved : 'dev');
     const back = () => showSelect(deps, { champ: sc, name });
     try {
-      const { launchStory } = await import('../story/launch.js');
-      return await launchStory({ champ: sc, name, floor: p.get('floor') || 'f1', spells: parseSpells(p) }, deps, back, { onChampion: back });
+      const [{ launchStory }, { nextStoryFloor }] = await Promise.all([
+        import('../story/launch.js'),
+        import('../../story2/catalog.js'),
+      ]);
+      const reqFloor = p.get('floor') || (nextStoryFloor(storySave.floors || {})?.id || 'f1');
+      return await launchStory({ champ: sc, name, floor: reqFloor, spells: parseSpells(p) }, deps, back, { onChampion: back });
     } catch (e) { console.error('[three] story launch failed', e); message('Story in 3D failed: ' + String(e && e.message || e).slice(0, 120)); return null; }
   }
   if (scene === 'team' && isChampionId(champ)) {

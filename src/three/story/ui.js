@@ -77,9 +77,26 @@ const SYSTEM_SPEAKER_SVG = `<svg viewBox="0 0 36 36" width="52" height="52" fill
   <path d="M11.5 14L16 18L11.5 22M18 22H24.5" stroke="#39c2ff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>`;
 
+const BARISTA_SVG = `<svg viewBox="0 0 36 36" width="52" height="52" fill="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="bsst-bar-bg" x1="3" y1="3" x2="33" y2="33" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2c1d12"/><stop offset="100%" stop-color="#0d0a0c"/>
+    </linearGradient>
+    <linearGradient id="bsst-bar-cup" x1="9" y1="13" x2="25" y2="29" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff4db"/><stop offset="65%" stop-color="#e7cfa6"/><stop offset="100%" stop-color="#b9935f"/>
+    </linearGradient>
+  </defs>
+  <polygon points="18,2 32,9.5 32,26.5 18,34 4,26.5 4,9.5" fill="url(#bsst-bar-bg)" stroke="#ffb347" stroke-width="1.6"/>
+  <path d="M9.5 15H23.5V23.2C23.5 26 21.2 28.2 18.4 28.2H14.6C11.8 28.2 9.5 26 9.5 23.2V15Z" fill="url(#bsst-bar-cup)" stroke="#6e471c" stroke-width="1.2"/>
+  <path d="M23.5 17H26.2C27.8 17 29 18.2 29 19.8C29 21.4 27.8 22.6 26.2 22.6H23.5" stroke="#e7cfa6" stroke-width="2" stroke-linecap="round"/>
+  <rect x="10.8" y="16" width="11.4" height="2.4" rx="1" fill="#5e3214"/>
+  <path d="M13 12.2C13 10.4 14.6 10 14.6 8.2M17 12.2C17 10.4 18.6 10 18.6 8.2M21 12.2C21 10.4 22.6 10 22.6 8.2" stroke="#ffd27a" stroke-width="1.5" stroke-linecap="round"/>
+</svg>`;
+
 const SPEAKER = {
   duck: { svg: RUBBER_DUCK_SVG, name: 'RUBBER DUCK', border: '#ffd23f' },
   note: { svg: STICKY_NOTE_SVG, name: 'STICKY NOTE', border: '#ffe759' },
+  barista: { svg: BARISTA_SVG, name: 'BARISTA', border: '#ffb347' },
 };
 
 const BOSS_META = {
@@ -103,6 +120,13 @@ const BOSS_META = {
     color: '#ff3b3b',
     phase2Label: 'OVERTIME ENRAGE',
     phase2Color: '#ff2942',
+  },
+  boss_architect: {
+    name: 'THE ARCHITECT',
+    title: 'Microservices Overlord',
+    color: '#00d9ff',
+    phase2Label: 'CIRCULAR IMPORT',
+    phase2Color: '#22e8ff',
   },
 };
 
@@ -196,7 +220,7 @@ const CSS = `
 }
 `;
 
-export function createStoryUi({ source, floor, project, onAgain, onChampion, onMenu } = {}) {
+export function createStoryUi({ source, floor, project, nextFloor = null, onNextFloor = null, onAgain, onChampion, onMenu } = {}) {
   const styleEl = document.createElement('style');
   styleEl.id = 'bs3d-story-css';
   styleEl.textContent = CSS;
@@ -345,7 +369,11 @@ export function createStoryUi({ source, floor, project, onAgain, onChampion, onM
     while (n && n.until && now() > n.until) n = q.shift();
     if (!n) { cur = null; show('dlg', false); return; }
     const d = CHAMPIONS[n.who];
-    if (d) {
+    if (n.who === 'barista') {
+      el.por.innerHTML = BARISTA_SVG;
+      el.por.style.borderColor = '#ffb347';
+      setText('nm', d ? `${d.name.toUpperCase()} - ${d.title || 'Caffeine Ops'}` : 'BARISTA');
+    } else if (d) {
       el.por.innerHTML = champCrestSvg(n.who, 56);
       el.por.style.borderColor = d.color ? '#' + Number(d.color).toString(16).padStart(6, '0') : '#39c2ff';
       setText('nm', `${d.name.toUpperCase()} - ${d.title || ''}`);
@@ -507,6 +535,15 @@ export function createStoryUi({ source, floor, project, onAgain, onChampion, onM
         : `<span class="best-tag">BEST ${esc(fmtRunTime(rec.bestMs))}</span>`);
     const smashed = st.smashed ?? s.smashed ?? 0;
     const allies = st.allies ?? (s.allies && s.allies.length) ?? 0;
+    const canAdvance = !!(nextFloor && nextFloor.ready && typeof onNextFloor === 'function');
+    const nextLine = canAdvance
+      ? `Next: ${esc(nextFloor.name)} &middot; ${esc(nextFloor.sub || '')} (${esc(nextFloor.clock || '')})`
+      : (nextFloor
+        ? `Next: ${esc(nextFloor.name)} &middot; ${esc(nextFloor.sub || '')} (coming soon)`
+        : 'All playable floors cleared. More floors on the way.');
+    const nextBtnHtml = canAdvance
+      ? `<button type="button" style="--c:#00d9ff" data-b="next">${hudIconHtml('play', 14, '#00d9ff')}<span>NEXT FLOOR (${esc(nextFloor.name)})</span></button>`
+      : '';
     const d = document.createElement('div');
     d.className = 'clr';
     d.innerHTML = `<div class="box">
@@ -517,14 +554,17 @@ export function createStoryUi({ source, floor, project, onAgain, onChampion, onM
         <div class="stat-row"><span class="stat-lbl">${statIconHtml('haste', 16, '#39c2ff')}<span>Run time</span></span><span class="stat-val">${esc(fmtRunTime(st.ms))}${bestHtml}</span></div>
         <div class="stat-row"><span class="stat-lbl">${hudIconHtml('shield', 16, '#7ed957')}<span>Coworkers in party</span></span><span class="stat-val">${esc(allies)}</span></div>
       </div>
-      <div class="next-ln">Next: 1F &middot; Open Office (coming soon)</div>
+      <div class="next-ln">${nextLine}</div>
       <div class="btns">
+        ${nextBtnHtml}
         <button type="button" style="--c:#7ed957" data-b="again">${hudIconHtml('play', 14, '#7ed957')}<span>PLAY AGAIN</span></button>
         <button type="button" style="--c:#ffd23f" data-b="champ">${hudIconHtml('swap', 14, '#ffd23f')}<span>CHAMPION</span></button>
         <button type="button" style="--c:#39c2ff" data-b="menu">${hudIconHtml('door', 14, '#39c2ff')}<span>MENU</span></button>
       </div>
     </div>`;
     d.addEventListener('pointerdown', (e) => e.stopPropagation());
+    const nextBtn = d.querySelector('[data-b="next"]');
+    if (nextBtn) nextBtn.onclick = () => { sfx('uiClick'); onNextFloor && onNextFloor(); };
     d.querySelector('[data-b="again"]').onclick = () => { sfx('uiClick'); onAgain && onAgain(); };
     d.querySelector('[data-b="champ"]').onclick = () => { sfx('uiClick'); onChampion && onChampion(); };
     d.querySelector('[data-b="menu"]').onclick = () => { sfx('uiClick'); onMenu && onMenu(); };
@@ -621,10 +661,14 @@ export function createStoryUi({ source, floor, project, onAgain, onChampion, onM
     setHtml('clock', `${hudIconHtml('deadlineClock', 14, '#39c2ff')}<span>${esc(clockStr)}</span>`);
     setHtml('bugs', `${hudIconHtml('bug', 14, '#ff6b6b')}<span>${s.smashed}</span>`);
     if (s.keys && s.keys.size) {
-      const keyNames = [...s.keys].map((k) => String(k).toUpperCase()).join(', ');
-      setHtml('keys', `${hudIconHtml('unlock', 14, '#39c2ff')}<span>${esc(keyNames)} KEY</span>`);
+      const keyList = [...s.keys];
+      const keyNames = keyList.map((k) => String(k).toUpperCase()).join(', ');
+      const kCol = keyList.includes('red') ? '#ff4d6d' : (keyList.includes('gold') ? '#ffd23f' : '#39c2ff');
+      setHtml('keys', `${hudIconHtml('unlock', 14, kCol)}<span style="color:${kCol}">${esc(keyNames)} KEY</span>`);
+      el.keys.style.borderColor = kCol;
     } else {
       setHtml('keys', `${hudIconHtml('lock', 14, '#7f8db0')}<span>NO KEY</span>`);
+      el.keys.style.borderColor = '';
     }
 
     show('obj', !!objective.text);

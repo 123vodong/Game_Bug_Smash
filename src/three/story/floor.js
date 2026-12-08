@@ -10,6 +10,8 @@ import { S } from '../world/ground.js';
 import { FOUNTAIN_RADIUS } from '../../../shared/moba/rules.js';
 
 const TINT = { nest: 0xb04bff, infested: 0xff6a3a, keycard: 0x39c2ff, break: 0x7ed957 };
+const KEY_COLOR = { blue: 0x39c2ff, red: 0xff3b5c, gold: 0xffd23f };
+const KEY_SLAB_EMISSIVE = { blue: 0x0a1c3a, red: 0x3a0c18, gold: 0x382808 };
 const SIGN = {
   server: ['/dev/server_room', '[ NEST DETECTED ]', '#d9a8ff'],
   office: ['open_office.exe', '(infested)', '#ffb08a'],
@@ -18,6 +20,13 @@ const SIGN = {
   lobby: ['lobby/', '$ git init', '#9fb4d8'],
   break: ['break_room', 'heal + shop (P)', '#a8f08a'],
   manager: ['manager_office', '(meeting in progress)', '#9fb4d8'],
+  elevator: ['elevator_lobby/', '1F · 9:00 PM', '#9fb4d8'],
+  coffee: ['coffee_bar/', 'heal + shop (P)', '#a8f08a'],
+  design: ['design_studio/', 'wireframes + espresso', '#ffd27a'],
+  corridor: ['sprint_corridor', '--no-scope-creep', '#9fb4d8'],
+  cubicles: ['cubicle_maze/', '(infested)', '#ffb08a'],
+  qalab: ['qa_lab/', '[ NEST DETECTED ]', '#d9a8ff'],
+  warroom: ['war_room/', 'needs: red keycard', '#ff8fa3'],
 };
 
 function textTex(l1, l2, color, w = 512, h = 128) {
@@ -76,8 +85,11 @@ export function createFloor({ scene, floor } = {}) {
     c.set(hex);
     for (let i = 0; i < 6; i++) cArr.push(c.r, c.g, c.b);
   };
+  const keycardDoor = (floor.doors || []).find((d) => d && d.kind === 'keycard');
+  const floorKeyColor = (keycardDoor && KEY_COLOR[keycardDoor.key]) || TINT.keycard;
   for (const r of floor.rooms) {
-    const t = TINT[r.kind]; if (!t) continue;
+    const t = Number.isFinite(r.tint) ? r.tint : (r.kind === 'keycard' ? floorKeyColor : TINT[r.kind]);
+    if (!t) continue;
     const [x, y, w, h] = r.rect, x0 = x * S, z0 = y * S, x1 = (x + w) * S, z1 = (y + h) * S;
     pushQuad(pos, col, x0, z0, x1, z1, 0.02, t);
     const bw = 0.14;
@@ -105,7 +117,7 @@ export function createFloor({ scene, floor } = {}) {
   const rackLedMeta = [];
   const LED_PALETTE = [0x39e8ff, 0x5fe36a, 0xffb347, 0xff4d5e];
   for (const r of (floor.rooms || [])) {
-    if (r.id !== 'server' && r.id !== 'records' && r.id !== 'office' && r.kind !== 'nest') continue;
+    if (r.id !== 'server' && r.id !== 'records' && r.id !== 'office' && r.id !== 'warroom' && r.id !== 'qalab' && r.kind !== 'nest' && r.kind !== 'keycard') continue;
     const [rx, ry, rw, rh] = r.rect;
     const x0 = rx * S + 0.55, x1 = (rx + rw) * S - 0.55;
     const z0 = ry * S + 0.36;
@@ -148,7 +160,10 @@ export function createFloor({ scene, floor } = {}) {
   // ---- room signs (flat on the floor, readable from the camera side) ----
   const signGeo = keep(new THREE.PlaneGeometry(4.8, 1.2).rotateX(-Math.PI / 2));
   for (const r of floor.rooms) {
-    const s = SIGN[r.id]; if (!s) continue;
+    const s = (Array.isArray(r.sign) && r.sign.length >= 2)
+      ? [String(r.sign[0]), String(r.sign[1]), String(r.sign[2] || '#9fb4d8')]
+      : SIGN[r.id];
+    if (!s) continue;
     const tex = keep(textTex(s[0], s[1], s[2]));
     const m = keep(new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }));
     const mesh = new THREE.Mesh(signGeo, m);
@@ -220,10 +235,13 @@ export function createFloor({ scene, floor } = {}) {
       p.castShadow = true;
       g.add(p);
     }
+    const keyColor = KEY_COLOR[d.key] || KEY_COLOR.blue;
+    const keyEmissive = KEY_SLAB_EMISSIVE[d.key] || KEY_SLAB_EMISSIVE.blue;
     const e = {
       id: d.id,
       kind: d.kind,
       room: d.room || '',
+      keyColor,
       g,
       open: d.kind === 'lockin' || d.kind === 'auto' ? 1 : 0,
       want: d.kind === 'lockin' || d.kind === 'auto' ? 1 : 0,
@@ -244,7 +262,7 @@ export function createFloor({ scene, floor } = {}) {
       const lock = d.kind === 'lockin';
       const sm = keep(lock
         ? new THREE.MeshStandardMaterial({ color: 0x701818, emissive: 0xff2a2a, emissiveIntensity: 0.9, transparent: true, opacity: 0.8, roughness: 0.4 })
-        : new THREE.MeshStandardMaterial({ color: 0x39435a, emissive: 0x0a1c3a, roughness: 0.45, metalness: 0.5 }));
+        : new THREE.MeshStandardMaterial({ color: 0x39435a, emissive: keyEmissive, roughness: 0.45, metalness: 0.5 }));
       e.slab = new THREE.Mesh(keep(new THREE.BoxGeometry(len, 1.6, lock ? 0.16 : 0.34)), sm);
       e.slab.position.set(0, 0.8, 0);
       e.slab.castShadow = !lock;
@@ -285,11 +303,11 @@ export function createFloor({ scene, floor } = {}) {
           g.add(sill);
         }
       } else {
-        // Blue keycard reader on the left post; pulses while locked, turns green once open
-        e.keypad = new THREE.Mesh(keep(new THREE.BoxGeometry(0.2, 0.3, 0.12)), keep(new THREE.MeshBasicMaterial({ color: 0x39c2ff, toneMapped: false })));
+        // Keycard reader on the left post (blue/red/gold tinted); pulses while locked, turns green once open
+        e.keypad = new THREE.Mesh(keep(new THREE.BoxGeometry(0.2, 0.3, 0.12)), keep(new THREE.MeshBasicMaterial({ color: keyColor, toneMapped: false })));
         e.keypad.position.set(-(len / 2 + 0.05), 1.35, 0.26);
         g.add(e.keypad);
-        e.glow = keep(new THREE.MeshBasicMaterial({ color: 0x39c2ff, transparent: true, opacity: 0.3, depthWrite: false, toneMapped: false }));
+        e.glow = keep(new THREE.MeshBasicMaterial({ color: keyColor, transparent: true, opacity: 0.3, depthWrite: false, toneMapped: false }));
         e.padMesh = new THREE.Mesh(pad, e.glow);
         e.padMesh.scale.set(1.3, 1, 1.3);
         e.padMesh.position.set(0, 0.04, 1.4);
@@ -351,7 +369,7 @@ export function createFloor({ scene, floor } = {}) {
     const e = doors.get(id);
     if (!e) return;
     e.want = state === 'open' ? 1 : 0;
-    if (e.keypad) e.keypad.material.color.set(state === 'open' ? 0x7ed957 : 0x39c2ff);
+    if (e.keypad) e.keypad.material.color.set(state === 'open' ? 0x7ed957 : (e.keyColor || 0x39c2ff));
     if (e.kind === 'lockin' && e.room) {
       setRoomLocked(e.room, state !== 'open');
     }
@@ -384,7 +402,7 @@ export function createFloor({ scene, floor } = {}) {
       }
       if (e.glow) {
         e.glow.opacity = e.want ? 0.1 : 0.22 + 0.16 * Math.sin(t * 3.5);
-        e.glow.color.set(e.want ? 0x7ed957 : 0x39c2ff);
+        e.glow.color.set(e.want ? 0x7ed957 : (e.keyColor || 0x39c2ff));
       }
     }
 

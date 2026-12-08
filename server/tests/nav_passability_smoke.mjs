@@ -18,6 +18,7 @@ import { Attach } from '../game/moba/Attach.js';
 import { OfflineSim } from '../../src/entities/moba/OfflineSim.js';
 import { StorySim } from '../../src/story2/StorySim.js';
 import f1 from '../../src/story2/floors/f1.js';
+import f2 from '../../src/story2/floors/f2.js';
 
 function ptSegDist2(px, py, x1, y1, x2, y2) {
   const vx = x2 - x1, vy = y2 - y1, l2 = vx * vx + vy * vy;
@@ -427,4 +428,53 @@ for (const cid of corridorWalks) {
   assert.equal(story._objs.length, 0, 'StorySim._clearFloor must remove all placed objects');
 }
 
-console.log(`nav_passability_smoke: OK (minGap=${minGap.toFixed(1)}px, 50/50 gaps, ${aroundCornerChecks} around-corner checks, concaveSnags=${concaveSnags}/${concaveTotal}, Mover+OfflineSim+Attach+Barrier+Story2 verified)`);
+// ── Test 10: Story Mode 2.0 f2.js (1F Open Office) reachability & dynamic lock-in/red-keycard doors ──
+{
+  assert.equal(f2.id, 'f2', 'f2.id must be f2');
+  assert.equal(f2.rooms.length, 7, 'f2 must declare 7 rooms');
+  assert.equal(f2.exit?.guardRoom, 'warroom', 'f2.exit.guardRoom must be warroom');
+  for (const rm of f2.rooms) {
+    assert.ok(Array.isArray(rm.sign) && rm.sign.length === 3, `f2 room ${rm.id} must define sign:[l1,l2,col]`);
+  }
+  const f2Nav = createNav({ walls: f2.walls, w: f2.w, h: f2.h });
+  const centers = f2.rooms.map((rm) => ({ id: rm.id, x: rm.rect[0] + rm.rect[2] * 0.5, y: rm.rect[1] + rm.rect[3] * 0.5 }));
+  const corridor = centers.find((c) => c.id === 'corridor');
+  const qalab = centers.find((c) => c.id === 'qalab');
+  const warroom = centers.find((c) => c.id === 'warroom');
+  assert.ok(corridor && qalab && warroom, 'f2 must have corridor, qalab, and warroom');
+
+  assert.equal(f2Nav.isBlocked(f2.spawn.x, f2.spawn.y, CHAMP_RADIUS), false, 'f2 spawn must be walkable');
+  assert.equal(f2Nav.isBlocked(f2.breakRoom.x, f2.breakRoom.y, CHAMP_RADIUS), false, 'f2 breakRoom must be walkable');
+  assert.equal(f2Nav.isBlocked(f2.exit.x, f2.exit.y, CHAMP_RADIUS), false, 'f2 exit must be walkable');
+
+  for (const rm of centers) {
+    const p = f2Nav.findPath(corridor.x, corridor.y, rm.x, rm.y, CHAMP_RADIUS);
+    const end = p[p.length - 1];
+    assert.ok(Math.hypot(end.x - rm.x, end.y - rm.y) < 5, `f2 room ${rm.id} unreachable from corridor`);
+  }
+  const pExit = f2Nav.findPath(f2.spawn.x, f2.spawn.y, f2.exit.x, f2.exit.y, CHAMP_RADIUS);
+  const endExit = pExit[pExit.length - 1];
+  assert.ok(Math.hypot(endExit.x - f2.exit.x, endExit.y - f2.exit.y) < 5, 'f2 exit must be reachable from spawn when doors open');
+
+  const dQa = f2.doors.find((d) => d.id === 'd_qalab' && d.kind === 'lockin');
+  const dWar = f2.doors.find((d) => d.id === 'd_warroom' && d.kind === 'keycard' && d.key === 'red');
+  assert.ok(dQa && dWar, 'f2 must define lockin d_qalab and red keycard d_warroom');
+
+  // QA Lab lock-in seal & reopen
+  f2Nav.setDynamic(dQa.id, { kind: 'seg', x1: dQa.x1, y1: dQa.y1, x2: dQa.x2, y2: dQa.y2, w: 60 });
+  const qaClosed = f2Nav.findPath(corridor.x, corridor.y, qalab.x, qalab.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(qaClosed[qaClosed.length - 1].x - qalab.x, qaClosed[qaClosed.length - 1].y - qalab.y) > 200, 'Closed d_qalab must block route into QA Lab');
+  f2Nav.setDynamic(dQa.id, null);
+  const qaOpen = f2Nav.findPath(corridor.x, corridor.y, qalab.x, qalab.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(qaOpen[qaOpen.length - 1].x - qalab.x, qaOpen[qaOpen.length - 1].y - qalab.y) < 5, 'Reopened d_qalab must restore route into QA Lab');
+
+  // War Room red keycard seal & reopen
+  f2Nav.setDynamic(dWar.id, { kind: 'seg', x1: dWar.x1, y1: dWar.y1, x2: dWar.x2, y2: dWar.y2, w: 60 });
+  const warClosed = f2Nav.findPath(corridor.x, corridor.y, warroom.x, warroom.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(warClosed[warClosed.length - 1].x - warroom.x, warClosed[warClosed.length - 1].y - warroom.y) > 200, 'Locked d_warroom must block route into War Room');
+  f2Nav.setDynamic(dWar.id, null);
+  const warOpen = f2Nav.findPath(corridor.x, corridor.y, f2.exit.x, f2.exit.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(warOpen[warOpen.length - 1].x - f2.exit.x, warOpen[warOpen.length - 1].y - f2.exit.y) < 5, 'Unlocked d_warroom must restore route to Floor 2 exit');
+}
+
+console.log(`nav_passability_smoke: OK (minGap=${minGap.toFixed(1)}px, 50/50 gaps, ${aroundCornerChecks} around-corner checks, concaveSnags=${concaveSnags}/${concaveTotal}, Mover+OfflineSim+Attach+Barrier+Story2(F1+F2) verified)`);

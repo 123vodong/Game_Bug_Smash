@@ -15,6 +15,7 @@ import { OfflineSim } from '../entities/moba/OfflineSim.js';
 import * as B1 from '../entities/moba/OfflineBatch1.js';
 import * as B2 from '../entities/moba/OfflineBatch2.js';
 import * as R from '../../shared/moba/rules.js';
+import { ITEMS } from '../../shared/moba/items.js';
 import { CHAMPIONS, CHAMPION_IDS } from '../../shared/moba/champions.js';
 import { CHAMP_RADIUS, distToSeg } from '../../shared/moba/map.js';
 import { STORY_BUGS } from './bugs.js';
@@ -34,16 +35,26 @@ const toDropList = (drops) => (!drops ? [] : (Array.isArray(drops) ? drops : [dr
 const hasKeyDrop = (drops, key) => toDropList(drops).some((d) => d && d.kind === 'keycard' && (d.key || 'blue') === key);
 
 export class StorySim extends OfflineSim {
-  constructor({ floor, world, champ, name, emit, spells = null, hat = '' }) {
+  constructor({ floor, world, champ, name, emit, spells = null, hat = '', carryOver = null }) {
     super({ champ, name, emit, lobbyMs: 0, spells, hat, world });
     this.floor = floor;
     this.state.structures.clear();                 // no towers / cores on a story floor
     const me = this.state.champions.get(this.localId);
     me.x = floor.spawn.x; me.y = floor.spawn.y;
-    me.level = Math.max(1, Math.min(R.MAX_LEVEL, floor.startLevel || 1));
+    const prevLv = me.level;
+    const floorLv = Math.max(1, Math.min(R.MAX_LEVEL, floor.startLevel || 1));
+    const carryLv = carryOver && Number.isFinite(Number(carryOver.level)) ? Math.round(Number(carryOver.level)) : 0;
+    me.level = Math.max(1, Math.min(R.MAX_LEVEL, Math.max(floorLv, carryLv)));
     me.xp = R.XP_TABLE[me.level - 1];
+    me.skillPoints = (me.skillPoints || 0) + Math.max(0, me.level - prevLv);
+    if (carryOver && Array.isArray(carryOver.items)) {
+      const valid = carryOver.items.filter((id) => typeof id === 'string' && id && ITEMS[id] && !ITEMS[id].consumable).slice(0, R.INVENTORY_SLOTS);
+      me.items = Array.from({ length: R.INVENTORY_SLOTS }, (_, i) => valid[i] || '');
+    }
     this._recalc(me, true);
-    me.gold = Number.isFinite(floor.startGold) ? floor.startGold : R.START_GOLD;
+    const baseGold = Number.isFinite(floor.startGold) ? floor.startGold : R.START_GOLD;
+    const carryGold = carryOver && Number.isFinite(Number(carryOver.gold)) ? Math.max(0, Math.round(Number(carryOver.gold))) : 0;
+    me.gold = Math.max(baseGold, carryGold);
     this.story = {
       doors: floor.doors.map((d) => ({ ...d, state: d.kind === 'keycard' || d.kind === 'boss' ? 'locked' : 'open' })),
       pickups: floor.pickups.map((p, i) => ({ ...p, id: `pk${i}`, x: p.at.x, y: p.at.y, taken: false })),
@@ -120,8 +131,12 @@ export class StorySim extends OfflineSim {
       if (champ !== n.champ) this._who[n.champ] = champ;
       const name = champ === n.champ ? (n.name || CHAMPIONS[champ].name) : CHAMPIONS[champ].name;
       const c = this._addChamp(n.id, 'blue', champ, name || 'Coworker', true, CHAMPIONS[champ].lane);
+      const prevLv = c.level;
       c.x = n.at.x; c.y = n.at.y; c._npc = true; c.invulnerable = true; c.level = st.champions.get(this.localId).level;
-      c.xp = R.XP_TABLE[c.level - 1]; this._recalc(c, true);
+      c.xp = R.XP_TABLE[c.level - 1];
+      c.skillPoints = (c.skillPoints || 0) + Math.max(0, c.level - prevLv);
+      this._autoSpendSkills(c);
+      this._recalc(c, true);
     }
     st.champions.forEach((c) => this._spawnPet(c));
     this._say(f.script?.intro);
@@ -205,6 +220,13 @@ export class StorySim extends OfflineSim {
     const dealt = super._damage(target, raw, src, byPet, trueDmg, dmgType, meta);
     if (wasStory && dealt > 0) {
       if (target.alive && target._boss && src?.champ && !src._npc) target._aggro = target._aggro || src.id;
+      if (target.alive && target.kind === 'bug_heisen' && !target._phased && target.hp <= target.maxHp * 0.6) {
+        target._phased = true;
+        const a = Math.atan2(target.y - (src?.y ?? target.y), target.x - (src?.x ?? target.x)) + (Math.random() < 0.5 ? 1.25 : -1.25);
+        const q = this.nav.nearestFree(target.x + Math.cos(a) * 140, target.y + Math.sin(a) * 140, 22);
+        target.x = q.x; target.y = q.y; target._nav = null;
+        this.emit('fx', { k: 'circle', x: Math.round(q.x), y: Math.round(q.y), r: 52, delay: 0, color: 0x39e8ff });
+      }
       this.emit('story', {
         k: 'combatHit',
         id: target.id,
@@ -271,7 +293,7 @@ export class StorySim extends OfflineSim {
     const sp = u._spec;
     if (u._phase === 1 && u.hp <= u.maxHp * (sp.phase2Pct || 0.5)) {
       u._phase = 2;
-      const mul = u.kind === 'boss_deadline' ? 1.25 : 1.18;
+      const mul = u.kind === 'boss_deadline' ? 1.25 : (u.kind === 'boss_architect' ? 1.22 : 1.18);
       sp.speed = Math.round((sp.speed || 170) * mul);
       u.slowUntil = 0;
       u.slowPct = 0;
@@ -452,6 +474,87 @@ export class StorySim extends OfflineSim {
         len: 520, w: 110, delayMs: 850, dmg: 95, slowPct: 0.4, slowMs: 1200, color: 0xff9800,
       });
       u._castAt = this.t + (p2 ? 4000 : 4800);
+      return;
+    }
+
+    if (u.kind === 'boss_architect') {
+      const col = p2 ? 0x39e8ff : 0x39c2ff;
+      if (idx === 0) {
+        // DEPENDENCY GRAPH: intersecting directional laser beams (2 beams P1, 3-beam fan P2)
+        const baseAng = Math.atan2(target.y - u.y, target.x - u.x);
+        const angles = p2 ? [-0.62, 0, 0.62] : [0, 0.72];
+        angles.forEach((off, k) => {
+          const ang = baseAng + off;
+          const len = p2 ? 680 : (k === 0 ? 640 : 560);
+          this._queueBossTelegraph(u, {
+            ability: 'DEPENDENCY GRAPH',
+            shape: 'line',
+            x: u.x,
+            y: u.y,
+            tx: u.x + Math.cos(ang) * len,
+            ty: u.y + Math.sin(ang) * len,
+            len,
+            w: p2 ? 105 : 100,
+            delayMs: p2 ? 820 : (880 + k * 80),
+            dmg: p2 ? 125 : 110,
+            slowPct: 0.4,
+            slowMs: 1300,
+            stunMs: p2 ? 450 : 0,
+            color: col,
+          });
+        });
+        u._castAt = this.t + (p2 ? 3900 : 4800);
+        return;
+      }
+      // CIRCULAR IMPORT: outer donut ring + microservice Heisenbug adds (+ P2 inner collapse)
+      const close = dist(u, target) <= 250;
+      const cx = close ? u.x : target.x, cy = close ? u.y : target.y;
+      this._queueBossTelegraph(u, {
+        ability: 'CIRCULAR IMPORT',
+        shape: 'donut',
+        x: cx,
+        y: cy,
+        tx: cx,
+        ty: cy,
+        rInner: 145,
+        r: 300,
+        delayMs: 900,
+        dmg: p2 ? 130 : 115,
+        slowPct: 0.45,
+        slowMs: 1400,
+        color: col,
+      });
+      if (p2) {
+        this._timers.push([this.t + 420, () => {
+          if (!u.alive) return;
+          this._queueBossTelegraph(u, {
+            ability: 'CIRCULAR DEADLOCK',
+            shape: 'circle',
+            x: cx,
+            y: cy,
+            tx: cx,
+            ty: cy,
+            r: 170,
+            delayMs: 780,
+            dmg: 115,
+            stunMs: 500,
+            color: 0x39e8ff,
+          });
+        }]);
+      }
+      let aliveAdds = 0;
+      this.state.units.forEach((o) => { if (o.alive && o._from === u.id) aliveAdds++; });
+      const wantAdds = p2 ? 2 : 1;
+      const spawnN = Math.min(wantAdds, BOSS_ADD_CAP - aliveAdds);
+      for (let i = 0; i < spawnN; i++) {
+        const a = (Math.PI * 0.35) + i * Math.PI + (Math.random() - 0.5) * 0.5;
+        const q = this.nav.nearestFree(u.x + Math.cos(a) * 145, u.y + Math.sin(a) * 145, 22);
+        const id = this._addStoryUnit('bug_heisen', q.x, q.y, u._room, null);
+        const add = this.state.units.get(id);
+        add._from = u.id; add._aggro = target.id;
+        this.emit('fx', { k: 'circle', x: Math.round(q.x), y: Math.round(q.y), r: 65, delay: 0, color: col });
+      }
+      u._castAt = this.t + (p2 ? 4300 : 5100);
       return;
     }
 
@@ -778,9 +881,16 @@ export class StorySim extends OfflineSim {
         this._pickup(me, p);
       }
     }
-    // the stairs up (guarded by any boss in records)
+    // the stairs up (guarded by any boss in exit.guardRoom, defaulting to 'records' for f1)
     const ex = this.floor.exit;
-    if (ex && !me.dead && Math.hypot(me.x - ex.x, me.y - ex.y) <= ex.r && !this._bossAliveInRoom('records')) this._clearFloor();
+    const guardRoom = this._exitGuardRoom();
+    if (ex && !me.dead && Math.hypot(me.x - ex.x, me.y - ex.y) <= ex.r && (!guardRoom || !this._bossAliveInRoom(guardRoom))) this._clearFloor();
+  }
+
+  _exitGuardRoom() {
+    const ex = this.floor.exit;
+    if (ex && 'guardRoom' in ex) return ex.guardRoom || '';
+    return 'records';
   }
 
   _pickup(me, p) {
@@ -791,8 +901,10 @@ export class StorySim extends OfflineSim {
       me.gold += p.amount || 50;
       this.emit('gold', { n: p.amount || 50, x: Math.round(p.x), y: Math.round(p.y) });
     } else if (p.kind === 'keycard') {
-      this.story.keys.add(p.key || 'blue');
-      this.emit('announce', { title: `${String(p.key || 'blue').toUpperCase()} KEYCARD`, sub: 'Opens the matching door', color: '#39c2ff' });
+      const key = String(p.key || 'blue');
+      const keyCol = key === 'red' ? '#ff5e5e' : (key === 'gold' ? '#ffd23f' : '#39c2ff');
+      this.story.keys.add(key);
+      this.emit('announce', { title: `${key.toUpperCase()} KEYCARD`, sub: 'Opens the matching door', color: keyCol });
       this._say(this.floor.script?.keycard);
     } else if (p.kind === 'note' && p.text) {
       this._say([{ who: 'note', line: p.text }]);
@@ -814,7 +926,20 @@ export class StorySim extends OfflineSim {
     s.cleared = true;
     if (this._objs.length) this._objClearAll();
     this._say(this.floor.script?.cleared);
-    this.emit('story', { k: 'cleared', smashed: s.smashed, ms: this.t - s.startedAt, allies: s.allies.length });
+    const me = st.champions.get(this.localId);
+    const carryOver = me ? {
+      level: me.level,
+      gold: Math.round(me.gold || 0),
+      items: Array.from(me.items || []),
+    } : null;
+    this.emit('story', {
+      k: 'cleared',
+      floorId: this.floor.id,
+      smashed: s.smashed,
+      ms: this.t - s.startedAt,
+      allies: s.allies.length,
+      carryOver,
+    });
     st.phase = 'ended'; st.winner = 'blue';
   }
 
@@ -842,10 +967,13 @@ export class StorySim extends OfflineSim {
       break;
     }
     if (!keyDoorLocked) {
-      const exitBoss = [...st.units.values()].find((u) => u.alive && u._boss && u._room === 'records');
+      const guardRoom = this._exitGuardRoom();
+      const exitBoss = guardRoom
+        ? [...st.units.values()].find((u) => u.alive && u._boss && u._room === guardRoom)
+        : null;
       if (exitBoss) {
         const room = s.rooms.find((r) => r.id === exitBoss._room);
-        text = `Defeat ${exitBoss._spec?.name || 'THE DEADLINE'} in ${room?.name || 'Records Archive'}`;
+        text = `Defeat ${exitBoss._spec?.name || 'the boss'} in ${room?.name || 'the exit room'}`;
       }
     }
     const npc = [...st.champions.values()].find((c) => c._npc);

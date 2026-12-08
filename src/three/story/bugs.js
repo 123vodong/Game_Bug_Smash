@@ -20,21 +20,25 @@ const STEEL = 0x8b98ae;
 const COPPER = 0xb87344;
 const TINT = 0xdddddd;
 
-const BOSS_LOOKS = new Set(['boss_pm', 'boss_legacy', 'boss_deadline']);
+const BOSS_LOOKS = new Set(['boss_pm', 'boss_legacy', 'boss_deadline', 'boss_architect']);
 const BOSS_ACCENT = {
   boss_pm: 0xb084ff,
   boss_legacy: 0xff9800,
   boss_deadline: 0xff3b3b,
+  boss_architect: 0x00d9ff,
 };
 const BOSS_P2_TINT = {
   boss_pm: 0xe6d4ff,
   boss_legacy: 0xffe0b2,
   boss_deadline: 0xffc6c6,
+  boss_architect: 0xaef6ff,
 };
 const PICKUP_COLOR = {
   coffee: 0xe6a45c,
   gold: 0xffd23f,
   keycard: 0x39c2ff,
+  keycard_red: 0xff3b5c,
+  keycard_gold: 0xffd23f,
   note: 0xfff27a,
 };
 
@@ -97,10 +101,38 @@ function geos() {
     sp(0.035, 0.18, 0.06, 0.1, 0x6bd24a), sp(0.03, -0.2, 0.05, -0.12, 0x6bd24a),
   ]);
 
-  // Heisenbug: violet bug with a floating "?"
+  // Memory Leak (bug_memory): bloated leaking heap chassis with stacked DDR RAM modules & overflowing golden-lime blocks
+  const memory = bakeAO(merge([
+    ell(0.28, 1.12, 0.78, 1.18, 0, 0.22, 0, 0x3db854),
+    ell(0.18, 1.0, 0.85, 0.95, 0.14, 0.22, 0.16, 0x5be36c),
+    ell(0.16, 1.0, 0.85, 0.95, -0.14, 0.20, -0.14, 0x2c9442),
+    // Glowing corrupted heap blocks erupting out of the slime back
+    chamferBox(0.18, 0.16, 0.16, 0.0, 0.42, 0.02, 0x9bff5e, 0.02, 0, 0.75),
+    chamferBox(0.13, 0.12, 0.13, -0.15, 0.36, 0.12, 0xffd23f, 0.02, 0, -1.1, 0, 1.2),
+    chamferBox(0.12, 0.14, 0.12, 0.16, 0.38, -0.10, 0x45ff98, 0.02, 0, -1.2, 0, 2.8),
+    // Twin DDR RAM DIMM sticks jammed diagonally across its back with gold connector pins
+    paint(new THREE.BoxGeometry(0.42, 0.11, 0.035).rotateZ(0.24).translate(-0.04, 0.56, -0.06), 0x165e28),
+    paint(new THREE.BoxGeometry(0.38, 0.022, 0.040).rotateZ(0.24).translate(-0.04, 0.505, -0.06), 0xffd23f, 0, 0.9),
+    paint(new THREE.BoxGeometry(0.34, 0.09, 0.032).rotateY(0.55).rotateZ(-0.22).translate(0.08, 0.50, 0.08), 0x1a6f30),
+    // Wide unblinking OOM eyes + leaking droplets around skirt
+    sp(0.048, 0.09, 0.27, 0.30, 0xffffff, 0, 0.9),
+    sp(0.048, -0.09, 0.27, 0.30, 0xffffff, 0, 0.9),
+    sp(0.022, 0.09, 0.27, 0.34, INK),
+    sp(0.022, -0.09, 0.27, 0.34, INK),
+    sp(0.045, 0.26, 0.06, 0.14, 0x80ff66, 0, 0.6),
+    sp(0.040, -0.25, 0.05, -0.16, 0x80ff66, 0, 0.6),
+    sp(0.036, 0.05, 0.05, -0.28, 0xffd23f, 0, 0.8),
+  ]), 0, 0.68, 0.62);
+
+  // Heisenbug: quantum-shimmering violet bug with 14 Hz stepped phase-jitter fins & quantized "?" hologram
   const heis = merge([
-    ell(0.2, 1, 0.75, 1.25, 0, 0.22, 0, 0xa07bff), ell(0.09, 1, 0.8, 0.9, 0, 0.2, 0.3, 0x7a55e0), sp(0.04, 0.06, 0.27, 0.37, 0xffffff, 0, 1.2), sp(0.04, -0.06, 0.27, 0.37, 0xffffff, 0, 1.2),
-    paint(new THREE.TorusGeometry(0.06, 0.018, 6, 10, Math.PI * 1.5).translate(0, 0.62, 0), 0xffe9ff, 0, 1.4), sp(0.02, 0, 0.5, 0, 0xffe9ff, 0, 1.4),
+    ell(0.2, 1, 0.75, 1.25, 0, 0.22, 0, 0x9b72ff), ell(0.09, 1, 0.8, 0.9, 0, 0.2, 0.3, 0x734ce0),
+    sp(0.042, 0.06, 0.27, 0.37, 0xffffff, 0, 1.35), sp(0.042, -0.06, 0.27, 0.37, 0xffffff, 0, 1.35),
+    // Stepped 14 Hz quantum glitch shards (|sway| > 1.8) + 12 Hz quantized flicker (phase >= 10)
+    bx(0.08, 0.06, 0.22, 0.22, 0.30, -0.02, 0x22e8ff, 2.45, -1.35, 0, 11.5),
+    bx(0.08, 0.06, 0.22, -0.22, 0.30, 0.04, 0xe879f9, -2.45, -1.35, 0, 13.0),
+    paint(new THREE.TorusGeometry(0.065, 0.019, 6, 10, Math.PI * 1.5).translate(0, 0.64, 0), 0xffe9ff, 2.35, -1.5, 0, 12.0),
+    sp(0.024, 0, 0.51, 0, 0x22e8ff, 2.35, -1.5, 0, 12.0),
     ...legs6(0.14, 0.12, 0.28, 0x2a1d5a, 0.013),
   ]);
 
@@ -286,6 +318,77 @@ function geos() {
     oct(0.068, 0.85, 1.5, 0.85, -0.68, 1.22, 0, 0xff3b3b, 0, 1.75, -2.3),
   ]), 0, 1.48, 0.52);
 
+  // ---------------------------------------------------------------------------
+  // Boss 4: boss_architect — THE ARCHITECT (Microservices Overlord, Floor 2)
+  // Towering brushed-titanium server-core obelisk with cyan fiber-optic conduits,
+  // crystalline container heart, drafting-compass crown, and 6 orbiting color-coded
+  // microservice cubes (Auth, DB, Queue, Cache, Gateway, Mesh).
+  // ---------------------------------------------------------------------------
+  const microCubes = [];
+  const svcCols = [0x00e5ff, 0xffd23f, 0xb084ff, 0x50e88a, 0xff6b6b, 0x7ef6ff];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const outer = i % 2 === 0;
+    const rad = outer ? 0.72 : 0.52;
+    const cy = outer ? 0.92 : 1.24;
+    const spin = outer ? -2.1 : -3.1;
+    const cx = Math.cos(a) * rad;
+    const cz = Math.sin(a) * rad;
+    microCubes.push(
+      chamferBox(0.17, 0.17, 0.17, cx, cy, cz, 0x162235, 0.025, 0, 0.25, spin),
+      bx(0.185, 0.032, 0.185, cx, cy + 0.04, cz, svcCols[i], 0, 1.65, spin),
+      bx(0.04, 0.185, 0.04, cx, cy, cz, svcCols[i], 0, 1.2, spin),
+    );
+  }
+  const boss_architect = bakeAO(merge([
+    // Tiered octagonal server-rack hover plinth + electric cyan underglow
+    cyl(0.46, 0.54, 0.14, 0, 0.10, 0, 0x121b2b, 8),
+    torus(0.49, 0.026, 0, 0.17, 0, 0x00d9ff, 6, 20, Math.PI / 2, 0, 0, 0, 1.4),
+    // Twin monolithic server-blade pylons framing the hollow crystalline core
+    chamferBox(0.24, 1.12, 0.34, -0.26, 0.76, 0, 0x1c273b, 0.04),
+    chamferBox(0.24, 1.12, 0.34, 0.26, 0.76, 0, 0x1c273b, 0.04),
+    // Vertical glowing cyan fiber-optic bus traces on all 4 pylon corners
+    bx(0.036, 1.04, 0.036, -0.37, 0.76, 0.15, 0x00e5ff, 0, 1.45),
+    bx(0.036, 1.04, 0.036, 0.37, 0.76, 0.15, 0x00e5ff, 0, 1.45),
+    bx(0.036, 1.04, 0.036, -0.37, 0.76, -0.15, 0x00b4d8, 0, 1.15),
+    bx(0.036, 1.04, 0.036, 0.37, 0.76, -0.15, 0x00b4d8, 0, 1.15),
+    // Horizontal server rack LED status slits along both pylons
+    ...[0.42, 0.62, 0.82, 1.02].map((ly, idx) => merge([
+      bx(0.14, 0.024, 0.04, -0.26, ly, 0.17, idx % 2 === 0 ? 0x00e5ff : 0xffd23f, 0, -1.4, 0, idx * 1.4),
+      bx(0.14, 0.024, 0.04, 0.26, ly, 0.17, idx % 2 === 0 ? 0x50e88a : 0x00e5ff, 0, -1.4, 0, idx * 1.4 + 0.8),
+    ])),
+    // Floating crystalline Container Orchestrator core heart spinning between pylons
+    oct(0.21, 0.92, 1.38, 0.92, 0, 0.76, 0, 0x22e8ff, 0, 1.85, -1.6),
+    torus(0.26, 0.022, 0, 0.76, 0, 0x7ef6ff, 6, 18, Math.PI / 2, 0, 0, 0, 1.5, -2.5),
+    // Armored Architect drafting-compass crown & forward cyan scanner visor
+    chamferBox(0.76, 0.18, 0.38, 0, 1.38, 0, 0x23324a, 0.04),
+    bx(0.54, 0.065, 0.06, 0, 1.38, 0.19, 0x00f0ff, 0, 1.75),
+    cone(0.26, 0.34, 0, 1.64, 0, 0x1a263a, 4, 0, Math.PI / 4, 0),
+    oct(0.095, 0.9, 1.5, 0.9, 0, 1.86, 0, 0x5ef8ff, 0, 1.9, -2.8),
+    // Orbital dependency rings + 6 orbiting microservice cubes
+    torus(0.72, 0.018, 0, 0.92, 0, 0x00d9ff, 6, 24, Math.PI / 2, 0, 0, 0, 1.15, -2.1),
+    torus(0.52, 0.015, 0, 1.24, 0, 0xb084ff, 6, 20, Math.PI / 2, 0, 0, 0, 1.1, -3.1),
+    ...microCubes,
+  ]), 0, 1.92, 0.54);
+
+  // Dedicated Phase 2 Overdrive satellite ring for boss_architect (flares electric cyan & spins rapidly)
+  const p2Nodes = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const rad = 0.96;
+    const cx = Math.cos(a) * rad;
+    const cz = Math.sin(a) * rad;
+    p2Nodes.push(
+      chamferBox(0.14, 0.14, 0.14, cx, 1.06 + (i % 2 ? 0.16 : -0.14), cz, 0x00f0ff, 0.02, 0, 1.9),
+      oct(0.08, 1.0, 1.4, 1.0, cx, 1.06 + (i % 2 ? 0.30 : -0.28), cz, 0xffffff, 0, 2.0),
+    );
+  }
+  const architect_p2 = merge([
+    torus(0.96, 0.024, 0, 1.06, 0, 0x22e8ff, 6, 28, Math.PI / 2, 0.18, 0, 0, 1.85),
+    torus(0.84, 0.018, 0, 0.62, 0, 0x7ef6ff, 6, 24, Math.PI / 2, -0.16, 0, 0, 1.6),
+    ...p2Nodes,
+  ]);
+
   // Squash splat left behind: flat green goo + black X (cleaned up after ~1.4 s)
   const splat = merge([
     ell(0.3, 1, 0.1, 1, 0, 0.02, 0, 0x3b8f2b), ell(0.14, 1, 0.1, 1, 0.26, 0.02, 0.1, 0x3b8f2b), ell(0.1, 1, 0.1, 1, -0.24, 0.02, -0.14, 0x3b8f2b),
@@ -293,8 +396,8 @@ function geos() {
   ]);
 
   return {
-    nul, lady, beetle, legacy, race, leak, heis, nest, splat,
-    boss_pm, boss_legacy, boss_deadline,
+    nul, lady, beetle, legacy, race, leak, memory, heis, nest, splat,
+    boss_pm, boss_legacy, boss_deadline, boss_architect, architect_p2,
   };
 }
 
@@ -304,19 +407,21 @@ function lookOf(kind) {
   if (k === 'boss_pm') return 'boss_pm';
   if (k === 'boss_legacy') return 'boss_legacy';
   if (k === 'boss_deadline') return 'boss_deadline';
+  if (k === 'boss_architect') return 'boss_architect';
   if (k === 'nest') return 'nest';
   if (/lady/.test(k)) return 'lady';
   if (/legacy/.test(k)) return 'legacy';
   if (/beetle/.test(k)) return 'beetle';
   if (/race/.test(k)) return 'race';
+  if (/mem/.test(k)) return 'memory';
   if (/leak/.test(k)) return 'leak';
   if (/heis/.test(k)) return 'heis';
   return 'nul';
 }
 
 const SCALE = {
-  nul: 1.25, lady: 1.2, beetle: 1.55, legacy: 1.8, race: 1.3, leak: 1.25, heis: 1.3, nest: 1.25,
-  boss_pm: 1.75, boss_legacy: 1.95, boss_deadline: 1.85,
+  nul: 1.25, lady: 1.2, beetle: 1.55, legacy: 1.8, race: 1.3, leak: 1.25, memory: 1.38, heis: 1.3, nest: 1.25,
+  boss_pm: 1.75, boss_legacy: 1.95, boss_deadline: 1.85, boss_architect: 1.92,
 };
 
 // =============================================================================
@@ -766,7 +871,7 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
     if (disposed) return;
     if (!active) { clearBossAura(bossId); return; }
     const col = BOSS_ACCENT[look] || 0xff9800;
-    const rad = look === 'boss_legacy' ? 1.85 : (look === 'boss_deadline' ? 1.75 : 1.55);
+    const rad = look === 'boss_legacy' || look === 'boss_architect' ? 1.85 : (look === 'boss_deadline' ? 1.75 : 1.55);
     const a = acquireBossAura(bossId, col, rad);
     if (a) {
       a.group.position.set(wx, 0, wz);
@@ -1165,16 +1270,22 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
         spawnDeathRing(m.x, m.y, { unitId: m.id, color: BOSS_ACCENT[m.kind] || 0xffd23f, isBoss: true, fromEvent: true });
         break;
       case 'pickup': {
-        let px = m.x, py = m.y;
-        if (!Number.isFinite(px) || !Number.isFinite(py)) {
+        let px = m.x, py = m.y, pkKey = m.key || '';
+        if (!Number.isFinite(px) || !Number.isFinite(py) || (m.kind === 'keycard' && !pkKey)) {
           const arr = source.sim && source.sim.story && source.sim.story.pickups;
           if (arr) {
             for (let i = 0; i < arr.length; i++) {
-              if (arr[i].id === m.id) { px = arr[i].x; py = arr[i].y; break; }
+              if (arr[i].id === m.id) {
+                if (!Number.isFinite(px)) px = arr[i].x;
+                if (!Number.isFinite(py)) py = arr[i].y;
+                if (!pkKey && arr[i].key) pkKey = arr[i].key;
+                break;
+              }
             }
           }
         }
-        if (Number.isFinite(px) && Number.isFinite(py)) spawnPickupBurst(px, py, m.kind);
+        const pkVis = m.kind === 'keycard' && (pkKey === 'red' || pkKey === 'gold') ? `keycard_${pkKey}` : m.kind;
+        if (Number.isFinite(px) && Number.isFinite(py)) spawnPickupBurst(px, py, pkVis);
         break;
       }
       default:
@@ -1365,11 +1476,14 @@ export function createBugs({ scene, source, vfx = null } = {}) {
     legacy: new Batch(scene, g.legacy, std(), 20),
     race: new Batch(scene, g.race, std(), 40),
     leak: new Batch(scene, g.leak, std(), 40),
+    memory: new Batch(scene, g.memory, std({ roughness: 0.55, emissive: 0x0c2410 }), 40),
     heis: new Batch(scene, g.heis, std(), 20),
     nest: new Batch(scene, g.nest, std({ roughness: 0.8 }), 8),
     boss_pm: new Batch(scene, g.boss_pm, std({ roughness: 0.44, metalness: 0.34, emissive: 0x160a28 }), 4),
     boss_legacy: new Batch(scene, g.boss_legacy, std({ roughness: 0.48, metalness: 0.44, emissive: 0x221000 }), 4),
     boss_deadline: new Batch(scene, g.boss_deadline, std({ roughness: 0.36, metalness: 0.46, emissive: 0x26060a }), 4),
+    boss_architect: new Batch(scene, g.boss_architect, std({ roughness: 0.34, metalness: 0.52, emissive: 0x062030 }), 4),
+    architect_p2: new Batch(scene, g.architect_p2, std({ roughness: 0.22, metalness: 0.55, emissive: 0x0088b8 }), 4, { shadow: false }),
     splat: new Batch(scene, g.splat, std(), 32, { shadow: false }),
     ghost: new Batch(scene, g.race, ghostMat, 80, { shadow: false }),
     ghostH: new Batch(scene, g.heis, ghostMat, 40, { shadow: false }),
@@ -1484,6 +1598,9 @@ export function createBugs({ scene, source, vfx = null } = {}) {
         if (look === 'boss_deadline') {
           py = 0.06 + Math.sin(t * 3.0 + e.ph) * 0.055; // ominous monolith hover
           top = 1.55 * sc + 0.32;
+        } else if (look === 'boss_architect') {
+          py = 0.08 + Math.sin(t * (isPhase2 ? 4.4 : 2.6) + e.ph) * 0.065; // levitating server-core obelisk
+          top = 1.66 * sc + 0.34;
         } else if (look === 'boss_pm') {
           py = moving ? Math.abs(Math.sin(e.ph * 0.85)) * 0.06 : Math.sin(t * 2.4 + e.ph) * 0.02;
           top = 1.50 * sc + 0.30;
@@ -1492,6 +1609,10 @@ export function createBugs({ scene, source, vfx = null } = {}) {
           top = 0.92 * sc + 0.35;
         }
         B[look].add(px, py, pz, e.yaw, sc, sc, sc, bossTint, bossFlash);
+        if (look === 'boss_architect' && e.p2Mix > 0.05) {
+          const p2Sc = sc * (0.94 + 0.14 * e.p2Mix);
+          B.architect_p2.add(px, py, pz, e.yaw + t * 4.6, p2Sc, p2Sc, p2Sc, 0x9ef8ff, Math.min(1, fl + 0.35 * e.p2Mix));
+        }
         if (vfxRef) vfxRef.syncBossPhase2(id, look, px, pz, isPhase2);
         if (!window.__three?.hud?.hideChampBars) {
           _hpOpts.maxHp = u.maxHp;
@@ -1501,15 +1622,17 @@ export function createBugs({ scene, source, vfx = null } = {}) {
         return;
       }
 
-      if (look === 'leak') sc *= (1 + Math.min(0.5, e.age * 0.03)) * (1 + 0.08 * Math.sin(e.ph * 0.7));
+      if (look === 'leak' || look === 'memory') sc *= (1 + Math.min(0.55, e.age * 0.032)) * (1 + 0.08 * Math.sin(e.ph * 0.75));
       if (look === 'race') {
         const f = (t * 2.7 + e.ph) % 1;
         if (f < 0.93) B.race.add(px, py, pz, e.yaw, sc, sc, sc, TINT, fl);
         const o = 0.22 + 0.12 * Math.sin(t * 9 + e.ph);
         B.ghost.add(px + Math.cos(e.yaw) * o, py, pz - Math.sin(e.yaw) * o, e.yaw, sc, sc, sc, 0x9ffcf0, 0);
       } else if (look === 'heis') {
-        if (Math.sin(t * 1.8 + e.ph) > -0.2) B.heis.add(px, py + 0.04, pz, e.yaw, sc, sc, sc, TINT, fl);
-        else B.ghostH.add(px, py + 0.04, pz, e.yaw, sc, sc, sc, 0xd8c8ff, 0);
+        const phaseWave = Math.sin(t * 2.2 + e.ph);
+        const jit = Math.sin(t * 11 + e.ph) * 0.22;
+        if (phaseWave > -0.25) B.heis.add(px, py + 0.04, pz, e.yaw, sc, sc, sc, TINT, fl);
+        if (phaseWave < 0.35) B.ghostH.add(px + jit, py + 0.05, pz - jit * 0.6, e.yaw, sc, sc, sc, 0x9ef8ff, 0);
       } else {
         B[look].add(px, py, pz, e.yaw, sc, sc, sc, TINT, fl);
       }

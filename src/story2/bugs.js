@@ -11,9 +11,11 @@ import { registerUnitKinds } from '../entities/moba/looks.js';
 export const STORY_BUGS = {
   bug_null:    { sprite: 'bug-null',    name: 'Null Bug',       hp: 260,  dmg: 12, atkMs: 1300, range: 90,  speed: 220, aggro: 430, leash: 950,  gold: 12,  xp: 38,  size: 42 },
   bug_ladybug: { sprite: 'bug-ladybug', name: 'Ladybug',        hp: 200,  dmg: 10, atkMs: 1100, range: 80,  speed: 270, aggro: 470, leash: 950,  gold: 10,  xp: 32,  size: 40 },
-  bug_beetle:  { sprite: 'bug-beetle',  name: 'Legacy Beetle',  hp: 620,  dmg: 22, atkMs: 1500, range: 95,  speed: 185, aggro: 400, leash: 900,  gold: 30,  xp: 75,  size: 54 },
-  bug_race:    { sprite: 'bug-race',    name: 'Race Condition', hp: 380,  dmg: 24, atkMs: 1250, range: 330, speed: 240, aggro: 520, leash: 1000, gold: 26,  xp: 62,  size: 46 },
-  nest:        { sprite: 'story-nest',  name: 'Bug Nest',       hp: 2400, dmg: 0,  atkMs: 1e9,  range: 0,   speed: 0,   aggro: 1100, leash: 0,   gold: 120, xp: 260, size: 92, external: true },
+  bug_beetle:  { sprite: 'bug-beetle',       name: 'Legacy Beetle',  hp: 620,  dmg: 22, atkMs: 1500, range: 95,  speed: 185, aggro: 400, leash: 900,  gold: 30,  xp: 75,  size: 54 },
+  bug_race:    { sprite: 'bug-race',         name: 'Race Condition', hp: 380,  dmg: 24, atkMs: 1250, range: 330, speed: 240, aggro: 520, leash: 1000, gold: 26,  xp: 62,  size: 46 },
+  bug_memory:  { sprite: 'story-bug-memory', name: 'Memory Leak',    hp: 560,  dmg: 26, atkMs: 1450, range: 105, speed: 175, aggro: 440, leash: 950,  gold: 32,  xp: 82,  size: 56, color: 0x5fe36a, external: true },
+  bug_heisen:  { sprite: 'story-bug-heisen', name: 'Heisenbug',      hp: 340,  dmg: 28, atkMs: 1150, range: 310, speed: 275, aggro: 540, leash: 1050, gold: 30,  xp: 76,  size: 46, color: 0x39e8ff, external: true },
+  nest:        { sprite: 'story-nest',       name: 'Bug Nest',       hp: 2400, dmg: 0,  atkMs: 1e9,  range: 0,   speed: 0,   aggro: 1100, leash: 0,   gold: 120, xp: 260, size: 92, external: true },
   boss_pm: {
     sprite: 'story-boss-pm', name: 'Product Manager', title: 'Scope Creep Overlord',
     hp: 1600, dmg: 26, atkMs: 1250, range: 310, speed: 175, aggro: 620, leash: 1200,
@@ -31,6 +33,12 @@ export const STORY_BUGS = {
     hp: 2600, dmg: 42, atkMs: 1200, range: 240, speed: 190, aggro: 680, leash: 1300,
     gold: 320, xp: 500, size: 92, boss: true, phase2Pct: 0.5,
     phase2Label: 'OVERTIME ENRAGE', phase2Color: 0xff3b3b, color: 0xff3b3b, external: true,
+  },
+  boss_architect: {
+    sprite: 'story-boss-architect', name: 'THE ARCHITECT', title: 'Microservices Overlord',
+    hp: 3200, dmg: 46, atkMs: 1200, range: 270, speed: 185, aggro: 700, leash: 1350,
+    gold: 380, xp: 620, size: 96, boss: true, phase2Pct: 0.5,
+    phase2Label: 'DISTRIBUTED OVERDRIVE', phase2Color: 0x39e8ff, color: 0x39c2ff, external: true,
   },
 };
 
@@ -170,5 +178,99 @@ export function ensureStoryTextures(scene) {
     // Crimson core eyes below dial
     ctx.fillStyle = '#ff3b3b';
     ctx.fillRect(cx - 14, 92, 28, 6);
+  });
+
+  // Memory Leak: bloated green-sludge RAM chip bug dripping glowing heap blocks.
+  makeCanvas(scene, 'story-bug-memory', 96, 128, (ctx, W, H) => {
+    const cx = W / 2, base = H - 16;
+    ctx.fillStyle = 'rgba(95,227,106,0.28)';
+    ctx.beginPath(); ctx.ellipse(cx, base - 2, 34, 10, 0, 0, Math.PI * 2); ctx.fill();
+    // Leaking heap puddles
+    ctx.fillStyle = '#3fb950';
+    for (const [x, y, rx, ry] of [[26, base - 4, 10, 4], [70, base - 3, 12, 4], [48, base + 2, 16, 5]]) {
+      ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    // Bloated carapace
+    const grd = ctx.createRadialGradient(cx, 66, 8, cx, 72, 36);
+    grd.addColorStop(0, '#7ed957'); grd.addColorStop(1, '#1a4222');
+    ctx.fillStyle = grd;
+    ctx.beginPath(); ctx.ellipse(cx, 72, 32, 34, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#a8f08a'; ctx.lineWidth = 2.5; ctx.stroke();
+    // Embedded RAM pins + overflow bar
+    ctx.fillStyle = '#0d1f14'; ctx.fillRect(28, 56, 40, 22);
+    ctx.strokeStyle = '#5fe36a'; ctx.lineWidth = 2; ctx.strokeRect(28, 56, 40, 22);
+    ctx.fillStyle = '#ffd23f'; ctx.fillRect(32, 62, 26, 5);
+    ctx.fillStyle = '#ff5e5e'; ctx.fillRect(58, 62, 6, 5);
+    ctx.fillStyle = '#a8f08a'; ctx.font = 'bold 9px Consolas, monospace'; ctx.textAlign = 'center';
+    ctx.fillText('OOM!', cx, 75);
+    // Glowing eyes
+    ctx.fillStyle = '#ffd23f';
+    ctx.beginPath(); ctx.arc(cx - 10, 44, 4, 0, Math.PI * 2); ctx.arc(cx + 10, 44, 4, 0, Math.PI * 2); ctx.fill();
+  });
+
+  // Heisenbug: translucent glitching quantum bug with offset cyan/magenta ghost silhouettes.
+  makeCanvas(scene, 'story-bug-heisen', 96, 128, (ctx, W, H) => {
+    const cx = W / 2, base = H - 16;
+    ctx.fillStyle = 'rgba(57,232,255,0.22)';
+    ctx.beginPath(); ctx.ellipse(cx, base - 2, 28, 9, 0, 0, Math.PI * 2); ctx.fill();
+    // Magenta + Cyan phase-shifted ghosts
+    ctx.globalAlpha = 0.45;
+    ctx.fillStyle = '#ff4de1';
+    ctx.beginPath(); ctx.ellipse(cx - 8, 68, 22, 28, -0.1, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#39e8ff';
+    ctx.beginPath(); ctx.ellipse(cx + 8, 64, 22, 28, 0.1, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 1;
+    // Core shell
+    const grd = ctx.createLinearGradient(cx, 32, cx, 98);
+    grd.addColorStop(0, '#1e3c5c'); grd.addColorStop(1, '#0b1628');
+    ctx.fillStyle = grd;
+    ctx.beginPath(); ctx.ellipse(cx, 66, 22, 28, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#39e8ff'; ctx.lineWidth = 2.4; ctx.stroke();
+    // Quantum '?' visor + glitch scanlines
+    ctx.fillStyle = '#39e8ff'; ctx.font = 'bold 24px Consolas, monospace'; ctx.textAlign = 'center';
+    ctx.fillText('?', cx, 74);
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillRect(cx - 26, 52, 52, 2);
+    ctx.fillRect(cx - 22, 80, 44, 2);
+  });
+
+  // THE ARCHITECT: towering cyan-cobalt server obelisk ringed by orbiting microservice cubes.
+  makeCanvas(scene, 'story-boss-architect', 96, 128, (ctx, W, H) => {
+    const cx = W / 2, base = H - 12;
+    ctx.fillStyle = 'rgba(57,232,255,0.26)';
+    ctx.beginPath(); ctx.ellipse(cx, base - 4, 40, 12, 0, 0, Math.PI * 2); ctx.fill();
+    // Dependency edges to orbiting microservice cubes
+    const nodes = [[14, 34], [W - 14, 34], [12, 82], [W - 12, 82]];
+    ctx.strokeStyle = '#39e8ff'; ctx.lineWidth = 1.6; ctx.setLineDash([4, 3]);
+    for (const [nx, ny] of nodes) {
+      ctx.beginPath(); ctx.moveTo(cx, 56); ctx.lineTo(nx, ny); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    // Central obelisk monolith
+    const grd = ctx.createLinearGradient(cx, 12, cx, base - 8);
+    grd.addColorStop(0, '#18446b'); grd.addColorStop(1, '#081426');
+    ctx.fillStyle = grd;
+    ctx.beginPath();
+    ctx.moveTo(cx, 10); ctx.lineTo(cx + 22, 28); ctx.lineTo(cx + 26, base - 10);
+    ctx.lineTo(cx - 26, base - 10); ctx.lineTo(cx - 22, 28); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#39e8ff'; ctx.lineWidth = 2.8; ctx.stroke();
+    // Central hexagonal reactor core
+    ctx.fillStyle = '#071b2e';
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 - Math.PI / 2;
+      const px = cx + Math.cos(a) * 14, py = 56 + Math.sin(a) * 14;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 2.2; ctx.stroke();
+    ctx.fillStyle = '#39e8ff';
+    ctx.beginPath(); ctx.arc(cx, 56, 6, 0, Math.PI * 2); ctx.fill();
+    // Orbiting microservice cubes
+    for (const [nx, ny] of nodes) {
+      ctx.fillStyle = '#122b49'; ctx.fillRect(nx - 7, ny - 7, 14, 14);
+      ctx.strokeStyle = '#39e8ff'; ctx.lineWidth = 2; ctx.strokeRect(nx - 7, ny - 7, 14, 14);
+      ctx.fillStyle = '#ffd23f'; ctx.fillRect(nx - 2, ny - 2, 4, 4);
+    }
   });
 }

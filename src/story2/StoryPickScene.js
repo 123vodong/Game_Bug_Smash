@@ -55,7 +55,8 @@ export default class StoryPickScene extends Phaser.Scene {
     AudioManager.setMuted?.(SaveManager.isMuted());
     const save = SaveManager.getStory2();
     this._save = save;
-    this._floor = nextStoryFloor(save.floors);
+    const reqFloor = this._data.floor ? STORY_FLOORS.find((f) => f.id === this._data.floor && f.ready) : null;
+    this._floor = reqFloor || nextStoryFloor(save.floors);
     const want = [this._data.champ, save.champ, SaveManager.getTeamChamp(), STORY_DEFAULT_CHAMP].find((id) => isChampionId(id));
     this._sel = want || ORDER[0];
     this._inspect = null;
@@ -69,11 +70,12 @@ export default class StoryPickScene extends Phaser.Scene {
     this._dyn = null;
     this._detailFor = null;
     this._drawHelp();
+    this._floorCardC = null;
     this._drawFloorCard();
     this._buildSpells();
     this._startBtn = makeButton(this, {
       x: COL_R.x + COL_R.w / 2, y: 650, w: COL_R.w, h: 92, radius: 16, primary: true,
-      label: `▶ START FLOOR ${this._floor.n}`, sub: ' ', fontSize: 26, color: NEON.green,   // sub = "as <champion>" (_refresh)
+      label: `START FLOOR ${this._floor.n}`, sub: ' ', fontSize: 26, color: NEON.green,   // sub = "as <champion>" (_refresh)
       onClick: () => this._start(),
     });
     this._refresh();
@@ -114,15 +116,15 @@ export default class StoryPickScene extends Phaser.Scene {
   }
 
   _drawHeader() {
-    const t = this.add.text(36, 34, '📖 STORY MODE', {
+    const t = this.add.text(36, 34, 'STORY MODE', {
       fontFamily: FONT_TITLE, fontSize: 30, color: '#ffd23f', stroke: '#000000', strokeThickness: 5,
     }).setOrigin(0, 0.5);
     t.x -= glow(t, NEON.yellow, 12);
-    this.add.text(40, 70, 'NIGHT SHIFT · pick any champion, every one of them is playable', {
+    this.add.text(40, 70, 'NIGHT SHIFT \u00b7 pick any champion and ready floor', {
       fontFamily: FONT_MONO, fontSize: 14, color: '#b7c7da', stroke: '#000000', strokeThickness: 3,
     }).setOrigin(0, 0.5);
     makeButton(this, {
-      x: this.W - 112, y: 46, w: 176, h: 46, radius: 12, label: '◀ MENU', fontSize: 16, color: NEON.blue,
+      x: this.W - 112, y: 46, w: 176, h: 46, radius: 12, label: '< MENU', fontSize: 16, color: NEON.blue,
       onClick: () => this._back(),
     });
   }
@@ -133,26 +135,39 @@ export default class StoryPickScene extends Phaser.Scene {
     drawPanel(g, B.x, B.y, B.w, B.h, { color: 0x7ec8ff, radius: 14, halo: 0.05 });
     this.add.text(B.x + 16, B.y + 16, 'HOW TO PLAY', { fontFamily: FONT_TITLE, fontSize: 11, color: '#7ec8ff' }).setOrigin(0, 0.5);
     this.add.text(B.x + 16, B.y + 32, [
-      '🖱 right-click: move / attack · Q W E R: skills · D F: spells · T: talk to people',
-      '☕ break room: heals, P opens the shop, B (recall) takes you back there',
-      '🎯 Story rule: skills that only hit champions in 5v5 also hit bugs and nests here',
+      '[RMB] move / attack \u00b7 Q W E R: skills \u00b7 D F: spells \u00b7 T: talk to coworkers',
+      '[BASE] break room / coffee bar heals \u00b7 P opens shop \u00b7 B recalls to base',
+      '[RULE] champion-only skills in 5v5 also hit bugs, nests, and floor bosses here',
     ].join('\n'), { fontFamily: FONT_MONO, fontSize: 12, color: '#cfe3f5', lineSpacing: 3 });
   }
 
+  _selectFloor(fl) {
+    if (!fl || !fl.ready || this._leaving || this._floor?.id === fl.id) return;
+    AudioManager.uiClick?.();
+    this._floor = fl;
+    this._drawFloorCard();
+    this._startBtn?.setLabel?.(`START FLOOR ${this._floor.n}`);
+  }
+
   _drawFloorCard() {
+    if (this._floorCardC) { this._floorCardC.destroy(); this._floorCardC = null; }
     const x = COL_R.x, w = COL_R.w, y = FLOOR.y, h = FLOOR.h;
     const f = this._floor;
+    const c = this.add.container(0, 0);
+    this._floorCardC = c;
     const g = this.add.graphics();
     drawPanel(g, x, y, w, h, { color: NEON.yellow, radius: 16, halo: 0.08 });
-    this.add.text(x + 18, y + 20, "TONIGHT'S FLOOR", { fontFamily: FONT_TITLE, fontSize: 11, color: '#ffd23f' }).setOrigin(0, 0.5);
-    const name = this.add.text(x + 18, y + 48, `FLOOR ${f.n} · ${f.name.toUpperCase()}`, {
+    c.add(g);
+    c.add(this.add.text(x + 18, y + 20, "TONIGHT'S FLOOR (CLICK READY FLOOR)", { fontFamily: FONT_TITLE, fontSize: 11, color: '#ffd23f' }).setOrigin(0, 0.5));
+    const name = this.add.text(x + 18, y + 48, `FLOOR ${f.n} \u00b7 ${f.name.toUpperCase()}`, {
       fontFamily: FONT_TITLE, fontSize: 22, color: '#ffffff', stroke: '#000000', strokeThickness: 4,
     }).setOrigin(0, 0.5);
     name.x -= glow(name, NEON.yellow, 8);
-    this.add.text(x + 18, y + 74, `${f.sub} · ${f.clock}`, { fontFamily: FONT_MONO, fontSize: 13, color: '#ffcf8a' }).setOrigin(0, 0.5);
-    this.add.text(x + 18, y + 90, f.pitch || '', {
+    c.add(name);
+    c.add(this.add.text(x + 18, y + 74, `${f.sub} \u00b7 ${f.clock}`, { fontFamily: FONT_MONO, fontSize: 13, color: '#ffcf8a' }).setOrigin(0, 0.5));
+    c.add(this.add.text(x + 18, y + 90, f.pitch || '', {
       fontFamily: FONT_MONO, fontSize: 12, color: '#cfe3f5', lineSpacing: 2, wordWrap: { width: w - 36, useAdvancedWrap: true },
-    });
+    }));
     // the ladder: 5 floors, bottom to top = 8 PM to midnight
     const top = y + 140, rowH = 28;
     STORY_FLOORS.slice().reverse().forEach((fl, k) => {
@@ -162,18 +177,24 @@ export default class StoryPickScene extends Phaser.Scene {
       const rg = this.add.graphics();
       rg.fillStyle(cur ? 0x2a2108 : 0x0b1322, cur ? 0.95 : 0.8); fillRR(rg, x + 14, ry, w - 28, rowH - 4, 7);
       if (cur) { rg.lineStyle(2, NEON.yellow, 1); strokeRR(rg, x + 14, ry, w - 28, rowH - 4, 7); }
+      c.add(rg);
       const col = !fl.ready ? '#55657d' : (cur ? '#ffd23f' : (done ? '#7ed957' : '#cfe3f5'));
-      this.add.text(x + 26, ry + (rowH - 4) / 2, `${fl.n}  ${fl.name} · ${fl.sub}`, {
+      c.add(this.add.text(x + 26, ry + (rowH - 4) / 2, `${fl.n}  ${fl.name} \u00b7 ${fl.sub}`, {
         fontFamily: FONT_TITLE, fontSize: 12, color: col,
-      }).setOrigin(0, 0.5);
-      const tag = !fl.ready ? `${fl.clock} · soon` : (done ? `✓ best ${fmtRunTime(rec.bestMs)}` : fl.clock);
-      this.add.text(x + w - 26, ry + (rowH - 4) / 2, tag, { fontFamily: FONT_MONO, fontSize: 11, color: col }).setOrigin(1, 0.5);
+      }).setOrigin(0, 0.5));
+      const tag = !fl.ready ? `${fl.clock} \u00b7 soon` : (done ? `OK ${fmtRunTime(rec.bestMs)}` : fl.clock);
+      c.add(this.add.text(x + w - 26, ry + (rowH - 4) / 2, tag, { fontFamily: FONT_MONO, fontSize: 11, color: col }).setOrigin(1, 0.5));
+      if (fl.ready) {
+        const hit = this.add.rectangle(x + w / 2, ry + (rowH - 4) / 2, w - 28, rowH - 4, 0xffffff, 0).setInteractive({ useHandCursor: true });
+        hit.on('pointerup', () => this._selectFloor(fl));
+        c.add(hit);
+      }
     });
     const rec = this._save.floors[f.id];
     const line = rec?.clears > 0
-      ? `✓ cleared ${rec.clears}× · best ${fmtRunTime(rec.bestMs)}${CHAMPIONS[rec.champ] ? ` with ${CHAMPIONS[rec.champ].name}` : ''}`
-      : 'First visit · about 10–15 minutes';
-    this.add.text(x + 18, y + h - 18, line, { fontFamily: FONT_MONO, fontSize: 11, color: rec?.clears > 0 ? '#7ed957' : '#8fa8c0' }).setOrigin(0, 0.5);
+      ? `CLEARED ${rec.clears}x \u00b7 best ${fmtRunTime(rec.bestMs)}${CHAMPIONS[rec.champ] ? ` with ${CHAMPIONS[rec.champ].name}` : ''}`
+      : 'First visit \u00b7 about 10-15 minutes';
+    c.add(this.add.text(x + 18, y + h - 18, line, { fontFamily: FONT_MONO, fontSize: 11, color: rec?.clears > 0 ? '#7ed957' : '#8fa8c0' }).setOrigin(0, 0.5));
   }
 
   // ───────────────────────── champion grid ─────────────────────────
@@ -280,12 +301,12 @@ export default class StoryPickScene extends Phaser.Scene {
     tag(c.role.toUpperCase(), col);
     tag((LANE_LABEL[c.lane] || c.lane).replace(' LANE', ''), 0x9fb3c8);
     tag(c.ranged ? 'RANGED' : 'MELEE', 0xcfe3f5);
-    add(this.add.text(tx + 2, D.y + 116, '★'.repeat(dif) + '☆'.repeat(3 - dif), {
-      fontFamily: 'Arial, sans-serif', fontSize: 11, color: '#ffd23f',
+    add(this.add.text(tx + 2, D.y + 116, `DIF ${dif}/3`, {
+      fontFamily: FONT_MONO, fontSize: 10, color: '#ffd23f',
     }).setOrigin(0, 0.5));
     const b = c.base || {};
-    add(this.add.text(D.x + 16, D.y + 136, `❤ ${b.hp}  ⚔ ${b.ad}  🛡 ${b.armor}  🎯 ${b.range}  👟 ${b.ms}`, {
-      fontFamily: FONT_MONO, fontSize: 11, color: '#cfe3f5', padding: { y: 2 },
+    add(this.add.text(D.x + 16, D.y + 136, `HP ${b.hp}  AD ${b.ad}  ARM ${b.armor}  RNG ${b.range}  MS ${b.ms}`, {
+      fontFamily: FONT_MONO, fontSize: 10, color: '#cfe3f5', padding: { y: 2 },
     }));
     add(this.add.text(D.x + 16, D.y + 160, [c.blurb, ...mechanicHints(c).slice(0, 1)].filter(Boolean).join('\n'), {
       fontFamily: FONT_MONO, fontSize: 11, color: '#9fb3c8', lineSpacing: 2,
@@ -307,10 +328,10 @@ export default class StoryPickScene extends Phaser.Scene {
         fontFamily: FONT_TITLE, fontSize: 13, color: '#ffffff', stroke: '#000000', strokeThickness: 3,
       }).setOrigin(0.5));
       add(this.add.text(sx + 21, y + 45, `${s.cd}s`, { fontFamily: FONT_MONO, fontSize: 9, color: '#c3cfe0' }).setOrigin(0.5));
-      add(this.add.text(sx + 44, y + 13, `${s.icon || '✨'} ${s.name}`, {
+      add(this.add.text(sx + 44, y + 13, s.name, {
         fontFamily: FONT_TITLE, fontSize: 12, color: '#ffffff', padding: { y: 2 },
       }).setOrigin(0, 0.5));
-      const meta = `${SKILL_TYPE_LABEL[s.type] || String(s.type || '').toUpperCase()} · 💧${s.mana}${slot === 'r' ? ' · ULT' : ''}`;
+      const meta = `${SKILL_TYPE_LABEL[s.type] || String(s.type || '').toUpperCase()} \u00b7 ${s.mana} MP${slot === 'r' ? ' \u00b7 ULT' : ''}`;
       add(this.add.text(sx + sw - 8, y + 13, meta, { fontFamily: FONT_MONO, fontSize: 9, color: hex(sc), padding: { y: 2 } }).setOrigin(1, 0.5));
       add(this.add.text(sx + 44, y + 24, tText(`skill.${c.id}.${slot}`, s.desc || ''), {
         fontFamily: FONT_MONO, fontSize: 11, color: '#cfe3f5', wordWrap: { width: sw - 54, useAdvancedWrap: true }, fixedHeight: 30,
@@ -361,7 +382,7 @@ export default class StoryPickScene extends Phaser.Scene {
     this._spellSlots = [0, 1].map((i) => {
       const sw = (w - 44) / 2, sx = x + 16 + i * (sw + 12), sy = y + 34, sh = 54;
       const sg = this.add.graphics();
-      const icon = this.add.text(sx + 28, sy + sh / 2, '', { fontSize: 24, padding: { y: 4 } }).setOrigin(0.5);
+      const icon = this.add.text(sx + 28, sy + sh / 2, '', { fontFamily: FONT_TITLE, fontSize: 12, color: '#7ec8ff', padding: { y: 2 } }).setOrigin(0.5);
       const key = this.add.text(sx + sw - 8, sy + 8, i ? 'F' : 'D', { fontFamily: FONT_TITLE, fontSize: 11, color: '#ffd23f' }).setOrigin(1, 0);
       const name = this.add.text(sx + 52, sy + 18, '', { fontFamily: FONT_TITLE, fontSize: 13, color: '#ffffff' }).setOrigin(0, 0.5);
       const desc = this.add.text(sx + 52, sy + 36, '', { fontFamily: FONT_MONO, fontSize: 9, color: '#9fb3c8', wordWrap: { width: sw - 60, useAdvancedWrap: true }, fixedHeight: 22 }).setOrigin(0, 0.5);
@@ -382,9 +403,9 @@ export default class StoryPickScene extends Phaser.Scene {
       s.sg.clear();
       s.sg.fillStyle(s.hover ? 0x13203a : 0x0b1322, 0.96); fillRR(s.sg, s.sx, s.sy, s.sw, s.sh, 10);
       s.sg.lineStyle(s.hover ? 2.5 : 1.5, col, s.hover ? 1 : 0.6); strokeRR(s.sg, s.sx, s.sy, s.sw, s.sh, 10);
-      s.icon.setText(sp?.icon || '?');
-      s.name.setText(sp?.name || '');
       const spId = this._spells[s.i];
+      s.icon.setText(String(spId || '?').slice(0, 3).toUpperCase());
+      s.name.setText(sp?.name || '');
       s.desc.setText(tText(`spell.${spId}`, SPELL_SHORT[spId] || sp?.desc || ''));
     }
   }

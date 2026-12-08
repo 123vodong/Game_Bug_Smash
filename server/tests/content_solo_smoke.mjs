@@ -50,8 +50,10 @@ import { TeamRoom } from '../rooms/TeamRoom.js';
 import { OfflineSim } from '../../src/entities/moba/OfflineSim.js';
 import { makeWorld } from '../../src/entities/moba/world.js';
 import { STORY_BUGS } from '../../src/story2/bugs.js';
+import { STORY_FLOORS, nextStoryFloor, nextStoryFloorAfter } from '../../src/story2/catalog.js';
 import { StorySim } from '../../src/story2/StorySim.js';
 import F1 from '../../src/story2/floors/f1.js';
+import F2 from '../../src/story2/floors/f2.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
@@ -436,13 +438,18 @@ try {
   // 4. 3D Story Mode 2.0 Multi-Phase Bosses & Zero-Emoji Hygiene
   // =========================================================================
   {
-    // Verify 3 boss definitions in STORY_BUGS
-    for (const kind of ['boss_pm', 'boss_legacy', 'boss_deadline']) {
+    // Verify 4 boss definitions + Floor 2 bestiary in STORY_BUGS
+    for (const kind of ['boss_pm', 'boss_legacy', 'boss_deadline', 'boss_architect']) {
       const def = STORY_BUGS[kind];
       assert.ok(def && def.boss === true, `STORY_BUGS.${kind} has boss: true`);
       assert.equal(def.phase2Pct, 0.5, `STORY_BUGS.${kind}.phase2Pct === 0.5`);
       assert.ok(def.phase2Label && def.phase2Color, `STORY_BUGS.${kind} defines phase2Label and phase2Color`);
     }
+    assert.ok(STORY_BUGS.bug_memory && STORY_BUGS.bug_heisen, 'STORY_BUGS defines bug_memory and bug_heisen');
+    assert.equal(STORY_FLOORS.find((f) => f.id === 'f2')?.ready, true, 'catalog marks f2 as ready');
+    assert.equal(nextStoryFloorAfter('f1'), 'f2', 'nextStoryFloorAfter(f1) === f2');
+    assert.equal(nextStoryFloorAfter('f2'), null, 'nextStoryFloorAfter(f2) === null');
+    assert.equal(nextStoryFloor({ f1: { clears: 1 } }).id, 'f2', 'nextStoryFloor advances to f2 after clearing f1');
     assert.equal(F1.nests?.[0]?.spawnsBoss?.kind, 'boss_legacy', 'F1 server nest spawns boss_legacy');
     assert.equal(F1.nests?.[0]?.spawnsBoss?.drops?.key, 'blue', 'F1 boss_legacy drops blue keycard');
     assert.ok(F1.bosses?.some((b) => b.kind === 'boss_pm' && b.room === 'office'), 'F1 defines boss_pm in office');
@@ -512,8 +519,104 @@ try {
       'boss_legacy drops the blue keycard pickup',
     );
 
-    // Zero raw Unicode emojis across all Spec D 3D Story, Hunt, Emote, Shop & VFX files
+    // Floor 2 (f2): carryOver stats/items, QA Lab Red Keycard drop, War Room guardRoom, boss_architect P1/P2 & cleared floorId
+    const f2Events = [];
+    const f2World = makeWorld({
+      id: F2.id, w: F2.w, h: F2.h, bushes: F2.bushes, doors: F2.doors || [],
+      fountain: { blue: F2.breakRoom },
+      walls: F2.walls.map((w, i) => ({ ...w, id: w.id || `${F2.id}_w${i}` })),
+    });
+    const f2Sim = new StorySim({
+      floor: F2,
+      world: f2World,
+      champ: 'dev',
+      name: 'Intern',
+      carryOver: { level: 6, gold: 1850, items: ['rgb_keyboard', 'chair', 'coffee', 'invalid_item'] },
+      emit: (type, m) => f2Events.push({ type, m }),
+    });
+    f2Sim.receive('hello');
+    f2Sim.update(50);
+
+    const me2 = f2Sim.state.champions.get(f2Sim.localId);
+    assert.equal(me2.level, 6, 'F2 StorySim honors carryOver level');
+    assert.equal(me2.gold, 1850, 'F2 StorySim honors carryOver gold');
+    assert.equal(me2.skillPoints, 3, 'F2 StorySim grants carried-over skill points above base Lv3');
+    assert.equal(me2.items[0], 'rgb_keyboard', 'F2 StorySim carries valid core item');
+    assert.equal(me2.items[1], 'chair', 'F2 StorySim carries second valid item');
+    assert.equal(me2.items[2], '', 'F2 StorySim ignores consumables & invalid item ids in carryOver');
+
+    // QA Lab nest -> drops red keycard -> unlocks d_warroom with red banner
+    const qaNest = [...f2Sim.state.units.values()].find((u) => u.alive && u.kind === 'nest' && u._room === 'qalab');
+    assert.ok(qaNest, 'F2 QA Lab nest exists');
+    f2Sim._kill(qaNest, me2);
+    const redKey = f2Sim.story.pickups.find((p) => !p.taken && p.kind === 'keycard' && p.key === 'red');
+    assert.ok(redKey, 'Destroying QA Lab nest drops red keycard');
+    me2.x = redKey.x; me2.y = redKey.y;
+    advance(50); f2Sim.update(50);
+    assert.equal(f2Sim.story.keys.has('red'), true, 'Player picks up red keycard');
+    assert.ok(
+      f2Events.some((e) => e.type === 'announce' && e.m?.title === 'RED KEYCARD' && e.m?.color === '#ff5e5e'),
+      'Red keycard pickup emits crimson announce banner',
+    );
+    const warDoor = f2Sim.story.doors.find((d) => d.id === 'd_warroom');
+    assert.equal(warDoor.state, 'locked', 'd_warroom starts locked');
+    me2.x = (warDoor.x1 + warDoor.x2) / 2; me2.y = warDoor.y1 + 120;
+    advance(50); f2Sim.update(50);
+    assert.equal(warDoor.state, 'open', 'Red keycard opens d_warroom');
+
+    // Exit guarded by boss_architect in warroom
+    const archBoss = [...f2Sim.state.units.values()].find((u) => u.alive && u.kind === 'boss_architect' && u._room === 'warroom');
+    assert.ok(archBoss, 'F2 spawns boss_architect in warroom');
+    me2.x = F2.exit.x; me2.y = F2.exit.y;
+    advance(50); f2Sim.update(50);
+    assert.equal(f2Sim.story.cleared, false, 'Exit stays guarded while boss_architect lives in warroom');
+
+    // Engage boss_architect -> P1 DEPENDENCY GRAPH -> P2 DISTRIBUTED OVERDRIVE + CIRCULAR IMPORT + adds
+    me2.x = archBoss.x; me2.y = archBoss.y + 190;
+    me2.hp = 9999; me2.maxHp = 9999;
+    let sawArchGraph = false, sawArchSlam = false;
+    for (let i = 0; i < 140; i++) {
+      advance(50);
+      f2Sim.update(50);
+      if (f2Events.some((e) => e.type === 'story' && e.m?.k === 'bossTelegraph' && e.m?.kind === 'boss_architect' && e.m?.ability === 'DEPENDENCY GRAPH')) sawArchGraph = true;
+      if (f2Events.some((e) => e.type === 'story' && e.m?.k === 'bossSlam' && e.m?.kind === 'boss_architect')) { sawArchSlam = true; break; }
+    }
+    assert.equal(sawArchGraph, true, 'boss_architect casts DEPENDENCY GRAPH telegraph');
+    assert.equal(sawArchSlam, true, 'boss_architect detonates DEPENDENCY GRAPH bossSlam');
+
+    archBoss.hp = Math.floor(archBoss.maxHp * 0.4);
+    let sawArchP2 = false, sawArchCircular = false;
+    for (let i = 0; i < 200; i++) {
+      advance(50);
+      f2Sim.update(50);
+      if (f2Events.some((e) => e.type === 'story' && e.m?.k === 'bossPhase' && e.m?.kind === 'boss_architect' && e.m?.phase === 2)) sawArchP2 = true;
+      if (f2Events.some((e) => e.type === 'story' && e.m?.k === 'bossTelegraph' && e.m?.kind === 'boss_architect' && e.m?.ability === 'CIRCULAR IMPORT')) sawArchCircular = true;
+      if (sawArchP2 && sawArchCircular) break;
+    }
+    assert.equal(sawArchP2, true, 'boss_architect transitions to Phase 2 below 50% HP');
+    assert.equal(sawArchCircular, true, 'boss_architect casts CIRCULAR IMPORT donut');
+    assert.ok(
+      [...f2Sim.state.units.values()].some((u) => u.alive && u.kind === 'bug_heisen' && u._from === archBoss.id),
+      'boss_architect CIRCULAR IMPORT spawns bug_heisen microservice adds',
+    );
+
+    // Kill boss_architect -> clear Floor 2 -> assert cleared event includes floorId: 'f2' & carryOver
+    f2Sim._kill(archBoss, me2);
+    assert.ok(f2Events.some((e) => e.type === 'story' && e.m?.k === 'bossDown' && e.m?.kind === 'boss_architect'), 'killing boss_architect emits bossDown');
+    me2.x = F2.exit.x; me2.y = F2.exit.y;
+    advance(50); f2Sim.update(50);
+    assert.equal(f2Sim.story.cleared, true, 'F2 clears once boss_architect is defeated and player reaches exit');
+    const f2Cleared = f2Events.find((e) => e.type === 'story' && e.m?.k === 'cleared');
+    assert.ok(f2Cleared && f2Cleared.m.floorId === 'f2' && f2Cleared.m.carryOver?.level === 6, 'F2 cleared event emits floorId and carryOver');
+
+    // Zero raw Unicode emojis across all Spec D + Story Floor 2 files
     const cleanFiles = [
+      'src/story2/floors/f2.js',
+      'src/story2/catalog.js',
+      'src/story2/bugs.js',
+      'src/story2/StorySim.js',
+      'src/story2/StoryWorldScene.js',
+      'src/story2/StoryPickScene.js',
       'src/three/story/ui.js',
       'src/three/story/launch.js',
       'src/three/story/bugs.js',
