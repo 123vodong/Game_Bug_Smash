@@ -7,7 +7,7 @@
 //   _makeMap   → FloorMap (rooms, furniture, doors, stairs)
 //   _startWorld → StorySim (OfflineSim + doors, nests, keycards, NPCs who join, objectives)
 // On top: a dialogue box (Rubber Duck + champions), the objective tracker in the HUD top bar,
-// pickups, "💬 TALK" prompts (T or click) and a floor-cleared panel. Registered at runtime by
+// pickups, "[TALK]" prompts (T or click) and a floor-cleared panel. Registered at runtime by
 // src/story2/launch.js, so none of this loads for 5v5.
 import TeamModeScene from '../scenes/TeamModeScene.js';
 import { CHAMPIONS } from '../../shared/moba/champions.js';
@@ -17,17 +17,22 @@ import { makeWorld } from '../entities/moba/world.js';
 import { drawChampionPortrait } from '../entities/moba/looks.js';
 import { depthAt } from '../entities/moba/mobaGfx.js';
 import { FloorMap } from './FloorMap.js';
-import { fmtRunTime } from './catalog.js';
+import { STORY_FLOORS, nextStoryFloorAfter, fmtRunTime } from './catalog.js';
 import { StorySim } from './StorySim.js';
 import { ensureStoryTextures } from './bugs.js';
 import F1 from './floors/f1.js';
+import F2 from './floors/f2.js';
+import F3 from './floors/f3.js';
+import F4 from './floors/f4.js';
+import F5 from './floors/f5.js';
 
-export const FLOORS = { f1: F1 };
+export const FLOORS = { f1: F1, f2: F2, f3: F3, f4: F4, f5: F5 };
 const UI_DEPTH = 57;
 const TYPE_MS = 22, HOLD_MS = 2300;
-const PICKUP_ICON = { coffee: '☕', gold: '💰', keycard: '🔑', note: '📝' };
+const PICKUP_TAG = { coffee: 'CAF', gold: '+G', keycard: 'KEY', note: 'DOC' };
 const PICKUP_GLOW = { coffee: 0xc8864a, gold: 0xffd23f, keycard: 0x39c2ff, note: 0xffffff };
-const SPEAKER = { duck: { icon: '🦆', name: 'RUBBER DUCK' }, note: { icon: '📝', name: 'NOTE' } };
+const KEY_GLOW = { blue: 0x39c2ff, red: 0xff5e5e, gold: 0xffd23f, purple: 0xc084fc, cyan: 0x00f5d4 };
+const SPEAKER = { duck: { icon: 'DUCK', name: 'RUBBER DUCK' }, note: { icon: 'NOTE', name: 'NOTE' } };
 
 export default class StoryWorldScene extends TeamModeScene {
   constructor() { super('StoryWorldScene'); }
@@ -52,11 +57,12 @@ export default class StoryWorldScene extends TeamModeScene {
     this._sim = new StorySim({
       floor: f, world: this.world, champ: this.myChamp, name: this.playerName, spells: this.mySpells,
       hat: SaveManager.getHat?.() || '',
+      carryOver: this._data?.carryOver || null,
       emit: (type, m) => { if (!this._shuttingDown) this._onMsg(type, m ?? {}); },
     });
     this.localId = this._sim.localId;
     this._sim.receive('hello');
-    this.hud.setStatus(`📖 STORY MODE · ${f.clock}`, '#ffd23f');
+    this.hud.setStatus(`STORY MODE \u00b7 ${f.clock} \u00b7 ${f.name}`, '#ffd23f');
     this._coach = null; this._shopAssist = false; this._shopAssistAt = 0;   // no 5v5 lane tips here
     this._buildStoryUi();
     return true;
@@ -92,7 +98,7 @@ export default class StoryWorldScene extends TeamModeScene {
     this._ended = true;
     this.shop?.close?.(); this.info?.close?.(); this.scoreboard?.hide?.(); this._sbOpen = false;
     this.hud.closeModal();
-    this.hud.banner({ title: '🪜 FLOOR CLEARED', sub: this._floorDef.name, color: '#ffd23f', big: true });
+    this.hud.banner({ title: 'FLOOR CLEARED', sub: this._floorDef.name, color: '#ffd23f', big: true });
     AudioManager.victory?.();
     this.time.delayedCall(2600, () => { if (!this._shuttingDown) this._showClearedPanel(); });
   }
@@ -105,12 +111,12 @@ export default class StoryWorldScene extends TeamModeScene {
     // dialogue box (screen-pinned)
     const c = this.add.container(W / 2, 540).setScrollFactor(0).setDepth(UI_DEPTH + 1).setVisible(false);
     const bg = this.add.rectangle(0, 0, 760, 112, 0x070b16, 1).setStrokeStyle(3, 0xffd23f, 0.9);
-    const emoji = this.add.text(-326, 0, '', { fontSize: 54 }).setOrigin(0.5);
+    const emoji = this.add.text(-326, 0, '', { fontFamily: 'Consolas, monospace', fontSize: 18, fontStyle: 'bold', color: '#ffd23f' }).setOrigin(0.5);
     const name = this.add.text(-268, -40, '', { fontFamily: 'Arial Black, sans-serif', fontSize: 15, color: '#ffd23f', stroke: '#000', strokeThickness: 3 });
     const text = this.add.text(-268, -16, '', {
       fontFamily: 'Consolas, monospace', fontSize: 16, color: '#eef3ff', lineSpacing: 3, wordWrap: { width: 610, useAdvancedWrap: true },
     });
-    const hint = this.add.text(366, 46, 'click / T ▸', { fontFamily: 'Consolas, monospace', fontSize: 11, color: '#7f8db0' }).setOrigin(1, 1);
+    const hint = this.add.text(366, 46, 'click / T >', { fontFamily: 'Consolas, monospace', fontSize: 11, color: '#7f8db0' }).setOrigin(1, 1);
     const hit = this.add.rectangle(0, 0, 760, 112, 0xffffff, 0).setInteractive({ useHandCursor: true });
     hit.on('pointerdown', (p, x, y, ev) => { ev?.stopPropagation?.(); this._skipSay(); });
     c.add([bg, emoji, name, text, hint, hit]);
@@ -170,10 +176,10 @@ export default class StoryWorldScene extends TeamModeScene {
     const champ = CHAMPIONS[n.who] ? n.who : null;
     if (champ) {
       try { d.portrait = drawChampionPortrait(this, champ, -326, 0, 80); d.c.addAt(d.portrait, 1); } catch (_) { d.portrait = null; }
-      d.emoji.setText(d.portrait ? '' : CHAMPIONS[champ].emoji);
-      d.name.setText(`${CHAMPIONS[champ].name.toUpperCase()} · ${CHAMPIONS[champ].title}`);
+      d.emoji.setText(d.portrait ? '' : String(CHAMPIONS[champ].name || champ).slice(0, 4).toUpperCase());
+      d.name.setText(`${CHAMPIONS[champ].name.toUpperCase()} \u00b7 ${CHAMPIONS[champ].title}`);
     } else {
-      const sp = SPEAKER[n.who] || { icon: '💬', name: '' };
+      const sp = SPEAKER[n.who] || { icon: 'MSG', name: '' };
       d.emoji.setText(sp.icon); d.name.setText(sp.name);
     }
     d.text.setText('');
@@ -216,7 +222,7 @@ export default class StoryWorldScene extends TeamModeScene {
     const base = (this._floorDef.clock || '8:00 PM').match(/^(\d+):(\d+)\s*(AM|PM)$/i);
     const clk = base ? `${base[1]}:${String((Number(base[2]) + mins) % 60).padStart(2, '0')} ${base[3].toUpperCase()}` : this._floorDef.clock;
     if (h.clock && h.clock.text !== clk) h.clock.setText(clk);
-    const left = `🐞 ${s.smashed}`, right = s.keys.size ? `${[...s.keys].map(() => '🔑').join('')}` : '🔒';
+    const left = `BUGS ${s.smashed}`, right = s.keys.size ? `KEYS: ${[...s.keys].map((k) => String(k).toUpperCase()).join(',')}` : 'LOCKED';
     if (h.blueK && h.blueK.text !== left) h.blueK.setText(left);
     if (h.redK && h.redK.text !== right) h.redK.setText(right);
     const obj = this._objective?.text || '', opt = this._objective?.optional || '';
@@ -226,8 +232,13 @@ export default class StoryWorldScene extends TeamModeScene {
     for (const p of s.pickups) {
       let v = this._pickupViews.get(p.id);
       if (!p.taken && !v) {
-        const glow = this.add.circle(p.x, p.y, 34, PICKUP_GLOW[p.kind] ?? 0xffffff, 0.22).setDepth(depthAt(p.y) - 0.1);
-        const icon = this.add.text(p.x, p.y - 18, PICKUP_ICON[p.kind] || '❔', { fontSize: p.kind === 'keycard' ? 46 : 38 }).setOrigin(0.5).setDepth(depthAt(p.y));
+        const col = p.kind === 'keycard' ? (KEY_GLOW[p.key] ?? PICKUP_GLOW.keycard) : (PICKUP_GLOW[p.kind] ?? 0xffffff);
+        const tag = p.kind === 'keycard' ? `${String(p.key || 'blue').toUpperCase()} KEY` : (PICKUP_TAG[p.kind] || 'ITEM');
+        const glow = this.add.circle(p.x, p.y, 34, col, 0.25).setStrokeStyle(3, col, 0.9).setDepth(depthAt(p.y) - 0.1);
+        const icon = this.add.text(p.x, p.y - 18, tag, {
+          fontFamily: 'Consolas, monospace', fontSize: p.kind === 'keycard' ? 16 : 15, fontStyle: 'bold',
+          color: '#ffffff', stroke: '#000000', strokeThickness: 4,
+        }).setOrigin(0.5).setDepth(depthAt(p.y));
         this.tweens.add({ targets: icon, y: p.y - 30, duration: 700, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
         this.tweens.add({ targets: glow, scale: { from: 0.85, to: 1.15 }, duration: 700, yoyo: true, repeat: -1 });
         v = { glow, icon }; this._pickupViews.set(p.id, v);
@@ -237,14 +248,17 @@ export default class StoryWorldScene extends TeamModeScene {
         this.tweens.add({ targets: [v.icon, v.glow], y: '-=60', alpha: 0, scale: 1.6, duration: 380, onComplete: () => { v.icon.destroy(); v.glow.destroy(); } });
       }
     }
-    // NPC "💬" markers + the talk prompt
+    // NPC talk markers + talk prompt
     let talk = null, talkD = 330;
     sim.state.champions.forEach((c, id) => {
       let mk = this._npcMarks.get(id);
       const v = this.views.champs.get(id);
       if (c._npc && v) {
         if (!mk) {
-          mk = this.add.text(v.x, v.y - 150, '💬', { fontSize: 40, stroke: '#000', strokeThickness: 4 }).setOrigin(0.5).setDepth(depthAt(v.y) + 0.5);
+          mk = this.add.text(v.x, v.y - 150, '[TALK]', {
+            fontFamily: 'Consolas, monospace', fontSize: 18, fontStyle: 'bold',
+            color: '#7ed957', stroke: '#000', strokeThickness: 4,
+          }).setOrigin(0.5).setDepth(depthAt(v.y) + 0.5);
           this.tweens.add({ targets: mk, scale: { from: 0.9, to: 1.15 }, duration: 600, yoyo: true, repeat: -1 });
           this._npcMarks.set(id, mk);
         }
@@ -256,38 +270,86 @@ export default class StoryWorldScene extends TeamModeScene {
     const showTalk = !!talk && !this._ended;
     if (this._talkUi.c.visible !== showTalk) this._talkUi.c.setVisible(showTalk);
     if (showTalk) {
-      const t = `💬 TALK TO ${talk.name.toUpperCase()}  [T]`;
+      const t = `TALK TO ${talk.name.toUpperCase()}  [T]`;
       if (this._talkUi.text.text !== t) this._talkUi.text.setText(t);
     }
   }
 
   _showClearedPanel() {
     const W = this.scale.width, H = this.scale.height, st = this._clearedStats || {}, s = this._sim?.story || {};
+    const nextId = nextStoryFloorAfter(this._floorDef.id);
+    const nextMeta = nextId ? STORY_FLOORS.find((f) => f.id === nextId) : null;
+    const me = this._me();
+    const carryOver = st.carryOver || (me ? {
+      level: me.level,
+      gold: Math.round(me.gold || 0),
+      items: Array.from(me.items || []),
+    } : null);
+    const isFinale = !!(this._floorDef.finale || this._floorDef.id === 'f5');
+    const panelW = nextId ? 620 : (isFinale ? 620 : 560);
+    const panelH = isFinale ? 372 : 336;
     const c = this.add.container(W / 2, H / 2).setScrollFactor(0).setDepth(UI_DEPTH + 5);
-    const dim = this.add.rectangle(0, 0, W, H, 0x000000, 0.55).setInteractive();
-    const bg = this.add.rectangle(0, 0, 560, 330, 0x070b16, 0.97).setStrokeStyle(4, 0xffd23f, 1);
-    const title = this.add.text(0, -122, '🏆 FLOOR CLEARED', { fontFamily: 'Arial Black, sans-serif', fontSize: 34, color: '#ffd23f', stroke: '#000', strokeThickness: 6 }).setOrigin(0.5);
-    const sub = this.add.text(0, -80, `${this._floorDef.name} · ${this._floorDef.clock}`, { fontFamily: 'Arial Black, sans-serif', fontSize: 16, color: '#c9d6ee' }).setOrigin(0.5);
+    const dim = this.add.rectangle(0, 0, W, H, 0x000000, isFinale ? 0.68 : 0.55).setInteractive();
+    const bg = this.add.rectangle(0, 0, panelW, panelH, 0x070b16, 0.97).setStrokeStyle(4, isFinale ? 0x00f5d4 : 0xffd23f, 1);
+    const title = this.add.text(0, isFinale ? -142 : -124, isFinale ? 'PRODUCTION SHIPPED' : 'FLOOR CLEARED', {
+      fontFamily: 'Arial Black, sans-serif', fontSize: 34, color: isFinale ? '#00f5d4' : '#ffd23f', stroke: '#000', strokeThickness: 6,
+    }).setOrigin(0.5);
+    const subText = isFinale
+      ? 'CAMPAIGN COMPLETE \u00b7 ALL 5 FLOORS CLEARED'
+      : `${this._floorDef.name} \u00b7 ${this._floorDef.clock}`;
+    const sub = this.add.text(0, isFinale ? -100 : -82, subText, { fontFamily: 'Arial Black, sans-serif', fontSize: 16, color: isFinale ? '#ffd23f' : '#c9d6ee' }).setOrigin(0.5);
     const rec = this._clearRecord;
-    const best = !rec ? '' : (rec.best ? (rec.clears > 1 ? '  🏅 new best!' : '') : `  (best ${fmtRunTime(rec.bestMs)})`);
+    const best = !rec ? '' : (rec.best ? (rec.clears > 1 ? '  [NEW BEST]' : '') : `  (best ${fmtRunTime(rec.bestMs)})`);
+    let nextLine;
+    if (nextMeta) {
+      nextLine = `Next: Floor ${nextMeta.n} \u00b7 ${nextMeta.name} (${nextMeta.sub})`;
+    } else if (isFinale) {
+      const saveFloors = SaveManager.getStory2?.()?.floors || {};
+      const clearedFloors = STORY_FLOORS.filter((fl) => (saveFloors[fl.id]?.clears || 0) > 0 || fl.id === this._floorDef.id).length;
+      nextLine = `Campaign floors cleared: ${clearedFloors}/${STORY_FLOORS.length} \u00b7 AURORA v1.0 LIVE!`;
+    } else {
+      nextLine = 'All floors cleared!';
+    }
     const lines = [
-      `🐞 Bugs smashed: ${st.smashed ?? s.smashed ?? 0}`,
-      `⏱ Time: ${fmtRunTime(st.ms)}${best}`,
-      `🤝 Coworkers in your party: ${st.allies ?? s.allies?.length ?? 0}`,
-      'Next: 1F · Open Office (coming soon)',
+      `Bugs smashed: ${st.smashed ?? s.smashed ?? 0}`,
+      `Time: ${fmtRunTime(st.ms)}${best}`,
+      `Coworkers in your party: ${st.allies ?? s.allies?.length ?? 0}`,
+      nextLine,
     ];
-    const body = this.add.text(0, -20, lines.join('\n'), { fontFamily: 'Consolas, monospace', fontSize: 17, color: '#eef3ff', align: 'center', lineSpacing: 8 }).setOrigin(0.5, 0.3);
-    const btn = (x, label, col, fn) => {
-      const r = this.add.rectangle(x, 118, 170, 50, 0x0b1322, 1).setStrokeStyle(3, col, 1).setInteractive({ useHandCursor: true });
-      const t = this.add.text(x, 118, label, { fontFamily: 'Arial Black, sans-serif', fontSize: 15, color: '#ffffff' }).setOrigin(0.5);
+    const body = this.add.text(0, isFinale ? -28 : -20, lines.join('\n'), { fontFamily: 'Consolas, monospace', fontSize: 17, color: '#eef3ff', align: 'center', lineSpacing: 8 }).setOrigin(0.5, 0.3);
+    const btnY = isFinale ? 132 : 118;
+    const btn = (x, label, col, fn, bw = 170) => {
+      const r = this.add.rectangle(x, btnY, bw, 50, 0x0b1322, 1).setStrokeStyle(3, col, 1).setInteractive({ useHandCursor: true });
+      const t = this.add.text(x, btnY, label, { fontFamily: 'Arial Black, sans-serif', fontSize: bw < 150 ? 13 : 15, color: '#ffffff' }).setOrigin(0.5);
       r.on('pointerover', () => r.setFillStyle(0x17243b, 1)); r.on('pointerout', () => r.setFillStyle(0x0b1322, 1));
       r.on('pointerdown', (p, lx, ly, ev) => { ev?.stopPropagation?.(); AudioManager.uiClick?.(); fn(); });
       return [r, t];
     };
-    c.add([dim, bg, title, sub, body,
-      ...btn(-180, '▶ PLAY AGAIN', 0x7ed957, () => { const d = this._data; this._cleanup(); this.scene.start('StoryWorldScene', d); }),
-      ...btn(0, '👥 CHAMPION', 0xffd23f, () => { const champ = this.myChamp; this._cleanup(); this.scene.start('StoryPickScene', { champ }); }),
-      ...btn(180, '🏠 MENU', 0x39c2ff, () => this._goMenu())]);
+    const actions = nextId
+      ? [
+          ...btn(-216, 'NEXT FLOOR', 0x7ed957, () => {
+            const d = { ...this._data, floor: nextId, carryOver };
+            this._cleanup();
+            this.scene.start('StoryWorldScene', d);
+          }, 136),
+          ...btn(-72, 'PLAY AGAIN', 0x39c2ff, () => {
+            const d = this._data;
+            this._cleanup();
+            this.scene.start('StoryWorldScene', d);
+          }, 136),
+          ...btn(72, 'CHAMPION', 0xffd23f, () => {
+            const champ = this.myChamp;
+            this._cleanup();
+            this.scene.start('StoryPickScene', { champ, floor: nextId });
+          }, 136),
+          ...btn(216, 'MENU', 0x9fb3c8, () => this._goMenu(), 136),
+        ]
+      : [
+          ...btn(-180, 'PLAY AGAIN', 0x7ed957, () => { const d = this._data; this._cleanup(); this.scene.start('StoryWorldScene', d); }),
+          ...btn(0, 'CHAMPION', 0xffd23f, () => { const champ = this.myChamp; this._cleanup(); this.scene.start('StoryPickScene', { champ, floor: this._floorDef.id }); }),
+          ...btn(180, 'MENU', 0x39c2ff, () => this._goMenu()),
+        ];
+    c.add([dim, bg, title, sub, body, ...actions]);
     c.setScale(0.9).setAlpha(0);
     this.tweens.add({ targets: c, scale: 1, alpha: 1, duration: 220, ease: 'Back.easeOut' });
     this._clearedPanel = c;

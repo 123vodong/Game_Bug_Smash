@@ -363,9 +363,10 @@ Every `50 ms` (`20 Hz`), the authoritative simulation advances `dt = min(0.1, el
 ## 9. Bot AI Sub-Systems Deep-Dive (`MobaBots.js`)
 
 - **Target Scoring (`_pickFight`):** Filters visible enemy champions within engage range; skips protected humans during `graceMs` or after `mercyDeaths` unless `PROVOKED_MS` (`4s`) is active. Scores candidates by low HP %, isolation, and role priority (carries/mages prioritized over tanks).
-- **Skill Geometry Selection (`_engage`):**
+- **Skill Geometry & Tactical Kit Casts (`_engage`, `_kitCasts`):**
   - **Wall-Pin Knockbacks:** For skills tagged `wallStun`, projects `clipMove` along the knockback vector from `caster -> target`; boosts cast priority when a wall lies within `knockback.dist`.
-  - **Safe Dashes:** For non-`toTarget` mobility dashes, checks `clipMove` clearance so bots never dash face-first into a blocking wall.
+  - **Safe Dashes & Dynamic Barrier Glide:** For non-`toTarget` mobility dashes, checks `clipMove` clearance so bots never dash face-first into a blocking wall; dynamic barriers (e.g., `Guard` / `Arch`) are navigated via shared `moveSlide` wall-gliding.
+  - **Explicit Tactical Kit Handlers (`_ready(..., allowSkip)`):** Kits normally skipped by generic targeting are cast via dedicated tactical checks inside `_kitCasts`: `summon` (`clip.w` Ring Light & `tester.w` Scout Drone, aiming through `clipMove` + `nearestFree` so summons never target inside walls), `zero.q` shadow clone, tower-safe `ticket.e` rescue kiosk (guarded by `!_enemyTowerAt(...)`), and upgraded `lint.r` `resolve` (triggers with `>= 1` live pin near a low/marked foe or `>= 2` pins along a chain segment).
   - **Pet Ult (`at: 'pet'`):** Evaluates enemy proximity to `Servo` rather than `Volt`'s own position.
 - **Last-Hitting & Wave Control (`_lane`):** Laners position behind their allied minion frontline, prioritize minions below killable auto-attack HP for last-hit gold, and step back immediately if enemy minions aggro onto them (`MINION_CHAMP_AGGRO_MS`).
 - **Jungle Clear & Gank Triggers (`_jungle`):** Clears `small -> medium -> big` quadrant camps; scores lane gank opportunities by enemy extension distance from tower and HP deficit (`>= GANK_MIN_SCORE = 0.05`).
@@ -457,7 +458,7 @@ Team Mode uses a dual-rating system separating hidden skill matchmaking (`mmr`) 
 - **Visible Rank (`RATING_START = 700 = RANK_FLOOR`):** Starts at **Intern IV · 0 LP** and never drops below `RANK_FLOOR`.
 - **Catch-Up Multiplier (`CATCH_UP_SPAN = 150`):** Every `150` points of `(mmr - rating)` grants `+100%` LP gain on wins (up to `3x`) and reduces losses down to `0.25x` so visible rank converges rapidly toward true MMR.
 - **Placement Phase (`PLACEMENT_GAMES = 5`):** First 5 matches use `K_PLACEMENT = 48` (`2x` standard `K_RANKED = 24`).
-- **Divisions & Stars:** Tiers **Intern** through **Principal** each span `4` divisions (`IV -> I`) of `DIV_SPAN = 50` rating (`100 LP`, `5` stars at `20 LP` per star). **CTO** (`1900+`) has no divisions and counts total stars (`★ × n`).
+- **Divisions & Stars:** Tiers **Intern** through **Principal** each span `4` divisions (`IV -> I`) of `DIV_SPAN = 50` rating (`100 LP`, `5` stars at `20 LP` per star). **CTO** (`1900+`) has no divisions and counts total stars (`Star x n`).
 
 | Tier | Min Rating | Divisions | Badge Color |
 | :--- | :---: | :---: | :---: |
@@ -533,10 +534,10 @@ Team Mode uses a dual-rating system separating hidden skill matchmaking (`mmr`) 
 ```
 
 ### 14.2. `MobaBots._plan(team, now)` Macro Plan Priority
-1. **Defend (`plan.defend`):** Scans all living friendly structures hit within the last `3000 ms` with `>= 1` visible enemy champion within `1200 px`, **plus** checks for enemy `Production Mech` (`super`) minions pushing near the allied Production Server Core; selects the highest-tier threatened structure (`tier 5 Core > tier 4 Deploy Gate > tier 3 Firewall > tier 2 > tier 1`).
-2. **River Epic (`plan.epic`):**
+1. **Urgent Base & Structure Defense (`plan.defend`):** Scans all living friendly structures hit within the last `3000 ms` with `>= 1` visible enemy champion within `1200 px`, **plus** checks for enemy `Production Mech` (`super`) minions or champions threatening exposed **Tier-4 Deploy Gate Inhibitors** or the **Tier-5 Production Server Core**; selects the highest-tier threatened structure (`tier 5 Core > tier 4 Deploy Gate > tier 3 Firewall > tier 2 > tier 1`) and overrides standard lane farming when the base is under siege.
+2. **River Epic & Smite Contest (`plan.epic`):**
    - Drops active epic call if alive allies `< 2` or elapsed `> 60,000 ms` (`25,000 ms` cooldown).
-   - Evaluates `deadline` (`avgLevel >= 6`, `>= 3` allies), `herald` CI Runner (`avgLevel >= 5`, `>= 2` allies), and `golden` (`avgLevel >= 3`, `>= 3` allies or `>= 2` with jungler staged) when `alive >= enemiesAlive - 1` and `avgHp > 50%`, or contests immediately when an enemy is spotted within `650 px` of a live epic.
+   - Evaluates `deadline` (`avgLevel >= 6`, `>= 3` allies), `herald` CI Runner (`avgLevel >= 5`, `>= 2` allies), and `golden` (`avgLevel >= 3`, `>= 3` allies or `>= 2` with jungler staged) when `alive >= enemiesAlive - 1` and `avgHp > 50%`, or contests immediately when an enemy is spotted within `650 px` of a live epic. Junglers actively save and time `kill -9` (Smite) for secure/steal bursts when an epic enters execute threshold.
 3. **Group Push (`plan.group`) & Inhibitor Siege:**
    - Activates once `matchMs >= 10:00` (`600,000 ms`) or `enemyTowersDown >= 3`.
    - `_precomputeLaneTowers()` includes each lane's Deploy Gate Inhibitor; non-attacking Inhibitors are excluded from `_enemyTowerAt()` / `_towerShootingMe()`, `_pushLane(team)` scores exposed enemy Deploy Gate lanes highest, and `_farmTarget` / `_lastHitTarget` prioritize enemy `'super'` and `'siege_bot'` threats.
@@ -590,6 +591,9 @@ To ensure offline practice (`OfflineSim.js`) teaches identical combat timing, to
 | **Shutdown Bounties (`+300g..+700g`)** | `shutdownBountyGold()`, `kit:bounty:<g>`, `objectivesJson.bounties`, `feed.bounty` | `shutdownBountyGold()`, `kit:bounty:<g>`, `objectivesJson.bounties`, `feed.bounty` | Exact Match |
 | **13 Item/Augment Combat VFX Events** | `itemAct`, `itemProc`, `augProc`, `stasis`/`grievous`/`lastStand`/`stealth` buffs, FoW strip | `itemAct`, `itemProc`, `augProc`, `stasis`/`grievous`/`lastStand`/`stealth` buffs | Exact Match |
 | **5-Sticker Office Emote Wheel** | `EMOTE_KINDS` (`mastery`, `lgtm`, `shipit`, `coffee`, `hotfix`), `4s` CD, FoW-safe | `EMOTE_KINDS` (`mastery`, `lgtm`, `shipit`, `coffee`, `hotfix`), `4s` CD | Exact Match |
+| **Death Recap 2.0 (`recap.js`)** | Damage ledger + `recordCcLedger` + `killerItems` + `suggestCounterItem` | Damage ledger + `recordCcLedger` + `killerItems` + `suggestCounterItem` | Exact Match |
+| **Batch 1–3 Kit Metadata & Sustain** | Skill/passive `meta`, `_heal`/`_addShield` `healShield` tracking, `ricochetEnd` | `OfflineBatch1/2/3` `meta`, `_healChamp`/`_grantShield` tracking, `ricochetEnd` | Exact Match |
+| **Summon Wall-Clamp (`clip.w` / `tester.w`)** | `Rewind.js` `nearestFree` + `clipMove` + `resolveWalls` on spawn & tick | `OfflineSim.js` `_summon`/`_droneTick` `nearestFree` + `clipMove` + `pushOut` | Exact Match |
 
 ---
 
@@ -601,33 +605,75 @@ To ensure offline practice (`OfflineSim.js`) teaches identical combat timing, to
 
 ---
 
-## 17. Practice Tool 2.0, Stance Icons, Emote Wheel & Singleplayer Modes
+## 17. Practice Tool 3.0, Death Recap 2.0, Career Progression & Solo/Arena Modes
 
-### 17.1. Practice Tool 2.0 (`OfflineSim.js`, `src/three/practice.js`, `src/three/hud/extras.js`, `TeamModeScene.js`)
+### 17.1. Practice Tool 3.0 (`OfflineSim.js`, `src/three/practice.js`, `src/three/hud/extras.js`, `TeamModeScene.js`)
 - Strictly sandbox-gated (`if (!this.sandbox) return;`, never enabled on online `TeamRoom.js`) across 5v5 Sandbox, Practice Ground (`2600x1900`), and 2D Phaser Practice Mode:
   - **On-Demand Objectives (`spawnEpic`):** Spawns or resets `golden`, `herald`, or `deadline` (respecting upper-pit mutual exclusion between `herald` and `deadline`, and arena clamping inside Practice Ground).
   - **Instant Wave (`spawnWave`):** Immediately spawns 3-lane waves (respecting live Deploy Gate Inhibitor state) in 5v5 Sandbox or a balanced 3v3 clash wave in Practice Ground.
   - **Structure Protection (`setTowerInvuln`):** Globally toggles invulnerability across all alive structures (`TOWERS: INVULN/LIVE`).
+  - **Dummy Armor / MR Stepper (`setDummyResist`):** Cycles Practice Dummy resistances across `0 / 50 / 100 / 150 / 200` Armor & MR (`AR {ar} / MR {mr}` chip) so penetration, shred, and true-damage scaling can be tested directly on live DPS numbers.
+  - **Live Enemy AI Sparring Champion (`spawnSpar` / `clearSpar`):** Spawns or clears an active red-team AI sparring champion inside Practice Ground (`+SPAR BOT` / `CLEAR SPAR`) that fights, casts skills, and resets cleanly for real combo/duel rehearsal.
   - **Cooldown & Telemetry Resets (`resetCd`, `resetDps`):** Instant zeroing of all Q/W/E/R/D/F, active item, and ward cooldowns + full HP/Mana restore; `resetDps` clears live dummy telemetry and restores dummy HP.
   - **Live Combat Telemetry / DPS Meter (`dummyDps`):** Streams rolling `dps`, `3s` `peakBurst`, `dmg` (last hit) + `dmgType`, cumulative `sessionTotal`, `hits`, and `physPct` / `magicPct` / `truePct` damage split into `#bs-dps-meter` (3D) and the 2D status readout (`TeamModeScene.js`).
 
-### 17.2. 18 Stance-Variant Skill Icons & 5-Sticker Office Emote Wheel
+### 17.2. Death Recap 2.0, Post-Match Awards & Career Trophy Wall
+- **Death Recap 2.0 (`shared/moba/recap.js`, `TeamRoom.js`, `Cc.js`, `OfflineSim.js`, `src/three/hud/deathrecap.js`):**
+  - Captures every damage instance over the rolling `12s` pre-death window (including Batch 1–3 bleed/passive/grapple/arena metadata) alongside a per-champion circular CC ledger (`recordCcLedger`) tracking total `ccMs` and `ccCount` suffered across stuns, roots, charms, fears, taunts, silences, and suppressions (cleared cleanly on respawn).
+  - Attaches the killer's sanitized non-consumable `killerItems` loadout and runs `suggestCounterItem(recap, victimItems)` to recommend the highest-value defensive counter-item (skipping already-owned items and unique `active`/`boots` conflicts), paired with an `OPEN IN SHOP` 1-click button that jumps straight to that item's Build Tree (`shop.open(focusItemId)`).
+- **6 Post-Match Office Awards (`shared/moba/progression.js` `AWARD_META`, `computeMatchAwards`):**
+  - Awarded deterministically across all 10 scoreboard rows and persisted inside `SaveManager` Match History (`gpm`, `dmgTaken`, `healShield`, `ccMs`, `awards`):
+    - `mvp` (`MVP`): Top performer on the winning squad.
+    - `ace` (`ACE`): Top performer on the defeated squad.
+    - `demolitionist` (`DEMOLITIONIST`): Highest structure damage in the match.
+    - `tank` (`FIREWALL TANK`): Most damage absorbed in the match.
+    - `unkillable` (`ZERO DOWNTIME`): Zero deaths with `>= 3` takedowns.
+    - `carry` (`10X CARRY`): Highest champion damage in the match.
+- **Career Trophy Wall (`TROPHY_DEFS`, `evaluateTrophies`, `SaveManager.getTrophies()`):**
+  - Pure cross-mode evaluator driving **8 programmer-office milestones** surfaced in Lobby Career Overview and a dedicated `TROPHIES` tab (fully localized across 21 EN/VI `trophy.*` keys):
+    1. `aurora_shipped` (Story Mode 2.0): Clear all 5 Story floors (`f1`–`f5`) and ship Project Aurora (`target: 5`).
+    2. `p0_hotfix_slayer` (Bug Hunt 2.0): Clear Endless Wave 5 (`career.huntBestWave >= 5`) and defeat Boss Hotfix (`target: 5`).
+    3. `overdrive_legend` (Arena 2.0): Reach a `x10` Overdrive combo streak (`career.bestCombo >= 10`, `target: 10`).
+    4. `tenx_engineer` (5v5 Office Siege): Earn an `S`/`S+` grade (`sCount > 0`) or `10X CARRY` award (`target: 1`).
+    5. `first_blood_hero` (5v5 Office Siege): Score `25` champion takedowns across matches (`target: 25`).
+    6. `gate_breaker` (5v5 Office Siege): Win `3` Office Siege matches or claim the `DEMOLITIONIST` award (`target: 3`).
+    7. `champ_master` (Champion Mastery): Reach Mastery Lv 5 (`Staff Eng`, `21,600+` points) on any champion (`target: 5`).
+    8. `zero_downtime` (5v5 Office Siege): Finish a 5v5 match with `0` deaths and `3+` takedowns (`target: 1`).
+
+### 17.3. 18 Stance-Variant Skill Icons & 5-Sticker Office Emote Wheel
 - **Stance Icons (`src/three/hud/skill-icons-stances.js`):** Provides 18 bespoke `48x48` alternate skill SVGs for every multi-stance champion kit, hot-swapping cleanly on live `kit:stance:<id>` changes across 3D HUD/tooltips and 2D `MobaHud` / `InfoPanel`.
 - **5-Sticker Office Emote Wheel (`EMOTE_KINDS`):** Expands the `4s`-CD FoW-safe emote system from Mastery-only to 5 stickers (`mastery`, `lgtm`, `shipit`, `coffee`, `hotfix`), triggered via hold-`T` radial wheel (`emotewheel.js`, disabled in Story Mode so `T` talks to NPCs), `Ctrl+6` Mastery quick-fire, or touch press-and-drag with a `128 px` cancel ring.
 
-### 17.3. Story Mode 2.0 Multi-Phase Office Bosses (`src/story2/`, `src/three/story/`)
-- Floor 1 integrates **3 multi-phase Office Bosses** (`src/story2/bugs.js`, `StorySim.js`, `floors/f1.js`):
-  - **`boss_pm` (`Product Manager`, `1600 HP`, `office`):** Phase 2 `SCOPE PIVOT` at `<= 50%` HP (`+18%` speed, twin staggered `circle` slams + ladybug add summon cap 4).
-  - **`boss_legacy` (`Legacy Boss`, `2200 HP`, spawned from `n_server` holding `blue` keycard):** Phase 2 `UNHANDLED EXCEPTION` at `<= 50%` HP (`+18%` speed, `Deprecated Slam` + delayed outer `donut` ring + `Tech Debt Line`).
-  - **`boss_deadline` (`THE DEADLINE`, `2600 HP`, guarding `records` exit):** Phase 2 `OVERTIME ENRAGE` at `<= 50%` HP (`+25%` speed, 3-ring expanding `Crunch Pulse` + `Countdown Beam` stun; exit trigger requires defeating `boss_deadline`).
-- All boss telegraphs grant fair `850-1050 ms` dodge windows (`bossTelegraph` -> `bossSlam`), pickups magnetically pull toward the champion within `185 px` (`340 px/s`), and 3D Story renders pooled telegraphs/boss auras via `src/three/story/vfx.js` + a zero-emoji Cyber-IDE HUD with live Boss HP bar.
+### 17.4. Complete 5-Floor Story Mode 2.0 Campaign (`src/story2/`, `src/three/story/`)
+- The Story Mode 2.0 campaign spans **5 complete playable floors (`f1`–`f5`)** with **7 multi-phase Office Bosses** (`src/story2/bugs.js`, `StorySim.js`, `src/story2/floors/f1.js`..`f5.js`), playable with all 36 champions:
+  - **Floor 1 (`f1` — Open Office):**
+    - `boss_pm` (`Product Manager`, `1600 HP`): Phase 2 `SCOPE PIVOT` at `<= 50%` HP (`+18%` speed, twin staggered `circle` slams + ladybug add summon cap 4).
+    - `boss_legacy` (`Legacy Boss`, `2200 HP`, holding `blue` keycard): Phase 2 `UNHANDLED EXCEPTION` at `<= 50%` HP (`Deprecated Slam` + delayed outer `donut` ring + `Tech Debt Line`).
+    - `boss_deadline` (`THE DEADLINE`, `2600 HP`, guarding exit): Phase 2 `OVERTIME ENRAGE` at `<= 50%` HP (`+25%` speed, 3-ring expanding `Crunch Pulse` + `Countdown Beam` stun).
+  - **Floor 2 (`f2` — Architecture Wing):** Guarded by **`boss_architect` (`THE ARCHITECT — Microservices Overlord`, `3200 HP`)**, shifting into Phase 2 `DISTRIBUTED OVERDRIVE` at `<= 50%` HP.
+  - **Floor 3 (`f3` — Build & CI Lab):** Guarded by **`boss_ci` (`THE BROKEN PIPELINE — CI/CD Overload`, `3800 HP`)**, shifting into Phase 2 `DEPLOY ROLLBACK` at `<= 50%` HP.
+  - **Floor 4 (`f4` — Security Vault):** Guarded by **`boss_zero_day` (`ZERO-DAY AUDITOR — SecOps Breach`, `4400 HP`)**, shifting into Phase 2 `KERNEL PANIC` at `<= 50%` HP.
+  - **Floor 5 (`f5` — Production Roof Finale):** Culminates against the **3-phase final boss `boss_deadline_prime` (`THE DEADLINE PRIME — Production Cutover`, `5600 HP`)**, transitioning through Phase 2 `ZERO-HOUR MERGE` at `<= 65%` HP and Phase 3 `PROD MELTDOWN` at `<= 30%` HP. Clearing Floor 5 triggers the **`PRODUCTION SHIPPED`** campaign epilogue and sets `story2.campaignComplete = true` in `SaveManager`.
+- All boss telegraphs grant fair dodge windows (`bossTelegraph` -> `bossSlam`), pickups magnetically pull toward the champion within `185 px` (`340 px/s`), and 3D Story renders pooled telegraphs/boss auras via `src/three/story/vfx.js` + a zero-emoji Cyber-IDE HUD with live Boss HP bar.
 
-### 17.4. 3D Bug Hunt Combo, Roguelike Perks & Endless Waves (`src/three/hunt/`)
+### 17.5. Bug Hunt 2.0: Special Enemies, Desk Power-Ups, Perks & Endless Waves (`src/three/hunt/`)
 - **4-Tier Combo Multiplier (`sim.js`):** Scales score across `1.0x` (`1..2`), `1.5x` (`3..4` `HOT STREAK`), `2.0x` (`5..9` `FLOW STATE`), `3.0x` (`10..14` `10X ENGINEER`), and `4.0x` (`15+` `OVERCLOCK FRENZY`) with live decay progress bar and Hunter aura ring.
-- **5 Stackable Roguelike Office Perks (`HUNT_PERKS`, `maxStacks: 3`, drafted 1-of-3 every 3 waves):**
-  - `overclock_swing` (`+1` smash dmg & `+35%` swing radius/stack)
-  - `caffeine_dash` (`+22%` MS & hold-smash `1.6x` burst dash on `2.2s` CD)
-  - `debugger_nova` (every 4th kill emits an AoE shockwave)
-  - `rubber_duck_shield` (converts Intern Bot debuffs into a `3s` `+15%` speed boost, `+450 ms` combo window, `+5s` wave time)
-  - `turbo_coffee` (`-18%` pickup spawn cadence, `+65 px` pickup magnet, `+0.25x` kill score multiplier)
-- **Endless Waves (`endless: true`):** Infinite wave progression awarding `150 * wave` bonus score and `+22s` (`+5s` per `rubber_duck_shield` stack, capped at `65s`) deadline extension per cleared wave, triggering `perk_pick` every 3 cleared waves alongside the existing 12-level campaign.
+- **3 Special Enemy Archetypes (`HUNT_SPECIAL_BUGS`):**
+  - `bug-heisen` (`Heisenbug`, `2 HP`, `65` pts): Blinks `170 px` away when approached or damaged (`1800 ms` CD).
+  - `bug-overflow` (`Stack Overflow`, `3 HP + 2 Shield`, `90` pts): Armored shield ring that must be cracked before HP damage lands.
+  - `boss-hotfix` (`HOTFIX EMERGENCY — P0 Production Outage`, `16 HP + 6 Shield`, `500` pts): Spawns every 5th Endless wave (`wave % 5 === 0`, scaling HP on waves 10+), launching `150 px` AoE outage slams every `4200 ms` (`1150 ms` telegraph).
+- **4 Desk Power-Ups (`HUNT_DESK_POWERUPS`):**
+  - `espresso` (`Espresso Shot`, `6s`): Rapid `90 ms` smash cooldown and `+25%` move speed.
+  - `rubber_duck` (`Rubber Duck Turret`, `8s`): Deploys a pooled 3D Rubber Duck desk turret that auto-zaps nearby bugs every `650 ms` within `460 px`.
+  - `firewall` (`Firewall Pulse`): Instant `260 px` AoE shockwave dealing `2` damage and clearing active debuffs.
+  - `git_revert` (`Git Revert`, `4.5s`): Slows all bugs by `65%` (`0.35x` speed) and freezes the deadline timer.
+- **5 Stackable Roguelike Office Perks (`HUNT_PERKS`, `maxStacks: 3`, drafted 1-of-3 every 3 waves):** `overclock_swing`, `caffeine_dash`, `debugger_nova`, `rubber_duck_shield`, and `turbo_coffee`.
+- **Endless Waves (`endless: true`):** Infinite wave progression awarding `150 * wave` bonus score and `+22s` (`+5s` per `rubber_duck_shield` stack, capped at `65s`) deadline extension per cleared wave; `launch.js` persists `SaveManager.maxCareer('huntBestWave', wave)` on wave clear, boss kill, and run end.
+
+### 17.6. Arena 2.0: Office Power-Ups & Overdrive Fever (`server/game/rules.js`, `server/rooms/ArenaRoom.js`, `src/three/arena/`)
+- **Zero-Schema Office Power-Ups (`ARENA_POWERUPS`, `parseArenaPickupKind`, `rollArenaPickupKind`):** Encoded via pickup ID prefixes (`med_`, `coffee_`, `duck_`, `hotfix_`) without touching `server/game/schema.js`:
+  - `med` (`HEALTH PACK`, `45%` weight): `+40 HP` and `+25 Energy`.
+  - `coffee` (`ESPRESSO OVERCLOCK`, `22%` weight): Resets `Q/W/E/R` cooldowns, `+45 Energy`, `+15 HP` (`3.5s` chip).
+  - `duck` (`RUBBER DUCK SHIELD`, `18%` weight): `4.0s` Shield, `1.5s` Guard, and `+35 Energy`.
+  - `hotfix` (`EMERGENCY HOTFIX`, `15%` weight): `+65 HP`, Full Energy, and `+2.0s` Combo window extension.
+- **Fever / Overdrive Gauge & Combo Persistence:** Every bug kill emits `{ gain, kind, combo, comboMs, feverTier }` (`tier 1` at `3+`, `FEVER` at `5+`, `OVERDRIVE` at `10+`), drives the Cyber-IDE Arena HUD gauge and KO streak ASCII badges, and persists `SaveManager.maxCareer('bestCombo', combo)` for the `Overdrive Legend` trophy.

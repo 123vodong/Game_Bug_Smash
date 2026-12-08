@@ -9,7 +9,7 @@
 // daily missions + hat unlocks) once — online: teamGames (+ teamWins); offline practice
 // (payload.practice): teamPractice only (+ daily teamGames / teamWins) — practice NEVER touches the
 // W/L record; takedowns → teamTakedowns. A "YOUR SHIFT" strip shows ≤ 3 personal highlights, the
-// record, completed missions and new hats; 📋 COPY RESULT copies a share line.
+// record, completed missions and new hats; [COPY] COPY RESULT copies a share line.
 // payload extras: { practice, winReason ('' | 'core' | 'rollback'), firstBlood (sid), durationMs }.
 // Buttons only (no keyboard shortcuts — ENTER is the chat key in matches); each
 // callback fires at most once. Extras: end.isVisible, end.hide(), end.root,
@@ -34,8 +34,8 @@ const DEPTH = 94;
 const TABLE = { x: 100, y: 168, w: 1080, h: 344 };
 const RH = 24;                                   // table row height
 const STRIP = { x: 100, y: 520, w: 1080, h: 86 }; // "YOUR SHIFT"
-const ROLLBACK_WIN = [(l) => `🔙 ${l} rolled back. You ship unopposed.`, () => "They asked for last Friday's build. Granted."];
-const ROLLBACK_LOSS = [(w) => `🔙 Rolled back. ${w} ships unopposed.`, () => 'Rollback approved. See you at the retro.'];
+const ROLLBACK_WIN = [(l) => `[ROLLBACK] ${l} rolled back. You ship unopposed.`, () => "They asked for last Friday's build. Granted."];
+const ROLLBACK_LOSS = [(w) => `[ROLLBACK] Rolled back. ${w} ships unopposed.`, () => 'Rollback approved. See you at the retro.'];
 // column x (relative to TABLE.x)
 const C = { mvp: 44, emoji: 98, name: 122, champ: 336, lv: 486, kda: 560, ratio: 644, cs: 712, gold: 782, items: 838 };
 const VICTORY_LINES = [
@@ -131,10 +131,10 @@ export class EndScreen {
       const loser = TEAM_INFO[win === 'blue' ? 'red' : 'blue'];
       const winner_ = TEAM_INFO[win];
       if (reason === 'abandon' && winner_) {
-        this._sub = `🏳 Abandoned — nobody came back. ${winner_.name} takes it.`;
+        this._sub = `[FF] Abandoned — nobody came back. ${winner_.name} takes it.`;
       } else if (reason === 'rollback' && winner_) {
         this._sub = outcome === 'win' ? pick(ROLLBACK_WIN)(loser.name) : outcome === 'loss' ? pick(ROLLBACK_LOSS)(winner_.name)
-          : `🔙 ${loser.name} rolled back. ${winner_.name} ships unopposed.`;
+          : `[ROLLBACK] ${loser.name} rolled back. ${winner_.name} ships unopposed.`;
       } else this._sub = outcome === 'win' ? pick(VICTORY_LINES)(loser.name)
         : outcome === 'loss' ? pick(DEFEAT_LINES)()
           : winner_ ? `${winner_.emoji} ${winner_.name} ships it. Production is down for ${loser.name}.`
@@ -174,19 +174,19 @@ export class EndScreen {
     const H = [];
     const team = rows.filter((r) => r.team === me.team);
     const td = (r) => (r.kills | 0) + (r.assists | 0);
-    if (this._meta.firstBlood && this._meta.firstBlood === me.sid) H.push(['🩸', 'FIRST BLOOD', 'you opened the incident']);
-    if (mvp === me) H.push(['⭐', 'MATCH MVP', 'the whole floor saw it']);
+    if (this._meta.firstBlood && this._meta.firstBlood === me.sid) H.push(['FB', 'FIRST BLOOD', 'you opened the incident']);
+    if (mvp === me) H.push(['MVP', 'MATCH MVP', 'the whole floor saw it']);
     if (td(me) > 0) {
-      if (td(me) >= Math.max(...rows.map(td))) H.push(['⚔', 'MOST TAKEDOWNS', `${td(me)} in the match`]);
-      else if (td(me) >= Math.max(...team.map(td))) H.push(['⚔', 'MOST TAKEDOWNS ON TEAM', `${td(me)} kills + assists`]);
+      if (td(me) >= Math.max(...rows.map(td))) H.push(['KO', 'MOST TAKEDOWNS', `${td(me)} in the match`]);
+      else if (td(me) >= Math.max(...team.map(td))) H.push(['KO', 'MOST TAKEDOWNS ON TEAM', `${td(me)} kills + assists`]);
     }
-    if ((me.cs | 0) > 0 && (me.cs | 0) >= Math.max(...team.map((r) => r.cs | 0))) H.push(['🐞', 'MOST CS ON TEAM', `${me.cs | 0} bugs last-hit`]);
+    if ((me.cs | 0) > 0 && (me.cs | 0) >= Math.max(...team.map((r) => r.cs | 0))) H.push(['CS', 'MOST CS ON TEAM', `${me.cs | 0} bugs last-hit`]);
     if (team.length > 1 && (me.deaths | 0) <= Math.min(...team.map((r) => r.deaths | 0))) {
-      H.push(['🛡', (me.deaths | 0) === 0 ? 'DEATHLESS' : 'FEWEST DEATHS ON TEAM', (me.deaths | 0) === 0 ? 'zero incidents filed' : `only ${me.deaths | 0}`]);
+      H.push(['0D', (me.deaths | 0) === 0 ? 'DEATHLESS' : 'FEWEST DEATHS ON TEAM', (me.deaths | 0) === 0 ? 'zero incidents filed' : `only ${me.deaths | 0}`]);
     }
     const k = kdaRatio(me.kills, me.deaths, me.assists);
-    if (k >= 3) H.push(['🎯', `KDA ${k.toFixed(1)}`, 'clean commits only']);
-    if (!H.length) H.push(['🪑', 'SHOWED UP', "that's half the job"]);
+    if (k >= 3) H.push(['KDA', `KDA ${k.toFixed(1)}`, 'clean commits only']);
+    if (!H.length) H.push(['OK', 'SHOWED UP', "that's half the job"]);
     return H.slice(0, 3);
   }
 
@@ -199,24 +199,24 @@ export class EndScreen {
     if (rk && !this._meta.practice) {
       const lp = (rk.delta | 0) * 2;
       const sign = lp >= 0 ? '+' : '';
-      if (rk.justPlaced) L.push({ t: `🎖️ PLACED: ${rk.labelAfter}!`, c: '#ffd23f', pop: true });
-      else if (rk.promoted) L.push({ t: `⬆️ PROMOTED: ${rk.labelAfter}!`, c: '#ffd23f', pop: true });
-      else if (rk.demoted) L.push({ t: `⬇️ Demoted: ${rk.labelAfter}`, c: '#ff8a8a' });
+      if (rk.justPlaced) L.push({ t: `[PLACED] ${rk.labelAfter}!`, c: '#ffd23f', pop: true });
+      else if (rk.promoted) L.push({ t: `[UP] PROMOTED: ${rk.labelAfter}!`, c: '#ffd23f', pop: true });
+      else if (rk.demoted) L.push({ t: `[DN] Demoted: ${rk.labelAfter}`, c: '#ff8a8a' });
       const tail = rk.placementLeft > 0 ? ` · placement ${Math.min(5, rk.games | 0)}/5` : (rk.place ? ` · #${rk.place}` : '');
       const sd = rk.starDelta | 0;
-      const starStr = Number.isFinite(rk.starDelta) ? `${sd > 0 ? '+' : ''}${sd} ★` : `${sign}${lp} LP`;
-      L.push({ t: `🏆 ${rk.labelAfter} ${rk.starText || ''} (${starStr})${rk.abandoned ? ' (left)' : ''}${tail}`, c: lp >= 0 ? '#7ed957' : '#ff8a8a', pop: !rk.promoted });
-      if (rk.bonus === 'mvp') L.push({ t: '⭐ Team MVP bonus: +1 ★', c: '#ffd23f', pop: true });
-      else if (rk.bonus === 'svp') L.push({ t: '🛡 Best on your team: only half the ★ lost', c: '#7ec8ff', pop: true });
+      const starStr = Number.isFinite(rk.starDelta) ? `${sd > 0 ? '+' : ''}${sd} STAR` : `${sign}${lp} LP`;
+      L.push({ t: `[RANK] ${rk.labelAfter} ${rk.starText || ''} (${starStr})${rk.abandoned ? ' (left)' : ''}${tail}`, c: lp >= 0 ? '#7ed957' : '#ff8a8a', pop: !rk.promoted });
+      if (rk.bonus === 'mvp') L.push({ t: '[MVP] Team MVP bonus: +1 STAR', c: '#ffd23f', pop: true });
+      else if (rk.bonus === 'svp') L.push({ t: '[SVP] Best on your team: only half the stars lost', c: '#7ec8ff', pop: true });
     }
-    if (this._meta.practice) L.push({ t: `🤖 Practice · not on your record (${c.teamPractice | 0} played)`, c: '#9fb0c8' });
+    if (this._meta.practice) L.push({ t: `[BOT] Practice · not on your record (${c.teamPractice | 0} played)`, c: '#9fb0c8' });
     else {
       const w = c.teamWins | 0, g = c.teamGames | 0;
-      L.push({ t: `📈 Siege record  ${w}W – ${Math.max(0, g - w)}L`, c: '#cfe3f5' });
+      L.push({ t: `[STAT] Siege record  ${w}W – ${Math.max(0, g - w)}L`, c: '#cfe3f5' });
     }
     const gains = this._gains || { missions: [], hats: [] };
-    for (const m of gains.missions) L.push({ t: `✅ Mission done: ${m.text}`, c: '#7ed957', pop: true });
-    for (const h of gains.hats) L.push({ t: `🎉 New hat: ${h.emoji} ${h.name}`, c: '#ffd23f', pop: true });
+    for (const m of gains.missions) L.push({ t: `[DONE] Mission done: ${m.text}`, c: '#7ed957', pop: true });
+    for (const h of gains.hats) L.push({ t: `[NEW] New hat: ${h.emoji} ${h.name}`, c: '#ffd23f', pop: true });
     if (!gains.hats.length) {
       let best = null;
       for (const h of HATS) {
@@ -234,13 +234,13 @@ export class EndScreen {
     const m = this._meta || {}, me = m.me;
     const kills = { blue: 0, red: 0 };
     for (const r of rows) if (kills[r.team] !== undefined) kills[r.team] += (r.kills | 0);
-    const word = m.outcome === 'win' ? '🏆 VICTORY' : m.outcome === 'loss' ? '💀 DEFEAT' : '🏁 MATCH OVER';
+    const word = m.outcome === 'win' ? 'VICTORY' : m.outcome === 'loss' ? 'DEFEAT' : 'MATCH OVER';
     const champ = me ? CHAMPIONS[me.champ] : null;
     const mins = m.durationMs ? ` · ${Math.floor(m.durationMs / 60000)}:${String(Math.floor(m.durationMs / 1000) % 60).padStart(2, '0')}` : '';
     const mine = me ? ` · ${champ ? `${champ.emoji} ${champ.name}` : 'me'} ${me.kills | 0}/${me.deaths | 0}/${me.assists | 0} · ${me.cs | 0} CS` : '';
     const url = `${window.location.origin}${window.location.pathname}`;
-    return `🐞 Bug Smash Office Siege: ${word}${m.reason === 'rollback' ? ' (rollback)' : ''}${m.practice ? ' (practice)' : ''}`
-      + ` · ${TEAM_INFO.blue.emoji} ${kills.blue} ⚔ ${kills.red} ${TEAM_INFO.red.emoji}${mine}${mins} — ${url}`;
+    return `[BUG SMASH] Office Siege: ${word}${m.reason === 'rollback' ? ' (rollback)' : ''}${m.practice ? ' (practice)' : ''}`
+      + ` · ${TEAM_INFO.blue.emoji} ${kills.blue} vs ${kills.red} ${TEAM_INFO.red.emoji}${mine}${mins} — ${url}`;
   }
 
   async _copy(rows, btn) {
@@ -258,8 +258,8 @@ export class EndScreen {
     this._lastCopied = text;
     if (!this.root.scene) return;
     AudioManager.uiClick?.();
-    btn?.setLabel?.(ok ? '✓ COPIED' : 'COPY FAILED');
-    this.scene.time.delayedCall(1800, () => { if (this.root.scene) btn?.setLabel?.('📋 COPY RESULT'); });
+    btn?.setLabel?.(ok ? '[OK] COPIED' : 'COPY FAILED');
+    this.scene.time.delayedCall(1800, () => { if (this.root.scene) btn?.setLabel?.('COPY RESULT'); });
   }
 
   hide() {
@@ -292,12 +292,14 @@ export class EndScreen {
     this._content = C0;
     this.root.add(C0);
 
-    // ── title: 🏆 VICTORY / 💀 DEFEAT / 🏁 MATCH OVER ──
+    // ── title: VICTORY / DEFEAT / MATCH OVER ──
     const word = outcome === 'win' ? 'VICTORY' : outcome === 'loss' ? 'DEFEAT' : 'MATCH OVER';
-    const icon = outcome === 'win' ? '🏆' : outcome === 'loss' ? '💀' : '🏁';
+    const icon = outcome === 'win' ? '[WIN]' : outcome === 'loss' ? '[KO]' : '[END]';
     const col = outcome === 'win' ? '#ffd23f' : outcome === 'loss' ? '#ff5e5e' : '#7ec8ff';
     const tc = s.add.container(W / 2, 64);
-    const em = s.add.text(0, 0, icon, { fontSize: 56, padding: { y: 10 } }).setOrigin(0, 0.5);
+    const em = s.add.text(0, 0, icon, {
+      fontFamily: FONT_TITLE, fontSize: 28, color: col, stroke: '#000000', strokeThickness: 6, padding: { y: 6 },
+    }).setOrigin(0, 0.5);
     const wt = s.add.text(0, 0, word, {
       fontFamily: FONT_TITLE, fontSize: 64, color: col, stroke: '#000000', strokeThickness: 8,
     }).setOrigin(0, 0.5);
@@ -315,7 +317,7 @@ export class EndScreen {
       strokeThickness: 4, align: 'center', padding: { y: 2 },
     }).setOrigin(0.5));
 
-    // ── score line: 🚀 STARTUP 23 ⚔ 14 MEGACORP 🏢 ──
+    // ── score line: STARTUP 23 VS 14 MEGACORP ──
     const kills = { blue: 0, red: 0 };
     for (const r of rows) if (kills[r.team] !== undefined) kills[r.team] += (r.kills | 0);
     const blue = TEAM_INFO.blue, red = TEAM_INFO.red;
@@ -323,11 +325,11 @@ export class EndScreen {
       fontFamily: FONT_TITLE, fontSize: 16, color: css, stroke: '#000000', strokeThickness: 4, padding: { y: 3 },
     }).setOrigin(ox, 0.5);
     C0.add([
-      score(W / 2 - 64, `${win === 'blue' ? '🏆 ' : ''}${blue.emoji} ${blue.name.toUpperCase()}`, blue.css, 1),
+      score(W / 2 - 64, `${win === 'blue' ? '[WIN] ' : ''}${blue.emoji} ${blue.name.toUpperCase()}`, blue.css, 1),
       score(W / 2 - 30, String(kills.blue), '#ffffff', 0.5),
-      s.add.text(W / 2, 144, '⚔', { fontSize: 18, padding: { y: 3 } }).setOrigin(0.5),
+      s.add.text(W / 2, 144, 'VS', { fontFamily: FONT_TITLE, fontSize: 14, color: '#9fb0c8', stroke: '#000000', strokeThickness: 3, padding: { y: 3 } }).setOrigin(0.5),
       score(W / 2 + 30, String(kills.red), '#ffffff', 0.5),
-      score(W / 2 + 64, `${red.name.toUpperCase()} ${red.emoji}${win === 'red' ? ' 🏆' : ''}`, red.css, 0),
+      score(W / 2 + 64, `${red.name.toUpperCase()} ${red.emoji}${win === 'red' ? ' [WIN]' : ''}`, red.css, 0),
     ]);
 
     // ── stats table ──
@@ -372,7 +374,7 @@ export class EndScreen {
       onClick: () => this._fire(this.onPlayAgain),
     });
     const copy = makeButton(s, {
-      x: W / 2, y: 652, w: 230, h: 54, label: '📋 COPY RESULT', color: NEON.purple, fontSize: 17,
+      x: W / 2, y: 652, w: 230, h: 54, label: 'COPY RESULT', color: NEON.purple, fontSize: 17,
       onClick: () => this._copy(rows, copy),
     });
     const menu = makeButton(s, {
@@ -395,7 +397,7 @@ export class EndScreen {
       const cg = s.add.graphics();
       cg.fillStyle(0x1a1c10, 1); fillRR(cg, x, y, 222, 48, 9);
       cg.lineStyle(1.2, NEON.yellow, 0.5); strokeRR(cg, x, y, 222, 48, 9);
-      const ic = s.add.text(x + 24, y + 24, icon, { fontSize: 22, padding: { y: 4 } }).setOrigin(0.5);
+      const ic = s.add.text(x + 24, y + 24, icon, { fontFamily: FONT_TITLE, fontSize: 13, color: '#ffd23f', padding: { y: 2 } }).setOrigin(0.5);
       const tt = s.add.text(x + 46, y + 15, title, { fontFamily: FONT_TITLE, fontSize: 12, color: '#ffffff', padding: { y: 2 } }).setOrigin(0, 0.5);
       const dt = s.add.text(x + 46, y + 33, detail, { fontFamily: FONT_MONO, fontSize: 11, color: '#c9c39a' }).setOrigin(0, 0.5);
       const parts = [cg, ic, tt, dt];
@@ -430,7 +432,7 @@ export class EndScreen {
     strokeRR(g, T.x + 14, y, T.w - 28, 24, 7);
     C0.add([
       g,
-      s.add.text(T.x + 26, y + 12, `${info.emoji} ${info.name.toUpperCase()}${isWinner ? '  · 🏆 SHIPPED IT' : ''}`, {
+      s.add.text(T.x + 26, y + 12, `${info.emoji} ${info.name.toUpperCase()}${isWinner ? '  · [WIN] SHIPPED IT' : ''}`, {
         fontFamily: FONT_TITLE, fontSize: 12, color: info.css, padding: { y: 3 },
       }).setOrigin(0, 0.5),
       s.add.text(T.x + T.w - 26, y + 12, `${kills} kills`, {
@@ -454,17 +456,17 @@ export class EndScreen {
     }
     C0.add(g);
     if (isMvp) {
-      const pl = makePill(s, 0, mid, '⭐ MVP', { color: NEON.yellow, fontSize: 9, fill: 0x2a2208, fillAlpha: 1 });
+      const pl = makePill(s, 0, mid, 'MVP', { color: NEON.yellow, fontSize: 9, fill: 0x2a2208, fillAlpha: 1 });
       pl.x = T.x + C.mvp - pl.pillW / 2;
       C0.add(pl);
     }
     const txt = (x, str, style, ox = 0.5) => s.add.text(T.x + x, mid, str, style).setOrigin(ox, 0.5);
     const mono = (size, color, bold) => ({ fontFamily: FONT_MONO, fontSize: size, color, fontStyle: bold ? 'bold' : '' });
-    const nameStr = `${r.isBot ? '🤖 ' : ''}${clipName(r.name || '?', 14)}${r.isMe ? '  (you)' : ''}`;
+    const nameStr = `${r.isBot ? '[BOT] ' : ''}${clipName(r.name || '?', 14)}${r.isMe ? '  (you)' : ''}`;
     const pk = info ? portraitKey(s, r.champ) : null;
     C0.add([
       pk ? s.add.image(T.x + C.emoji, mid, pk).setDisplaySize(24, 24)
-        : txt(C.emoji, info ? info.emoji : '❔', { fontSize: 18, padding: { y: 3 } }),
+        : txt(C.emoji, info ? info.emoji : '?', { fontSize: 18, padding: { y: 3 } }),
       txt(C.name, nameStr, {
         fontFamily: FONT_UI, fontSize: 14, fontStyle: 'bold', color: r.isMe ? '#ffd23f' : '#ffffff', padding: { y: 2 },
       }, 0),
@@ -518,7 +520,7 @@ export class EndScreen {
       }
     } else if (outcome === 'loss') {
       AudioManager.failure?.();
-      const codes = ['500', '503', '502', 'ERR', '💥', '🔥', 'NaN', 'null'];
+      const codes = ['500', '503', '502', 'ERR', 'CRASH', 'OOM', 'NaN', 'null'];
       for (let i = 0; i < 22; i++) {
         const x = Math.random() * this.W;
         const t = s.add.text(x, -20 - Math.random() * 200, codes[i % codes.length], {

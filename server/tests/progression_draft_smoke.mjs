@@ -4,6 +4,9 @@
 // Run: node server/tests/progression_draft_smoke.mjs
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { BUSHES, FOUNTAIN, bushAt } from '../../shared/moba/map.js';
 import {
   BAN_MS,
@@ -13,6 +16,10 @@ import {
 import {
   MAX_MATCH_HISTORY,
   MASTERY_LEVELS,
+  AWARD_META,
+  TROPHY_DEFS,
+  evaluateTrophies,
+  computeMatchAwards,
   computeMatchGrade,
   masteryLevelForPoints,
   recordMatchResult,
@@ -21,6 +28,20 @@ import {
 } from '../../shared/moba/progression.js';
 import { TeamRoom } from '../rooms/TeamRoom.js';
 import { OfflineSim } from '../../src/entities/moba/OfflineSim.js';
+
+// Lightweight in-memory localStorage stub for SaveManager persistence verification
+const _memStore = new Map();
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true,
+  writable: true,
+  value: {
+    getItem(k) { return _memStore.has(k) ? _memStore.get(k) : null; },
+    setItem(k, v) { _memStore.set(k, String(v)); },
+    removeItem(k) { _memStore.delete(k); },
+    clear() { _memStore.clear(); },
+  },
+});
+const { SaveManager, getTrophies } = await import('../../src/core/SaveManager.js');
 
 const REAL_DATE_NOW = Date.now;
 let fakeNow = 1_760_300_000_000;
@@ -444,6 +465,213 @@ try {
     emitted.length = 0;
     sim.receive('emote', { kind: 'mastery', level: 5 });
     assert.equal(offEmotes().length, 0, 'OfflineSim: dead player blocked from emote');
+  }
+
+  // =========================================================================
+  // 4. Match Awards (AWARD_META & computeMatchAwards) & SaveManager Telemetry
+  // =========================================================================
+  {
+    const expectedAwards = {
+      mvp: 'MVP',
+      ace: 'ACE',
+      demolitionist: 'DEMOLITIONIST',
+      tank: 'FIREWALL TANK',
+      unkillable: 'ZERO DOWNTIME',
+      carry: '10X CARRY',
+    };
+    for (const [id, label] of Object.entries(expectedAwards)) {
+      assert.ok(AWARD_META[id], `AWARD_META.${id} exists`);
+      assert.equal(AWARD_META[id].label, label, `AWARD_META.${id}.label === ${label}`);
+      assert.equal(AWARD_META[id].labelKey, `end.award.${id}`, `AWARD_META.${id}.labelKey matches`);
+    }
+
+    const rows = [
+      { id: 'b1', team: 'blue', kills: 10, deaths: 0, assists: 6, cs: 95, gold: 8400, dmgChamps: 24500, dmgStructs: 1800, dmgTaken: 11000 },
+      { id: 'b2', team: 'blue', kills: 2,  deaths: 3, assists: 8, cs: 72, gold: 5200, dmgChamps: 9500,  dmgStructs: 6200, dmgTaken: 14000 },
+      { id: 'b3', team: 'blue', kills: 1,  deaths: 2, assists: 11, cs: 30, gold: 4600, dmgChamps: 7200, dmgStructs: 900,  dmgTaken: 28500 },
+      { id: 'b4', team: 'blue', kills: 0,  deaths: 0, assists: 1, cs: 15, gold: 2800, dmgChamps: 1500,  dmgStructs: 200,  dmgTaken: 3000 },
+      { id: 'r1', team: 'red',  kills: 9,  deaths: 2, assists: 4, cs: 88, gold: 7600, dmgChamps: 21000, dmgStructs: 3100, dmgTaken: 16000 },
+      { id: 'r2', team: 'red',  kills: 1,  deaths: 6, assists: 3, cs: 42, gold: 3900, dmgChamps: 6400,  dmgStructs: 400,  dmgTaken: 19500 },
+    ];
+    const awards = computeMatchAwards(rows, 'blue');
+    assert.ok(awards instanceof Map, 'computeMatchAwards returns a Map');
+    assert.ok(awards.get('b1').includes('mvp'), 'b1 earns mvp on winning blue team');
+    assert.ok(awards.get('b1').includes('carry'), 'b1 earns carry for highest dmgChamps');
+    assert.ok(awards.get('b1').includes('unkillable'), 'b1 earns unkillable for 0 deaths & >=3 takedowns');
+    assert.ok(awards.get('b2').includes('demolitionist'), 'b2 earns demolitionist for highest dmgStructs');
+    assert.ok(awards.get('b3').includes('tank'), 'b3 earns tank for highest dmgTaken');
+    assert.equal(awards.get('b4'), undefined, 'b4 with 0 deaths but <3 takedowns does not earn unkillable');
+    assert.ok(awards.get('r1').includes('ace'), 'r1 earns ace as top performer on losing red team');
+    assert.equal(awards.get('r1').includes('mvp'), false, 'losing team player never earns mvp');
+
+    // SaveManager recordMatch + sanitizeMatchRecord persistence for awards/gpm/dmgTaken/healShield/ccMs
+    SaveManager.reset();
+    const recRes = SaveManager.recordMatch({
+      matchId: 'analytics-v2-001',
+      ts: 1_760_300_500_000,
+      champ: 'pixel',
+      role: 'mid',
+      win: true,
+      kills: 10,
+      deaths: 0,
+      assists: 6,
+      cs: 95,
+      gold: 8400,
+      gpm: 700,
+      durationMs: 12 * 60000,
+      dmgChamps: 24500,
+      teamDmgChamps: 42700,
+      dmgStructs: 1800,
+      dmgTaken: 11200,
+      healShield: 4350,
+      ccMs: 18400,
+      wardsPlaced: 6,
+      awards: ['mvp', 'carry', 'unkillable', 'bogus_award', 'mvp'],
+      items: ['rgb_keyboard', 'chair', '', '', '', ''],
+      spells: ['flash', 'ignite'],
+    });
+    assert.equal(recRes.added, true, 'SaveManager.recordMatch persists analytics v2 match');
+    const hist = SaveManager.getMatchHistory();
+    assert.equal(hist.length, 1, 'getMatchHistory returns persisted match');
+    assert.deepEqual(hist[0].awards, ['mvp', 'carry', 'unkillable'], 'awards sanitized and deduplicated');
+    assert.equal(hist[0].gpm, 700, 'gpm persisted accurately');
+    assert.equal(hist[0].dmgTaken, 11200, 'dmgTaken persisted accurately');
+    assert.equal(hist[0].healShield, 4350, 'healShield persisted accurately');
+    assert.equal(hist[0].ccMs, 18400, 'ccMs persisted accurately');
+
+    // Legacy match record without gpm/awards sanitizes cleanly with derived gpm
+    const legacy = SaveManager.sanitizeMatchRecord({
+      matchId: 'legacy-001',
+      gold: 6000,
+      durationMs: 10 * 60000,
+      awards: ['invalid'],
+    });
+    assert.equal(legacy.gpm, 600, 'sanitizeMatchRecord derives gpm from gold/durationMs for legacy records');
+    assert.deepEqual(legacy.awards, [], 'sanitizeMatchRecord drops invalid award ids');
+    assert.equal(legacy.dmgTaken, 0);
+    assert.equal(legacy.healShield, 0);
+    assert.equal(legacy.ccMs, 0);
+    SaveManager.reset();
+  }
+
+  // =========================================================================
+  // 5. Career Trophy Wall (TROPHY_DEFS, evaluateTrophies, SaveManager.getTrophies)
+  // =========================================================================
+  {
+    const expectedIds = [
+      'aurora_shipped',
+      'p0_hotfix_slayer',
+      'overdrive_legend',
+      'tenx_engineer',
+      'first_blood_hero',
+      'gate_breaker',
+      'champ_master',
+      'zero_downtime',
+    ];
+    assert.equal(TROPHY_DEFS.length, 8, 'TROPHY_DEFS exports 8 office milestones');
+    assert.deepEqual(TROPHY_DEFS.map((d) => d.id), expectedIds, 'TROPHY_DEFS IDs match contract');
+    for (const def of TROPHY_DEFS) {
+      assert.ok(def.iconKey && typeof def.iconKey === 'string', `${def.id} has iconKey`);
+      assert.ok(def.target > 0, `${def.id} has positive target`);
+      assert.equal(def.titleKey, `trophy.${def.id}.title`, `${def.id} titleKey matches`);
+      assert.equal(def.descKey, `trophy.${def.id}.desc`, `${def.id} descKey matches`);
+    }
+
+    // Empty / null snapshot stays safely locked at 0/8
+    const emptyWall = evaluateTrophies(null);
+    assert.equal(emptyWall.unlocked, 0, 'empty snapshot unlocks 0 trophies');
+    assert.equal(emptyWall.total, 8, 'empty snapshot total is 8');
+    assert.equal(emptyWall.items.length, 8);
+    for (const it of emptyWall.items) {
+      assert.equal(it.current, 0, `${it.id} starts at 0`);
+      assert.equal(it.pct, 0, `${it.id} starts at 0%`);
+      assert.equal(it.done, false, `${it.id} starts locked`);
+    }
+
+    // Partial cross-mode progress clamps pct accurately without unlocking prematurely
+    const partial = evaluateTrophies({
+      story2: { floors: { f1: { clears: 1 }, f2: { clears: 1 }, f3: { clears: 1 } } },
+      career: { huntBestWave: 3, bestCombo: 5, teamTakedowns: 10, teamWins: 2 },
+      champMastery: { pixel: { points: 6200, games: 6, wins: 3, bestGrade: 'A', sCount: 0 } },
+      matchHistory: [{ kills: 2, deaths: 1, assists: 2, win: false, grade: 'B', awards: [] }],
+    });
+    const byId = (res) => Object.fromEntries(res.items.map((x) => [x.id, x]));
+    const pMap = byId(partial);
+    assert.equal(partial.unlocked, 0, 'partial progress unlocks 0/8');
+    assert.equal(pMap.aurora_shipped.current, 3);
+    assert.equal(pMap.aurora_shipped.pct, 60);
+    assert.equal(pMap.p0_hotfix_slayer.current, 3);
+    assert.equal(pMap.p0_hotfix_slayer.pct, 60);
+    assert.equal(pMap.overdrive_legend.current, 5);
+    assert.equal(pMap.overdrive_legend.pct, 50);
+    assert.equal(pMap.first_blood_hero.current, 10);
+    assert.equal(pMap.first_blood_hero.pct, 40);
+    assert.equal(pMap.gate_breaker.current, 2);
+    assert.equal(pMap.gate_breaker.pct, 67);
+    assert.equal(pMap.champ_master.current, 3);
+    assert.equal(pMap.champ_master.pct, 60);
+
+    // Alternative unlock paths: teamWins >= 3 for gate_breaker, sCount > 0 for tenx_engineer,
+    // deathless 3+ takedowns without explicit awards for zero_downtime
+    const alt = byId(evaluateTrophies({
+      career: { teamWins: 3 },
+      champMastery: { ops: { points: 2000, games: 2, sCount: 1 } },
+      matchHistory: [{ kills: 1, deaths: 0, assists: 2, win: true, grade: 'A', awards: [] }],
+    }));
+    assert.equal(alt.gate_breaker.done, true, '3 teamWins unlocks gate_breaker');
+    assert.equal(alt.tenx_engineer.done, true, 'lifetime sCount unlocks tenx_engineer');
+    assert.equal(alt.zero_downtime.done, true, '0 deaths + 3 takedowns unlocks zero_downtime');
+
+    // SaveManager integration: huntBestWave default, maxCareer monotonicity, and full 8/8 unlock
+    SaveManager.reset();
+    assert.equal(SaveManager.getCareer().huntBestWave, 0, 'CAREER_DEFAULTS.huntBestWave starts at 0');
+    assert.equal(SaveManager.getTrophies().unlocked, 0, 'fresh SaveManager starts at 0/8 trophies');
+    assert.equal(getTrophies().total, 8, 'named getTrophies export mirrors SaveManager.getTrophies');
+
+    SaveManager.recordStory2Clear('f1', { ms: 60000, smashed: 10, champ: 'pixel' });
+    SaveManager.recordStory2Clear('f5', { ms: 90000, smashed: 25, champ: 'pixel' });
+    SaveManager.maxCareer('huntBestWave', 5);
+    SaveManager.maxCareer('huntBestWave', 2); // must not regress
+    assert.equal(SaveManager.getCareer().huntBestWave, 5, 'maxCareer huntBestWave keeps best wave');
+    SaveManager.maxCareer('bestCombo', 14);
+    SaveManager.addCareer('teamTakedowns', 25);
+    SaveManager.recordMatch({
+      matchId: 'trophy-match-1',
+      ts: 1_760_301_000_000,
+      champ: 'pixel',
+      role: 'mid',
+      win: true,
+      kills: 9,
+      deaths: 0,
+      assists: 5,
+      cs: 85,
+      durationMs: 12 * 60000,
+      dmgChamps: 22000,
+      teamDmgChamps: 40000,
+      dmgStructs: 5500,
+      wardsPlaced: 5,
+      awards: ['mvp', 'carry', 'demolitionist', 'unkillable'],
+      grade: 'S+',
+      score: 96,
+      masteryXp: 22000,
+    });
+
+    const fullWall = SaveManager.getTrophies();
+    assert.equal(fullWall.unlocked, 8, `all 8 trophies unlocked (got ${fullWall.unlocked}/8)`);
+    for (const it of fullWall.items) {
+      assert.equal(it.done, true, `${it.id} is unlocked`);
+      assert.equal(it.pct, 100, `${it.id} pct is 100`);
+      assert.equal(it.current, it.target, `${it.id} current clamps to target`);
+    }
+
+    // Verify hunt/launch.js and arena/launch.js wire maxCareer persistence hooks
+    const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+    const huntLaunchSrc = fs.readFileSync(path.join(rootDir, 'src/three/hunt/launch.js'), 'utf8');
+    const arenaLaunchSrc = fs.readFileSync(path.join(rootDir, 'src/three/arena/launch.js'), 'utf8');
+    assert.ok(huntLaunchSrc.includes("maxCareer('huntBestWave'"), 'hunt/launch.js persists huntBestWave');
+    assert.ok(arenaLaunchSrc.includes("maxCareer('bestCombo'"), 'arena/launch.js persists bestCombo');
+
+    SaveManager.reset();
   }
 } finally {
   Date.now = REAL_DATE_NOW;

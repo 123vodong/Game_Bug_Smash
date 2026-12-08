@@ -8,8 +8,8 @@
 //                                // the reference while hidden, and re-reads at most every
 //                                // 200 ms while shown — safe to call every frame.
 // Extras: sb.isVisible, sb.root, sb.destroy() (auto on scene shutdown).
-// Two team columns (🚀 Startup | 🏢 MegaCorp) — rows ordered top → jungle → mid →
-// bot → support; the local player's row is gold, bots get 🤖, the dead are dimmed.
+// Two team columns (Startup | MegaCorp) — rows ordered top → jungle → mid →
+// bot → support; the local player's row is gold, bots get [BOT], the dead are dimmed.
 // Not interactive (clicks pass through to the battlefield). Screen-pinned, depth 88.
 import { CHAMPIONS, parseKitTags } from '../../../shared/moba/champions.js';
 import { SPELLS } from '../../../shared/moba/spells.js';
@@ -104,12 +104,12 @@ export class Scoreboard {
       s.add.text(18, 32, 'SCOREBOARD', { fontFamily: FONT_TITLE, fontSize: 13, color: '#7ec8ff' }).setOrigin(0, 0.5),
       teamTxt(mid - 78, `${blue.emoji} ${blue.name.toUpperCase()}`, blue.css, 1),
       this._killsBlue,
-      s.add.text(mid, 32, '⚔', { fontSize: 22, padding: { y: 3 } }).setOrigin(0.5),
+      s.add.text(mid, 32, 'VS', { fontFamily: FONT_TITLE, fontSize: 16, color: '#9fb0c8', stroke: '#000000', strokeThickness: 3, padding: { y: 3 } }).setOrigin(0.5),
       this._killsRed,
       teamTxt(mid + 78, `${red.name.toUpperCase()} ${red.emoji}`, red.css, 0),
       s.add.text(PW - 18, 32, 'hold TAB', { fontFamily: FONT_MONO, fontSize: 11, color: '#6f86a6' }).setOrigin(1, 0.5),
       s.add.text(PW / 2, PH - 14,
-        '🤖 = AI coworker · 💀 = respawning · K / D / A = kills / deaths / assists · CS = bugs last-hit', {
+        '[BOT] = AI coworker · [KO] = respawning · K / D / A = kills / deaths / assists · CS = bugs last-hit', {
         fontFamily: FONT_MONO, fontSize: 10, color: '#4f6380', padding: { y: 2 },
       }).setOrigin(0.5),
     ]);
@@ -149,7 +149,7 @@ export class Scoreboard {
     const portrait = s.add.circle(C.emoji, mid, 19, info.color, 0.18).setStrokeStyle(1.5, info.color, 0.8);
     const emoji = s.add.text(C.emoji, mid + 1, '', { fontSize: 22, padding: { y: 4 } }).setOrigin(0.5);
     const pimg = s.add.image(C.emoji, mid, '__DEFAULT').setDisplaySize(38, 38).setVisible(false);
-    const dead = s.add.text(C.emoji + 15, mid + 13, '💀', { fontSize: 13, padding: { y: 2 } }).setOrigin(0.5);
+    const dead = s.add.text(C.emoji + 15, mid + 13, 'KO', { fontFamily: FONT_TITLE, fontSize: 9, color: '#ff5e5e', stroke: '#000000', strokeThickness: 3, padding: { y: 1 } }).setOrigin(0.5);
     const name = s.add.text(C.name, 16, '', {
       fontFamily: FONT_UI, fontSize: 14, fontStyle: 'bold', color: '#ffffff', padding: { y: 2 },
     }).setOrigin(0, 0.5);
@@ -238,8 +238,8 @@ export class Scoreboard {
   }
 
   _fillColumn(col, list, kills, towers) {
-    col.you.setText(list.some((e) => e.key === this._sid) ? `★ ${t('sb.yourTeam')}` : '');
-    col.meta.setText(`${kills} ${t('sb.kills')} · 🏰 ${towers} ${t('sb.towers')}`);
+    col.you.setText(list.some((e) => e.key === this._sid) ? `[YOU] ${t('sb.yourTeam')}` : '');
+    col.meta.setText(`${kills} ${t('sb.kills')} · [TWR] ${towers} ${t('sb.towers')}`);
     col.rows.forEach((r, i) => {
       const e = list[i];
       this._paintRow(r, e ? e.ch : null, !!e && e.key === this._sid);
@@ -274,12 +274,12 @@ export class Scoreboard {
     }
     if (!ch) return;
     const info = CHAMPIONS[ch.champ];
-    r.emoji.setText(info ? info.emoji : '❔');
+    r.emoji.setText(info ? info.emoji : '?');
     const pk = info ? portraitKey(this.scene, ch.champ) : null;
     if (pk !== r.pkey) { r.pkey = pk; if (pk) r.pimg.setTexture(pk).setDisplaySize(38, 38); }
     r.pimg.setVisible(!!pk);
     r.emoji.setVisible(!pk);
-    r.name.setText(`${ch.isBot ? '🤖 ' : ''}${clipName(ch.name || '?', 14)}`).setColor(isMe ? '#ffd23f' : '#ffffff');
+    r.name.setText(`${ch.isBot ? '[BOT] ' : ''}${clipName(ch.name || '?', 14)}`).setColor(isMe ? '#ffd23f' : '#ffffff');
     if (r.bounty) {
       const bGold = Number(ch.bounty) || 0;
       if (bGold > 0) {
@@ -301,7 +301,7 @@ export class Scoreboard {
             const a = AUGMENTS[augList[i]];
             if (a?.icon) icons.push(a.icon);
           }
-          if (icons.length) augStr = `  ·  ⚡${icons.join('')}`;
+          if (icons.length) augStr = `  ·  [AUG] ${icons.join('')}`;
         }
         r.sub.setText((info ? `${info.name} · ${info.role}` : String(ch.champ || '')) + (sp ? `  ${sp}` : '') + rk + augStr);
         r.lv.setText(String(ch.level | 0));

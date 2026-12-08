@@ -8,6 +8,7 @@
 // suppressUntil _ccSrc{type:id} _untargetUntil _reviveUntil _reviveCfg _suppressing{tid,until,...}.
 import { CC_TUNING, CC_TYPES, CC_PRIORITY } from '../../../shared/moba/champions.js';
 import { applyHardCcDuration } from '../../../shared/moba/rules.js';
+import { recordCcLedger } from '../../../shared/moba/recap.js';
 import { CHAMP_RADIUS, clampToMap } from '../../../shared/moba/map.js';
 import { clipMove } from '../../../shared/moba/nav.js';
 import { resolveWalls } from './Mover.js';
@@ -99,8 +100,11 @@ export class Cc {
         room._fx({ k: 'suppress', sid: src.id, tid: t.id, ms });
       }
     }
-    if (champ && ms > 0 && src) {
-      const attacker = src.ownerId ? room.champs.get(src.ownerId) : src;
+    if (champ && ms > 0) {
+      const attacker = src?.ownerId ? room.champs.get(src.ownerId) : src;
+      if (!attacker || attacker.team !== t.team) {
+        recordCcLedger(t._ccLedger || (t._ccLedger = []), t.id, type, ms, now);
+      }
       if (attacker && attacker.etype === 'champ' && attacker.team !== t.team && attacker._stats) {
         attacker._stats.ccMs += Math.round(ms);
       }

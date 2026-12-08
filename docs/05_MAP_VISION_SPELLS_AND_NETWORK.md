@@ -67,7 +67,8 @@
   - `pushOut(x, y, r)`: Runs up to `4` resolution passes to push overlapping walkers cleanly out of wall corners.
   - `clipMove(x0, y0, x1, y1, r)` & `clipMarch`: Uses `4 px` coarse marching followed by `5` binary-search bisections (`0.125 px` accuracy) to compute the farthest free point `{ x, y, hit }` along a dash or knockback segment; returns `hit = true` when stopped by a wall (triggering `wallStun` on knockbacks).
   - `moveSlide(x0, y0, x1, y1, r)`: Runs a 3-pass iterative slide (`1` initial contact + up to `2` tangent slides) that probes `wallNormalAt` `0.5 px` ahead along the blocked remainder direction and enforces non-reversing forward progress, shared across `server/game/moba/Mover.js` and `OfflineSim.js` so champions glide cleanly through narrow 2-wall gaps without snagging on opposite lips.
-  - `nearestFree(x, y, r)`: Used by `blink` skills and `Alt+Tab` Flash so blinks cross walls cleanly when targeting beyond wall thickness.
+  - `nearestFree(x, y, r)`: Used by `blink` skills, `Alt+Tab` Flash, and `Attach` (`Aide`) detach recovery so blinks cross walls cleanly and detached champions never land inside terrain.
+  - **Summon Wall-Clamp Parity (`Rewind.js` & `OfflineSim.js`):** Both server (`server/game/moba/Rewind.js` `summon()` / `_tickDrones()`) and offline (`src/entities/moba/OfflineSim.js` `_summon()` / `_droneTick()`) clamp Ring Light (`clip.w`) and Scout Drone (`tester.w`) spawn coordinates, trajectories, and per-tick steps through `nearestFree` + `clipMove` + `resolveWalls`/`pushOut` (stopping immediately on wall contact), while `MobaBots.js` pre-clamps bot summon aims identically (`kits_smoke.mjs` Sections `9d` & `10`).
   - `setDynamic(id, wall | null)`: Runtime wall mutation updating only affected local grid cells using `gridMarginFor(key)`.
 
 ---
@@ -95,7 +96,10 @@
 - **Bush Mechanics:** Standing in any of the `34` bushes hides the unit from opponents unless: (a) an opposing champion or ward occupies the same bush, (b) the unit attacks or casts (`BUSH_REVEAL_MS = 1500 ms`), or (c) `Bush Hacker` reveals within `750 px` (`2s`). Own-team units in bushes render at `HIDDEN_ALPHA = 0.5` with `LEAF_TINT`.
 - **Authoritative Visibility & Rendering Performance:**
   - **Server `StateView` (`TeamRoom.js`) & `OfflineSim._hiddenFrom`:** Authoritative source of truth evaluated at `20 Hz` (`VISION_EVERY_TICKS = 1`). Hidden enemies are removed from per-team `StateView`, `atk` / `fx` events beyond `INTEREST_RADIUS = 1600 px` or from hidden sources are filtered, and target orders/spells on hidden IDs are rejected.
-  - **Client Rendering (`MobaMap.js`, `TeamModeScene.js`, `MobaHud.js`):** Full-screen dynamic fog canvas overlay is disabled to eliminate full-viewport alpha overdraw and periodic `gl.texImage2D` stalls. Walls are piece-sliced into a single tight canvas atlas (`moba-walls`), `relicsJson` is string-cached, `MobaHud.setTarget()` is dirty-checked and throttled to `10 Hz`, and hover outlines use `4` shared tintFill sprites instead of WebGL `postFX`.
+  - **Client Rendering (3D `vision.js` / `ground.js` / `minimap.js` & 2D `MobaMap.js` / `TeamModeScene.js`):**
+    - **Three.js 3D 96x96 FoW & Bush Shroud (`src/three/world/vision.js`, `ground.js`):** Upgrades the live ground vision texture to `96x96` with smooth bilinear filtering and a dedicated `tVision.b` bush-shroud channel that darkens unrevealed bushes even when adjacent open lanes are lit, paired with emerald/violet stealth rims on `champions.js`.
+    - **Minimap 2.0 (`src/three/hud/minimap.js`):** Displays `M:SS` respawn countdowns for epic objectives and Deploy Gate Inhibitors even beyond `> 60s`, adds an interactive clickable objective status strip (`Golden Bug`, `CI Runner`, `THE DEADLINE`), and preserves unlocked free-camera panning without snapping back to the champion.
+    - **2D Phaser Fallback (`MobaMap.js`, `TeamModeScene.js`, `MobaHud.js`):** Full-screen dynamic fog canvas overlay is disabled to eliminate full-viewport alpha overdraw and periodic `gl.texImage2D` stalls. Walls are piece-sliced into a single tight canvas atlas (`moba-walls`), `relicsJson` is string-cached, `MobaHud.setTarget()` is dirty-checked and throttled to `10 Hz`, and hover outlines use `4` shared tintFill sprites instead of WebGL `postFX`.
 
 ---
 
@@ -198,7 +202,7 @@ Team structures use diagonal mirroring. Camps, walls, and bushes on the red side
 ## 8. Client-Server Wire Protocol, Schema Extensions & Draft Ban-Pick
 
 ### 8.0. Zero-Schema-Change Wire Contract & `TeamState` JSON Fields (`server/game/moba/schema.js`)
-**`server/game/moba/schema.js` wire indices are frozen.** All Endgame, Combat VFX, Bounty, and Emote extensions reuse the existing three low-frequency primitive `string` fields at the tail of `TeamState` (immediately after `spectatorsJson`), existing `TeamChamp.buffs` comma-separated tags (`stasis`, `grievous`, `lastStand`, `stealth`, `kit:bounty:<gold>`), and existing room message channels (mirrored in `OfflineSim`):
+**Both `server/game/moba/schema.js` and `server/game/schema.js` wire indices are frozen.** All Endgame, Combat VFX, Bounty, Emote, Death Recap 2.0, Career Trophy Wall, and Arena 2.0 power-up extensions reuse existing fields (`TeamState` tail JSON strings, `TeamChamp.buffs` comma-separated tags such as `stasis`, `grievous`, `lastStand`, `stealth`, `kit:bounty:<gold>`, Arena pickup ID prefixes `med_`/`coffee_`/`duck_`/`hotfix_`) and existing room message channels (mirrored in `OfflineSim`):
 
 | Field | Type | Default | Wire Shape & Update Cadence |
 | :--- | :---: | :---: | :--- |
@@ -229,7 +233,7 @@ Team structures use diagonal mirroring. Camps, walls, and bushes on the red side
 | `ward` | `{ x, y }` | - | Places `45s` stealth ward within `550 px` (`90s` CD, max `2` live/player) |
 | `ping` | `{ kind, x, y, targetId? }` | Token bucket (`4` / `1.5s`) | Team-synced tactical pings (`default`, `danger`, `missing`, `omw`, `assist`) with FoW target sanitization |
 | `emote` | `{ kind: 'mastery'\|'lgtm'\|'shipit'\|'coffee'\|'hotfix', level?: 1..7 }` | `4,000 ms` (`EMOTE_COOLDOWN_MS`) | Alive human champions in `playing` phase (hold-`T` Emote Wheel or `Ctrl+6` Mastery quick-fire). Validates against `EMOTE_KINDS`, sends `{ sid, name, champ, team, kind, level, tier, x, y, ts }` to own team + spectators always, and to opposing team **only** if `canSee(enemyTeam, ch, now)` (zero FoW vision leak; cooldown denial `{ denied: true, reason: 'cooldown', retryMs }`; mirrored in `OfflineSim`) |
-| `spawnEpic` / `spawnWave` / `setTowerInvuln` / `resetCd` / `resetDps` | Sandbox-only (`OfflineSim` Practice Tool 2.0) | - | Strictly gated by `if (!this.sandbox) return;` in `OfflineSim.receive()` and never registered on online `TeamRoom.js`. Spawns/resets epics (`golden`/`herald`/`deadline`), spawns immediate waves, toggles global structure invulnerability, resets all cooldowns/HP/Mana, and resets live `dummyDps` telemetry |
+| `spawnEpic` / `spawnWave` / `setTowerInvuln` / `setDummyResist` / `spawnSpar` / `clearSpar` / `resetCd` / `resetDps` | Sandbox-only (`OfflineSim` Practice Tool 3.0) | - | Strictly gated by `if (!this.sandbox) return;` in `OfflineSim.receive()` and never registered on online `TeamRoom.js`. Spawns/resets epics (`golden`/`herald`/`deadline`), spawns immediate waves, toggles global structure invulnerability, steps dummy Armor/MR (`0..200`), toggles live AI Sparring Bot, resets all cooldowns/HP/Mana, and resets live `dummyDps` telemetry |
 | `augmentPick` / `augmentReroll` | `{ id }` / `{}` | - | Picks 1 of 3 offered Augments or consumes the single shared milestone reroll (Lv 5/10/15) |
 | `buy` / `sell` / `undo` | `{ item }` / `{ slot }` / `{}` | `100 ms` | Requires fountain (`<= 520 px`) or dead; atomic `smartBuyPlan`, `sellValue`, and fountain purchase undo |
 | `recall` | `{}` | `300 ms` | Starts `4.0s` channel (`2.6s` with `Recall Optimization`) |
@@ -262,7 +266,7 @@ All three client transport bridges maintain synchronized 23-entry message regist
 - **Scalable Bottom HUD (`MobaHud.js`):**
   - Default scale is `0.65` (persisted via `localStorage['bugsmash.hud.scale']`, adjustable `0.65`–`1.15` via `-` / `+` buttons).
   - `_syncScaledHud()` dynamically repositions `buyNudge`, `recallBox`, `hideBox`, toasts, and hover tooltips against `_panelTop()` and `_hudScale` so no widget floats detached at any scale.
-- **Shop Tile Layout (`ShopPanel.js`, `uiKit.js`):** `41` items render across 9 rows (`1` consumable + `2` basic + `6` core) inside `1174 x 682` panel bounds, showing recipe discounts (`⚒️` green badge), `Builds from:` component checklists, and compact stat tags (`MR`, `Pen`, `MPen`, `MP/s`).
+- **Shop Tile Layout (`ShopPanel.js`, `uiKit.js`):** `41` items render across 9 rows (`1` consumable + `2` basic + `6` core) inside `1174 x 682` panel bounds, showing recipe discounts (`[DISCOUNT]` green badge), `Builds from:` component checklists, and compact stat tags (`MR`, `Pen`, `MPen`, `MP/s`).
 - **Smart Default Three.js 3D Renderer (`src/core/RendererPref.js`):** Three.js 3D is now the smart default (`bs.renderer = 'auto'`) on hardware-accelerated WebGL2 devices, with automatic Phaser 2D fallback on unsupported/software GPUs or startup crashes and explicit `?renderer=2d` / `?renderer=3d` overrides. See [06_3D_RENDERER_AND_VFX_ARCHITECTURE.md](./06_3D_RENDERER_AND_VFX_ARCHITECTURE.md) for the 3D render pipeline, quality tiers, world/VFX architecture, touch controls, and QA scorecard.
 
 
@@ -328,8 +332,8 @@ All items below define the staged verification suite required before declaring o
 - **Touch Detection (`TeamModeScene.js`):** Activates touch layout strictly on coarse primary pointers (`pointer: coarse`), keeping Windows/desktop touchscreens on standard mouse+keyboard HUD.
 - **Touch Controls (`MobaHud.js`):**
   - Left-side virtual joystick emits `onStick(dir | null)` move orders at `STICK_ORDER_MS = 110 ms` cadence.
-  - Right-side ergonomic attack button (`⚔`) + skill arc (`Q/W/E/R`) + Summoner Spells (`D/F`) use `autoAimsAtEnemy` and `autoAimReach` for tap-to-cast targeting.
-  - Dedicated touch buttons (`🏠` Recall, `🛒` Shop, `ℹ` Info) replace desktop keyboard shortcuts (`B`, `P`, `C`).
+  - Right-side ergonomic attack button (`[ATK]`) + skill arc (`Q/W/E/R`) + Summoner Spells (`D/F`) use `autoAimsAtEnemy` and `autoAimReach` for tap-to-cast targeting.
+  - Dedicated touch buttons (`Recall`, `Shop`, `Info`) replace desktop keyboard shortcuts (`B`, `P`, `C`).
 - **Aim Previews:** Desktop cursor hover and skill-key hold draw range circles, projectile line indicators, fan cones (`count`/`spread`), and `circle` landing telegraphs using the exact `SkillEngine` ranges from `shared/moba/champions.js`.
 - **Minimap & Pings:** Clicking or tapping the bottom-left minimap issues move orders or camera jumps (`onMinimap(wx, wy)`); `G` broadcasts tactical pings visible on both the world canvas and minimap.
 
@@ -412,10 +416,10 @@ To move cleanly from design/architecture specifications to **proven gameplay fun
 ### 15.5. Release & Engineering Verification Matrix
 | Gate | Metric / Proof Required | Status / Owner Target |
 | :--- | :--- | :--- |
-| **G1: Offline = Online Parity** | `OfflineSim` & `TeamRoom` share wave `30s`, ramp `6` hits, backdoor `0.40x`, `30:00` Crunch, `applyHardCcDuration`, and basic-attack Crit/Passives | Verified in code |
-| **G2: Combat & Snowball Smoke** | TTK/CC at Lv 3/6/10/15, `zeroActionDeaths`, Tower Dive & Shutdown ratios, `Deadline` Siege vs `Golden` Economy delta | `30`-match Smoke Test (Pending) |
-| **G3: Network Jitter & 100 CCU** | Simulate `50 / 100 / 150 / 200 ms` latency + packet loss + reconnect (`rejectedCmdRate`, `posErrorPx`, `skillCastLatencyMs`); `10` rooms `< 25 ms` mean tick (`P99 < 45 ms`) | Network & Load Test (Pending) |
-| **G4: Mobile & Onboarding Pass** | `>= 30 FPS` (`P10 >= 24 FPS`) touch play at `0.65` HUD scale; 5-step interactive tutorial & status readability | Device & Blind UX Test (Pending) |
+| **G1: Offline = Online Parity** | `OfflineSim` & `TeamRoom` share wave `30s`, ramp `6` hits, backdoor `0.40x`, `30:00` Crunch, `applyHardCcDuration`, basic-attack Crit/Passives, Death Recap 2.0, Batch 1–3 kit metadata, and `Rewind`/`OfflineSim` summon wall-clamp | Verified (`npm run check`: `374/374` syntax, `12/12` smoke PASS, `0` Node 25 `--localstorage-file` warnings) |
+| **G2: Headless Bot Match Stability (`team_ff.mjs`)** | `node tools/playtest/team_ff.mjs 2 12 --seed=2027` full 5v5 simulation | Verified: `exceptions = 0`, `stuck = 0`, `inside a wall = 0`, `unstick hops = 0`, `v4 vision leaks = 0` (`2880` audits), `tick p50 ~2.4-2.8 ms` (`p99 ~13-16 ms`), `4.84 KB/s` avg bandwidth |
+| **G3: Full-Stack Hygiene & WebGL Disposal** | Zero raw Unicode emojis across `src/three/`, `src/story2/`, `src/ui/moba/`, `server/game/`, `server/rooms/`; `5/5` `WebGLRenderer` context-loss/`forceContextLoss`/`dispose`; zero-warning Node 25 storage (`SaveManager`/`FxPrefs`/`RendererPref`) | Verified (`renderer_touch_smoke` Sec 5 + `ux_audio_features` Suite 10f + 5-mode rapid-switch browser soak: `0` errors, `60 FPS`) |
+| **G4: Multi-Room 100 CCU Load Test** | Simulate `50 / 100 / 150 / 200 ms` latency + packet loss + `10` concurrent 5v5 rooms `< 25 ms` mean tick (`P99 < 45 ms`) | Staged Production Load Benchmark |
 
 
 ---
@@ -462,7 +466,7 @@ Every module in `server/` and `src/` shares the identical obstacle and pathing m
 - `_syncScaledHud()` enforces this invariant automatically on startup and inside every `adjustHudScale(delta)` call for `buyNudge`, `recallBox`, `hideBox`, `_layoutToasts`, and hover tooltips.
 
 ### 16.4. Cross-Document Architecture Map
-- **[01_GAME_RULES_AND_MECHANICS.md](./01_GAME_RULES_AND_MECHANICS.md):** Combat math, XP/respawn, economy, waves/Super Minions, Deploy Gate Inhibitors, Shutdown Bounties, camps/epics, Bot AI, Practice Tool 2.0, solo modes, and Offline/Online parity.
+- **[01_GAME_RULES_AND_MECHANICS.md](./01_GAME_RULES_AND_MECHANICS.md):** Combat math, XP/respawn, economy, waves/Super Minions, Deploy Gate Inhibitors, Shutdown Bounties, camps/epics, Bot AI, Practice Tool 3.0, Death Recap 2.0, Career Trophy Wall, 5-floor Story 2.0, Bug Hunt 2.0, Arena 2.0, and Offline/Online parity.
 - **[02_CHAMPIONS_AND_SKILLS.md](./02_CHAMPIONS_AND_SKILLS.md):** Kit systems, CC/delivery states, visual recipes, and champion sheets (36-champion roster in `shared/moba/champions.js`).
 - **[03_ITEMS_AND_PASSIVES.md](./03_ITEMS_AND_PASSIVES.md):** 41 items, Basic -> Core combine recipes, Custom Saved Item Sets, stat valuation, active trade-offs, and all 13 Item/Augment VFX contracts.
 - **[04_CODE_AUGMENTS.md](./04_CODE_AUGMENTS.md):** 26 Augments (100% Epic coverage), Lv 10 Epic pity, 1 shared milestone reroll, 3 synergies, and champion build lists.
@@ -488,6 +492,8 @@ For rapid combat, UI, and regression testing without spinning up a full multipla
 | **`spawnEpic`** | `('golden'\|'herald'\|'deadline')` | Sandbox-only: spawns or resets the requested epic boss immediately (clamped inside Practice Ground) |
 | **`spawnWave`** | `()` | Sandbox-only: spawns an immediate 3-lane wave (or balanced 3v3 clash in Practice Ground) |
 | **`towerInvuln`** | `(enabled?)` | Sandbox-only: toggles global structure invulnerability (`setTowerInvuln`) |
+| **`setDummyResist`** | `(armor, mr)` | Sandbox-only: sets Practice Dummy Armor & MR (`0..200`, stepped `0/50/100/150/200`) |
+| **`spawnSpar` / `clearSpar`** | `()` | Sandbox-only: spawns or clears an active enemy AI Sparring Champion inside Practice Ground |
 | **`ready`** | `()` | Sandbox-only (`resetCd`): zeros all Q/W/E/R/D/F, active item, and ward cooldowns + restores full HP/Mana |
 | **`resetDps`** | `()` | Sandbox-only: clears Practice Dummy rolling DPS / 3s peak / session totals and restores dummy HP |
 

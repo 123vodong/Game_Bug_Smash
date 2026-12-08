@@ -267,7 +267,7 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
     sh.add({ type: SH.RING, x: rec.x * S, y: rec.y * S, sx: Math.max(1.2, rec.r * S * 1.4), dur: 0.35, color: rec.col, prio: 1 });
     return true;
   }
-  function dropObj(rec, boom) {
+  function dropObj(rec, boom, by = '') {
     const near = nearCam(rec.x, rec.y);
     if (rec.builder === 'wp') {
       if (boom && near) {
@@ -278,7 +278,7 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
       wallPortals.release(rec, !!(boom && near));
     } else {
       if (boom && near) addShake(0.05);
-      trapPins.release(rec, !!(boom && near));
+      trapPins.release(rec, !!(boom && near), near ? by : '');
     }
     if (rec.tid) { tg.end(rec.tid); rec.tid = null; }
     objs.delete(rec.oid);
@@ -617,8 +617,17 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
       edge.style.transition = 'none'; edge.style.opacity = '0.9'; void edge.offsetWidth; edge.style.transition = 'opacity .5s ease-out'; edge.style.opacity = '0'; edgeT = 1;
     } catch (_) { /* no DOM */ }
   }
-  const NO_CAST = new Set(['hit', 'shot', 'petatk', 'obj', 'objEnd', 'objHeat', 'objUpd', 'pinBoom', 'trapEnd', 'shadow', 'shadowEnd', 'tether', 'tetherEnd', 'link', 'linkEnd', 'linkShare', 'timebox', 'timeboxEnd', 'echo', 'echoFire', 'charge', 'chargeEnd', 'pkg', 'reload', 'reloadEnd', 'cc', 'ccBlock', 'ccBreak', 'miss', 'suppress', 'suppressEnd', 'gping', 'stance', 'spell', 'itemAct', 'itemProc', 'augProc']);
-  /** every skill cast: unmistakable moment (feet ring in champion colour + 1-frame flash + icon glyph + shake by power; ult = big + edge flash). */
+  const RAW_EMOJI_RE = /[\p{Extended_Pictographic}\uFE0F\u200D]/u;
+  const NO_CAST = new Set([
+    'hit', 'shot', 'petatk', 'obj', 'objEnd', 'objHeat', 'objUpd', 'pinBoom', 'trapEnd',
+    'shadow', 'shadowEnd', 'tether', 'tetherEnd', 'link', 'linkEnd', 'linkShare',
+    'timebox', 'timeboxEnd', 'echo', 'echoFire', 'charge', 'chargeEnd', 'pkg',
+    'reload', 'reloadEnd', 'cc', 'ccBlock', 'ccBreak', 'miss', 'suppress', 'suppressEnd',
+    'gping', 'stance', 'spell', 'itemAct', 'itemProc', 'augProc',
+    'summon', 'dashChainEnd', 'grappleEnd', 'ricochetEnd', 'flight', 'ticketUse',
+    'arena', 'arenaPulse', 'arenaEnd', 'attach', 'attachEnd', 'deny', 'track', 'objHit',
+  ]);
+  /** every skill cast: unmistakable moment (feet ring in champion colour + 1-frame flash + ASCII badge + shake by power; ult = big + edge flash). */
   function cast(m, col, skipGenericBurst = false) {
     if (!m || !m.sid || !m.slot || NO_CAST.has(m.k)) return;
     const posKey = m.k === 'circle' && fin(m.x, m.y) ? ':' + Math.round(m.x / 80) + ',' + Math.round(m.y / 80) : '';
@@ -635,7 +644,12 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
       if (ult) { sh.add({ type: SH.RAYS, x: wx, y: wz, z: 0.6, sx: size * 0.9, dur: 0.6, color, prio: 1 }); sh.add({ type: SH.RING, x: wx, y: wz, sx: size * 1.5, dur: 1.0, delay: 0.1, color: flair ? flair(m.sid) : 0xffffff, alpha: 0.7, prio: 1 }); }
       // windup marker at the TRUE radius for instant circles (delayed ones already get the router's own windup telegraph)
       if (m.k === 'circle' && fin(m.x, m.y) && !(m.delay > 40)) tg.tele({ x: m.x, y: m.y, mode: 0, a: Math.max(0.8, (m.r || 100) * S), ext: Math.max(0.8, (m.r || 100) * S) * 1.1, color, delay: ult ? 0.3 : 0.2 });
-      if (sk && sk.icon && icons.length < ICON_MAX && (local || ult || size)) { const s = sprite(sk.icon, color, ult ? 1.5 : 1.0, ult ? 1.5 : 1.0, 96, 96, '64px "Segoe UI Emoji", "Apple Color Emoji", sans-serif'); s.position.set(wx, 2.4, wz); icons.push({ s, t: 0, dur: ult ? 1.0 : 0.7, base: ult ? 1.5 : 1.0 }); }
+      // Never emit raw Unicode emoji cast sprites; allow clean ASCII badges only
+      if (sk && typeof sk.icon === 'string' && sk.icon && !RAW_EMOJI_RE.test(sk.icon) && icons.length < ICON_MAX && (local || ult || size)) {
+        const s = sprite(sk.icon, color, ult ? 1.5 : 1.0, ult ? 1.5 : 1.0, 96, 96, 'bold 48px Consolas, "Segoe UI", sans-serif');
+        s.position.set(wx, 2.4, wz);
+        icons.push({ s, t: 0, dur: ult ? 1.0 : 0.7, base: ult ? 1.5 : 1.0 });
+      }
       addShake(ult ? (local ? 0.16 : 0.04) : (local ? 0.04 : 0));
       if (ult && local) edgeFlash(color);
     }
@@ -666,7 +680,7 @@ export function createObjects({ THREE, scene, source, sh, SH, tg, S, ent, CHAMPI
       switch (m.k) {
         case 'obj': return addObj(m);
         case 'objUpd': return updObj(m);
-        case 'objEnd': { const r = objs.get(m.oid); if (r) { dropObj(r, !!m.boom); return true; } if (m.boom) { const u = ent(m.oid); if (u && nearCam(u.x, u.y)) { sh.add({ type: SH.FLASH, x: u.x * S, y: u.y * S, z: 0.6, sx: 2.0, dur: 0.3, color: 0xffb347, prio: 1 }); sh.add({ type: SH.RING, x: u.x * S, y: u.y * S, sx: 2.6, dur: 0.4, color: 0xff9800, prio: 1 }); addShake(0.06); } } return true; }
+        case 'objEnd': { const r = objs.get(m.oid); if (r) { dropObj(r, !!m.boom, m.by || ''); return true; } if (m.boom) { const u = ent(m.oid); if (u && nearCam(u.x, u.y)) { sh.add({ type: SH.FLASH, x: u.x * S, y: u.y * S, z: 0.6, sx: 2.0, dur: 0.3, color: 0xffb347, prio: 1 }); sh.add({ type: SH.RING, x: u.x * S, y: u.y * S, sx: 2.6, dur: 0.4, color: 0xff9800, prio: 1 }); addShake(0.06); } } return true; }
         case 'objHeat': heatOf.set(m.oid, m.h || 0); return true;
         case 'shot': if (m.oid) { if (fin(m.x, m.y, m.tx, m.ty)) angOf.set(m.oid, Math.atan2(m.ty - m.y, m.tx - m.x)); kickOf.set(m.oid, 1); if (fin(m.x, m.y)) sh.add({ type: SH.RING, x: m.x * S, y: m.y * S, sx: 1.1, dur: 0.25, color: fin(m.color) ? m.color : 0xff9800, alpha: 0.8, prio: 0 }); } return false;
         case 'shadow': addShadow(m); return true;

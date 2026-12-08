@@ -5,6 +5,7 @@ import { isChampionId } from '../../shared/moba/champions.js';
 import { makeWorld } from '../entities/moba/world.js';
 import * as Renderer from './core/Renderer.js';
 import { launchOffline } from './screens/select.js';
+import { t, onLangChange } from '../core/I18n.js';
 
 const params = new URLSearchParams(location.search);
 const picked = params.get('champ');
@@ -20,7 +21,8 @@ const QA_CSS = `
 #bs-practice-qa-chip {
   position: fixed;
   right: calc(10px + env(safe-area-inset-right, 0px));
-  bottom: calc(176px + env(safe-area-inset-bottom, 0px));
+  top: calc(56px + env(safe-area-inset-top, 0px));
+  bottom: auto;
   z-index: 9400;
   width: 232px;
   padding: 7px 9px;
@@ -113,10 +115,11 @@ const QA_CSS = `
 }
 #bs-dps-meter {
   position: fixed;
-  left: calc(8px + env(safe-area-inset-left, 0px));
-  bottom: calc(272px + env(safe-area-inset-bottom, 0px));
+  right: calc(10px + env(safe-area-inset-right, 0px));
+  bottom: calc(188px + env(safe-area-inset-bottom, 0px));
+  left: auto;
   z-index: 9380;
-  width: 236px;
+  width: 232px;
   padding: 8px 10px;
   border-radius: 5px;
   background: rgba(7, 13, 20, 0.92);
@@ -129,7 +132,10 @@ const QA_CSS = `
   pointer-events: auto;
   box-sizing: border-box;
 }
-#bs-dps-meter[hidden] { display: none !important; }
+#bs-dps-meter[hidden],
+body.bsx-shop-open #bs-dps-meter,
+body.bsx-shop-open #bs-practice-qa-chip,
+body.bsx-shop-open #bs-practice-qa-fallback { display: none !important; }
 #bs-dps-meter .dps-hd {
   display: flex;
   align-items: center;
@@ -270,7 +276,7 @@ function mountPracticeQa(handle) {
   chip.setAttribute('aria-label', '3D QA Telemetry');
   chip.hidden = true;
   chip.innerHTML =
-    '<div class="qa-hd"><span>3D QA TELEMETRY</span><button type="button" class="qa-close" title="Collapse QA panel">x</button></div>'
+    `<div class="qa-hd"><span data-ql="title">${t('prac.qaTitle')}</span><button type="button" class="qa-close" title="Collapse QA panel">x</button></div>`
     + '<div class="qa-grid">'
     + '<span class="qa-k">FPS</span><span class="qa-v" data-q="fps">--</span>'
     + '<span class="qa-k">CALLS</span><span class="qa-v" data-q="calls">--</span>'
@@ -279,11 +285,13 @@ function mountPracticeQa(handle) {
     + '<span class="qa-k">QUALITY</span><span class="qa-v" data-q="tier">--</span>'
     + '</div>'
     + '<div class="qa-acts">'
-    + '<button type="button" class="qa-tbtn" data-qa="sil">SILHOUETTE: OFF</button>'
-    + '<button type="button" class="qa-tbtn" data-qa="rm">REDUCED MOTION: OFF</button>'
-    + '<button type="button" class="qa-tbtn" data-qa="fog">FOG: AUTO</button>'
+    + `<button type="button" class="qa-tbtn" data-qa="sil">${t('prac.qaSil', { val: 'OFF' })}</button>`
+    + `<button type="button" class="qa-tbtn" data-qa="rm">${t('prac.qaRm', { val: 'OFF' })}</button>`
+    + `<button type="button" class="qa-tbtn" data-qa="fog">${t('prac.qaFog', { val: 'AUTO' })}</button>`
     + '</div>';
   document.body.appendChild(chip);
+
+  const vQaTitle = chip.querySelector('[data-ql="title"]');
 
   const vFps = chip.querySelector('[data-q="fps"]');
   const vCalls = chip.querySelector('[data-q="calls"]');
@@ -321,22 +329,28 @@ function mountPracticeQa(handle) {
     dpsEl.setAttribute('aria-label', 'Combat Telemetry');
     dpsEl.hidden = !dpsOpen;
     dpsEl.innerHTML =
-      '<div class="dps-hd"><span>COMBAT TELEMETRY</span><span class="dps-hacts">'
-      + '<button type="button" class="dps-hbtn" data-d="rst">RESET</button>'
+      `<div class="dps-hd"><span data-dl="title">${t('prac.telemetry')}</span><span class="dps-hacts">`
+      + `<button type="button" class="dps-hbtn" data-d="rst">${t('prac.resetDps')}</button>`
       + '<button type="button" class="dps-hbtn" data-d="cls" title="Collapse">x</button>'
       + '</span></div>'
       + '<div class="dps-kpi">'
-      + '<div class="dps-card"><span class="dps-lbl">DPS</span><span class="dps-big" data-d="dps">0 /s</span></div>'
-      + '<div class="dps-card"><span class="dps-lbl">3S PEAK</span><span class="dps-big peak" data-d="peak">0</span></div>'
+      + `<div class="dps-card"><span class="dps-lbl" data-dl="dps">${t('prac.dps')}</span><span class="dps-big" data-d="dps">0 /s</span></div>`
+      + `<div class="dps-card"><span class="dps-lbl" data-dl="peak">${t('prac.peak3s')}</span><span class="dps-big peak" data-d="peak">0</span></div>`
       + '</div>'
       + '<div class="dps-sub">'
-      + '<div><span class="dps-lbl">LAST HIT</span><span class="dps-v" data-d="last">0<span class="dps-tag">[PHYS]</span></span></div>'
-      + '<div><span class="dps-lbl">TOTAL DMG</span><span class="dps-v" data-d="tot">0 (0 hits)</span></div>'
+      + `<div><span class="dps-lbl" data-dl="last">${t('prac.lastHit')}</span><span class="dps-v" data-d="last">0<span class="dps-tag">[PHYS]</span></span></div>`
+      + `<div><span class="dps-lbl" data-dl="tot">${t('prac.totalDmg')}</span><span class="dps-v" data-d="tot">0 (${t('prac.hits', { n: 0 })})</span></div>`
       + '</div>'
       + '<div class="dps-mix"><i class="m-phys" style="width:0%"></i><i class="m-mag" style="width:0%"></i><i class="m-true" style="width:0%"></i></div>'
       + '<div class="dps-leg"><span data-d="lp">P 0%</span><span data-d="lm">M 0%</span><span data-d="lt">T 0%</span></div>';
     document.body.appendChild(dpsEl);
   }
+
+  const dLblTitle = dpsEl.querySelector('[data-dl="title"]');
+  const dLblDps = dpsEl.querySelector('[data-dl="dps"]');
+  const dLblPeak = dpsEl.querySelector('[data-dl="peak"]');
+  const dLblLast = dpsEl.querySelector('[data-dl="last"]');
+  const dLblTot = dpsEl.querySelector('[data-dl="tot"]');
 
   const dDps = dpsEl.querySelector('[data-d="dps"]');
   const dPeak = dpsEl.querySelector('[data-d="peak"]');
@@ -384,7 +398,7 @@ function mountPracticeQa(handle) {
       dLast.style.color = DMG_COLORS[dtKey];
       dLast.innerHTML = `${fmtInt(dmg)}<span class="dps-tag">[${DMG_TAGS[dtKey]}]</span>`;
     }
-    if (dTot) dTot.textContent = `${fmtInt(sess)} (${hits} hits)`;
+    if (dTot) dTot.textContent = `${fmtInt(sess)} (${t('prac.hits', { n: hits })})`;
     if (dMixP) dMixP.style.width = `${pPct}%`;
     if (dMixM) dMixM.style.width = `${mPct}%`;
     if (dMixT) dMixT.style.width = `${tPct}%`;
@@ -397,7 +411,7 @@ function mountPracticeQa(handle) {
     dpsOpen = !!next;
     if (ownsDpsEl && dpsEl) dpsEl.hidden = !dpsOpen;
     if (dpsBtn) {
-      dpsBtn.textContent = dpsOpen ? 'DPS: ON' : 'DPS';
+      dpsBtn.textContent = dpsOpen ? t('prac.dpsOn') : t('prac.dps');
       dpsBtn.classList.toggle('on', dpsOpen);
     }
   }
@@ -444,40 +458,55 @@ function mountPracticeQa(handle) {
       return btn;
     };
 
+    let resetCdBtn = null;
+    let spawnWaveBtn = null;
+    let goldenBtn = null;
+    let heraldBtn = null;
+    let deadlineBtn = null;
     if (toolbarRow) {
-      addSbBtn(toolbarRow, 'RESET CD', '#38e8ff', () => {
+      resetCdBtn = addSbBtn(toolbarRow, t('prac.resetCd'), '#38e8ff', () => {
         try { source && source.send && source.send('resetCd', {}); } catch (_) { /* ignore */ }
         try { source && source.sim && source.sim.debug && source.sim.debug('ready'); } catch (_) { /* ignore */ }
       });
-      dpsBtn = addSbBtn(toolbarRow, dpsOpen ? 'DPS: ON' : 'DPS', '#5fe07a', () => setDpsOpen(!dpsOpen));
+      dpsBtn = addSbBtn(toolbarRow, dpsOpen ? t('prac.dpsOn') : t('prac.dps'), '#5fe07a', () => setDpsOpen(!dpsOpen));
       dpsBtn.classList.toggle('on', dpsOpen);
     }
 
     prac2Row = document.createElement('div');
     prac2Row.className = 'bsx-sbx-row bs-prac2-row';
     prac2Row.dataset.prac2 = '1';
-    towersBtn = addSbBtn(prac2Row, towersInvuln ? 'TOWERS: INVULN' : 'TOWERS: LIVE', '#f5b841', () => {
+    towersBtn = addSbBtn(prac2Row, towersInvuln ? t('prac.towersInvuln') : t('prac.towersLive'), '#f5b841', () => {
       towersInvuln = !towersInvuln;
       try { source && source.send && source.send('setTowerInvuln', { enabled: towersInvuln }); } catch (_) { /* ignore */ }
       if (towersBtn) {
-        towersBtn.textContent = towersInvuln ? 'TOWERS: INVULN' : 'TOWERS: LIVE';
+        towersBtn.textContent = towersInvuln ? t('prac.towersInvuln') : t('prac.towersLive');
         towersBtn.classList.toggle('on', towersInvuln);
       }
     });
     towersBtn.classList.toggle('on', towersInvuln);
-    addSbBtn(prac2Row, 'SPAWN WAVE', '#39c2ff', () => {
+    spawnWaveBtn = addSbBtn(prac2Row, t('prac.spawnWave'), '#39c2ff', () => {
       try { source && source.send && source.send('spawnWave', {}); } catch (_) { /* ignore */ }
     });
-    addSbBtn(prac2Row, 'GOLDEN BUG', '#ffd23f', () => {
+    goldenBtn = addSbBtn(prac2Row, t('prac.golden'), '#ffd23f', () => {
       try { source && source.send && source.send('spawnEpic', { kind: 'golden' }); } catch (_) { /* ignore */ }
     });
-    addSbBtn(prac2Row, 'CI RUNNER', '#ff9800', () => {
+    heraldBtn = addSbBtn(prac2Row, t('prac.herald'), '#ff9800', () => {
       try { source && source.send && source.send('spawnEpic', { kind: 'herald' }); } catch (_) { /* ignore */ }
     });
-    addSbBtn(prac2Row, 'DEADLINE', '#ff5e5e', () => {
+    deadlineBtn = addSbBtn(prac2Row, t('prac.deadline'), '#ff5e5e', () => {
       try { source && source.send && source.send('spawnEpic', { kind: 'deadline' }); } catch (_) { /* ignore */ }
     });
     sbxBox.appendChild(prac2Row);
+    const offPracBtns = onLangChange(() => {
+      if (resetCdBtn) resetCdBtn.textContent = t('prac.resetCd');
+      if (dpsBtn) dpsBtn.textContent = dpsOpen ? t('prac.dpsOn') : t('prac.dps');
+      if (towersBtn) towersBtn.textContent = towersInvuln ? t('prac.towersInvuln') : t('prac.towersLive');
+      if (spawnWaveBtn) spawnWaveBtn.textContent = t('prac.spawnWave');
+      if (goldenBtn) goldenBtn.textContent = t('prac.golden');
+      if (heraldBtn) heraldBtn.textContent = t('prac.herald');
+      if (deadlineBtn) deadlineBtn.textContent = t('prac.deadline');
+    });
+    toggleClickCleanups.push(offPracBtns);
   }
 
   // Place compact zero-emoji QA button inside the Practice toolbar (.bsx-sbx-row) when available
@@ -488,13 +517,13 @@ function mountPracticeQa(handle) {
     toggleBtn.className = 'bsh-btn bsx-sb';
     toggleBtn.dataset.qaToggle = '1';
     toggleBtn.style.setProperty('--c', '#0ac8b9');
-    toggleBtn.textContent = 'QA';
+    toggleBtn.textContent = t('prac.qaBtn');
     toolbarRow.appendChild(toggleBtn);
   } else {
     toggleBtn = document.createElement('button');
     toggleBtn.type = 'button';
     toggleBtn.id = 'bs-practice-qa-fallback';
-    toggleBtn.textContent = 'QA';
+    toggleBtn.textContent = t('prac.qaBtn');
     document.body.appendChild(toggleBtn);
   }
 
@@ -545,16 +574,23 @@ function mountPracticeQa(handle) {
   }
 
   function syncButtons() {
+    if (vQaTitle) vQaTitle.textContent = t('prac.qaTitle');
+    if (dLblTitle) dLblTitle.textContent = t('prac.telemetry');
+    if (dBtnRst) dBtnRst.textContent = t('prac.resetDps');
+    if (dLblDps) dLblDps.textContent = t('prac.dps');
+    if (dLblPeak) dLblPeak.textContent = t('prac.peak3s');
+    if (dLblLast) dLblLast.textContent = t('prac.lastHit');
+    if (dLblTot) dLblTot.textContent = t('prac.totalDmg');
     if (toggleBtn) {
-      toggleBtn.textContent = open ? 'QA: ON' : 'QA';
+      toggleBtn.textContent = open ? t('prac.qaOn') : t('prac.qaBtn');
       toggleBtn.classList.toggle('on', open);
     }
-    btnSil.textContent = `SILHOUETTE: ${silhouetteOn ? 'ON' : 'OFF'}`;
+    btnSil.textContent = t('prac.qaSil', { val: silhouetteOn ? 'ON' : 'OFF' });
     btnSil.classList.toggle('on', silhouetteOn);
-    btnRm.textContent = `REDUCED MOTION: ${reducedMotionOn ? 'ON' : 'OFF'}`;
+    btnRm.textContent = t('prac.qaRm', { val: reducedMotionOn ? 'ON' : 'OFF' });
     btnRm.classList.toggle('on', reducedMotionOn);
     const fogLabel = fogOverride === true ? 'ON' : (fogOverride === false ? 'OFF' : 'AUTO');
-    btnFog.textContent = `FOG: ${fogLabel}`;
+    btnFog.textContent = t('prac.qaFog', { val: fogLabel });
     btnFog.classList.toggle('on', fogOverride === true);
   }
 
@@ -674,6 +710,7 @@ function mountPracticeQa(handle) {
   btnSil.addEventListener('click', onSil);
   btnRm.addEventListener('click', onRm);
   btnFog.addEventListener('click', onFog);
+  toggleClickCleanups.push(onLangChange(syncButtons));
   syncButtons();
 
   disposeQaOverlay = () => {
@@ -712,7 +749,7 @@ async function play() {
   }
   if (status) {
     status.hidden = false;
-    status.textContent = 'Opening Practice Ground...';
+    status.textContent = t('prac.opening');
   }
   const handle = await launchOffline({
     champ, name: params.get('name') || 'Tester', sandbox: true, world, practiceGround: true
@@ -727,12 +764,12 @@ async function play() {
   await handle.renderer.ready;
   mountPracticeQa(handle);
   if (status) {
-    status.textContent = 'Right-click to move or attack · Aim cursor and press Q W E R';
+    status.textContent = t('prac.controlsHint');
     statusTimer = setTimeout(() => { status.hidden = true; }, 6500);
   }
 }
 
 play().catch(error => {
-  if (status) status.textContent = 'Failed to open Practice Ground: ' + error.message;
+  if (status) status.textContent = t('prac.failed', { err: error.message });
   console.error(error);
 });

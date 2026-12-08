@@ -175,13 +175,22 @@ export function createHud({ source, project, mode, opts = {} }) {
   const root = document.createElement('div'); root.id = 'bsh-root';
   root.addEventListener('contextmenu', (e) => e.preventDefault());
   root.addEventListener('wheel', (e) => {
-    if (!e.target.closest('.bsx-shop-l, .bsx-shop-r, .bsx-pb, .lob-list, .bsx-m-body, .bsh-settings-body, .end-box, .bsh-recap-body')) e.preventDefault();
+    if (!e.target.closest('.bsx-shop-l, .bsx-shop-r, .bsx-pb, .lob-list, .bsx-m-body, .bsh-settings-body, .end-box, .bsh-recap-body, .bsh-help-grid')) e.preventDefault();
   }, { passive: false });
   document.body.appendChild(root);
   let disposed = false;
+  const isStory = mode === 'story';
+  if (isStory) root.classList.add('bsh-mode-story');
+
+  // ---- low-HP (<25%) combat edge vignette ----
+  const lowHpVig = el(root, 'div', 'bsh-lowhp');
+  lowHpVig.setAttribute('aria-hidden', 'true');
+  let lowHpOn = false, lowHpCrit = false, lowHpPulseAt = 0;
+  const prefersReducedMotion = () => !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
 
   // ---- top bar ----
   const top = el(root, 'div', 'bsh-top bsh-stroke');
+  if (isStory) top.hidden = true;
   const topRow = el(top, 'div', 'bsh-top-row');
   const sprintBlueEl = el(topRow, 'div', 'tb-sprints tb-sprints-b');
   const kb = el(topRow, 'span', 'bsh-kb'), clockEl = el(topRow, 'span', 'bsh-clock'), kr = el(topRow, 'span', 'bsh-kr');
@@ -195,6 +204,7 @@ export function createHud({ source, project, mode, opts = {} }) {
     source,
     project,
     parent: mmBox,
+    mode,
     camera: opts.camera || null,
     getVisionCanvas: opts.getVisionCanvas || null,
     hooks: opts.input ? { onTap: (x, y) => opts.input.minimapTap(x, y), onView: (x, y, ph) => opts.input.minimapView(x, y, ph) } : null,
@@ -232,6 +242,36 @@ export function createHud({ source, project, mode, opts = {} }) {
     return hudIconHtml('bug', 22, '#f5b841');
   }
 
+  const trRecap = (key, fallback, vars = null) => {
+    const out = t(key, vars);
+    if (out && out !== key) return out;
+    if (!vars) return fallback;
+    return String(fallback).replace(/\{(\w+)\}/g, (_, k) => (vars[k] == null ? '' : String(vars[k])));
+  };
+
+  function formatCcSuffered(ccMs, ccCount) {
+    const sec = (Math.max(0, Number(ccMs) || 0) / 1000).toFixed(1);
+    const count = Math.max(1, Math.round(Number(ccCount) || 0));
+    const raw = t('recap.ccSuffered', { sec, count });
+    if (raw && raw !== 'recap.ccSuffered') {
+      if (raw.includes(sec)) return raw;
+      return `${raw}: ${sec}s (${count})`;
+    }
+    return `${sec}s CC (${count})`;
+  }
+
+  function resolveCounterReason(reasonKey) {
+    const raw = String(reasonKey || '').trim();
+    const fullKey = raw.startsWith('recap.reason.') ? raw : (raw ? `recap.reason.${raw}` : 'recap.reason.burst');
+    const fb = {
+      'recap.reason.phys': 'Heavy physical damage taken - stack Armor',
+      'recap.reason.magic': 'Heavy magic damage taken - stack Magic Resist',
+      'recap.reason.cc': 'Heavy crowd control suffered - equip Cleanse / Tenacity',
+      'recap.reason.burst': 'High burst damage - build defensive sustain',
+    };
+    return trRecap(fullKey, fb[fullKey] || fb['recap.reason.burst']);
+  }
+
   function renderRecap() {
     if (!cachedRecap || !(Number(cachedRecap.totalDmg) > 0)) {
       recapEl.hidden = true;
@@ -257,6 +297,12 @@ export function createHud({ source, project, mode, opts = {} }) {
     const pW = ((phys / sumT) * 100).toFixed(1);
     const mW = ((magic / sumT) * 100).toFixed(1);
     const tW = ((trueDmg / sumT) * 100).toFixed(1);
+
+    const ccMs = Math.max(0, Number(cachedRecap.ccMs) || 0);
+    const ccCount = Math.max(0, Math.round(Number(cachedRecap.ccCount) || 0));
+    const ccPillHtml = (ccMs > 0 || ccCount > 0)
+      ? `<span class="rcp-cc-pill bsh-mono">${hudIconHtml('stun', 12, '#c084fc')}<span>${esc(formatCcSuffered(ccMs, ccCount))}</span></span>`
+      : '';
 
     const sources = Array.isArray(cachedRecap.sources) ? cachedRecap.sources.slice(0, 3) : [];
     const framesHtml = sources.map((src) => {
@@ -284,9 +330,37 @@ export function createHud({ source, project, mode, opts = {} }) {
         + `</div>`;
     }).join('');
 
+    const killerItems = (Array.isArray(cachedRecap.killerItems) ? cachedRecap.killerItems : [])
+      .filter((id) => typeof id === 'string' && ITEMS[id])
+      .slice(0, 6);
+    const killerBuildHtml = killerItems.length
+      ? `<div class="rcp-kbuild">`
+        + `<span class="rcp-kb-lbl bsh-mono">${hudIconHtml('shop', 12, '#ff8a8a')}<span>${esc(trRecap('recap.killerBuild', 'Killer Build'))}</span></span>`
+        + `<div class="rcp-kb-row">${killerItems.map((id) => `<span class="rcp-kb-it" title="${esc(ITEMS[id].name)}">${itemIconHtml(id, 24)}</span>`).join('')}</div>`
+        + `</div>`
+      : '';
+
+    const ctr = cachedRecap.counter && typeof cachedRecap.counter === 'object' ? cachedRecap.counter : null;
+    const ctrItem = ctr && typeof ctr.itemId === 'string' && ITEMS[ctr.itemId] ? ITEMS[ctr.itemId] : null;
+    const counterHtml = ctrItem
+      ? `<div class="rcp-counter">`
+        + `<div class="rcp-ctr-ico">${itemIconHtml(ctrItem.id, 34)}</div>`
+        + `<div class="rcp-ctr-info">`
+        + `<div class="rcp-ctr-hd"><span class="rcp-ctr-tag bsh-mono">${esc(trRecap('recap.counterHint', 'Suggested Counter'))}</span><b class="rcp-ctr-nm">${esc(ctrItem.name)}</b><span class="rcp-ctr-cost bsh-mono">${ctrItem.cost | 0}g</span></div>`
+        + `<div class="rcp-ctr-why">${esc(resolveCounterReason(ctr.reasonKey))}</div>`
+        + `</div>`
+        + `<button type="button" class="bsh-btn rcp-shop-btn bsh-mono" data-rcp-shop="${esc(ctrItem.id)}">${hudIconHtml('shop', 13, '#f0d58a')}<span>${esc(trRecap('recap.openShop', 'OPEN IN SHOP'))}</span></button>`
+        + `</div>`
+      : '';
+
+    const footerHtml = (killerBuildHtml || counterHtml)
+      ? `<div class="rcp-extra">${killerBuildHtml}${counterHtml}</div>`
+      : '';
+
     recapEl.innerHTML = `<div class="bsh-recap-hd" data-rcp="toggle">`
       + `<div class="rcp-hd-l">${hudIconHtml('stackTrace', 15, '#ff5e5e')}<span class="rcp-title bsh-mono">FATAL EXCEPTION // STACK TRACE</span></div>`
       + `<div class="rcp-hd-r">`
+      + ccPillHtml
       + `<span class="rcp-burst bsh-mono">${totalDmg} DMG in ${windowSec}s</span>`
       + `<button type="button" class="bsh-btn rcp-toggle bsh-mono" data-rcp="toggle" aria-expanded="${!recapCollapsed}">${recapCollapsed ? '[ + ]' : '[ - ]'}</button>`
       + `</div></div>`
@@ -299,10 +373,20 @@ export function createHud({ source, project, mode, opts = {} }) {
       + `<span class="leg true"><i></i>TRUE ${tPct}%</span>`
       + `</div></div>`
       + `<div class="rcp-frames">${framesHtml}</div>`
+      + footerHtml
       + `</div>`;
   }
 
   recapEl.addEventListener('click', (e) => {
+    const shopBtn = e.target.closest('[data-rcp-shop]');
+    if (shopBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const itemId = shopBtn.dataset.rcpShop || '';
+      AudioManager.uiClick?.();
+      shop.open(itemId);
+      return;
+    }
     const tgl = e.target.closest('[data-rcp="toggle"]');
     if (!tgl) return;
     e.preventDefault();
@@ -322,17 +406,19 @@ export function createHud({ source, project, mode, opts = {} }) {
   const lcol = el(panel, 'div', 'bsh-lcol');
   const who = el(lcol, 'div', 'bsh-who'), ring = el(who, 'div', 'bsh-ring'), face = el(who, 'div', 'bsh-face bsh-stroke'), lvEl = el(who, 'div', 'bsh-lv');
   const statsEl = el(lcol, 'div', 'bsh-stats'), statCells = {};
+  let rgStatEl = null;
   for (const [k, col, tt] of [
     ['ad', '#f0d58a', 'Attack Damage'],
     ['ap', '#a78bfa', 'Ability Power'],
     ['ar', '#fbbf24', 'Armor'],
     ['as', '#fde047', 'Attack Speed'],
-    ['rg', '#0ac8b9', 'Attack Range'],
+    ['rg', '#0ac8b9', 'Attack Range (Hover to preview)'],
     ['ms', '#50e88a', 'Move Speed'],
   ]) {
-    const c = el(statsEl, 'div', 'st', `<span class="i">${statIconHtml(k, 13, col)}</span><b class="bsh-mono">0</b>`);
+    const c = el(statsEl, 'div', k === 'rg' ? 'st bsh-st-rg' : 'st', `<span class="i">${statIconHtml(k, 13, col)}</span><b class="bsh-mono">0</b>`);
     c.title = tt;
     statCells[k] = c.lastChild;
+    if (k === 'rg') rgStatEl = c;
   }
 
   const mid = el(panel, 'div', 'bsh-mid');
@@ -392,7 +478,15 @@ export function createHud({ source, project, mode, opts = {} }) {
 
   const nameplates = createNameplates({ source, project, root });
   const rootEl = root;
-  let lowFx = false, hpBarW = 0;
+  let lowFx = false, hpBarW = 0, lastShopOpen = false;
+  let hpBarObs = null;
+  if (typeof ResizeObserver === 'function') {
+    hpBarObs = new ResizeObserver(() => {
+      const cw = hpBar.clientWidth;
+      if (cw > 0) hpBarW = cw;
+    });
+    hpBarObs.observe(hpBar);
+  }
   function setQuality(settings) {
     lowFx = resolveLowFx(settings);
     root.classList.toggle('bsh-low-fx', lowFx);
@@ -436,10 +530,142 @@ export function createHud({ source, project, mode, opts = {} }) {
   }
   const bScaleUp = el(scaleBox, 'button', 'bsh-scb', '+'); bScaleUp.title = 'Increase HUD size';
   const bScaleDn = el(scaleBox, 'button', 'bsh-scb', '-'); bScaleDn.title = 'Decrease HUD size';
+  const bHelp = el(scaleBox, 'button', 'bsh-scb bsh-help-btn', '?');
+  bHelp.type = 'button';
+  bHelp.dataset.act = 'controls-help';
+  bHelp.title = 'Controls Cheatsheet (? / F1)';
+  bHelp.setAttribute('aria-label', 'Controls Cheatsheet');
   let myMasteryLv = 1, myMasteryChamp = '', emoteCdUntil = 0;
   const bEmote = el(scaleBox, 'button', 'bsh-scb bsh-emote-btn', `${masteryCrestSvg(1, 16)}<i class="em-cd" hidden></i>`);
   bEmote.title = 'Emote Wheel (Hold T) / Flash Mastery Crest (Ctrl+6)';
   const bEmoteCd = bEmote.querySelector('.em-cd');
+
+  // ---- Cyber-IDE Controls Cheatsheet Overlay (? / F1 / [?] button) ----
+  const trH = (key, fb) => { const s = t(key); return s && s !== key ? s : fb; };
+  let helpOpen = false;
+  const helpEl = el(root, 'div', 'bsh-help-ov bsh-pop');
+  helpEl.hidden = true;
+  helpEl.setAttribute('role', 'dialog');
+  helpEl.setAttribute('aria-modal', 'true');
+  helpEl.setAttribute('aria-label', 'Controls Cheatsheet');
+
+  function renderHelpModal() {
+    const sections = [
+      {
+        title: trH('ctrl.combat', 'COMBAT & SKILLS'),
+        icon: 'target',
+        col: '#ff6b6b',
+        rows: [
+          ['R-Click', 'Move / Attack Target'],
+          ['Q W E R', 'Cast Champion Skills'],
+          ['D / F', 'Summoner Spells'],
+          ['A / Space', 'Attack-Move / Nearest'],
+          ['S', 'Stop Current Action'],
+        ],
+      },
+      {
+        title: trH('ctrl.economy', 'SHOP & ITEMS'),
+        icon: 'shop',
+        col: '#f0d58a',
+        rows: [
+          ['P', 'Open Office Shop'],
+          ['1 - 6', 'Use Active Item'],
+          ['B', 'Recall to Base'],
+          ['4', 'Place CCTV Ward'],
+          ['C', 'Champion Telemetry'],
+        ],
+      },
+      {
+        title: trH('ctrl.tactical', 'TACTICAL & COMMS'),
+        icon: 'chat',
+        col: '#0ac8b9',
+        rows: [
+          ['G (Hold)', 'Tactical Ping Wheel'],
+          ['T', 'Emote Wheel / Story Talk'],
+          ['Ctrl + 6', 'Flash Mastery Crest'],
+          ['Enter', 'Team Chat'],
+          ['Tab', 'Standup Scoreboard'],
+        ],
+      },
+      {
+        title: trH('ctrl.camera', 'CAMERA & SYSTEM'),
+        icon: 'camera',
+        col: '#7ec8ff',
+        rows: [
+          ['Y', 'Toggle Camera Lock'],
+          ['Space', 'Center Camera'],
+          ['M', 'Mute All Audio'],
+          ['? / F1', 'Controls Cheatsheet'],
+          ['Esc', 'Pause & Settings'],
+        ],
+      },
+    ];
+    const gridHtml = sections.map((sec) => {
+      const rHtml = sec.rows.map(([k, v]) => (
+        `<div class="bsh-help-row"><kbd class="bsh-help-k">${esc(k)}</kbd><span>${esc(v)}</span></div>`
+      )).join('');
+      return `<section class="bsh-help-sec"><h4 style="color:${sec.col}">${hudIconHtml(sec.icon, 13, sec.col)}<span>${esc(sec.title)}</span></h4>${rHtml}</section>`;
+    }).join('');
+    helpEl.innerHTML = `<div class="bsh-help-box">`
+      + `<div class="bsh-help-hd">`
+      + `<div class="bsh-help-tl">${hudIconHtml('keyboard', 17, '#0ac8b9')}<div><b>${esc(trH('ctrl.title', 'CONTROLS CHEATSHEET'))}</b><small>${esc(trH('ctrl.sub', 'Press ? or F1 anytime to toggle'))}</small></div></div>`
+      + `<button type="button" class="bsh-btn bsh-help-x" data-hc="close" aria-label="Close">${hudIconHtml('close', 14)}</button>`
+      + `</div>`
+      + `<div class="bsh-help-grid">${gridHtml}</div>`
+      + `<div class="bsh-help-foot"><button type="button" class="bsh-btn" data-hc="close">${esc(trH('ctrl.close', 'CLOSE (ESC)'))}</button></div>`
+      + `</div>`;
+  }
+  function setHelpOpen(next) {
+    const on = !!next;
+    if (helpOpen === on) return;
+    helpOpen = on;
+    if (helpOpen) renderHelpModal();
+    helpEl.hidden = !helpOpen;
+    bHelp.classList.toggle('on', helpOpen);
+  }
+  helpEl.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    if (e.target === helpEl || e.target.closest('[data-hc="close"]')) {
+      e.preventDefault();
+      AudioManager.uiClick?.();
+      setHelpOpen(false);
+    }
+  });
+  bHelp.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    AudioManager.uiClick?.();
+    setHelpOpen(!helpOpen);
+  });
+  const onHelpKey = (e) => {
+    if (disposed || e.repeat) return;
+    const tag = e.target && e.target.tagName;
+    const typing = !!(tag && /^(INPUT|TEXTAREA)$/.test(tag));
+    if (e.key === 'Escape' && helpOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      setHelpOpen(false);
+      return;
+    }
+    if (typing) return;
+    if (e.key === '?' || e.key === 'F1') {
+      e.preventDefault();
+      e.stopPropagation();
+      AudioManager.uiClick?.();
+      setHelpOpen(!helpOpen);
+    }
+  };
+  addEventListener('keydown', onHelpKey, true);
+
+  // Sync persisted colorblind & reduced-motion body classes on boot & live settings updates
+  const syncColorblind = (s) => {
+    try {
+      const cfg = s || SaveManager.getSettings();
+      document.body.classList.toggle('bs-colorblind', !!(cfg && cfg.colorblind));
+      document.body.classList.toggle('bs-reduced-motion', !!(cfg && cfg.reducedMotion));
+    } catch (_) { /* ignore */ }
+  };
+  syncColorblind(null);
   const setUserScale = (delta) => {
     userScale = Math.round(Math.max(0.7, Math.min(1.25, userScale + delta)) * 100) / 100;
     try { localStorage.setItem(SCALE_KEY, String(userScale)); } catch (_) { /* ignore */ }
@@ -493,7 +719,7 @@ export function createHud({ source, project, mode, opts = {} }) {
     onTogglePause: () => extras.togglePause(),
   });
   fit();
-  const modalOpen = () => augs.isOpen() || endScr.isOpen() || extras.pauseOpen();
+  const modalOpen = () => helpOpen || augs.isOpen() || endScr.isOpen() || extras.pauseOpen();
 
   // ---- Waiting / Lobby phase overlay ----
   const lobbyEl = el(root, 'div', 'bsx-lobby bsh-pop'); lobbyEl.hidden = true;
@@ -607,7 +833,7 @@ export function createHud({ source, project, mode, opts = {} }) {
   const coachSeen = new Set();
   let coachAt = 0;
   function tickCoach(me, st, srvNow, now, canShop, phase) {
-    if (!me || phase !== 'playing' || now < coachAt) return;
+    if (!me || phase !== 'playing' || now < coachAt || opts.sandbox || root.classList.contains('bsx-sandbox')) return;
     coachAt = now + 1500;
     const say = (id, msg, ms = 5500) => { if (coachSeen.has(id)) return false; coachSeen.add(id); feeds.tip(msg, ms); return true; };
     if (me.dead) { say('dead_shop', '[TIP] Shop (P) is open while dead - spend your gold before respawning.'); return; }
@@ -615,8 +841,8 @@ export function createHud({ source, project, mode, opts = {} }) {
     if ((me.level || 1) >= ULT_UNLOCK_LEVEL) { if (say('ult', '[TIP] Level 6 reached. Your Ultimate (R) is now unlocked.')) return; }
     if (canShop && (me.gold | 0) >= 350) { if (say('fountain_gold', '[TIP] You have gold in the break room - press P to open the Office Supply Store.')) return; }
     const epSoon = (at) => at > srvNow && at - srvNow <= 30000;
-    const objCoach = st ? getObjectives(st) : null;
-    if (st && (epSoon(st.epicGoldenAt || 0) || epSoon(st.epicDeadlineAt || 0) || (objCoach && !objCoach.heraldDone && epSoon(objCoach.heraldAt || 0)))) {
+    const objCoach = !isStory && st ? getObjectives(st) : null;
+    if (!isStory && st && (epSoon(st.epicGoldenAt || 0) || epSoon(st.epicDeadlineAt || 0) || (objCoach && !objCoach.heraldDone && epSoon(objCoach.heraldAt || 0)))) {
       if (say('epic_soon', '[TIP] An Epic objective spawns in the river in <30s. Group with your team.')) return;
     }
     if (st && st.startedAt && srvNow - st.startedAt > 18000) { say('space_atk', '[TIP] Hold SPACE to attack the nearest enemy or tower, TAB for Standup Board.'); }
@@ -647,6 +873,12 @@ export function createHud({ source, project, mode, opts = {} }) {
       setHoverSlot(k);
     });
     sl.box.addEventListener('pointerleave', () => { tooltip.hide(); setHoverSlot(null); });
+  }
+  if (rgStatEl) {
+    rgStatEl.style.pointerEvents = 'auto';
+    rgStatEl.style.cursor = 'crosshair';
+    rgStatEl.addEventListener('pointerenter', () => { setHoverSlot('aa'); });
+    rgStatEl.addEventListener('pointerleave', () => { setHoverSlot(null); });
   }
   who.style.pointerEvents = 'auto'; who.style.cursor = 'pointer';
   who.addEventListener('pointerenter', () => {
@@ -679,7 +911,10 @@ export function createHud({ source, project, mode, opts = {} }) {
   // Gold pop pool (world-anchored at spawn, clean monospace gold text)
   const goldPool = []; let goldI = 0;
   for (let i = 0; i < 8; i++) goldPool.push(el(root, 'div', 'bsh-gold bsh-stroke bsh-mono'));
-  const offs = [onLangChange(() => { lobbySig = ''; tooltip.hide(); })];
+  const offs = [
+    onLangChange(() => { lobbySig = ''; tooltip.hide(); if (helpOpen) renderHelpModal(); if (cachedRecap) renderRecap(); }),
+    SaveManager.onSettingsChange(syncColorblind),
+  ];
   const sub = (type, fn) => { const o = source.on(type, (m) => { if (disposed) return; fn(m); }); if (typeof o === 'function') offs.push(o); };
   sub('gold', (m) => {
     if (lowFx || !m || !Number.isFinite(m.n) || !Number.isFinite(m.x) || !Number.isFinite(m.y)) return;
@@ -906,6 +1141,10 @@ export function createHud({ source, project, mode, opts = {} }) {
 
       setHidden(sl.nm, !noMana);
       if (sl._oom !== noMana) { sl._oom = noMana; sl.box.classList.toggle('oom', noMana); }
+      if (slot === 'r') {
+        const ultReady = !locked && !unlearned && !me.dead && left <= 0;
+        if (sl._ultReady !== ultReady) { sl._ultReady = ultReady; sl.box.classList.toggle('bsh-ult-ready', ultReady); }
+      }
       setStyle(sl.ic, 'opacity', locked || unlearned ? '0.28' : '1');
       const dimSolid = locked || unlearned || !!me.dead;
       setHidden(sl.dim, !(dimSolid || left > 0));
@@ -996,7 +1235,9 @@ export function createHud({ source, project, mode, opts = {} }) {
     }
     setText(hpTxt, `${Math.round(hp)} / ${Math.round(maxHp)}${sh > 0 ? ` (+${Math.round(sh)})` : ''}`);
 
-    const bw = hpBarW || (hpBarW = hpBar.clientWidth) || 420;
+    const liveW = hpBar.clientWidth;
+    if (liveW > 0) hpBarW = liveW;
+    const bw = hpBarW || 420;
     if (hpTicks._tw !== bw || hpTicks._tm !== maxHp) {
       hpTicks._tw = bw;
       hpTicks._tm = maxHp;
@@ -1089,6 +1330,7 @@ export function createHud({ source, project, mode, opts = {} }) {
     prevMeDead = isDead;
 
     const dead = isDead && ctx.phase === 'playing';
+    root.classList.toggle('bsx-dead', dead);
     setHidden(death, !dead);
     if (dead) {
       const l = Math.max(0, (me.respawnAt || 0) - srvNow);
@@ -1125,72 +1367,74 @@ export function createHud({ source, project, mode, opts = {} }) {
     const myTeam = me && me.team;
     meRef = me;
 
-    const bKills = st.blueKills | 0, rKills = st.redKills | 0;
-    if (prevBlueKills !== bKills) {
-      prevBlueKills = bKills;
-      setHtml(kb, `${teamIconHtml('blue', 16)}<span class="bsh-mono">${bKills}</span>`);
-    }
-    if (prevRedKills !== rKills) {
-      prevRedKills = rKills;
-      setHtml(kr, `<span class="bsh-mono">${rKills}</span>${teamIconHtml('red', 16)}`);
-    }
-    const tMs = phase === 'playing' && st.startedAt ? srvNow - st.startedAt : (phase === 'ended' && st.startedAt ? (endClock == null ? (endClock = srvNow - st.startedAt) : endClock) : 0);
-    setText(clockEl, fmtTime(tMs));
+    if (!isStory) {
+      const bKills = st.blueKills | 0, rKills = st.redKills | 0;
+      if (prevBlueKills !== bKills) {
+        prevBlueKills = bKills;
+        setHtml(kb, `${teamIconHtml('blue', 16)}<span class="bsh-mono">${bKills}</span>`);
+      }
+      if (prevRedKills !== rKills) {
+        prevRedKills = rKills;
+        setHtml(kr, `<span class="bsh-mono">${rKills}</span>${teamIconHtml('red', 16)}`);
+      }
+      const tMs = phase === 'playing' && st.startedAt ? srvNow - st.startedAt : (phase === 'ended' && st.startedAt ? (endClock == null ? (endClock = srvNow - st.startedAt) : endClock) : 0);
+      setText(clockEl, fmtTime(tMs));
 
-    if (now >= slowAt) {
-      slowAt = now + 250;
-      const obj = getObjectives(st);
-      if (prevBlueSprints !== obj.b) {
-        prevBlueSprints = obj.b;
-        setHtml(sprintBlueEl, sprintPipsHtml('blue', obj.b));
-        sprintBlueEl.title = `Blue Sprint Stacks (${obj.b}/${SPRINT_MAX_STACKS}): ${sprintSummaryTip(obj.b)}`;
-      }
-      if (prevRedSprints !== obj.r) {
-        prevRedSprints = obj.r;
-        setHtml(sprintRedEl, sprintPipsHtml('red', obj.r));
-        sprintRedEl.title = `Red Sprint Stacks (${obj.r}/${SPRINT_MAX_STACKS}): ${sprintSummaryTip(obj.r)}`;
-      }
-
-      const ep = (at, icon, tip) => `<span class="ep-seg" title="${esc(tip)}">${icon}<span>${at > srvNow ? fmtTime(at - srvNow) : (phase === 'playing' ? 'UP' : '-')}</span></span>`;
-      let ciHtml = '';
-      if (phase === 'playing' && !obj.heraldDone && (obj.heraldUp || obj.heraldAt > 0)) {
-        const ciLive = obj.heraldUp || obj.heraldAt <= srvNow;
-        ciHtml = ciLive
-          ? `<span class="ep-seg ci-up" title="CI Runner live in upper river pit - deploys Siege Bot">${hudIconHtml('bot', 13, '#ff9800')}<span>CI UP</span></span>`
-          : `<span class="ep-seg ci-soon" title="CI Runner spawns in upper river pit (6:00-13:00)">${hudIconHtml('bot', 13, '#ff9800')}<span>${fmtTime(obj.heraldAt - srvNow)}</span></span>`;
-      }
-      let tb = 0, tr = 0;
-      if (st.structures && st.structures.forEach) {
-        st.structures.forEach((s) => { if (s.kind === 'tower' && s.alive !== false) { if (s.team === 'blue') tb++; else tr++; } });
-      }
-      setHtml(
-        epicEl,
-        `${ep(st.epicGoldenAt || 0, hudIconHtml('goldenBug', 13, '#f0d58a'), "The CEO's Golden Bug (Lower Pit) - Sprint Stacks")}`
-        + ciHtml
-        + `${ep(st.epicDeadlineAt || 0, hudIconHtml('deadlineClock', 13, '#ff5e5e'), 'THE DEADLINE (Upper Pit)')}`
-        + `<span class="ep-seg" title="Standing Towers (Blue : Red)">${statIconHtml('tower', 13, '#8ea3b0')}<span>${tb}:${tr}</span></span>`,
-      );
-
-      const buffs = [];
-      for (const team of ['blue', 'red']) {
-        const id = team === 'blue' ? st.buffBlue : st.buffRed;
-        const until = team === 'blue' ? st.buffBlueUntil : st.buffRedUntil;
-        if (id && until > srvNow) {
-          const label = id === 'deadline' ? 'THE DEADLINE buff' : id;
-          const col = TEAM_INFO[team] ? TEAM_INFO[team].css : (team === 'red' ? '#ff5e5e' : '#39c2ff');
-          buffs.push(`<span class="bf-seg" style="color:${col}">${teamIconHtml(team, 13)}<span>${esc(label)} ${fmtTime(until - srvNow)}</span></span>`);
+      if (now >= slowAt) {
+        slowAt = now + 250;
+        const obj = getObjectives(st);
+        if (prevBlueSprints !== obj.b) {
+          prevBlueSprints = obj.b;
+          setHtml(sprintBlueEl, sprintPipsHtml('blue', obj.b));
+          sprintBlueEl.title = `Blue Sprint Stacks (${obj.b}/${SPRINT_MAX_STACKS}): ${sprintSummaryTip(obj.b)}`;
         }
-      }
-      const myStacks = myTeam === 'blue' ? obj.b : (myTeam === 'red' ? obj.r : 0);
-      if (myStacks > 0 && phase === 'playing') {
-        const hasSoul = myStacks >= RELEASE_SOUL.stacksRequired;
-        buffs.push(
-          `<span class="bf-seg sprint-seg${hasSoul ? ' soul' : ''}" title="${esc(sprintSummaryTip(myStacks))}">`
-          + `${hudIconHtml('goldenBug', 12, '#ffd700')}<span>${hasSoul ? 'RELEASE SOUL' : `SPRINT x${myStacks}`}</span>`
-          + `</span>`,
+        if (prevRedSprints !== obj.r) {
+          prevRedSprints = obj.r;
+          setHtml(sprintRedEl, sprintPipsHtml('red', obj.r));
+          sprintRedEl.title = `Red Sprint Stacks (${obj.r}/${SPRINT_MAX_STACKS}): ${sprintSummaryTip(obj.r)}`;
+        }
+
+        const ep = (at, icon, tip) => `<span class="ep-seg" title="${esc(tip)}">${icon}<span>${at > srvNow ? fmtTime(at - srvNow) : (phase === 'playing' ? 'UP' : '-')}</span></span>`;
+        let ciHtml = '';
+        if (phase === 'playing' && !obj.heraldDone && (obj.heraldUp || obj.heraldAt > 0)) {
+          const ciLive = obj.heraldUp || obj.heraldAt <= srvNow;
+          ciHtml = ciLive
+            ? `<span class="ep-seg ci-up" title="CI Runner live in upper river pit - deploys Siege Bot">${hudIconHtml('bot', 13, '#ff9800')}<span>CI UP</span></span>`
+            : `<span class="ep-seg ci-soon" title="CI Runner spawns in upper river pit (6:00-13:00)">${hudIconHtml('bot', 13, '#ff9800')}<span>${fmtTime(obj.heraldAt - srvNow)}</span></span>`;
+        }
+        let tb = 0, tr = 0;
+        if (st.structures && st.structures.forEach) {
+          st.structures.forEach((s) => { if (s.kind === 'tower' && s.alive !== false) { if (s.team === 'blue') tb++; else tr++; } });
+        }
+        setHtml(
+          epicEl,
+          `${ep(st.epicGoldenAt || 0, hudIconHtml('goldenBug', 13, '#f0d58a'), "The CEO's Golden Bug (Lower Pit) - Sprint Stacks")}`
+          + ciHtml
+          + `${ep(st.epicDeadlineAt || 0, hudIconHtml('deadlineClock', 13, '#ff5e5e'), 'THE DEADLINE (Upper Pit)')}`
+          + `<span class="ep-seg" title="Standing Towers (Blue : Red)">${statIconHtml('tower', 13, '#8ea3b0')}<span>${tb}:${tr}</span></span>`,
         );
+
+        const buffs = [];
+        for (const team of ['blue', 'red']) {
+          const id = team === 'blue' ? st.buffBlue : st.buffRed;
+          const until = team === 'blue' ? st.buffBlueUntil : st.buffRedUntil;
+          if (id && until > srvNow) {
+            const label = id === 'deadline' ? 'THE DEADLINE buff' : id;
+            const col = TEAM_INFO[team] ? TEAM_INFO[team].css : (team === 'red' ? '#ff5e5e' : '#39c2ff');
+            buffs.push(`<span class="bf-seg" style="color:${col}">${teamIconHtml(team, 13)}<span>${esc(label)} ${fmtTime(until - srvNow)}</span></span>`);
+          }
+        }
+        const myStacks = myTeam === 'blue' ? obj.b : (myTeam === 'red' ? obj.r : 0);
+        if (myStacks > 0 && phase === 'playing') {
+          const hasSoul = myStacks >= RELEASE_SOUL.stacksRequired;
+          buffs.push(
+            `<span class="bf-seg sprint-seg${hasSoul ? ' soul' : ''}" title="${esc(sprintSummaryTip(myStacks))}">`
+            + `${hudIconHtml('goldenBug', 12, '#ffd700')}<span>${hasSoul ? 'RELEASE SOUL' : `SPRINT x${myStacks}`}</span>`
+            + `</span>`,
+          );
+        }
+        setHtml(buffEl, buffs.join(''));
       }
-      setHtml(buffEl, buffs.join(''));
     }
 
     const isSpec = !!(source && source.isSpectator);
@@ -1205,36 +1449,58 @@ export function createHud({ source, project, mode, opts = {} }) {
     const selId = ctx.selectedId || (me && me.targetId) || null;
     target.update(st, selId, myTeam);
     if (isSpec) {
-      setHidden(top, phase === 'playing' || phase === 'ended');
+      setHidden(top, isStory || phase === 'playing' || phase === 'ended');
       setHidden(panel, true);
       setHidden(recallBox, true);
+      root.classList.remove('bsx-dead');
       setHidden(death, true);
       setHidden(hidePill, true);
       setHidden(kit, true);
       setHidden(ccRow, true);
       setHidden(champOnlyPill, true);
+      if (lowHpOn) { lowHpOn = false; lowHpCrit = false; lowHpVig.classList.remove('on', 'crit'); }
       if (targetChampsOnly && extras && typeof extras.setTargetChampsOnly === 'function') extras.setTargetChampsOnly(false);
       tooltip.hide();
     } else {
-      setHidden(top, false);
+      setHidden(top, isStory);
       setHidden(kit, false);
       setHidden(ccRow, false);
-      if (me) updatePanel(me, srvNow, c2);
-      else {
+      const wasVisible = !panel.hidden;
+      panel.hidden = !me;
+      if (me) {
+        updatePanel(me, srvNow, c2);
+        const maxHp = Math.max(1, me.maxHp || 1);
+        const hpFrac = Math.max(0, me.hp || 0) / maxHp;
+        const isLow = phase === 'playing' && !me.dead && hpFrac < 0.25;
+        const isCrit = isLow && hpFrac < 0.14;
+        if (isLow !== lowHpOn) { lowHpOn = isLow; lowHpVig.classList.toggle('on', isLow); }
+        if (isCrit !== lowHpCrit) { lowHpCrit = isCrit; lowHpVig.classList.toggle('crit', isCrit); }
+        if (isLow && now >= lowHpPulseAt && !prefersReducedMotion()) {
+          lowHpPulseAt = now + (isCrit ? 1150 : 1650);
+          AudioManager.lowHpPulse?.();
+        }
+      } else {
         setHidden(recallBox, true);
+        root.classList.remove('bsx-dead');
         setHidden(death, true);
         setHidden(hidePill, true);
+        if (wasVisible) tooltip.hide();
+        if (lowHpOn) { lowHpOn = false; lowHpCrit = false; lowHpVig.classList.remove('on', 'crit'); }
       }
-      if (!me && !panel.hidden) tooltip.hide();
-      panel.hidden = !me;
       setHidden(champOnlyPill, !(targetChampsOnly && me && phase === 'playing'));
     }
     extras.update(me, c2);
     shop.update(me, c2);
+    const shopOpen = shop.isOpen();
+    if (shopOpen !== lastShopOpen) {
+      lastShopOpen = shopOpen;
+      root.classList.toggle('bsx-shop-open', shopOpen);
+      document.body.classList.toggle('bsx-shop-open', shopOpen);
+    }
     augs.update(me, c2);
     sbd.update(now);
     endScr.update(st, phase, srvNow);
-    nameplates.setHidden(modalOpen() || extras.panelOpen() || shop.isOpen() || sbd.isOpen());
+    nameplates.setHidden(modalOpen() || extras.panelOpen() || shopOpen || sbd.isOpen());
     updateLobby(st, phase, srvNow);
     tickCoach(me, st, srvNow, now, !!ctx.canShop, phase);
   }
@@ -1251,8 +1517,10 @@ export function createHud({ source, project, mode, opts = {} }) {
     togglePause: extras.togglePause,
     pauseOpen: extras.pauseOpen,
     isPauseOpen: extras.pauseOpen,
-    closePanels: extras.closePanels,
-    panelOpen: extras.panelOpen,
+    toggleHelp: () => setHelpOpen(!helpOpen),
+    helpOpen: () => helpOpen,
+    closePanels: () => { setHelpOpen(false); extras.closePanels(); },
+    panelOpen: () => helpOpen || extras.panelOpen(),
     pingWheel,
     emoteWheel,
     minimapScreenToWorld: (cx, cy) => mm.screenToWorld(cx, cy),
@@ -1270,6 +1538,10 @@ export function createHud({ source, project, mode, opts = {} }) {
     dispose() {
       if (disposed) return;
       disposed = true;
+      removeEventListener('keydown', onHelpKey, true);
+      helpEl.remove();
+      if (hpBarObs) { try { hpBarObs.disconnect(); } catch (_) { /* ignore */ } hpBarObs = null; }
+      document.body.classList.remove('bsx-shop-open');
       offs.forEach((o) => { try { o(); } catch (_) { /* ignore */ } });
       tooltip.hide();
       lobbyEl.remove();

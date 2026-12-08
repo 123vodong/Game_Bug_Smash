@@ -1,6 +1,11 @@
 // Headless check for src/three/hunt/sim.js (no browser). Run: node tools/playtest/hunt_sim_check.mjs
-import { HuntSim, comboMult, W, H } from '../../src/three/hunt/sim.js';
+// Author: Duke Nguyen (duc.nguyen@onethesis.com)
+import {
+  HuntSim, comboMult, W, H,
+  HUNT_SPECIAL_BUGS, HUNT_DESK_POWERUPS,
+} from '../../src/three/hunt/sim.js';
 import { LEVELS, starsFor } from '../../src/data/levels.js';
+import { AudioManager } from '../../src/core/AudioManager.js';
 
 let fails = 0;
 const ok = (name, c, d = '') => { if (!c) fails++; console.log(`${c ? 'PASS' : 'FAIL'}  ${name}${d ? '  - ' + d : ''}`); };
@@ -100,6 +105,146 @@ ok('coach skipped once flag set', nc.coach === null && !nc.clockHeld);
 // 7. All 12 levels construct and tick without throwing
 for (let i = 0; i < LEVELS.length; i++) { const s = new HuntSim({ levelIndex: i, rng: mulberry(i + 1), flags: fl }); s.setHold(true); for (let k = 0; k < 600; k++) s.update(16); }
 ok('all levels simulate', true);
+
+// 8. Bug Hunt 2.0 exports & special archetypes (bug-heisen blink, bug-overflow 2-layer shield)
+{
+  ok(
+    'HUNT_SPECIAL_BUGS and HUNT_DESK_POWERUPS exported',
+    !!(HUNT_SPECIAL_BUGS['bug-heisen'] && HUNT_SPECIAL_BUGS['bug-overflow'] && HUNT_SPECIAL_BUGS['boss-hotfix']
+      && HUNT_DESK_POWERUPS.espresso && HUNT_DESK_POWERUPS.rubber_duck && HUNT_DESK_POWERUPS.firewall && HUNT_DESK_POWERUPS.git_revert),
+  );
+
+  // bug-heisen blinks away when surviving a hit
+  const sH = new HuntSim({ levelIndex: 1, rng: mulberry(21), flags: fl });
+  for (const b of sH.bugs) { b.alive = false; b.visible = false; }
+  const heisen = sH.spawnBug('bug-heisen', sH.hunter.x + 12, sH.hunter.y);
+  sH.now = 1000;
+  heisen.blinkReadyAt = 0;
+  let heisenBlinks = 0;
+  sH.on('glitch', (e) => { if (e.heisen && e.bug === heisen) heisenBlinks++; });
+  const preX = heisen.x, preY = heisen.y;
+  sH.setHold(true);
+  sH.update(16);
+  const moved = Math.hypot(heisen.x - preX, heisen.y - preY);
+  ok('bug-heisen blinks away on surviving smash', heisen.alive && heisen.hp === 1 && heisenBlinks === 1 && moved > 50, `hp=${heisen.hp} blinks=${heisenBlinks} moved=${Math.round(moved)}`);
+
+  // bug-overflow absorbs 2 shield hits before HP drops, then dies after 3 HP hits
+  const sO = new HuntSim({ levelIndex: 1, rng: mulberry(22), flags: fl });
+  for (const b of sO.bugs) { b.alive = false; b.visible = false; }
+  const ov = sO.spawnBug('bug-overflow', sO.hunter.x + 8, sO.hunter.y);
+  ov.baseSpeed = 0;
+  ok('bug-overflow starts with 2 shield and 3 hp', ov.shield === 2 && ov.hp === 3);
+  sO.setHold(true);
+  // 2 hits -> shield 0, hp still 3
+  for (let i = 0; i < 2; i++) {
+    ov.x = sO.hunter.x + 8; ov.y = sO.hunter.y; ov.vx = ov.vy = 0;
+    sO.now += 250;
+    sO.update(16);
+  }
+  ok('bug-overflow 2-layer shield absorbs first 2 hits', ov.alive && ov.shield === 0 && ov.hp === 3, `shield=${ov.shield} hp=${ov.hp}`);
+  for (let i = 0; i < 3; i++) {
+    ov.x = sO.hunter.x + 8; ov.y = sO.hunter.y; ov.vx = ov.vy = 0;
+    sO.now += 250;
+    sO.update(16);
+  }
+  ok('bug-overflow dies after 3 more hits', !ov.alive && ov.hp === 0);
+}
+
+// 9. Wave-5 Endless boss-hotfix (waveOffset=4 -> wave 5): spawn, telegraph/slam, shield break & kill
+{
+  const sB = new HuntSim({ endless: true, waveOffset: 4, rng: mulberry(55), flags: fl });
+  ok('waveOffset=4 launches Endless Wave 5 with boss-hotfix', sB.wave === 5 && sB.boss?.id === 'boss-hotfix' && sB.bossAlertActive === true, `wave=${sB.wave} boss=${sB.boss?.id}`);
+  const boss = sB.boss;
+  ok('boss-hotfix spawns with shield=6 and hp=16', boss.shield === 6 && boss.hp === 16, `shield=${boss.shield} hp=${boss.hp}`);
+
+  let sawTg = 0, sawSlam = 0, sawShieldBreak = 0, sawDown = 0;
+  sB.on('bossTelegraph', () => sawTg++);
+  sB.on('bossSlam', () => sawSlam++);
+  sB.on('bossShieldBreak', () => sawShieldBreak++);
+  sB.on('bossDown', () => sawDown++);
+
+  // Keep hunter away from slam zone and tick until boss fires telegraph + slam
+  sB.setTarget(120, 140);
+  for (let i = 0; i < 300 && sawSlam === 0; i++) sB.update(20);
+  ok('boss-hotfix emits bossTelegraph and bossSlam', sawTg >= 1 && sawSlam >= 1, `tg=${sawTg} slam=${sawSlam}`);
+
+  // Break shield and defeat boss-hotfix
+  sB.setHold(true);
+  for (let i = 0; i < 40 && boss.alive; i++) {
+    boss.x = sB.hunter.x + 10; boss.y = sB.hunter.y; boss.vx = boss.vy = 0;
+    sB.now += 250;
+    sB.update(16);
+  }
+  ok('boss-hotfix shield break and bossDown fire on kill', !boss.alive && sawShieldBreak === 1 && sawDown === 1 && sB.boss === null && !sB.bossAlertActive, `shieldBreak=${sawShieldBreak} down=${sawDown}`);
+}
+
+// 10. All 4 Desk Power-Ups: espresso, rubber_duck turret, firewall pulse, git_revert time slow
+{
+  // 10a. espresso: +25% move speed & rapid 90ms smash cooldown
+  const sE = new HuntSim({ levelIndex: 1, rng: mulberry(61), flags: fl });
+  for (const b of sE.bugs) { b.alive = false; b.visible = false; }
+  sE.spawnPickup('espresso', sE.hunter.x, sE.hunter.y);
+  sE.update(16);
+  const ov = sE.spawnBug('bug-overflow', sE.hunter.x + 8, sE.hunter.y);
+  ov.baseSpeed = 0;
+  let eHits = 0;
+  sE.on('smash', () => eHits++);
+  sE.setHold(true);
+  sE.update(16);
+  sE.now += 100; // 100ms < 200ms normal CD, > 90ms espresso CD
+  ov.x = sE.hunter.x + 8; ov.y = sE.hunter.y;
+  sE.update(16);
+  ok('espresso grants +25% speed and 90ms rapid smash', Math.abs(sE.hunter.speedMul - 1.25) < 1e-9 && eHits === 2, `speedMul=${sE.hunter.speedMul} hits=${eHits}`);
+
+  // 10b. rubber_duck: turret spawns, auto-zaps nearest bug every 650ms, and expires after 8s
+  const sT = new HuntSim({ levelIndex: 1, rng: mulberry(62), flags: fl });
+  for (const b of sT.bugs) { b.alive = false; b.visible = false; }
+  const target = sT.spawnBug('bug-null', sT.hunter.x + 120, sT.hunter.y);
+  target.baseSpeed = 0; target.hp = 3; target.maxHp = 3;
+  let tSpawn = 0, tZap = 0, tEnd = 0;
+  sT.on('turretSpawn', () => tSpawn++);
+  sT.on('turretZap', () => tZap++);
+  sT.on('turretEnd', () => tEnd++);
+  sT.spawnPickup('rubber_duck', sT.hunter.x, sT.hunter.y);
+  sT.update(16);
+  ok('rubber_duck deploys desk turret', tSpawn === 1 && sT.turrets.length === 1);
+  for (let i = 0; i < 65; i++) { target.vx = target.vy = 0; sT.update(25); }
+  ok('rubber_duck turret auto-zaps nearest bug', tZap >= 2 && target.hp <= 1, `zaps=${tZap} hp=${target.hp}`);
+  for (let i = 0; i < 360; i++) sT.update(25);
+  ok('rubber_duck turret expires after 8s', tEnd === 1 && sT.turrets.length === 0, `end=${tEnd} active=${sT.turrets.length}`);
+
+  // 10c. firewall: 260px AoE deals 2 dmg and clears active debuffs
+  const sF = new HuntSim({ levelIndex: 1, rng: mulberry(63), flags: fl });
+  for (const b of sF.bugs) { b.alive = false; b.visible = false; }
+  sF._activate({ id: 'test_debuff', name: 'SLOW', color: 0xff3b3b, category: 'debuff', durationMs: 5000 }, { slowPlayer: 0.5 });
+  const near = sF.spawnBug('bug-beetle', sF.hunter.x + 150, sF.hunter.y);
+  near.hp = 2; near.maxHp = 2; near.baseSpeed = 0;
+  const far = sF.spawnBug('bug-beetle', sF.hunter.x + 420, sF.hunter.y);
+  far.hp = 2; far.maxHp = 2; far.baseSpeed = 0;
+  let fwEvt = null;
+  sF.on('firewallPulse', (e) => { fwEvt = e; });
+  sF.spawnPickup('firewall', sF.hunter.x, sF.hunter.y);
+  sF.update(16);
+  ok('firewall damages bugs within 260px and clears debuffs', !!fwEvt && fwEvt.clearedDebuffs === 1 && !near.alive && far.alive && Math.abs(sF.hunter.speedMul - 1) < 1e-9);
+
+  // 10d. git_revert: slows bugs 65% and freezes deadline for 4.5s
+  const sG = new HuntSim({ levelIndex: 1, rng: mulberry(64), flags: fl });
+  let grEvt = null;
+  sG.on('gitRevert', (e) => { grEvt = e; });
+  sG.spawnPickup('git_revert', sG.hunter.x, sG.hunter.y);
+  sG.update(16);
+  const tFrozen = sG.timeLeftMs;
+  for (let i = 0; i < 40; i++) sG.update(50); // 2000ms elapsed inside 4500ms freeze
+  const stillFrozen = sG.timeLeftMs === tFrozen && sG.isTimeSlowActive();
+  for (let i = 0; i < 80; i++) sG.update(50); // +4000ms -> past 4500ms expiry
+  const resumed = !sG.isTimeSlowActive() && sG.timeLeftMs < tFrozen;
+  ok('git_revert freezes deadline for 4.5s then resumes', !!grEvt && stillFrozen && resumed, `frozen=${stillFrozen} resumed=${resumed}`);
+
+  // 10e. AudioManager Bug Hunt 2.0 cues run safely headless
+  let audioOk = true;
+  try { AudioManager.huntTurretZap(); AudioManager.huntTimeSlow(); } catch (_) { audioOk = false; }
+  ok('AudioManager huntTurretZap and huntTimeSlow run safely headless', audioOk && typeof AudioManager.huntTurretZap === 'function' && typeof AudioManager.huntTimeSlow === 'function');
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASS');
 process.exit(fails ? 1 : 0);

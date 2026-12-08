@@ -90,6 +90,7 @@ const getName = () => { try { return SaveManager.getPlayerName?.() || ''; } catc
 const getHat = () => { try { return SaveManager.getHat?.() || ''; } catch (_) { return ''; } };
 const getCareer = () => { try { return SaveManager.getCareer?.() || {}; } catch (_) { return {}; } };
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const trSel = (key, fallback) => { const v = t(key); return !v || v === key ? fallback : v; };
 const toHex = (num, fallback = '#0ac8b9') => (Number.isFinite(num) ? '#' + (num & 0xffffff).toString(16).padStart(6, '0') : fallback);
 
 // Strip any legacy pictographic glyph prefixes from localized i18n keys so buttons display crisp SVG icons only.
@@ -344,6 +345,9 @@ const SELECT_CSS = `
 #bs3d-select .search-wrap input::placeholder{color:#5e778b}
 #bs3d-select .search-clear{border:0;background:transparent;color:#8ea5b8;cursor:pointer;padding:2px;display:inline-flex;align-items:center}
 #bs3d-select .search-clear:hover{color:#fff}
+#bs3d-select .sel-kbd{flex:0 0 auto;min-width:18px;height:18px;padding:0 4px;display:inline-flex;align-items:center;justify-content:center;border-radius:3px;border:1px solid rgba(124,158,178,.42);background:rgba(15,28,42,.92);color:#8ea5b8;font:700 10px/1 Consolas,monospace;pointer-events:none;transition:opacity .12s}
+#bs3d-select .sel-kbd[hidden]{display:none}
+#bs3d-select .search-wrap:focus-within .sel-kbd{opacity:0}
 #bs3d-select .roster-count{font-size:11px;font-weight:700;color:#7f99ad;font-variant-numeric:tabular-nums;white-space:nowrap;padding:0 4px}
 #bs3d-select .btn-rand{display:inline-flex;align-items:center;gap:5px;height:34px;padding:0 11px;border-radius:3px;border:1px solid rgba(200,155,60,.55);background:linear-gradient(160deg,#1a2626,#0c1419);color:#f0d58a;font:700 12px "Segoe UI",system-ui,sans-serif;letter-spacing:.05em;cursor:pointer;transition:border-color .14s,filter .14s}
 #bs3d-select .btn-rand:hover{border-color:#f0d58a;filter:brightness(1.16)}
@@ -369,7 +373,7 @@ const SELECT_CSS = `
 
 /* Top hero identity + micro-stats */
 #bs3d-select .hero-top{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;flex-wrap:wrap}
-#bs3d-select .hero-id{max-width:520px;min-width:0}
+#bs3d-select .hero-id{max-width:min(520px,calc(100vw - 24px));min-width:0}
 #bs3d-select .hero-name-row{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
 #bs3d-select .hero-name{margin:0;font-size:clamp(24px,2.8vw,34px);font-weight:850;letter-spacing:.04em;color:#ffffff;line-height:1.05;text-shadow:0 2px 16px rgba(0,0,0,.75)}
 #bs3d-select .hero-title{font-size:14px;font-weight:650;color:#f0d58a;letter-spacing:.03em;text-shadow:0 2px 12px rgba(0,0,0,.8)}
@@ -380,7 +384,7 @@ const SELECT_CSS = `
 #bs3d-select .diff-pips{display:inline-flex;gap:3px}
 #bs3d-select .diff-pip{width:9px;height:4px;border-radius:1px;background:rgba(124,158,178,.28)}
 #bs3d-select .diff-pip.on{background:#f0d58a;box-shadow:0 0 6px rgba(240,213,138,.55)}
-#bs3d-select .hero-blurb{margin:8px 0 0;font-size:12.5px;line-height:1.4;color:#b8cbd8;max-width:490px;text-shadow:0 1px 10px rgba(0,0,0,.85)}
+#bs3d-select .hero-blurb{margin:8px 0 0;font-size:12.5px;line-height:1.4;color:#b8cbd8;max-width:min(490px,calc(100vw - 24px));text-shadow:0 1px 10px rgba(0,0,0,.85)}
 
 #bs3d-select .hero-stats{display:grid;grid-template-columns:repeat(2,minmax(124px,142px));gap:7px 12px;padding:10px 12px;border-radius:4px;background:rgba(8,14,22,.78);border:1px solid rgba(114,158,182,.22)}
 #bs3d-select .stat-item{display:flex;flex-direction:column;gap:4px}
@@ -410,10 +414,15 @@ const SELECT_CSS = `
 #bs3d-select .sk-name{font-size:12px;font-weight:750;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #bs3d-select .sk-meta{font-size:10px;color:#829cb0;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #bs3d-select .sk-detail{margin-top:8px;padding-top:8px;border-top:1px solid rgba(114,158,182,.16);display:flex;flex-direction:column;gap:4px}
-#bs3d-select .sk-det-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#bs3d-select .sk-det-head{display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap}
 #bs3d-select .sk-det-title{font-size:13px;font-weight:800;color:#fff}
-#bs3d-select .sk-tag{padding:2px 7px;border-radius:2px;background:rgba(10,200,185,.12);border:1px solid rgba(10,200,185,.32);color:#7fe7de;font-size:10.5px;font-weight:700;font-variant-numeric:tabular-nums}
+#bs3d-select .sk-tag{padding:2px 7px;border-radius:2px;background:rgba(10,200,185,.12);border:1px solid rgba(10,200,185,.32);color:#7fe7de;font-size:10.5px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
 #bs3d-select .sk-tag.mana{background:rgba(57,194,255,.12);border-color:rgba(57,194,255,.32);color:#8ed4ff}
+#bs3d-select .sk-tag.dmg{background:rgba(255,94,108,.14);border-color:rgba(255,107,107,.44);color:#ffb3b8}
+#bs3d-select .sk-tag.cc{background:rgba(245,184,65,.16);border-color:rgba(245,184,65,.48);color:#ffe49c}
+#bs3d-select .sk-tag.shield{background:rgba(56,189,248,.14);border-color:rgba(56,189,248,.46);color:#9ce2ff}
+#bs3d-select .sk-tag.heal{background:rgba(52,211,153,.15);border-color:rgba(52,211,153,.46);color:#9bf2d0}
+#bs3d-select .sk-tag.range{background:rgba(148,163,184,.14);border-color:rgba(148,163,184,.36);color:#cbd5e1}
 #bs3d-select .sk-det-desc{margin:0;font-size:12px;line-height:1.42;color:#c2d2de}
 
 #bs3d-select .action-dock{pointer-events:auto;position:relative;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:rgba(8,14,22,.9);border:1px solid rgba(114,158,182,.26);border-radius:4px;padding:10px 12px}
@@ -468,7 +477,7 @@ const SELECT_CSS = `
 #bs3d-select .err-strip{pointer-events:auto;display:flex;align-items:center;gap:7px;padding:7px 11px;border-radius:3px;background:rgba(48,14,18,.92);border:1px solid rgba(255,107,107,.55);color:#ffb3b3;font-size:12px;font-weight:650}
 
 @media (max-width:960px){
-  #bs3d-select{overflow-y:auto}
+  #bs3d-select{overflow-y:auto;overflow-x:hidden}
   #bs3d-select .sel-shell{grid-template-columns:1fr;height:auto;min-height:100%}
   #bs3d-select .sel-stage{order:-1;min-height:470px;border-bottom:1px solid rgba(114,158,182,.22)}
   #bs3d-select .sel-left{border-right:0;box-shadow:none}
@@ -482,6 +491,67 @@ const SELECT_CSS = `
   #bs3d-select .hero-stats{grid-template-columns:repeat(2,1fr);width:100%}
   #bs3d-select .spell-grid{grid-template-columns:1fr}
   #bs3d-select .stage-ui{padding:12px}
+}
+@media (max-width:480px){
+  #bs3d-select{overflow-y:auto;overflow-x:hidden}
+  #bs3d-select .sel-stage{min-height:360px}
+  #bs3d-select .sel-head{padding:10px}
+  #bs3d-select .btn-ghost{height:40px;padding:0 12px}
+  #bs3d-select .sel-profile{padding:8px 10px;gap:6px}
+  #bs3d-select .sel-field{height:40px}
+  #bs3d-select .sel-filters{padding:8px 10px;gap:6px}
+  #bs3d-select .lane-row{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+  #bs3d-select .lane-chip{min-height:40px;flex-direction:row;gap:5px;font-size:10.5px;padding:4px 6px}
+  #bs3d-select .search-wrap{height:40px}
+  #bs3d-select .btn-rand{height:40px;padding:0 10px}
+  #bs3d-select .sel-grid{max-height:300px;padding:8px 10px 12px;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+  #bs3d-select .stage-ui{padding:10px}
+  #bs3d-select .hero-top{gap:10px}
+  #bs3d-select .hero-name{font-size:22px}
+  #bs3d-select .hero-stats{grid-template-columns:repeat(2,minmax(0,1fr));width:100%;padding:8px 10px}
+  #bs3d-select .stage-hint{display:none}
+  #bs3d-select .skill-dock{padding:8px}
+  #bs3d-select .sk-btn{min-height:42px;padding:5px 7px}
+  #bs3d-select .action-dock{padding:8px;gap:8px}
+  #bs3d-select .spell-cluster{width:100%;justify-content:space-between}
+  #bs3d-select .sp-slot{flex:1 1 calc(50% - 28px);min-width:0;height:44px;padding:0 8px}
+  #bs3d-select .sp-util{height:44px;min-width:44px}
+  #bs3d-select .spell-pop{left:0;right:0;width:100%;max-height:60dvh;overflow-y:auto}
+  #bs3d-select .launch-cluster{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;width:100%}
+  #bs3d-select .launch-cluster .btn{width:100%;min-width:0;height:44px;padding:0 8px;font-size:11.5px}
+  #bs3d-select .launch-cluster .btn-primary{grid-column:1 / -1;height:48px;font-size:13.5px}
+}
+@media (max-height:460px) and (min-width:600px){
+  #bs3d-select{overflow:hidden}
+  #bs3d-select .sel-shell{grid-template-columns:minmax(276px,318px) minmax(0,1fr);height:100%;min-height:0}
+  #bs3d-select .sel-stage{order:0;min-height:0;height:100%;border-bottom:0;overflow-y:auto;overflow-x:hidden}
+  #bs3d-select .sel-left{min-height:0;height:100%;border-right:1px solid rgba(114,158,182,.22)}
+  #bs3d-select .sel-head{padding:6px 8px;gap:6px}
+  #bs3d-select .sel-sub{display:none}
+  #bs3d-select .sel-profile{padding:5px 8px;gap:5px}
+  #bs3d-select .sel-field{height:32px;padding:0 7px}
+  #bs3d-select .sel-filters{padding:5px 8px;gap:5px}
+  #bs3d-select .lane-chip{padding:3px 2px;font-size:9px;min-height:30px}
+  #bs3d-select .sel-grid{max-height:none;flex:1;padding:6px 8px;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+  #bs3d-select .c-card{padding:5px 4px;gap:3px}
+  #bs3d-select .stage-ui{padding:8px 10px;gap:6px;height:auto;min-height:100%}
+  #bs3d-select .hero-top{gap:8px}
+  #bs3d-select .hero-name{font-size:20px}
+  #bs3d-select .hero-blurb,#bs3d-select .stage-hint{display:none}
+  #bs3d-select .hero-stats{padding:6px 8px;gap:4px 8px;grid-template-columns:repeat(2,minmax(84px,108px))}
+  #bs3d-select .skill-dock{padding:6px 8px}
+  #bs3d-select .skill-keys{grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+  #bs3d-select .sk-btn{padding:4px 5px;gap:5px}
+  #bs3d-select .sk-meta{display:none}
+  #bs3d-select .sk-detail{margin-top:5px;padding-top:5px}
+  #bs3d-select .sk-tag{font-size:9.5px;padding:1px 5px}
+  #bs3d-select .sk-det-desc{font-size:11px;line-height:1.3}
+  #bs3d-select .action-dock{padding:6px 8px;gap:6px}
+  #bs3d-select .sp-slot,#bs3d-select .sp-util,#bs3d-select .btn{height:36px;font-size:11px}
+  #bs3d-select .sp-txt small{display:none}
+  #bs3d-select .launch-cluster{margin-left:auto;width:auto}
+  #bs3d-select .launch-cluster .btn{flex:0 1 auto;padding:0 10px}
+  #bs3d-select .spell-pop{width:min(400px,calc(100vw - 24px));max-height:calc(100dvh - 80px);overflow-y:auto}
 }
 `;
 
@@ -587,6 +657,18 @@ const CUSTOM_CSS = `
   #bs3d-custom .rrow{grid-template-columns:1fr auto}
   #bs3d-custom .top-inputs{margin-left:0;width:100%}
 }
+@media(max-width:480px){
+  #bs3d-custom{padding:10px}
+  #bs3d-custom .top-bar{padding:10px;gap:8px}
+  #bs3d-custom .top-title{font-size:16px;flex-wrap:wrap}
+  #bs3d-custom .field{flex:1 1 100%;height:40px}
+  #bs3d-custom .b,#bs3d-custom .b-ghost,#bs3d-custom .inp{min-height:42px}
+  #bs3d-custom .bot-pill,#bs3d-custom .draft-pill,#bs3d-custom .role-pill{height:38px;padding:0 9px}
+  #bs3d-custom .side-switch .b-ghost{min-width:0;flex:1 1 100%}
+  #bs3d-custom .rrow{grid-template-columns:1fr;gap:6px}
+  #bs3d-custom .row-acts{justify-content:stretch}
+  #bs3d-custom .row-acts .b,#bs3d-custom .row-acts .b-ghost{flex:1}
+}
 `;
 
 function showSelect(deps, preset = {}) {
@@ -650,7 +732,8 @@ function showSelect(deps, preset = {}) {
           <div class="search-row">
             <div class="search-wrap">
               <span class="ic">${UI_ICONS.search}</span>
-              <input id="search" type="text" maxlength="32" placeholder="Search dev, role, lane..." autocomplete="off">
+              <input id="search" type="text" maxlength="32" placeholder="${esc(trSel('select.searchPlaceholder', 'Search dev, role, lane... (/)'))}" autocomplete="off">
+              <kbd id="search-kbd" class="sel-kbd" title="${esc(trSel('select.searchKeyHint', 'Press / to search'))}" aria-hidden="true">/</kbd>
               <button type="button" id="search-clear" class="search-clear" title="Clear search" hidden>${UI_ICONS.close}</button>
             </div>
             <span id="roster-count" class="roster-count"></span>
@@ -672,7 +755,7 @@ function showSelect(deps, preset = {}) {
 
           <div class="stage-hint">
             <span class="ic">${UI_ICONS.rotate}</span>
-            <span>Drag to rotate &middot; Click to pose</span>
+            <span>Drag to rotate &middot; Scroll to zoom &middot; Dbl-click reset &middot; Q/W/E/R preview</span>
           </div>
 
           <div class="stage-bottom">
@@ -732,6 +815,7 @@ function showSelect(deps, preset = {}) {
   nameEl.value = preset.name || getName();
   const hatEl = $('#hat');
   const searchEl = $('#search');
+  const searchKbdEl = $('#search-kbd');
   const searchClearEl = $('#search-clear');
   const countEl = $('#roster-count');
   const grid = $('#grid');
@@ -819,6 +903,76 @@ function showSelect(deps, preset = {}) {
       </div>`;
   };
 
+  const buildSkillTags = (cur) => {
+    if (!cur) return [];
+    const stanceFallback = cur.stances && typeof cur.stances === 'object' ? Object.values(cur.stances)[0] : null;
+    const src = (stanceFallback && !cur.dmg && !cur.heal && !cur.shield && !cur.range) ? { ...stanceFallback, ...cur } : cur;
+    const tags = [];
+    const fmtAmt = (spec) => {
+      if (typeof spec === 'number' && spec > 0) return String(Math.round(spec));
+      if (!spec || typeof spec !== 'object') return '';
+      const base = Number(spec.base) > 0 ? Math.round(spec.base) : 0;
+      const ratio = spec.ad > 0 ? '+AD' : spec.ap > 0 ? '+AP' : spec.hp > 0 ? '+HP' : '';
+      return base > 0 ? `${base}${ratio}` : ratio.replace(/^\+/, '');
+    };
+    const dmgSpec = src.dmg || src.obj?.dmg || src.trail?.dmg;
+    const holdDmg = src.hold?.scale?.dmg;
+    if (Array.isArray(holdDmg) && holdDmg.length >= 2 && Number(holdDmg[1]) > 0) {
+      tags.push({ cls: 'dmg', text: `DMG ${Math.round(holdDmg[0])}-${Math.round(holdDmg[1])}` });
+    } else if (dmgSpec) {
+      const txt = fmtAmt(dmgSpec);
+      if (txt) tags.push({ cls: 'dmg', text: `DMG ${txt}` });
+    }
+    const ccChecks = [
+      ['STUN', src.stun || src.wallStun || src.obj?.stun],
+      ['SUPPRESS', src.suppress],
+      ['AIR', src.airborne || src.obj?.airborne],
+      ['ROOT', src.root || src.obj?.root],
+      ['CHARM', src.charm],
+      ['FEAR', src.fear],
+      ['TAUNT', src.taunt],
+      ['SILENCE', src.silence],
+      ['POLY', src.poly],
+      ['DISARM', src.disarm],
+      ['BLIND', src.blind],
+    ];
+    let addedCc = false;
+    for (const [label, spec] of ccChecks) {
+      if (spec && (Number(spec.ms) > 0 || spec === true)) {
+        const ms = Number(spec.ms);
+        tags.push({ cls: 'cc', text: ms > 0 ? `${label} ${(ms / 1000).toFixed(1)}s` : label });
+        addedCc = true;
+        break;
+      }
+    }
+    if (!addedCc) {
+      const slow = src.slow || src.obj?.slow || src.trail?.slow;
+      if (slow && (Number(slow.pct) > 0 || Number(slow.ms) > 0)) {
+        const pct = Number(slow.pct);
+        tags.push({ cls: 'cc', text: pct > 0 ? `SLOW ${Math.round(pct <= 1 ? pct * 100 : pct)}%` : 'SLOW' });
+      }
+    }
+    const shieldSpec = src.shield || src.self?.shield || src.tether?.shield || src.obj?.shield;
+    if (shieldSpec) {
+      const txt = fmtAmt(shieldSpec);
+      tags.push({ cls: 'shield', text: txt ? `SHIELD ${txt}` : 'SHIELD' });
+    }
+    const healSpec = src.heal || src.self?.heal || src.tether?.heal || src.obj?.heal;
+    if (healSpec || (src.rewind && src.rewind.hp)) {
+      const txt = fmtAmt(healSpec);
+      tags.push({ cls: 'heal', text: txt ? `HEAL ${txt}` : 'HEAL' });
+    }
+    if (src.global) {
+      tags.push({ cls: 'range', text: 'RANGE GLOBAL' });
+    } else {
+      const rng = Number(src.range) || Number(src.charge?.range) || Number(src.reach) || Number(src.obj?.range) || 0;
+      const rad = Number(src.radius) || Number(src.obj?.radius) || 0;
+      if (rng > 0) tags.push({ cls: 'range', text: `RANGE ${Math.round(rng)}` });
+      else if (rad > 0) tags.push({ cls: 'range', text: `RANGE ${Math.round(rad)}` });
+    }
+    return tags;
+  };
+
   const renderSkills = () => {
     const d = CHAMPIONS[champ];
     const sk = d?.skills || {};
@@ -843,6 +997,9 @@ function showSelect(deps, preset = {}) {
     const desc = cur ? tText(`skill.${champ}.${activeSkill}`, cur.desc || '') : '';
     const cdTag = cur && cur.cd > 0 ? `${cur.cd}s CD` : 'INSTANT';
     const mpTag = cur && cur.mana > 0 ? `${cur.mana} MANA` : 'NO COST';
+    const extraTagsHtml = buildSkillTags(cur)
+      .map((tg) => `<span class="sk-tag ${tg.cls}">${esc(tg.text)}</span>`)
+      .join('');
 
     skillDock.innerHTML = `
       <div class="skill-keys">${keysHtml}</div>
@@ -852,6 +1009,7 @@ function showSelect(deps, preset = {}) {
             <span class="sk-det-title">[${activeSkill.toUpperCase()}] ${esc(cur.name || '')}</span>
             <span class="sk-tag">${esc(cdTag)}</span>
             <span class="sk-tag mana">${esc(mpTag)}</span>
+            ${extraTagsHtml}
           </div>
           <p class="sk-det-desc">${esc(desc)}</p>
         </div>` : ''}`;
@@ -977,6 +1135,7 @@ function showSelect(deps, preset = {}) {
     const ids = filteredIds();
     countEl.textContent = `${ids.length}/${CHAMPION_IDS.length}`;
     searchClearEl.hidden = !searchQuery;
+    if (searchKbdEl) searchKbdEl.hidden = !!searchQuery;
 
     if (!ids.length) {
       grid.innerHTML = `<div class="grid-empty">No developers match "${esc(searchQuery)}".<br><button type="button" id="reset-filters" class="btn-ghost" style="margin-top:10px">RESET FILTERS</button></div>`;
@@ -1025,6 +1184,27 @@ function showSelect(deps, preset = {}) {
   searchEl.oninput = () => {
     searchQuery = searchEl.value;
     renderGrid();
+  };
+  searchEl.onkeydown = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (searchQuery || searchEl.value) {
+        searchQuery = '';
+        searchEl.value = '';
+        renderGrid();
+      } else {
+        searchEl.blur();
+      }
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      const ids = filteredIds();
+      if (ids.length) selectChampion(ids[0], { scroll: true });
+      searchEl.blur();
+    }
   };
   searchClearEl.onclick = () => {
     searchQuery = '';
@@ -1090,6 +1270,34 @@ function showSelect(deps, preset = {}) {
     }
     const tag = e.target?.tagName;
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if (e.key === 'Escape' && (searchQuery || searchEl.value)) {
+      searchQuery = '';
+      searchEl.value = '';
+      renderGrid();
+      e.preventDefault();
+      return;
+    }
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === '/') {
+        e.preventDefault();
+        searchEl.focus();
+        searchEl.select();
+        return;
+      }
+      const low = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+      if (SKILL_SLOTS.includes(low) && CHAMPIONS[champ]?.skills?.[low]) {
+        activeSkill = low;
+        renderSkills();
+        stage.triggerPose(low);
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'Home') {
+        stage.resetView?.();
+        e.preventDefault();
+        return;
+      }
+    }
     if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
       const ids = filteredIds();
       if (!ids.length) return;
@@ -1925,14 +2133,19 @@ export async function start({ scene, params, Renderer, Room } = {}) {
       return activeMenu;
     } catch (e) { console.error('[three] menu failed, using select screen', e); showSelect(deps, { champ, name }); return null; }
   }
-  if (scene === 'story') { // C11: Story floor 1 in 3D (src/three/story/launch.js)
+  if (scene === 'story') { // Story Mode 2.0 in 3D (src/three/story/launch.js)
     closeRoot();
-    let saved = ''; try { saved = SaveManager.getStory2?.().champ || ''; } catch (_) { /* ignore */ }
+    let storySave = {}; try { storySave = SaveManager.getStory2?.() || {}; } catch (_) { /* ignore */ }
+    const saved = storySave.champ || '';
     const sc = isChampionId(champ) ? champ : (isChampionId(saved) ? saved : 'dev');
     const back = () => showSelect(deps, { champ: sc, name });
     try {
-      const { launchStory } = await import('../story/launch.js');
-      return await launchStory({ champ: sc, name, floor: p.get('floor') || 'f1', spells: parseSpells(p) }, deps, back, { onChampion: back });
+      const [{ launchStory }, { nextStoryFloor }] = await Promise.all([
+        import('../story/launch.js'),
+        import('../../story2/catalog.js'),
+      ]);
+      const reqFloor = p.get('floor') || (nextStoryFloor(storySave.floors || {})?.id || 'f1');
+      return await launchStory({ champ: sc, name, floor: reqFloor, spells: parseSpells(p) }, deps, back, { onChampion: back });
     } catch (e) { console.error('[three] story launch failed', e); message('Story in 3D failed: ' + String(e && e.message || e).slice(0, 120)); return null; }
   }
   if (scene === 'team' && isChampionId(champ)) {

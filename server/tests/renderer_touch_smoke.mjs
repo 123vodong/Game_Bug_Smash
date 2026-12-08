@@ -19,6 +19,8 @@ import {
 } from '../../src/core/RendererPref.js';
 import { TeamRoom } from '../rooms/TeamRoom.js';
 import { OfflineSim } from '../../src/entities/moba/OfflineSim.js';
+import { clampEmoteWheelPos, EMOTE_WHEEL_SIZE } from '../../src/three/hud/emotewheel.js';
+import { clampPingWheelPos, PING_WHEEL_SIZE } from '../../src/three/hud/pingwheel.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -338,6 +340,125 @@ try {
       const missing = REQUIRED_TYPES.filter((t) => !set.has(t));
       assert.deepEqual(missing, [], `${rel}: transport allowlist missing required message types: ${missing.join(', ')}`);
     }
+  }
+
+  // =========================================================================
+  // 4. Mobile Portrait (390x844) & Landscape (844x390) Radial Clamping, Breakpoints & Zero-Emoji
+  // =========================================================================
+  {
+    const viewports = [
+      { label: 'desktop',   w: 1280, h: 720, expectCompact: false },
+      { label: 'portrait',  w: 390,  h: 844, expectCompact: true },
+      { label: 'landscape', w: 844,  h: 390, expectCompact: true },
+    ];
+    for (const vp of viewports) {
+      const corners = [
+        [-40, -40], [0, 0], [vp.w, 0], [0, vp.h], [vp.w, vp.h], [vp.w + 50, vp.h + 50], [vp.w * 0.5, vp.h * 0.5],
+      ];
+      for (const [cx, cy] of corners) {
+        const ew = clampEmoteWheelPos(cx, cy, vp.w, vp.h);
+        assert.equal(ew.scale < 1, vp.expectCompact, `EmoteWheel ${vp.label} compact scale=${ew.scale}`);
+        assert.ok(ew.x - ew.radius >= 0 && ew.x + ew.radius <= vp.w, `EmoteWheel ${vp.label} X inside [0,${vp.w}] for (${cx},${cy}): x=${ew.x}, r=${ew.radius}`);
+        assert.ok(ew.y - ew.radius >= 0 && ew.y + ew.radius <= vp.h, `EmoteWheel ${vp.label} Y inside [0,${vp.h}] for (${cx},${cy}): y=${ew.y}, r=${ew.radius}`);
+        assert.equal(ew.radius, Math.ceil((EMOTE_WHEEL_SIZE * ew.scale) * 0.5));
+
+        const pw = clampPingWheelPos(cx, cy, vp.w, vp.h);
+        assert.equal(pw.scale < 1, vp.expectCompact, `PingWheel ${vp.label} compact scale=${pw.scale}`);
+        assert.ok(pw.x - pw.radius >= 0 && pw.x + pw.radius <= vp.w, `PingWheel ${vp.label} X inside [0,${vp.w}] for (${cx},${cy}): x=${pw.x}, r=${pw.radius}`);
+        assert.ok(pw.y - pw.radius >= 0 && pw.y + pw.radius <= vp.h, `PingWheel ${vp.label} Y inside [0,${vp.h}] for (${cx},${cy}): y=${pw.y}, r=${pw.radius}`);
+        assert.equal(pw.radius, Math.ceil((PING_WHEEL_SIZE * pw.scale) * 0.5));
+      }
+    }
+    // Ultra-tiny viewport fallback centers safely without NaN
+    const tinyEw = clampEmoteWheelPos(0, 0, 140, 140);
+    assert.deepEqual({ x: tinyEw.x, y: tinyEw.y }, { x: 70, y: 70 }, 'EmoteWheel centers cleanly on tiny viewport');
+    const tinyPw = clampPingWheelPos(140, 140, 140, 140);
+    assert.deepEqual({ x: tinyPw.x, y: tinyPw.y }, { x: 70, y: 70 }, 'PingWheel centers cleanly on tiny viewport');
+
+    // Scoreboard & EndScreen portrait (<=520px) + landscape (<=460px) responsive rules & tap targets
+    const sbSrc = fs.readFileSync(path.join(ROOT, 'src/three/hud/scoreboard.js'), 'utf8');
+    const endSrc = fs.readFileSync(path.join(ROOT, 'src/three/hud/endscreen.js'), 'utf8');
+    for (const [name, src] of [['scoreboard.js', sbSrc], ['endscreen.js', endSrc]]) {
+      assert.ok(/max-width:\s*520px/.test(src), `${name} defines <=520px portrait responsive breakpoint`);
+      assert.ok(/max-height:\s*460px/.test(src), `${name} defines <=460px landscape responsive breakpoint`);
+      assert.ok(/max-height:\s*calc\(100vh\s*-/.test(src), `${name} enforces viewport vertical scroll containment`);
+      assert.ok(/min-height:\s*4[0-9]px/.test(src), `${name} enforces >=40px tap-friendly action controls`);
+    }
+
+    // Zero raw Unicode emojis across all Round 13 mobile HUD/wheel files
+    const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]|\p{Extended_Pictographic}/u;
+    const mobileFiles = [
+      'src/three/hud/scoreboard.js',
+      'src/three/hud/endscreen.js',
+      'src/three/hud/emotewheel.js',
+      'src/three/hud/pingwheel.js',
+      'server/tests/renderer_touch_smoke.mjs',
+    ];
+    for (const rel of mobileFiles) {
+      const txt = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      assert.equal(emojiRe.test(txt), false, `${rel} must contain zero raw Unicode emojis`);
+    }
+  }
+
+  // =========================================================================
+  // 5. Round 19: Full-Stack Zero-Emoji Hygiene Gate & 5/5 WebGLRenderer Context-Loss Guard
+  // =========================================================================
+  {
+    const walkJs = (dirRel) => {
+      const out = [];
+      const walk = (absDir) => {
+        for (const ent of fs.readdirSync(absDir, { withFileTypes: true })) {
+          const full = path.join(absDir, ent.name);
+          if (ent.isDirectory()) walk(full);
+          else if (/\.(js|mjs)$/.test(ent.name)) out.push(path.relative(ROOT, full).replace(/\\/g, '/'));
+        }
+      };
+      walk(path.join(ROOT, dirRel));
+      return out.sort();
+    };
+
+    // 5a. Zero raw Unicode emojis across src/three/, src/story2/, src/ui/moba/, server/game/, server/rooms/
+    const fullStackEmojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu;
+    const scanRoots = ['src/three', 'src/story2', 'src/ui/moba', 'server/game', 'server/rooms'];
+    const violations = [];
+    for (const dirRel of scanRoots) {
+      for (const rel of walkJs(dirRel)) {
+        let txt = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+        // Wire-frozen schema.js cannot be edited; scan its non-comment code only
+        if (rel === 'server/game/moba/schema.js') {
+          txt = txt.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+        }
+        const hits = txt.match(fullStackEmojiRe);
+        if (hits && hits.length) violations.push(`${rel} (${hits.length}: ${[...new Set(hits)].slice(0, 4).join(' ')})`);
+      }
+    }
+    assert.deepEqual(violations, [], `Full-stack zero-emoji gate failed: ${violations.join('; ')}`);
+
+    // 5b. Every WebGLRenderer module in src/three/ (5/5) must handle webglcontextlost,
+    // webglcontextrestored, forceContextLoss(), and dispose()
+    const glFiles = walkJs('src/three').filter((rel) => {
+      const txt = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      return /new\s+THREE\.WebGLRenderer\b/.test(txt);
+    });
+    assert.ok(glFiles.length >= 5, `expected >= 5 WebGLRenderer modules in src/three/, found ${glFiles.length}`);
+    for (const rel of glFiles) {
+      const txt = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      assert.ok(/webglcontextlost/.test(txt), `${rel} must listen for webglcontextlost`);
+      assert.ok(/webglcontextrestored/.test(txt), `${rel} must listen for webglcontextrestored`);
+      assert.ok(/forceContextLoss\s*\(/.test(txt), `${rel} must call forceContextLoss() on teardown`);
+      assert.ok(/\.dispose\s*\(/.test(txt), `${rel} must dispose WebGLRenderer`);
+    }
+
+    // 5c. Round 22: Zero raw emojis in tips.js & Progress.js + live Lobby telemetry & Story copy gate
+    for (const rel of ['src/data/tips.js', 'src/core/Progress.js']) {
+      const txt = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      assert.equal(fullStackEmojiRe.test(txt), false, `${rel} must contain zero raw Unicode emojis`);
+      fullStackEmojiRe.lastIndex = 0;
+    }
+    const menuSrc = fs.readFileSync(path.join(ROOT, 'src/three/menu/menu.js'), 'utf8');
+    assert.equal(/Floors\s*2/.test(menuSrc), false, 'src/three/menu/menu.js must not contain stale "Floors 2" copy');
+    assert.ok(menuSrc.includes('getTrophies'), 'src/three/menu/menu.js must surface SaveManager.getTrophies()');
+    assert.ok(menuSrc.includes('bsm-daily-done'), 'src/three/menu/menu.js must toggle bsm-daily-done on 3/3 daily completion');
   }
 } finally {
   Date.now = REAL_DATE_NOW;

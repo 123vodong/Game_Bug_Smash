@@ -1460,7 +1460,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
         A.drawDrag(sk, pos, { x: held.ax, y: held.ay }, held.auto || !em ? { x: held.ax, y: held.ay } : em, 1);
       } else if (armed && sk.type === 'self' && !sk.radius && !sk.range) {
         A.drawSelf(pos, 110, sk.color ?? 0x39c2ff, a);
-      } else if (!(sk.range === undefined && !sk.radius && !sk.obj && !(sk.rewind && sk.rewind.radius))) {
+      } else if (!(sk.range === undefined && !sk.radius && !sk.obj && !sk.charge && !sk.grapple && !sk.arena && !sk.summon && !sk.attach && !(sk.rewind && sk.rewind.radius))) {
         const charge = held && held.slot === slot && held.mode === 'hold' && sk.hold && sk.hold.maxMs > 0
           ? Math.max(0, Math.min(1, (tNow - held.since) / sk.hold.maxMs)) : null;
         let tg = null, tpos = null;
@@ -1471,14 +1471,22 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
         if (tg) {
           const tid = live ? tg.id : fl.id; const te = tid ? entity(tid) : null;
           const champOnly = sk.targets === 'enemyChamp' || (sk.type === 'target' && targetChampsActive);
+          const needsEnemy = sk.type === 'target' || sk.type === 'arena' || (sk.type === 'grapple' && sk.grapple && sk.grapple.mode === 'champ') || (sk.type === 'dash' && sk.toTarget);
+          const needsAlly = sk.targets === 'ally' || sk.type === 'swap' || sk.type === 'attach';
           if (te) tpos = { x: te.x, y: te.y };
-          else if ((sk.type === 'target' || (sk.type === 'dash' && sk.toTarget)) && tg) { const tn = targetNear(tg.x, tg.y, champOnly, sk, pos); if (tn) tpos = tn; }
-          else if ((sk.targets === 'ally' || sk.type === 'swap') && tg) { const al = allyNear(tg.x, tg.y, sk.range, pos, !!sk.toStruct); if (al) tpos = al; }
+          else if (needsEnemy && tg) { const tn = targetNear(tg.x, tg.y, champOnly, sk, pos); if (tn) tpos = tn; }
+          else if (needsAlly && tg) { const al = allyNear(tg.x, tg.y, sk.range, pos, !!sk.toStruct); if (al) tpos = al; }
           A.drawSkill(sk, pos, tg, { alpha: a, nav, kit, targetPos: tpos, charge });
         } else {
           A.drawSkill(sk, pos, null, { alpha: a, nav, kit, charge });
         }
       }
+    } else if (m && !m.dead && pos && slot === 'aa') {
+      const def = CHAMPIONS[m.champ];
+      const kit = parseKitTags(m.buffs);
+      const stMods = def && def.kit && def.kit.stance && def.kit.stance.mods && kit.stance ? def.kit.stance.mods[kit.stance] : null;
+      const aaRange = (stMods && Number(stMods.range) > 0) ? Number(stMods.range) : (Number(m.range) || (def && def.base && Number(def.base.range)) || 300);
+      A.drawAaRange(pos, aaRange, 0x0ac8b9, 0.92, effMouse());
     } else if (m && !m.dead && pos && (slot === 'd' || slot === 'f')) {
       const spId = m['spell' + slot.toUpperCase()];
       const sp = spId && SPELLS[spId];
@@ -1509,7 +1517,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
         }
       }
     } else if (attackMoveArmed && m && !m.dead && pos) {
-      A.drawSelf(pos, m.range || 300, 0xff5e5e, 0.9);
+      A.drawAaRange(pos, m.range || 300, 0xff5e5e, 0.9, effMouse());
     }
     A.end();
   }
@@ -1560,7 +1568,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
   input.beginAim = beginAim; input.moveAim = moveAim; input.endAim = endAim; input.release = release;
   input.cancelAim = () => { cancelHeld(); clearArmed(); setAttackMoveArmed(false); aimSess = null; };
   function setHoverSlot(slot) {
-    hoverSlot = slot && 'qwerdf'.includes(slot) ? slot : null;
+    hoverSlot = slot && (slot === 'aa' || 'qwerdf'.includes(slot)) ? slot : null;
     if (!hoverSlot && !held && !armed && !attackMoveArmed && !(aimSess && aimSess.moved) && aim) {
       aim.begin();
       aim.end();

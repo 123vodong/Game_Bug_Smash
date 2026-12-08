@@ -117,7 +117,7 @@ export class AugmentPanel {
       const rar = s.add.text(14, 14, `${a.rarity.toUpperCase()} · ${a.group.toUpperCase()}`, {
         fontFamily: FONT_MONO, fontSize: 11, color: hex(col),
       });
-      const icon = s.add.text(cardW / 2, 82, a.icon || '⚡', { fontSize: 44 }).setOrigin(0.5);
+      const icon = s.add.text(cardW / 2, 82, a.icon || '[+]', { fontSize: 44 }).setOrigin(0.5);
       const iconImg = s.add.image(cardW / 2, 82, '__DEFAULT').setVisible(false);
       this._cardIcons.push({ id: a.id, img: iconImg, txt: icon, fallback: a.icon || '' });
       applyAugmentIcon(s, iconImg, icon, a.id, 62, a.icon || '');

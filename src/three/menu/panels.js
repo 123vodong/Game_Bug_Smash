@@ -22,6 +22,7 @@ import {
   GRADE_RANK,
   GRADE_STYLE,
   ROLE_TAGS,
+  AWARD_META,
   masteryLevelForPoints,
   laneToRoleTag,
   roleTagToLane,
@@ -202,6 +203,58 @@ function tierIconMarkup(tierId, col, size = 16) {
   return hudIconHtml('bug', size, col);
 }
 
+const TROPHY_FALLBACK_META = {
+  aurora_shipped:   { title: 'Shipped Aurora v1.0', desc: 'Clear all 5 floors of Story Mode 2.0.', target: 5, col: '#00f5d4', icon: 'rankUp' },
+  p0_hotfix_slayer: { title: 'P0 Hotfix Slayer',    desc: 'Reach Wave 5 in Bug Hunt Endless mode.', target: 5, col: '#ff5e5e', icon: 'bug' },
+  overdrive_legend: { title: 'x3 Overdrive Legend', desc: 'Hit a 10+ combo streak in Arena 2.0.', target: 10, col: '#0ac8b9', icon: 'sparkle' },
+  tenx_engineer:    { title: '10x Engineer',        desc: 'Earn an MVP or ACE award in 5v5 Office Siege.', target: 1, col: '#ffd23f', icon: 'crown' },
+  first_blood_hero: { title: 'First Blood',         desc: 'Score 10 takedowns in 5v5 Office Siege.', target: 10, col: '#fb923c', icon: 'ad' },
+  gate_breaker:     { title: 'Deploy Gate Breaker', desc: 'Earn Demolitionist or win 3 Team 5v5 matches.', target: 3, col: '#c084fc', icon: 'tower' },
+  champ_master:     { title: 'Champion Master',     desc: 'Reach Mastery Level 4+ on any champion.', target: 4, col: '#38bdf8', icon: 'medal' },
+  zero_downtime:    { title: 'Zero Downtime',       desc: 'Finish a 5v5 match with 0 deaths.', target: 1, col: '#52e07a', icon: 'shield' },
+};
+const TROPHY_IDS_FALLBACK = Object.keys(TROPHY_FALLBACK_META);
+
+function readTrophiesSnapshot() {
+  try {
+    if (typeof SaveManager.getTrophies === 'function') {
+      const res = SaveManager.getTrophies();
+      if (res && Array.isArray(res.items)) return res;
+    }
+  } catch (_) { /* fallback below */ }
+  const items = TROPHY_IDS_FALLBACK.map((id) => {
+    const meta = TROPHY_FALLBACK_META[id];
+    return {
+      id,
+      iconKey: meta.icon,
+      titleKey: `trophy.${id}.title`,
+      descKey: `trophy.${id}.desc`,
+      current: 0,
+      target: meta.target,
+      pct: 0,
+      done: false,
+    };
+  });
+  return { unlocked: 0, total: items.length, items };
+}
+
+function trophyIconMarkup(iconKey, id, done, size = 24) {
+  const fb = TROPHY_FALLBACK_META[id] || { col: '#ffd23f', icon: 'trophy' };
+  const col = done ? '#ffd23f' : fb.col;
+  const k = String(iconKey || fb.icon || 'trophy').toLowerCase();
+  if (k === 'ad' || k === 'sword' || k === 'combat' || k === 'first_blood') return statIconHtml('ad', size, col);
+  if (k === 'rocket' || k === 'ship' || k === 'rankup') return hudIconHtml('rankUp', size, col);
+  if (k === 'bug' || k === 'hotfix') return hudIconHtml('bug', size, col);
+  if (k === 'sparkle' || k === 'overdrive' || k === 'combo' || k === 'bolt') return hudIconHtml('sparkle', size, col);
+  if (k === 'crown' || k === 'mvp' || k === 'ace') return hudIconHtml('crown', size, col);
+  if (k === 'tower' || k === 'gate' || k === 'inhibitor') return hudIconHtml('tower', size, col);
+  if (k === 'medal' || k === 'mastery') return hudIconHtml('medal', size, col);
+  if (k === 'shield' || k === 'shieldlock' || k === 'uptime') return hudIconHtml('shield', size, col);
+  if (k === 'target') return hudIconHtml('target', size, col);
+  if (k === 'star' || k === 'starfilled') return hudIconHtml('starFilled', size, col);
+  return hudIconHtml('trophy', size, col);
+}
+
 const PANELS_CSS_ID = 'bsm-panels-v2-css';
 const PANELS_CSS = `
 .bsm-svg{display:inline-flex;align-items:center;justify-content:center;line-height:0;vertical-align:middle;flex-shrink:0}
@@ -376,7 +429,11 @@ const PANELS_CSS = `
 `;
 
 function ensurePanelsCss() {
-  if (typeof document === 'undefined' || document.getElementById(PANELS_CSS_ID)) return;
+  if (typeof document === 'undefined') return;
+  try {
+    if (document.body) document.body.classList.toggle('bs-colorblind', !!SaveManager.getSettings().colorblind);
+  } catch (_) { /* ignore */ }
+  if (document.getElementById(PANELS_CSS_ID)) return;
   const st = document.createElement('style');
   st.id = PANELS_CSS_ID;
   st.textContent = PANELS_CSS;
@@ -429,7 +486,7 @@ function modal({ title, titleIconHtml = '', accent = '#39ff14', closable = true,
     api.setTab = (id) => {
       tabEls.forEach((b) => b.classList.toggle('on', b.dataset.id === id));
       body.replaceChildren();
-      onTab(id, body);
+      onTab(id, body, api);
     };
     tabEls = tabs.map(([id, txt]) => h('button', {
       class: 'bsm-tab',
@@ -680,7 +737,7 @@ export function openSettings({ tab = 'settings', onClose, onBackdrop } = {}) {
       ['controls', tr('set.tab.controls', 'CONTROLS')],
       ['about', tr('set.tab.about', 'ABOUT')],
     ],
-    onTab(id, body) {
+    onTab(id, body, modalApi) {
       if (id === 'settings') {
         const s = SaveManager.getSettings();
         const busSlider = (bus, key, rawVal, fallback, previewBus) => {
@@ -703,9 +760,9 @@ export function openSettings({ tab = 'settings', onClose, onBackdrop } = {}) {
         };
         body.append(
           setRow(tr('set.volume', 'Volume'), 'Master audio output', busSlider('master', 'volume', s.volume, 0.8, 'sfx')),
-          setRow('SFX Volume', 'Combat hits, skills, UI & recalls', busSlider('sfx', 'sfxVolume', s.sfxVolume, 1.0, 'sfx')),
-          setRow('Music Volume', 'Adaptive cyber-office soundtrack', busSlider('music', 'musicVolume', s.musicVolume, 0.55, 'music')),
-          setRow('Announcer Volume', 'Kill cues, objectives & tactical pings', busSlider('announcer', 'announcerVolume', s.announcerVolume, 0.9, 'announcer')),
+          setRow(tr('set.sfxVol', 'SFX Volume'), 'Combat hits, skills, UI & recalls', busSlider('sfx', 'sfxVolume', s.sfxVolume, 1.0, 'sfx')),
+          setRow(tr('set.musicVol', 'Music Volume'), 'Adaptive cyber-office soundtrack', busSlider('music', 'musicVolume', s.musicVolume, 0.55, 'music')),
+          setRow(tr('set.annVol', 'Announcer Volume'), 'Kill cues, objectives & tactical pings', busSlider('announcer', 'announcerVolume', s.announcerVolume, 0.9, 'announcer')),
           setRow(tr('set.sound', 'Sound'), tr('set.soundSub', 'M key mutes in every mode'), toggle(!SaveManager.isMuted(), (on) => {
             SaveManager.setMuted(!on);
             AudioManager.setMuted(!on);
@@ -717,6 +774,17 @@ export function openSettings({ tab = 'settings', onClose, onBackdrop } = {}) {
           })),
           setRow(tr('set.flashes', 'Flashes'), tr('set.flashesSub', 'Full-screen flashes'), toggle(s.flashes, (on) => {
             SaveManager.setSettings({ flashes: on });
+            fxPrefsChanged();
+          })),
+          setRow(tr('set.reducedMotion', 'Reduced Motion'), tr('set.reducedMotionSub', 'Trim camera shake, hitstop & HUD sweep animations'), toggle(!!s.reducedMotion, (on) => {
+            SaveManager.setSettings({ reducedMotion: on });
+            fxPrefsChanged();
+          })),
+          setRow(tr('set.colorblind', 'Colorblind Mode'), tr('set.colorblindSub', 'Okabe-Ito sky-blue, vermilion & gold high-contrast HUD'), toggle(!!s.colorblind, (on) => {
+            SaveManager.setSettings({ colorblind: on });
+            if (typeof document !== 'undefined' && document.body) {
+              document.body.classList.toggle('bs-colorblind', !!on);
+            }
             fxPrefsChanged();
           })),
           setRow(tr('set.fx', 'Team 5v5 effects'), tr('set.fxSub', 'Low = smoother on older devices'), seg([['auto', 'AUTO'], ['high', 'HIGH'], ['low', 'LOW']], SaveManager.getTeamFx(), (fxId) => {
@@ -744,8 +812,8 @@ export function openSettings({ tab = 'settings', onClose, onBackdrop } = {}) {
           setRow(tr('set.lang', 'Language'), tr('set.langSub', 'Switch UI language immediately'), seg([['en', 'ENGLISH'], ['vi', 'TI\u1EBENG VI\u1EC6T']], getLang(), (langId) => {
             setLang(langId);
             click();
-            m.title.textContent = tr('set.title', 'SETTINGS');
-            m.setTab('settings');
+            modalApi.title.textContent = tr('set.title', 'SETTINGS');
+            modalApi.setTab('settings');
           })),
           setRow(tr('set.replay', 'REPLAY TUTORIALS'), tr('set.replaySub', 'Campaign coach, arena tips and siege tips'), h('button', {
             class: 'bsm-btn',
@@ -897,6 +965,44 @@ function renderOverviewTab(m, body, career) {
     body.append(podium);
   }
 
+  // Career Office Trophy Wall Summary Block
+  const tro = readTrophiesSnapshot();
+  const troWallTitle = tr('trophy.wall', 'OFFICE TROPHY WALL');
+  const troProgTxt = tr('trophy.progress', '{done}/{total}', { done: tro.unlocked | 0, total: tro.total | 0 });
+  const troSec = h('div', { class: 'bsm-sec-h' });
+  const troViewBtn = h('button', {
+    type: 'button',
+    class: 'bsm-pill bsm-tr-allbtn',
+    onclick: () => { click(); m.setTab?.('trophies'); },
+  }, `${tr('trophy.tab', 'TROPHIES')} (${troProgTxt}) >`);
+  troSec.append(
+    htmlSpan(`${hudIconHtml('trophy', 15, '#ffd23f')} <span>${esc(troWallTitle)}</span>`),
+    troViewBtn,
+  );
+  body.append(troSec);
+
+  const troMiniGrid = h('div', { class: 'bsm-tr-mini' });
+  for (const item of tro.items) {
+    const fb = TROPHY_FALLBACK_META[item.id] || { title: item.id, desc: '', col: '#0ac8b9' };
+    const titleTxt = tr(item.titleKey || `trophy.${item.id}.title`, fb.title);
+    const pct = Math.max(0, Math.min(100, Math.round(Number(item.pct) || 0)));
+    const tile = h('button', {
+      type: 'button',
+      class: `bsm-tr-chip${item.done ? ' done' : ' lock'}`,
+      style: `--tc:${item.done ? '#ffd23f' : fb.col}`,
+      title: `${titleTxt} (${item.current | 0}/${item.target | 0})`,
+      onclick: () => { click(); m.setTab?.('trophies'); },
+    });
+    tile.innerHTML = `<div class="bsm-tr-chip-top">`
+      + `<span class="bsm-tr-badge sm">${trophyIconMarkup(item.iconKey, item.id, item.done, 18)}</span>`
+      + `<span class="bsm-tr-chip-nm">${esc(titleTxt)}</span>`
+      + `</div>`
+      + `<div class="bsm-pb"><i style="width:${pct}%;background:${item.done ? 'linear-gradient(90deg,#c89b3c,#ffe394)' : '#0ac8b9'}"></i></div>`
+      + `<div class="bsm-tr-chip-ft"><span>${item.done ? esc(tr('trophy.unlocked', 'UNLOCKED')) : `${item.current | 0}/${item.target | 0}`}</span><span>${pct}%</span></div>`;
+    troMiniGrid.append(tile);
+  }
+  body.append(troMiniGrid);
+
   // Lifetime Mode Summary Cards
   const modeCard = (iconHtml, title, col, rows) => h('div', { class: 'bsm-panel', style: `--pc:${col}` },
     h('h4', { style: 'display:flex;align-items:center;gap:6px' }, htmlSpan(iconHtml), title),
@@ -929,6 +1035,33 @@ function renderOverviewTab(m, body, career) {
       ['Campaign beaten', SaveManager.isCampaignCleared() ? 'Yes' : 'Not yet'],
     ]),
   ));
+}
+
+const AWARD_FALLBACK = {
+  mvp: { label: 'MVP', color: '#ffd23f', icon: 'crown' },
+  ace: { label: 'ACE', color: '#c084fc', icon: 'sparkle' },
+  demolitionist: { label: 'DEMOLITIONIST', color: '#fb923c', icon: 'tower' },
+  tank: { label: 'FIREWALL TANK', color: '#38bdf8', icon: 'shield' },
+  unkillable: { label: 'ZERO DOWNTIME', color: '#52e07a', icon: 'check' },
+  carry: { label: '10X CARRY', color: '#ff5e5e', icon: 'target' },
+};
+
+function awardLabel(id) {
+  if (id === 'mvp') return tr('end.award.mvp', 'MVP');
+  if (id === 'ace') return tr('end.award.ace', 'ACE');
+  if (id === 'demolitionist') return tr('end.award.demolitionist', 'DEMOLITIONIST');
+  if (id === 'tank') return tr('end.award.tank', 'FIREWALL TANK');
+  if (id === 'unkillable') return tr('end.award.unkillable', 'ZERO DOWNTIME');
+  if (id === 'carry') return tr('end.award.carry', '10X CARRY');
+  return (AWARD_META && AWARD_META[id]?.label) || String(id || '').toUpperCase();
+}
+
+function awardChipHtml(id) {
+  const meta = (AWARD_META && AWARD_META[id]) || AWARD_FALLBACK[id] || { color: '#0ac8b9', icon: 'medal' };
+  const fb = AWARD_FALLBACK[id] || { icon: 'medal', color: '#0ac8b9' };
+  const col = meta.css || meta.color || fb.color;
+  const icon = fb.icon || 'medal';
+  return `<span class="bsm-award-chip" style="--ac:${esc(col)}">${hudIconHtml(icon, 11, col)}<span>${esc(awardLabel(id))}</span></span>`;
 }
 
 function renderMatchHistoryTab(body) {
@@ -967,6 +1100,11 @@ function renderMatchHistoryTab(body) {
     + `</div>`;
   body.append(ribbon);
 
+  const detailsLbl = tr('mh.details', 'Details');
+  const gpmLbl = tr('mh.gpm', 'GPM');
+  const dmgTakenLbl = tr('mh.dmgTaken', 'Damage Taken');
+  const healShieldLbl = tr('mh.healShield', 'Heal / Shield');
+
   const listEl = h('div', { class: 'bsm-mh-list' });
   for (const m of history) {
     const def = CHAMPIONS[m.champ];
@@ -983,7 +1121,12 @@ function renderMatchHistoryTab(body) {
     const teamDmg = Math.round(Number(m.teamDmgChamps) || 0);
     const sharePct = teamDmg > 0 ? ` (${Math.round((dmgChamps / teamDmg) * 100)}%)` : '';
     const dmgStructs = Math.round(Number(m.dmgStructs) || 0);
+    const dmgTaken = Math.round(Number(m.dmgTaken) || 0);
+    const healShield = Math.round(Number(m.healShield) || 0);
+    const ccMs = Math.max(0, Math.round(Number(m.ccMs) || 0));
+    const gpm = Math.max(0, Math.round(Number(m.gpm) || ((m.gold | 0) / mins)));
     const wards = Math.round(Number(m.wardsPlaced) || 0);
+    const awards = Array.isArray(m.awards) ? m.awards.filter(Boolean).slice(0, 4) : [];
     const relTime = fmtRelativeTs(m.ts);
     const scorePair = (m.blueKills || m.redKills) ? `${m.blueKills | 0}-${m.redKills | 0}` : '';
 
@@ -998,25 +1141,67 @@ function renderMatchHistoryTab(body) {
       return '<span class="bsm-mh-it empty"></span>';
     }).join('');
 
+    const awardsHtml = awards.length
+      ? `<div class="bsm-mh-awards">${awards.map(awardChipHtml).join('')}</div>`
+      : '';
+
+    const card = h('div', { class: `bsm-mh-card ${m.win ? 'win' : 'loss'}` });
     const row = h('div', { class: `bsm-mh-row ${m.win ? 'win' : 'loss'}` });
+    row.setAttribute('role', 'button');
+    row.setAttribute('tabindex', '0');
+    row.setAttribute('aria-expanded', 'false');
     row.innerHTML = `<div class="bsm-mh-id">`
       + `${champCrestSvg(m.champ, 40)}`
       + `<div class="bsm-mh-who">`
       + `<div class="bsm-mh-top"><span class="bsm-mh-wl">${m.win ? 'VICTORY' : 'DEFEAT'}</span><span class="bsm-mh-cname">${esc(cname)}</span>${roleBadgeMarkup(roleTag, 11)}</div>`
       + `<div class="bsm-mh-sub"><span class="${modeCls}">${modeLabel}</span><span>Lv ${m.level || 1}</span>${scorePair ? `<span>Team ${scorePair}</span>` : ''}${relTime ? `<span>${esc(relTime)}</span>` : ''}</div>`
+      + awardsHtml
       + `</div></div>`
       + `<div class="bsm-mh-stats">`
       + `<div class="bsm-mh-kda"><b>${m.kills | 0} / ${m.deaths | 0} / ${m.assists | 0}</b><small>${kdaRatio} KDA</small></div>`
       + `<div class="bsm-mh-farm">`
       + `<span>${hudIconHtml('bug', 12, '#7ed957')}${m.cs | 0} CS (${csPerMin}/m)</span>`
       + `<span>${hudIconHtml('deadlineClock', 12, '#93adc2')}${fmtDurMs(m.durationMs)}</span>`
-      + `<span>${hudIconHtml('gold', 12, '#ffd23f')}${(m.gold | 0).toLocaleString('en-US')}g</span>`
+      + `<span>${hudIconHtml('gold', 12, '#ffd23f')}${(m.gold | 0).toLocaleString('en-US')}g (${gpm} ${esc(gpmLbl)})</span>`
       + `</div>`
       + `<div class="bsm-mh-dmg">Champs: ${dmgChamps.toLocaleString('en-US')}${sharePct} · Structs: ${dmgStructs.toLocaleString('en-US')} · Wards: ${wards}</div>`
       + `</div>`
       + `<div class="bsm-mh-items">${itemsHtml}</div>`
-      + `<div class="bsm-mh-gcol">${gradeBadgeHtml(m.grade, true)}<span class="bsm-mh-xp">+${m.masteryXp | 0} XP</span></div>`;
-    listEl.append(row);
+      + `<div class="bsm-mh-gcol">${gradeBadgeHtml(m.grade, true)}<span class="bsm-mh-xp">+${m.masteryXp | 0} XP</span><span class="bsm-mh-det-btn"><span>${esc(detailsLbl)}</span><span class="bsm-mh-chev">v</span></span></div>`;
+
+    const barMaxDmg = Math.max(1000, dmgChamps, dmgStructs, dmgTaken, healShield);
+    const barRow = (lbl, valTxt, frac, col) => {
+      const pct = Math.round(Math.max(0, Math.min(1, frac)) * 100);
+      return `<div class="bsm-mh-trow">`
+        + `<span class="bsm-mh-tlbl">${esc(lbl)}</span>`
+        + `<div class="bsm-mh-tbar"><i style="width:${pct}%;background:${col}"></i></div>`
+        + `<span class="bsm-mh-tval">${esc(valTxt)}</span>`
+        + `</div>`;
+    };
+    const drawer = h('div', { class: 'bsm-mh-drawer', hidden: true });
+    drawer.innerHTML = `<div class="bsm-mh-tgrid">`
+      + barRow('Damage to Champs', `${dmgChamps.toLocaleString('en-US')}${sharePct}`, dmgChamps / barMaxDmg, 'linear-gradient(90deg,#ff5e5e,#ff9a5c)')
+      + barRow('Damage to Structures', dmgStructs.toLocaleString('en-US'), dmgStructs / barMaxDmg, 'linear-gradient(90deg,#f59e0b,#ffd23f)')
+      + barRow(dmgTakenLbl, dmgTaken.toLocaleString('en-US'), dmgTaken / barMaxDmg, 'linear-gradient(90deg,#38bdf8,#60a5fa)')
+      + barRow(healShieldLbl, healShield.toLocaleString('en-US'), healShield / barMaxDmg, 'linear-gradient(90deg,#22c55e,#5ef2e6)')
+      + barRow(gpmLbl, `${gpm} g/m`, gpm / 750, 'linear-gradient(90deg,#c89b3c,#fff0a6)')
+      + barRow('Wards Placed', `${wards}${ccMs > 0 ? ` · CC ${(ccMs / 1000).toFixed(1)}s` : ''}`, wards / 15, 'linear-gradient(90deg,#a855f7,#e879f9)')
+      + `</div>`;
+
+    const toggleDrawer = () => {
+      click();
+      const nextOpen = drawer.hidden;
+      drawer.hidden = !nextOpen;
+      card.classList.toggle('open', nextOpen);
+      row.setAttribute('aria-expanded', String(nextOpen));
+    };
+    row.addEventListener('click', toggleDrawer);
+    row.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleDrawer(); }
+    });
+
+    card.append(row, drawer);
+    listEl.append(card);
   }
   body.append(listEl);
 }
@@ -1126,6 +1311,56 @@ function renderMasteryTab(body) {
   drawGrid();
 }
 
+function renderTrophiesTab(body) {
+  const tro = readTrophiesSnapshot();
+  const wallTitle = tr('trophy.wall', 'OFFICE TROPHY WALL');
+  const progTxt = tr('trophy.progress', '{done}/{total}', { done: tro.unlocked | 0, total: tro.total | 0 });
+  const unlockedLbl = tr('trophy.unlocked', 'UNLOCKED');
+  const lockedLbl = tr('trophy.locked', 'LOCKED');
+  const masterPct = tro.total > 0 ? Math.round((tro.unlocked / tro.total) * 100) : 0;
+
+  body.append(careerHeader());
+
+  const ribbon = h('div', { class: 'bsm-tr-rib' });
+  ribbon.innerHTML = `<div class="bsm-tr-rib-l">`
+    + `<span class="bsm-tr-badge lg">${hudIconHtml('trophy', 26, '#ffd23f')}</span>`
+    + `<div><div class="bsm-tr-rib-t">${esc(wallTitle)}</div>`
+    + `<div class="bsm-tr-rib-sub">${esc(progTxt)} · ${masterPct}%</div></div>`
+    + `</div>`
+    + `<div class="bsm-tr-rib-bar"><div class="bsm-pb"><i style="width:${masterPct}%;background:linear-gradient(90deg,#0ac8b9,#ffd23f)"></i></div></div>`;
+  body.append(ribbon);
+
+  const grid = h('div', { class: 'bsm-tr-grid' });
+  for (const item of tro.items) {
+    const fb = TROPHY_FALLBACK_META[item.id] || { title: item.id, desc: '', col: '#0ac8b9' };
+    const titleTxt = tr(item.titleKey || `trophy.${item.id}.title`, fb.title);
+    const descTxt = tr(item.descKey || `trophy.${item.id}.desc`, fb.desc);
+    const pct = Math.max(0, Math.min(100, Math.round(Number(item.pct) || 0)));
+    const statusTxt = item.done ? unlockedLbl : lockedLbl;
+    const fill = item.done
+      ? 'linear-gradient(90deg,#c89b3c,#ffe394)'
+      : `linear-gradient(90deg,#0891b2,${fb.col})`;
+
+    const card = h('div', {
+      class: `bsm-tr-card${item.done ? ' done' : ' lock'}`,
+      style: `--tc:${item.done ? '#ffd23f' : fb.col}`,
+      'data-trophy': item.id,
+    });
+    card.innerHTML = `<div class="bsm-tr-head">`
+      + `<span class="bsm-tr-badge">${trophyIconMarkup(item.iconKey, item.id, item.done, 24)}</span>`
+      + `<div class="bsm-tr-meta">`
+      + `<div class="bsm-tr-title-row"><span class="bsm-tr-nm">${esc(titleTxt)}</span>`
+      + `<span class="bsm-tr-pill${item.done ? ' done' : ''}">${item.done ? hudIconHtml('check', 11, '#081018') : hudIconHtml('lock', 11, '#7f99ad')}<span>${esc(statusTxt)}</span></span>`
+      + `</div>`
+      + `<div class="bsm-tr-desc">${esc(descTxt)}</div>`
+      + `</div></div>`
+      + `<div class="bsm-pb"><i style="width:${pct}%;background:${fill}"></i></div>`
+      + `<div class="bsm-tr-foot"><span>${item.current | 0} / ${item.target | 0}</span><span>${pct}%</span></div>`;
+    grid.append(card);
+  }
+  body.append(grid);
+}
+
 export function openCareer({ tab = 'overview', onClose } = {}) {
   const initialTab = tab === 'stats' || !tab ? 'overview' : tab;
   const m = modal({
@@ -1137,15 +1372,18 @@ export function openCareer({ tab = 'overview', onClose } = {}) {
     startTab: initialTab,
     tabs: [
       ['overview', 'OVERVIEW'],
+      ['trophies', tr('trophy.tab', 'TROPHIES')],
       ['history', 'MATCH HISTORY'],
       ['mastery', 'MASTERY'],
       ['hats', 'HATS'],
       ['today', 'TODAY'],
     ],
-    onTab(id, body) {
+    onTab(id, body, modalApi) {
       const k = SaveManager.getCareer();
       if (id === 'overview' || id === 'stats') {
-        renderOverviewTab(m, body, k);
+        renderOverviewTab(modalApi, body, k);
+      } else if (id === 'trophies') {
+        renderTrophiesTab(body);
       } else if (id === 'history') {
         renderMatchHistoryTab(body);
       } else if (id === 'mastery') {

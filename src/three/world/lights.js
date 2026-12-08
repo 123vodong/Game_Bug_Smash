@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { SHADOW_SIZE } from '../core/Quality.js';
 
 const SHADOW_HALF = 16.5;
-const FOG_COLOR = 0x0d151d;
+const FOG_COLOR = 0x0c141d;
 const FOG_DENSITY_5V5 = 0.0042;
 const FOG_DENSITY_STORY = 0.0028;
 const MOTE_COUNT = 96;
@@ -14,15 +14,15 @@ const MOTE_HEIGHT = 4.2;
 // Pre-allocated atmosphere shift presets (zero per-frame allocations; <=30% chromatic deviation)
 const ATMO_PRESETS = {
   normal: {
-    fogCol: new THREE.Color(0x0d151d),
+    fogCol: new THREE.Color(0x0c141d),
     fogMul: 1.00,
-    sunCol: new THREE.Color(0xfff1dc),
-    hemiCol: new THREE.Color(0xc8e4ff),
-    rimCol: new THREE.Color(0x7ec8f2),
-    rimMid: 0.55,
+    sunCol: new THREE.Color(0xfff3de),
+    hemiCol: new THREE.Color(0xcce8ff),
+    rimCol: new THREE.Color(0x7ad0ff),
+    rimMid: 0.62,
     rimAmp: 0.00,
     rimFreq: 0.0,
-    rimSteady: 0.55,
+    rimSteady: 0.62,
     moteTint: new THREE.Vector3(1.00, 1.00, 1.00),
   },
   deadline_blue: {
@@ -242,14 +242,14 @@ export function makeLights(scene, opts = {}) {
     ? resolveShadowSize(initQ.shadow)
     : (SHADOW_SIZE.medium || 1024);
 
-  // Layer 1: Warm-cool split hemisphere bounce (zero muddy AmbientLight)
-  const hemi = new THREE.HemisphereLight(0xc8e4ff, 0x1c2530, 0.85);
+  // Layer 1: Warm-cool split hemisphere bounce (deeper cool slate ground for crisp figure-ground contrast)
+  const hemi = new THREE.HemisphereLight(0xcce8ff, 0x16202c, 0.80);
 
   // Layer 2: Warm golden-ivory key directional sun with tight texel-snapped frustum
-  const sun = new THREE.DirectionalLight(0xfff1dc, 2.45);
+  const sun = new THREE.DirectionalLight(0xfff3de, 2.60);
   sun.castShadow = initSize > 0;
-  sun.shadow.bias = -0.00035;
-  sun.shadow.normalBias = 0.028;
+  sun.shadow.bias = -0.00028;
+  sun.shadow.normalBias = 0.024;
   sun.shadow.radius = shadowRadiusFor(initSize);
   Object.assign(sun.shadow.camera, {
     left: -SHADOW_HALF,
@@ -264,7 +264,7 @@ export function makeLights(scene, opts = {}) {
   sun.shadow.mapSize.set(mapDim, mapDim);
 
   // Layer 3: Cool cyan-slate rim fill opposite key (non-shadow-casting, zero PointLights)
-  const rim = new THREE.DirectionalLight(0x7ec8f2, 0.55);
+  const rim = new THREE.DirectionalLight(0x7ad0ff, 0.62);
   rim.castShadow = false;
 
   const sunOffset = new THREE.Vector3(-10.5, 19.0, 7.5);
@@ -356,8 +356,8 @@ export function makeLights(scene, opts = {}) {
     const prevRimVisible = rim.visible;
     const prevMotesVisible = motesObj.points.visible;
 
-    hemi.intensity = hasIbl ? 0.85 : 1.35;
-    sun.intensity = isLite ? 2.25 : 2.45;
+    hemi.intensity = hasIbl ? 0.80 : 1.28;
+    sun.intensity = isLite ? 2.35 : 2.60;
     rim.visible = !isLite;
     rim.intensity = isLite ? 0.0 : curRimMid;
 

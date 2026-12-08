@@ -54,7 +54,7 @@ function makeDummyTex() {
 }
 
 function makeWhiteVisionTex() {
-  const t = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+  const t = new THREE.DataTexture(new Uint8Array([255, 255, 0, 255]), 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
   t.minFilter = THREE.LinearFilter;
   t.magFilter = THREE.LinearFilter;
   t.wrapS = THREE.ClampToEdgeWrapping;
@@ -687,12 +687,25 @@ function makeRiverWater(world, uniforms, tFlowNoise, lite) {
         vec3 deepCol = vec3(0.035, 0.19, 0.29);
         vec3 col = mix(shallowCol, deepCol, smoothstep(0.08, 0.85, depth));
 
-        // Subsurface directional data-packet current shimmer (strictly < 0.72 linear)
+        // Subsurface directional data-packet current shimmer + refractive caustic pulses (lite-gated, 0 extra calls)
         float across = abs(vUv.y - 0.5) * 2.0;
         float packetPhase = fract(vUv.x * 16.0 - uTime * 0.48 + across * 0.35 + (wave - 0.5) * 0.22);
         float packet = smoothstep(0.0, 0.06, packetPhase) * (1.0 - smoothstep(0.09, 0.24, packetPhase));
         float centerLane = 1.0 - smoothstep(0.20, 0.75, across);
         col += vec3(0.11, 0.46, 0.56) * (packet * 0.42 * centerLane + ripple * 0.08);
+        if (uLow < 0.5) {
+          // Twin flanking fiber-optic coolant bus streams carrying crisp telemetry packet dashes
+          float sideLane = exp(-pow(max(0.0001, (across - 0.38) * 5.2), 2.0));
+          float sidePhase = fract(vUv.x * 24.0 - uTime * 0.76 + (vUv.y > 0.5 ? 0.5 : 0.0) + (ripple - 0.5) * 0.14);
+          float sidePacket = smoothstep(0.0, 0.05, sidePhase) * (1.0 - smoothstep(0.07, 0.20, sidePhase));
+          // Counter-drifting refractive underwater caustic lattice across the submerged channel bed
+          vec2 cUv = vec2(vUv.x * 14.0, vUv.y * 4.2);
+          float ca = sin(cUv.x * 3.1 - uTime * 1.35 + wave * 3.8) * cos(cUv.y * 4.4 + uTime * 0.92 - ripple * 3.2);
+          float cb = sin((cUv.x - cUv.y * 1.15) * 2.6 - uTime * 1.05 + ripple * 3.4);
+          float causticWeb = pow(max(0.0001, 0.5 + 0.5 * (ca * 0.58 + cb * 0.42)), 3.2);
+          float causticDepth = smoothstep(0.14, 0.78, depth) * (1.0 - smoothstep(0.70, 0.98, across));
+          col += vec3(0.14, 0.56, 0.68) * (causticWeb * 0.34 * causticDepth + sidePacket * 0.36 * sideLane);
+        }
 
         // Crisp animated shoreline foam hugging concrete banks & Mid bridge abutments + coolant wake foam
         float shoreZone = (1.0 - smoothstep(0.06, 0.36, depth)) * smoothstep(0.01, 0.07, depth);
@@ -977,7 +990,7 @@ uniform sampler2D tSplat, tTile, tDeck, nTile, nDeck, tFlowNoise, tVision;
 uniform float uTime, uTeamSplit, uLow, uVisionOn, uVisionDark;
 uniform vec2 uWorld;
 uniform vec3 uVisionTint;
-float gLane, gJ, gBase, gRiver, gLaneEdge, gConduit, gBaseSpoke, gWet, gRedSide, gEdgeBlend, gFow;
+float gLane, gJ, gBase, gRiver, gLaneEdge, gConduit, gBaseSpoke, gWet, gRedSide, gEdgeBlend, gFow, gVisEdge, gBushFog;
 vec2 gUv;
 `;
 
@@ -1027,7 +1040,7 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
 
   const stdMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, metalness: 0.04 });
   stdMat.userData.uniforms = uniforms;
-  stdMat.customProgramCacheKey = () => 'ground-std-v2';
+  stdMat.customProgramCacheKey = () => 'ground-std-v3';
 
   stdMat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, uniforms);
@@ -1068,29 +1081,29 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
           sDeck = mix(texture2D(tDeck, gUv * 0.32).rgb, texture2D(tDeck, gUv * 0.082 + vec2(0.31, 0.19)).rgb, 0.38);
         }
 
-        // Biome linear albedo calibration (restrained luminance so units & VFX pop cleanly)
-        // 1. Dark Server-Room Jungle: charcoal anti-static raised floor tiles
-        vec3 cJungle = sTile * vec3(0.42, 0.48, 0.54) + vec3(0.022, 0.028, 0.036);
-        float aisleVar = 0.95 + 0.05 * sin(gUv.x * 0.42) * sin(gUv.y * 0.38);
+        // Biome linear albedo calibration (crisp lane-vs-jungle contrast so units & VFX pop cleanly)
+        // 1. Dark Server-Room Jungle: deep charcoal-slate anti-static raised floor tiles
+        vec3 cJungle = sTile * vec3(0.38, 0.44, 0.51) + vec3(0.018, 0.024, 0.032);
+        float aisleVar = 0.94 + 0.06 * sin(gUv.x * 0.42) * sin(gUv.y * 0.38);
         cJungle *= aisleVar;
 
-        // 2. Brushed Office Corridor Lanes: crisp contrast above jungle
-        vec3 laneTone = mix(vec3(0.62, 0.68, 0.76), vec3(0.70, 0.62, 0.65), gRedSide * 0.55);
-        vec3 cLane = sDeck * laneTone + vec3(0.055, 0.062, 0.072);
+        // 2. Brushed Office Corridor Lanes: crisp contrast above server-room jungle
+        vec3 laneTone = mix(vec3(0.65, 0.72, 0.80), vec3(0.74, 0.65, 0.68), gRedSide * 0.55);
+        vec3 cLane = sDeck * laneTone + vec3(0.058, 0.066, 0.076);
 
         // 3. Blue Startup Campus vs Red Legacy Wing Base Decks
-        vec3 baseTint = mix(vec3(0.48, 0.64, 0.82), vec3(0.76, 0.48, 0.52), gRedSide);
-        vec3 cBase = mix(sDeck, sTile, 0.35) * baseTint + vec3(0.032, 0.040, 0.050);
+        vec3 baseTint = mix(vec3(0.49, 0.66, 0.85), vec3(0.79, 0.49, 0.53), gRedSide);
+        vec3 cBase = mix(sDeck, sTile, 0.35) * baseTint + vec3(0.032, 0.040, 0.052);
 
         // 4. Sunken Cooling-Channel Basalt Bed
-        vec3 cRiverBed = sTile * vec3(0.18, 0.32, 0.40) + vec3(0.02, 0.055, 0.075);
+        vec3 cRiverBed = sTile * vec3(0.16, 0.31, 0.40) + vec3(0.018, 0.055, 0.078);
 
         vec3 albedo = cLane * gLane + cJungle * gJ + cBase * gBase + cRiverBed * gRiver;
 
         // Brushed-metal lane curbs with subtle dashed routing ticks
         float dashTick = smoothstep(0.35, 0.46, abs(fract((vWPos.x + vWPos.z) * 0.45) - 0.5));
-        vec3 curbCol = mix(vec3(0.24, 0.30, 0.37), vec3(0.34, 0.38, 0.44), dashTick);
-        albedo = mix(albedo, curbCol, gLaneEdge * 0.72);
+        vec3 curbCol = mix(vec3(0.26, 0.33, 0.41), vec3(0.39, 0.44, 0.52), dashTick);
+        albedo = mix(albedo, curbCol, gLaneEdge * 0.78);
 
         // Recessed glass floor-conduit cavity along lane centerlines & base spokes
         albedo = mix(albedo, albedo * 0.44 + vec3(0.02, 0.03, 0.04), gConduit * 0.85);
@@ -1110,15 +1123,22 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
         gJ = mix(gJ, 1.0, gEdgeBlend);
         diffuseColor.rgb = albedo;
 
-        // Pillar 1: Fog of War shroud (NaN-safe, zero extra draw calls)
+        // Pillar 1: Fog of War shroud + unrevealed-bush shroud (tVision.b) + cyan vision-frontier rim (0 extra draws)
         vec4 vSample = texture2D(tVision, suv);
-        float vRaw = mix(1.0, clamp(vSample.r, 0.0, 1.0), clamp(uVisionOn, 0.0, 1.0));
-        float vExplored = mix(1.0, clamp(vSample.g, 0.0, 1.0), clamp(uVisionOn, 0.0, 1.0));
-        gFow = mix(uVisionDark * mix(0.84, 1.0, vExplored), 1.0, smoothstep(0.06, 0.92, vRaw));
+        float vOn = clamp(uVisionOn, 0.0, 1.0);
+        float vRaw = mix(1.0, clamp(vSample.r, 0.0, 1.0), vOn);
+        float vExplored = mix(1.0, clamp(vSample.g, 0.0, 1.0), vOn);
+        float vBushUnrev = clamp(vSample.b, 0.0, 1.0) * vOn;
+        float vClear = smoothstep(0.06, 0.92, vRaw);
+        gFow = mix(uVisionDark * mix(0.84, 1.0, vExplored), 1.0, vClear);
+        gBushFog = vBushUnrev * (1.0 - gEdgeBlend);
+        gVisEdge = smoothstep(0.12, 0.42, vRaw) * (1.0 - smoothstep(0.46, 0.80, vRaw)) * vOn * (1.0 - gEdgeBlend) * (1.0 - gBushFog * 0.65);
         float vLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
         vec3 shrouded = mix(diffuseColor.rgb, uVisionTint + vec3(vLuma * 0.42), 0.36);
-        float outMask = mix(gFow, min(gFow, 0.72), gEdgeBlend * clamp(uVisionOn, 0.0, 1.0));
-        diffuseColor.rgb = mix(shrouded * outMask, diffuseColor.rgb, smoothstep(0.06, 0.92, vRaw));
+        float outMask = mix(gFow, min(gFow, 0.72), gEdgeBlend * vOn);
+        vec3 litOrFog = mix(shrouded * outMask, diffuseColor.rgb, vClear);
+        vec3 bushShroud = mix(litOrFog * 0.52, vec3(0.024, 0.086, 0.096) + vec3(vLuma * 0.14), 0.44);
+        diffuseColor.rgb = mix(litOrFog, bushShroud, gBushFog * 0.78);
       `)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
         if (uLow < 0.5) {
@@ -1156,22 +1176,28 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
           float dirSign = mix(1.0, -1.0, gRedSide);
           float pkt = fract(flowCoord * 0.58 - uTime * 0.44 * dirSign);
           float dash = smoothstep(0.0, 0.08, pkt) * (1.0 - smoothstep(0.16, 0.36, pkt));
-          vec3 conduitGlow = teamTint * gConduit * (0.12 + dash * 0.28);
+          vec3 conduitGlow = teamTint * gConduit * (0.14 + dash * 0.32);
 
           // Subtle server-deck circuit grid seams in Blue/Red bases
           vec2 gp = abs(fract(gUv * 0.5) - 0.5);
           float gridLine = 1.0 - smoothstep(0.0, 0.018, min(gp.x, gp.y));
-          vec3 baseGrid = teamTint * gridLine * gBase * 0.085;
+          vec3 baseGrid = teamTint * gridLine * gBase * 0.10;
 
           // Subtle submerged cooling-trough guide pulse visible under water
           float rAlong = (vWPos.x + vWPos.z) * 0.7071;
           float rAcross = (vWPos.z - vWPos.x) * 0.7071;
           float rf = fract(rAlong * 0.45 - uTime * 0.36 + abs(rAcross) * 0.22);
           float rPulse = smoothstep(0.0, 0.08, rf) * (1.0 - smoothstep(0.14, 0.32, rf));
-          vec3 riverBedGlow = vec3(0.06, 0.34, 0.48) * gRiver * (0.06 + rPulse * 0.16);
+          vec3 riverBedGlow = vec3(0.06, 0.36, 0.52) * gRiver * (0.07 + rPulse * 0.18);
 
-          vec3 floorEmit = min(conduitGlow + baseGrid + riverBedGlow, vec3(0.42));
+          vec3 floorEmit = min(conduitGlow + baseGrid + riverBedGlow, vec3(0.45));
           totalEmissiveRadiance += floorEmit * (1.0 - gEdgeBlend) * mix(0.24, 1.0, gFow);
+
+          // Subtle Cyber-IDE cyan vision-frontier rim along live FoW boundary (0 extra draw calls)
+          if (gVisEdge > 0.001) {
+            float edgePulse = 0.84 + 0.16 * sin((vWPos.x + vWPos.z) * 0.65 - uTime * 1.8);
+            totalEmissiveRadiance += vec3(0.05, 0.44, 0.52) * (gVisEdge * 0.18 * edgePulse);
+          }
         }
       `);
   };
@@ -1189,7 +1215,7 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
   };
   const liteMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
   liteMat.userData.uniforms = liteUniforms;
-  liteMat.customProgramCacheKey = () => 'ground-lite-v2';
+  liteMat.customProgramCacheKey = () => 'ground-lite-v3';
 
   liteMat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, liteUniforms);
@@ -1217,12 +1243,12 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
 
         vec3 sTile = texture2D(tTile, vec2(vWPos.x, -vWPos.z) * 0.34).rgb;
 
-        vec3 cJungle = sTile * vec3(0.42, 0.48, 0.54) + vec3(0.022, 0.028, 0.036);
-        vec3 laneTone = mix(vec3(0.64, 0.70, 0.78), vec3(0.72, 0.64, 0.67), gRedSide * 0.55);
-        vec3 cLane = sTile * laneTone + vec3(0.060, 0.068, 0.078);
-        vec3 baseTint = mix(vec3(0.48, 0.66, 0.84), vec3(0.78, 0.48, 0.52), gRedSide);
+        vec3 cJungle = sTile * vec3(0.38, 0.44, 0.51) + vec3(0.018, 0.024, 0.032);
+        vec3 laneTone = mix(vec3(0.67, 0.74, 0.82), vec3(0.75, 0.66, 0.69), gRedSide * 0.55);
+        vec3 cLane = sTile * laneTone + vec3(0.062, 0.070, 0.080);
+        vec3 baseTint = mix(vec3(0.49, 0.67, 0.86), vec3(0.80, 0.49, 0.53), gRedSide);
         vec3 cBase = sTile * baseTint + vec3(0.034, 0.042, 0.052);
-        vec3 cRiverBed = sTile * vec3(0.18, 0.32, 0.40) + vec3(0.02, 0.055, 0.075);
+        vec3 cRiverBed = sTile * vec3(0.16, 0.31, 0.40) + vec3(0.018, 0.055, 0.078);
 
         vec3 albedo = cLane * gLane + cJungle * gJ + cBase * gBase + cRiverBed * gRiver;
         albedo = mix(albedo, vec3(0.28, 0.34, 0.41), gLaneEdge * 0.65);
@@ -1233,9 +1259,16 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
           * (1.0 - smoothstep(6.0, 42.0, outside) * 0.48);
         diffuseColor.rgb = mix(albedo, outskirtsCol, edgeBlend);
 
-        float vRaw = mix(1.0, clamp(texture2D(tVision, suv).r, 0.0, 1.0), clamp(uVisionOn, 0.0, 1.0));
-        float fow = mix(uVisionDark, 1.0, smoothstep(0.08, 0.90, vRaw));
+        vec4 vSample = texture2D(tVision, suv);
+        float vOn = clamp(uVisionOn, 0.0, 1.0);
+        float vRaw = mix(1.0, clamp(vSample.r, 0.0, 1.0), vOn);
+        float vBushUnrev = clamp(vSample.b, 0.0, 1.0) * vOn * (1.0 - edgeBlend);
+        float vClear = smoothstep(0.08, 0.90, vRaw);
+        float fow = mix(uVisionDark, 1.0, vClear);
         diffuseColor.rgb = mix(uVisionTint * 0.65, diffuseColor.rgb, fow);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.028, 0.088, 0.098), vBushUnrev * 0.56);
+        float vEdge = smoothstep(0.14, 0.44, vRaw) * (1.0 - smoothstep(0.48, 0.80, vRaw)) * vOn * (1.0 - edgeBlend) * (1.0 - vBushUnrev * 0.65);
+        diffuseColor.rgb += vec3(0.04, 0.24, 0.28) * (vEdge * 0.42);
       `);
   };
 

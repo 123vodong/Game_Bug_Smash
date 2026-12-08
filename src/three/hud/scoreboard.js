@@ -98,6 +98,20 @@ const BOARD_CSS = `
   border: 1px solid var(--steel-line, rgba(72,114,132,.42));
   border-radius: 2px;
 }
+#bsh-root .bsx-board {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 20px);
+  max-width: calc(100vw - 12px);
+  box-sizing: border-box;
+}
+#bsh-root .sbcols {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+#bsh-root .sb-close { display: none; }
 #bsh-root .sbfoot { justify-content: center; width: 100%; flex-wrap: wrap; gap: 6px; }
 @media (max-width: 900px) {
   #bsh-root .sbd-wards { display: none !important; }
@@ -113,6 +127,83 @@ const BOARD_CSS = `
   }
   #bsh-root .sbr .it,
   #bsh-root .sbh .it { display: none; }
+}
+@media (max-width: 760px), (max-height: 460px) {
+  #bsh-root .bsx-board { pointer-events: auto; }
+  #bsh-root .sb-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 40px;
+    min-height: 40px;
+    padding: 0 10px;
+    border-radius: 4px;
+    background: rgba(12, 24, 35, 0.92);
+    border: 1px solid rgba(240, 213, 138, 0.55);
+    color: #f0d58a;
+    font: 800 11px/1 Consolas, monospace;
+    letter-spacing: 0.06em;
+    cursor: pointer;
+    justify-self: end;
+  }
+  #bsh-root .sbhead .sbrh { display: none; }
+}
+@media (max-height: 460px) {
+  #bsh-root .bsx-board {
+    max-height: calc(100vh - 16px);
+    width: min(824px, calc(100vw - 16px));
+    padding: 6px 8px;
+  }
+  #bsh-root .sbhead { gap: 6px; }
+  #bsh-root .sbcols { margin-top: 4px; gap: 6px; }
+  #bsh-root .sbt { padding: 3px 6px; font-size: 10.5px; }
+  #bsh-root .sbh,
+  #bsh-root .sbr { padding: 2px 5px; gap: 3px; font-size: 10.5px; }
+  #bsh-root .sbr .nm em { flex: 0 0 18px; width: 18px; height: 18px; }
+  #bsh-root .sbr .nm .sub { font-size: 9.5px; }
+  #bsh-root .sbfoot { display: none; }
+}
+@media (max-height: 460px) and (min-width: 640px) {
+  #bsh-root .sbcols { grid-template-columns: 1fr 1fr; }
+  #bsh-root .sbd-wards,
+  #bsh-root .sbr .it,
+  #bsh-root .sbh .it { display: none !important; }
+  #bsh-root .sbh,
+  #bsh-root .sbr {
+    grid-template-columns: minmax(0, 1fr) 22px 66px 32px 42px 42px;
+    gap: 6px;
+  }
+  #bsh-root .sbh .kda,
+  #bsh-root .sbr .kda { white-space: nowrap; text-align: center; }
+  #bsh-root .sbh .cs,
+  #bsh-root .sbr .cs { padding-left: 4px; text-align: right; }
+}
+@media (max-width: 520px) {
+  #bsh-root .bsx-board {
+    width: min(378px, calc(100vw - 12px));
+    max-height: calc(100vh - 20px);
+    padding: 8px;
+  }
+  #bsh-root .sbhead { grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+  #bsh-root .sbhead .sbl { display: none; }
+  #bsh-root .sbscore { font-size: 12px; gap: 5px; justify-content: flex-start; overflow: hidden; }
+  #bsh-root .sbcols { grid-template-columns: 1fr; gap: 6px; }
+  #bsh-root .sbt { flex-wrap: wrap; gap: 4px; padding: 5px 6px; font-size: 10.5px; }
+  #bsh-root .sbd-wards,
+  #bsh-root .sbr .cs,
+  #bsh-root .sbh .cs,
+  #bsh-root .sbr .it,
+  #bsh-root .sbh .it { display: none !important; }
+  #bsh-root .sbh,
+  #bsh-root .sbr {
+    grid-template-columns: minmax(0, 1fr) 22px 54px 38px 40px;
+    gap: 3px;
+    padding: 4px 5px;
+    font-size: 11px;
+  }
+  #bsh-root .sbr .nm em { flex: 0 0 20px; width: 20px; height: 20px; }
+  #bsh-root .sbr .nm .sub { overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  #bsh-root .sbfoot { font-size: 10px; margin-top: 5px; }
 }
 `;
 
@@ -266,13 +357,18 @@ export function createScoreboard({ root, source }) {
       + `<div class="sbscore"><b style="color:${tcss('blue')}">${teamIconHtml('blue', 16)}<span>${esc(blueInfo.name.toUpperCase())}</span></b>`
       + `<strong>${bk}</strong><i>${statIconHtml('ad', 16, '#f0d58a')}</i><strong>${rk}</strong>`
       + `<b style="color:${tcss('red')}"><span>${esc(redInfo.name.toUpperCase())}</span>${teamIconHtml('red', 16)}</b></div>`
-      + `<span class="sbrh">hold TAB</span></div>`
+      + `<span class="sbrh">hold TAB</span>`
+      + `<button type="button" class="sb-close" aria-label="Close scoreboard">CLOSE</button></div>`
       + `<div class="sbcols">${colsHtml}</div>`
       + `<div class="sbfoot">${hudIconHtml('bot', 12, '#8ea3b0')}<span>AI coworker</span> · ${hudIconHtml('skull', 12, '#ff5e5e')}<span>respawning</span> · <span>K / D / A = kills / deaths / assists</span> · <span>CS = bugs last-hit</span> · <span>DMG = champion damage</span></div>`;
   }
 
+  const onBoxClick = (e) => {
+    if (e.target && e.target.closest && e.target.closest('.sb-close')) api.set(false);
+  };
+  box.addEventListener('click', onBoxClick);
   const offLang = onLangChange(() => { if (open) paint(); });
-  return {
+  const api = {
     set(on) {
       on = !!on;
       if (on === open) return;
@@ -297,9 +393,11 @@ export function createScoreboard({ root, source }) {
     },
     dispose() {
       disposed = true;
+      box.removeEventListener('click', onBoxClick);
       offLang();
       try { offStats && offStats(); } catch (_) { /* ignore */ }
       box.remove();
     },
   };
+  return api;
 }

@@ -183,11 +183,11 @@ function endCharge(sim, c, rs) {
     const q = sim.nav.nearestFree(c.x + Math.cos(a) * r, c.y + Math.sin(a) * r, u.champ ? CHAMP_RADIUS : 22);
     u.x = q.x; u.y = q.y;
     if (u.champ) { u._order = null; u._nav = null; ids.push(u.id); }
-    sim._damage(u, dmg, c, false, false, type);
+    sim._damage(u, dmg, c, false, false, type, { kind: 'skill', slot: 'r' });
     if (u.champ && sim._alive(u) && sk.airborne) sim._ccApply(c, u, 'airborne', sk.airborne);
   }
   const hitSet = new Set(rs.carried.map((u) => u.id));
-  const around = (e) => { if (sim._alive(e) && e.team !== c.team && !hitSet.has(e.id) && (e.champ || e.kind === 'dummy' || R.MINIONS[e.kind] || e.campId !== undefined) && !R.EPICS[e.kind] && dist(e, c) <= ch.landRadius + sim._radius(e)) sim._damage(e, dmg * 0.5, c, false, false, type); };
+  const around = (e) => { if (sim._alive(e) && e.team !== c.team && !hitSet.has(e.id) && (e.champ || e.kind === 'dummy' || R.MINIONS[e.kind] || e.campId !== undefined) && !R.EPICS[e.kind] && dist(e, c) <= ch.landRadius + sim._radius(e)) sim._damage(e, dmg * 0.5, c, false, false, type, { kind: 'skill', slot: 'r' }); };
   sim.state.champions.forEach(around); sim.state.units.forEach(around);
   rushFx(sim, c, 'land', { x0: rd(c.x), y0: rd(c.y), x1: rd(c.x), y1: rd(c.y), ms: 0, w: ch.grabRadius * 2, ids: ids.slice(0, 4) });
 }
@@ -238,7 +238,7 @@ export function cvDrop(sim, c, x, y, n) {
 function cvCollect(sim, c, v) {
   const k = cvCfg(c); if (!k) return;
   cvEnd(sim, v, 'take', c.id);
-  c.hp = Math.min(c.maxHp, c.hp + R.scaledAmount(k.heal, c.level, c.ad, c.ap, c.maxHp) * sim._healMul(c));
+  sim._healChamp(c, R.scaledAmount(k.heal, c.level, c.ad, c.ap, c.maxHp), c, true);
   const t = sim.t;
   c._cdrLog = c._cdrLog.filter((e) => t - e.t < k.capWindowMs);
   const used = c._cdrLog.reduce((s, e) => s + e.ms, 0), unit = k.cdrMs.q || 1;
@@ -258,7 +258,7 @@ export function b2OnSkillHit(sim, c, e) {
     const live = Object.values(c._kick).filter((u) => u > t).length;
     if ((c._kick[e.id] || 0) <= t && live < 3) {
       c._kick[e.id] = t + 8000;
-      c.shield = Math.round((c.shield || 0) + 0.06 * c.maxHp); c._shieldUntil = Math.max(c._shieldUntil || 0, t + 3000);
+      sim._grantShield(c, Math.round(0.06 * c.maxHp), t + 3000, c, 'add');
     }
   }
 }
@@ -294,7 +294,7 @@ function bounceCfg(sim, c) {
   for (const [tag, until] of Object.entries(c._buffs || {})) if (until > sim.t && c._bx?.[tag]?.bounce) over = c._bx[tag].bounce;
   return base || over ? { ...(base || {}), ...(over || {}) } : null;
 }
-function bounceChain(sim, src, first, raw, cfg, dmgType) {
+function bounceChain(sim, src, first, raw, cfg, dmgType, meta = null) {
   const t = sim.t, seen = new Set([first.id]), hits = [];
   let prev = first;
   const fromChamp = !!first.champ || first.kind === 'dummy';
@@ -318,15 +318,15 @@ function bounceChain(sim, src, first, raw, cfg, dmgType) {
     seen.add(best.id); hits.push(best);
     const w = src._hopFx; if (t - w.at >= 1000) { w.at = t; w.n = 0; }
     if (w.n < (K.BOUNCE_FX_PER_SEC ?? 12)) { w.n++; sim.emit('fx', { k: 'hop', sid: src.id, x0: rd(prev.x), y0: rd(prev.y), x1: rd(best.x), y1: rd(best.y), n: i + 1, color: CHAMPIONS[src.champ]?.color }); }
-    sim._damage(best, raw * (cfg.mul?.[i] ?? 0), src, true, false, dmgType);
+    sim._damage(best, raw * (cfg.mul?.[i] ?? 0), src, true, false, dmgType, meta || { kind: 'passive', slot: 'p' });
     prev = best;
   }
   return hits;
 }
 /** A projectile spec with `bounce` hit `e` (primary amount = already resolved damage). */
-export function b2SkillBounce(sim, c, e, sk, amount) {
+export function b2SkillBounce(sim, c, e, sk, amount, slot = 'q') {
   if (!sk.bounce || !e || e.kind === 'tower' || e.kind === 'core' || e.kind === 'obj' || R.EPICS[e.kind]) return;
-  bounceChain(sim, c, e, amount, sk.bounce, skillDamageType(sk));
+  bounceChain(sim, c, e, amount, sk.bounce, skillDamageType(sk), { kind: 'skill', slot: sk._slot || slot });
 }
 
 // ───────────── basic attacks (Router bounce, Cloudy Hot Migration) ─────────────
@@ -349,10 +349,10 @@ export function b2Post(sim, src, target, raw, hm) {
       if (along < bd) { bd = along; best = e; }
     };
     sim.state.champions.forEach(pick); sim.state.units.forEach(pick);
-    if (best) sim._damage(best, raw * 0.5, src, true);
+    if (best) sim._damage(best, raw * 0.5, src, true, false, 'physical', { kind: 'passive', slot: 'p' });
   }
   const cfg = bounceCfg(sim, src);
-  if (cfg && target.kind !== 'tower' && target.kind !== 'core' && target.kind !== 'obj' && !R.EPICS[target.kind]) bounceChain(sim, src, target, raw, cfg, 'physical');
+  if (cfg && target.kind !== 'tower' && target.kind !== 'core' && target.kind !== 'obj' && !R.EPICS[target.kind]) bounceChain(sim, src, target, raw, cfg, 'physical', { kind: 'passive', slot: 'p' });
 }
 
 // ───────────── per-tick + tags ─────────────

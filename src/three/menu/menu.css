@@ -1508,3 +1508,928 @@ button.bsm-card:focus-visible {
   box-shadow: 0 12px 34px #000b;
   animation: none
 }
+
+/* Vector SVG icon layout & desktop 1280x720 footer clearance */
+.bsm-svg,
+.bsm-btn .ic,
+.bsm-m .ck,
+.bsm-m-ic,
+.bsm-tip-ic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+  flex-shrink: 0;
+}
+
+.bsm-logo-ic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: -0.06em;
+  margin-right: 10px;
+}
+
+.bsm-logo-ic svg {
+  width: 0.72em;
+  height: 0.72em;
+  filter: drop-shadow(0 0 10px rgba(57, 255, 20, 0.35));
+}
+
+.bsm-title .a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bsm-online {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+
+.bsm-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 8px currentColor;
+  flex-shrink: 0;
+}
+
+.bsm-story-card .go,
+.bsm-streak,
+.bsm-star-ct,
+.bsm-rejoin {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.bsm-star-ct {
+  color: var(--ui-gold-hi);
+  vertical-align: baseline;
+}
+
+.bsm-tip-ic {
+  color: var(--ui-gold-hi);
+  vertical-align: -2px;
+}
+
+.bsm-m-ic {
+  color: var(--ui-teal);
+}
+
+.bsm-story-card .face {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+}
+
+@media (min-width: 901px) {
+  .bsm-foot {
+    padding-left: 72px;
+  }
+}
+
+@media (max-height: 780px) and (min-width: 901px) {
+  .bsm-scroll {
+    padding: 14px 18px 12px;
+  }
+
+  .bsm-wrap {
+    gap: 8px 16px;
+  }
+
+  .bsm-main {
+    gap: 10px;
+  }
+
+  .bsm-title .a {
+    font-size: clamp(38px, 6.2vw, 68px);
+  }
+
+  .bsm-title .b {
+    font-size: clamp(18px, 2.5vw, 28px);
+    margin-top: 4px;
+  }
+
+  .bsm-play {
+    min-height: 60px;
+    padding: 0 42px;
+    font-size: 24px;
+  }
+
+  .bsm-play .ic {
+    width: 34px;
+    height: 34px;
+  }
+
+  .bsm-frame {
+    margin-top: 8px;
+    padding: 14px 12px 10px;
+  }
+
+  .bsm-btn {
+    min-height: 40px;
+  }
+
+  .bsm-side {
+    gap: 10px;
+  }
+
+  .bsm-card {
+    padding: 11px 13px;
+  }
+
+  .bsm-story-card {
+    gap: 7px;
+  }
+}
+
+/* Career Match History 2.0: Award chips & expandable Cyber-IDE telemetry drawer */
+.bsm-mh-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 9px;
+  overflow: hidden;
+  border: 1px solid rgba(72, 114, 132, 0.34);
+  background: rgba(8, 15, 25, 0.94);
+  transition: border-color 0.14s ease;
+}
+
+.bsm-mh-card:hover,
+.bsm-mh-card.open {
+  border-color: rgba(10, 200, 185, 0.65);
+}
+
+.bsm-mh-card .bsm-mh-row {
+  border: 0;
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.bsm-mh-card .bsm-mh-row:focus-visible {
+  outline: 2px solid #0ac8b9;
+  outline-offset: -2px;
+}
+
+.bsm-mh-awards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.bsm-award-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font: 800 9.5px/1.2 Consolas, monospace;
+  letter-spacing: 0.04em;
+  color: var(--ac, #ffd23f);
+  background: color-mix(in srgb, var(--ac, #ffd23f) 14%, #071018);
+  border: 1px solid color-mix(in srgb, var(--ac, #ffd23f) 55%, transparent);
+}
+
+.bsm-mh-det-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font: 700 9.5px/1.2 Consolas, monospace;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #8fb4c8;
+  background: rgba(10, 22, 34, 0.85);
+  border: 1px solid rgba(72, 114, 132, 0.4);
+}
+
+.bsm-mh-chev {
+  display: inline-block;
+  transition: transform 0.15s ease;
+}
+
+.bsm-mh-card.open .bsm-mh-chev {
+  transform: rotate(180deg);
+}
+
+.bsm-mh-drawer {
+  padding: 10px 14px 12px;
+  background: linear-gradient(180deg, rgba(6, 12, 20, 0.96), rgba(9, 17, 28, 0.94));
+  border-top: 1px solid rgba(10, 200, 185, 0.25);
+}
+
+.bsm-mh-drawer[hidden] {
+  display: none !important;
+}
+
+.bsm-mh-tgrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 18px;
+}
+
+.bsm-mh-trow {
+  display: grid;
+  grid-template-columns: 128px 1fr auto;
+  gap: 8px;
+  align-items: center;
+  font: 700 11px/1.2 Consolas, monospace;
+}
+
+.bsm-mh-tlbl {
+  color: #93adc2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bsm-mh-tbar {
+  height: 7px;
+  border-radius: 2px;
+  background: rgba(15, 28, 42, 0.92);
+  border: 1px solid rgba(72, 114, 132, 0.35);
+  overflow: hidden;
+}
+
+.bsm-mh-tbar > i {
+  display: block;
+  height: 100%;
+  border-radius: 1px;
+}
+
+.bsm-mh-tval {
+  color: #f0f6fc;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: right;
+  min-width: 64px;
+}
+
+@media (max-width: 720px) {
+  .bsm-mh-tgrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Mobile Portrait (390x844): 1-column scroll, 2x2 action grid, >=44px touch targets, zero horizontal overflow */
+@media (max-width: 480px) {
+  .bsm-scroll {
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: max(18px, env(safe-area-inset-top, 18px)) 12px max(34px, env(safe-area-inset-bottom, 34px));
+  }
+
+  .bsm-wrap {
+    gap: 10px;
+  }
+
+  .bsm-top {
+    flex-wrap: wrap;
+    gap: 6px;
+    min-height: 32px;
+  }
+
+  .bsm-term {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+  }
+
+  .bsm-main {
+    gap: 10px;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .bsm-title .a {
+    font-size: clamp(32px, 10vw, 44px);
+  }
+
+  .bsm-logo-ic {
+    margin-right: 6px;
+  }
+
+  .bsm-title .b {
+    font-size: clamp(14px, 4.4vw, 19px);
+    margin-top: 4px;
+  }
+
+  .bsm-tag {
+    font-size: 11.5px;
+  }
+
+  .bsm-play {
+    width: 100%;
+    max-width: none;
+    min-height: 60px;
+    padding: 0 20px;
+    font-size: 22px;
+  }
+
+  .bsm-play .ic {
+    width: 34px;
+    height: 34px;
+  }
+
+  .bsm-frame {
+    width: 100%;
+    margin-top: 10px;
+    padding: 16px 8px 10px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .bsm-row {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .bsm-row .bsm-btn,
+  .bsm-frame .bsm-btn {
+    min-width: 0;
+    width: 100%;
+    min-height: 46px;
+    padding: 0 8px;
+    font-size: 12px;
+    gap: 6px;
+  }
+
+  .bsm-frame .bsm-new,
+  .bsm-story-card .bsm-new {
+    right: 4px;
+    top: -10px;
+  }
+
+  .bsm-icobtn,
+  .bsm-x {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .bsm-foot {
+    padding-left: 64px;
+    gap: 6px;
+    width: 100%;
+  }
+
+  .bsm-modal {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+
+  .bsm-mh {
+    padding: 10px 12px;
+  }
+
+  .bsm-mh h2 {
+    font-size: 15px;
+  }
+
+  .bsm-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 6px 10px;
+  }
+
+  .bsm-tab {
+    flex: 0 0 auto;
+    min-height: 40px;
+    padding: 0 11px;
+  }
+
+  .bsm-mb {
+    padding: 10px 12px;
+  }
+
+  .bsm-grid.g4,
+  .bsm-grid.g6 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .bsm-lbrow {
+    grid-template-columns: 34px minmax(0, 1fr) auto auto;
+    font-size: 12px;
+    gap: 6px;
+  }
+
+  .bsm-mh-trow {
+    grid-template-columns: 96px minmax(0, 1fr) auto;
+    gap: 6px;
+    font-size: 10.5px;
+  }
+}
+
+/* Mobile Landscape (844x390): compact 2-column grid, fast access to Play + Modes, zero horizontal overflow */
+@media (max-height: 460px) and (min-width: 600px) and (max-width: 900px) {
+  .bsm-scroll {
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 12px 14px 24px;
+  }
+
+  .bsm-wrap {
+    grid-template-columns: minmax(0, 1.35fr) minmax(220px, 0.9fr);
+    grid-template-areas: "top top" "main story" "main side" "foot foot";
+    grid-template-rows: auto auto 1fr auto;
+    gap: 8px 12px;
+    align-items: start;
+  }
+
+  .bsm-top {
+    min-height: 28px;
+  }
+
+  .bsm-main {
+    gap: 8px;
+    align-self: start;
+  }
+
+  .bsm-title .a {
+    font-size: clamp(28px, 4.8vw, 40px);
+  }
+
+  .bsm-logo-ic {
+    margin-right: 6px;
+  }
+
+  .bsm-title .b {
+    font-size: clamp(13px, 2vw, 17px);
+    margin-top: 2px;
+  }
+
+  .bsm-tag {
+    font-size: 11px;
+  }
+
+  .bsm-play {
+    min-height: 52px;
+    padding: 0 28px;
+    font-size: 20px;
+    max-width: 320px;
+  }
+
+  .bsm-play .ic {
+    width: 30px;
+    height: 30px;
+  }
+
+  .bsm-frame {
+    margin-top: 4px;
+    padding: 14px 8px 8px;
+    gap: 6px;
+  }
+
+  .bsm-row {
+    gap: 6px;
+  }
+
+  .bsm-row .bsm-btn,
+  .bsm-frame .bsm-btn {
+    min-width: 0;
+    flex: 1 1 118px;
+    min-height: 40px;
+    padding: 0 10px;
+    font-size: 12px;
+    gap: 6px;
+  }
+
+  .bsm-story,
+  .bsm-side {
+    max-width: none;
+    gap: 8px;
+  }
+
+  .bsm-card {
+    padding: 8px 10px;
+    font-size: 11px;
+  }
+
+  .bsm-story-card .face {
+    width: 42px;
+    height: 42px;
+  }
+
+  .bsm-story-card .go {
+    margin-top: 6px;
+    padding: 6px;
+    font-size: 12px;
+  }
+
+  .bsm-foot {
+    padding-left: 64px;
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .bsm-modal {
+    max-height: calc(100dvh - 14px);
+    width: min(760px, calc(100vw - 16px));
+  }
+
+  .bsm-mh {
+    padding: 8px 12px;
+  }
+
+  .bsm-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 5px 10px;
+  }
+
+  .bsm-tab {
+    flex: 0 0 auto;
+    min-height: 36px;
+  }
+
+  .bsm-mb {
+    padding: 8px 12px;
+  }
+}
+
+/* Career Trophy Wall (Overview summary + TROPHIES tab) */
+.bsm-tr-allbtn {
+  min-height: 26px;
+  padding: 0 9px;
+  font-size: 10.5px;
+  color: #ffd23f;
+  border-color: rgba(255, 210, 63, 0.48);
+}
+
+.bsm-tr-mini {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.bsm-tr-chip {
+  text-align: left;
+  cursor: pointer;
+  padding: 8px 9px;
+  border-radius: 8px;
+  background: linear-gradient(160deg, rgba(11, 20, 34, 0.94), rgba(7, 13, 22, 0.96));
+  border: 1px solid rgba(72, 114, 132, 0.36);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: #dce9f5;
+  transition: border-color 0.14s ease, transform 0.12s ease, box-shadow 0.14s ease;
+}
+
+.bsm-tr-chip:hover {
+  border-color: #0ac8b9;
+  transform: translateY(-1px);
+}
+
+.bsm-tr-chip.done {
+  border-color: rgba(255, 210, 63, 0.72);
+  background: linear-gradient(155deg, rgba(44, 34, 14, 0.92), rgba(10, 18, 28, 0.96));
+  box-shadow: 0 0 14px rgba(255, 210, 63, 0.16), inset 0 1px 0 rgba(255, 232, 160, 0.2);
+}
+
+.bsm-tr-chip.lock {
+  opacity: 0.78;
+}
+
+.bsm-tr-chip-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.bsm-tr-chip-nm {
+  font: 800 11.5px/1.15 "Segoe UI", system-ui, sans-serif;
+  color: #f4f8fc;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bsm-tr-chip.done .bsm-tr-chip-nm {
+  color: #fff3c4;
+}
+
+.bsm-tr-chip-ft {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font: 700 10px/1 Consolas, monospace;
+  color: #8fa8b8;
+  font-variant-numeric: tabular-nums;
+}
+
+.bsm-tr-chip.done .bsm-tr-chip-ft {
+  color: #ffd23f;
+}
+
+.bsm-tr-badge {
+  width: 42px;
+  height: 42px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: rgba(8, 16, 28, 0.92);
+  border: 1.5px solid color-mix(in srgb, var(--tc, #0ac8b9) 55%, rgba(114, 158, 182, 0.35));
+}
+
+.bsm-tr-badge.sm {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+}
+
+.bsm-tr-badge.lg {
+  width: 48px;
+  height: 48px;
+  border-radius: 11px;
+  border-color: rgba(255, 210, 63, 0.72);
+  box-shadow: 0 0 16px rgba(255, 210, 63, 0.22);
+}
+
+.bsm-tr-card.done .bsm-tr-badge,
+.bsm-tr-chip.done .bsm-tr-badge {
+  background: linear-gradient(155deg, rgba(64, 48, 16, 0.95), rgba(18, 14, 8, 0.96));
+  border-color: #ffd23f;
+  box-shadow: 0 0 12px rgba(255, 210, 63, 0.32);
+}
+
+.bsm-tr-rib {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: linear-gradient(120deg, rgba(16, 24, 38, 0.95), rgba(10, 17, 28, 0.95));
+  border: 1px solid rgba(255, 210, 63, 0.42);
+}
+
+.bsm-tr-rib-l {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.bsm-tr-rib-t {
+  font: 900 16px "Arial Black", sans-serif;
+  letter-spacing: 0.05em;
+  color: #ffd23f;
+}
+
+.bsm-tr-rib-sub {
+  font: 700 12px Consolas, monospace;
+  color: #a4bed2;
+  margin-top: 2px;
+}
+
+.bsm-tr-rib-bar {
+  flex: 1 1 200px;
+  max-width: 340px;
+}
+
+.bsm-tr-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.bsm-tr-card {
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: linear-gradient(160deg, rgba(11, 20, 34, 0.95), rgba(8, 14, 24, 0.97));
+  border: 1.5px solid rgba(72, 114, 132, 0.38);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bsm-tr-card.done {
+  border-color: #ffd23f;
+  background: linear-gradient(155deg, rgba(46, 36, 15, 0.92), rgba(10, 18, 28, 0.96));
+  box-shadow: 0 0 18px rgba(255, 210, 63, 0.18), inset 0 1px 0 rgba(255, 236, 172, 0.24);
+}
+
+.bsm-tr-card.lock {
+  opacity: 0.82;
+}
+
+.bsm-tr-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.bsm-tr-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bsm-tr-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bsm-tr-nm {
+  font: 900 13.5px/1.2 "Arial Black", sans-serif;
+  color: #f4f8fc;
+}
+
+.bsm-tr-card.done .bsm-tr-nm {
+  color: #fff4cc;
+}
+
+.bsm-tr-desc {
+  font-size: 12px;
+  line-height: 1.35;
+  color: #9ab3c6;
+}
+
+.bsm-tr-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font: 800 10px/1 Consolas, monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #8fa8b8;
+  background: rgba(100, 116, 139, 0.18);
+  border: 1px solid rgba(100, 116, 139, 0.36);
+  white-space: nowrap;
+}
+
+.bsm-tr-pill.done {
+  color: #081018;
+  background: linear-gradient(90deg, #e5b84b, #ffe89e);
+  border-color: #fff4cc;
+}
+
+.bsm-tr-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font: 700 11px/1 Consolas, monospace;
+  color: #8ea8bc;
+  font-variant-numeric: tabular-nums;
+}
+
+.bsm-tr-card.done .bsm-tr-foot {
+  color: #ffd23f;
+}
+
+@media (max-width: 720px) {
+  .bsm-tr-mini {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .bsm-tr-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-height: 460px) and (min-width: 600px) and (max-width: 900px) {
+  .bsm-tr-mini {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .bsm-tr-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+
+  .bsm-tr-card {
+    padding: 8px 10px;
+  }
+}
+
+/* Round 22: Career Trophy Badge & Daily 3/3 All-Clear Completion Glow */
+.bsm-career-badge {
+  position: absolute;
+  top: -10px;
+  right: -8px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #e5b84b, #ffe89e);
+  color: #081018;
+  border: 1.5px solid #fff4cc;
+  font: 900 10px/1 Consolas, monospace;
+  letter-spacing: 0.04em;
+  box-shadow: 0 2px 8px rgba(255, 210, 63, 0.45);
+  pointer-events: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.bsm-career-badge.all {
+  background: linear-gradient(90deg, #39ff14, #ffd23f);
+  border-color: #ecfff0;
+  box-shadow: 0 2px 10px rgba(57, 255, 20, 0.5);
+}
+
+.bsm-daily-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.bsm-daily-clear {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, rgba(57, 255, 20, 0.22), rgba(255, 210, 63, 0.26));
+  border: 1px solid rgba(126, 217, 87, 0.78);
+  color: #dfffe0;
+  font: 900 9.5px/1 Consolas, monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+@keyframes bsmDailyDonePulse {
+  0%, 100% {
+    box-shadow: 0 0 14px rgba(57, 255, 20, 0.28), 0 0 26px rgba(255, 210, 63, 0.16), inset 0 0 12px rgba(57, 255, 20, 0.1);
+  }
+  50% {
+    box-shadow: 0 0 20px rgba(57, 255, 20, 0.44), 0 0 34px rgba(255, 210, 63, 0.28), inset 0 0 16px rgba(255, 210, 63, 0.14);
+  }
+}
+
+.bsm-card.bsm-daily-done {
+  border-color: #7ed957;
+  background: linear-gradient(160deg, rgba(10, 30, 22, 0.94), rgba(14, 24, 14, 0.94));
+  box-shadow: 0 0 16px rgba(57, 255, 20, 0.3), 0 0 28px rgba(255, 210, 63, 0.18);
+  animation: bsmDailyDonePulse 2.8s ease-in-out infinite;
+}
+
+.bsm-card.bsm-daily-done::after {
+  border-color: rgba(255, 210, 63, 0.52);
+}
+
+.bsm-card.bsm-daily-done .bsm-bar>i {
+  background: linear-gradient(90deg, #39ff14, #ffd23f);
+  box-shadow: 0 0 10px rgba(57, 255, 20, 0.65);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bsm-card.bsm-daily-done {
+    animation: none;
+  }
+}
+
+body.bs-reduced-motion .bsm-card.bsm-daily-done {
+  animation: none;
+}
+
+@media (max-width: 480px) {
+  .bsm-career-badge {
+    top: -7px;
+    right: -4px;
+    padding: 1.5px 5px;
+    font-size: 9px;
+  }
+
+  .bsm-daily-clear {
+    padding: 1.5px 5px;
+    font-size: 9px;
+  }
+}
+
+@media (max-height: 460px) and (min-width: 600px) and (max-width: 900px) {
+  .bsm-career-badge {
+    top: -7px;
+    right: -4px;
+    padding: 1.5px 5px;
+    font-size: 9px;
+  }
+}

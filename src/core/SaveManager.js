@@ -6,7 +6,7 @@
 // `muted` is never renamed, and `reset()` stays the one wipe.
 //   settings      { volume, shake, flashes, sfxVolume, musicVolume, announcerVolume,
 //                   camEdgeSpeed, camLock, castMode, slotCastModes, attackMoveCursor,
-//                   targetChampsMode, keybinds, quality, reducedMotion }
+//                   targetChampsMode, keybinds, quality, reducedMotion, colorblind }
 //   flags         { welcomeSeen, coachCampaign, tipsArena, tipsSiege }  (any JSON value; falsy = unset)
 //   levelStars    { [levelId]: 0..3 }   — best stars per campaign level
 //   career        += teamPractice, teamTakedowns, bestStreak, campaignLevels, campaignStars
@@ -21,9 +21,11 @@ import { sanitizeItemSet } from '../../shared/moba/items.js';
 import {
   MAX_MATCH_HISTORY,
   GRADE_RANK,
+  AWARD_META,
   masteryLevelForPoints,
   recordMatchResult,
   normalizeRoleTag,
+  evaluateTrophies,
 } from '../../shared/moba/progression.js';
 
 const KEY = 'bugSmashHunter.save.v1';
@@ -73,6 +75,7 @@ const SETTINGS_DEFAULTS = {
   keybinds: { ...DEFAULT_KEYBINDS },
   quality: 'high',
   reducedMotion: false,
+  colorblind: false,
 };
 // Tutorial flags that "replay tutorials" clears. welcomeSeen is kept (it's the name card).
 const TUTORIAL_FLAGS = ['coachCampaign', 'tipsArena', 'tipsSiege'];
@@ -93,9 +96,27 @@ function clampNum(v, min, max, fallback) {
   return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
 }
 
+function safeLocalStorage() {
+  try {
+    if (typeof window !== 'undefined') {
+      const s = window.localStorage;
+      return s && typeof s.getItem === 'function' ? s : null;
+    }
+    if (typeof globalThis === 'undefined') return null;
+    const desc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    if (!desc || !Object.prototype.hasOwnProperty.call(desc, 'value')) return null;
+    const s = desc.value;
+    return s && typeof s.getItem === 'function' ? s : null;
+  } catch {
+    return null;
+  }
+}
+
 function readLegacyCamLock() {
   try {
-    const v = localStorage.getItem(CAM_LOCK_LEGACY_KEY);
+    const ls = safeLocalStorage();
+    if (!ls) return SETTINGS_DEFAULTS.camLock;
+    const v = ls.getItem(CAM_LOCK_LEGACY_KEY);
     if (v === '0') return false;
     if (v === '1') return true;
   } catch { /* ignore */ }
@@ -146,6 +167,7 @@ function normalizeSettings(raw) {
   s.keybinds = sanitizeKeybinds(src.keybinds);
   s.quality = QUALITY_PRESETS.has(src.quality) ? src.quality : SETTINGS_DEFAULTS.quality;
   s.reducedMotion = src.reducedMotion === undefined ? SETTINGS_DEFAULTS.reducedMotion : !!src.reducedMotion;
+  s.colorblind = src.colorblind === undefined ? SETTINGS_DEFAULTS.colorblind : !!src.colorblind;
   return s;
 }
 
@@ -161,21 +183,26 @@ function notifySettingsListeners(settings) {
 // In-memory fallback when localStorage writes fail (Safari private mode, blocked storage,
 // quota): the session keeps working (welcome card / coach don't repeat on every menu visit).
 let memSave = null;
+let memTeamFx = 'auto';
 function read() {
   if (memSave) return JSON.parse(JSON.stringify(memSave));
   try {
-    const d = JSON.parse(localStorage.getItem(KEY));
+    const ls = safeLocalStorage();
+    if (!ls) return {};
+    const d = JSON.parse(ls.getItem(KEY));
     return (d && typeof d === 'object') ? d : {};
   } catch { return {}; }
 }
 function write(data) {
-  try { localStorage.setItem(KEY, JSON.stringify(data)); memSave = null; }
+  const ls = safeLocalStorage();
+  if (!ls) { memSave = JSON.parse(JSON.stringify(data)); return; }
+  try { ls.setItem(KEY, JSON.stringify(data)); memSave = null; }
   catch { memSave = JSON.parse(JSON.stringify(data)); }
 }
 
 function clampStars(s) { return Math.max(0, Math.min(3, Math.floor(Number(s) || 0))); }
 
-/** Best stars per level, with the legacy fallback: a level with a saved best score was cleared → ≥1★. */
+/** Best stars per level, with the legacy fallback: a level with a saved best score was cleared -> >=1 star. */
 function starsMap(d) {
   const out = {};
   for (const [id, s] of Object.entries(d.levelBests ?? {})) if (s > 0) out[id] = 1;
@@ -214,8 +241,22 @@ function sanitizeMasteryEntry(raw) {
 
 function sanitizeMatchRecord(raw) {
   const o = (raw && typeof raw === 'object') ? raw : {};
+  const durMs = Math.max(0, Math.floor(Number(o.durationMs) || 0));
+  const gold = Math.max(0, Math.floor(Number(o.gold) || 0));
+  const rawGpm = Number(o.gpm);
+  const gpm = Number.isFinite(rawGpm) && rawGpm >= 0
+    ? Math.round(rawGpm)
+    : (durMs > 0 ? Math.round(gold / Math.max(1, durMs / 60000)) : 0);
+  const awards = Array.isArray(o.awards)
+    ? [...new Set(o.awards.map((a) => String(a || '').trim()).filter((a) => Boolean(AWARD_META[a])))].slice(0, 6)
+    : [];
   return {
     ...o,
+    awards,
+    gpm,
+    dmgTaken: Math.max(0, Math.round(Number(o.dmgTaken) || 0)),
+    healShield: Math.max(0, Math.round(Number(o.healShield) || 0)),
+    ccMs: Math.max(0, Math.round(Number(o.ccMs) || 0)),
     items: Array.isArray(o.items)
       ? Array.from({ length: 6 }, (_, i) => String(o.items[i] || '').slice(0, 32))
       : ['', '', '', '', '', ''],
@@ -248,7 +289,7 @@ export const SaveManager = {
   },
 
   // -------- Per-level best stars (0..3) — computed by HuntScene's win screen --------
-  /** Best stars for a level (0 = never cleared). Old saves: a cleared level counts as 1★. */
+  /** Best stars for a level (0 = never cleared). Old saves: a cleared level counts as 1 star. */
   getLevelStars(id) { return starsMap(read())[id] || 0; },
   /** { [levelId]: stars } for every cleared level (level select). */
   getAllLevelStars() { return starsMap(read()); },
@@ -313,7 +354,10 @@ export const SaveManager = {
     d.settings = normalized;
     write(d);
     if (Object.prototype.hasOwnProperty.call(p, 'camLock')) {
-      try { localStorage.setItem(CAM_LOCK_LEGACY_KEY, normalized.camLock ? '1' : '0'); } catch { /* ignore */ }
+      try {
+        const ls = safeLocalStorage();
+        if (ls) ls.setItem(CAM_LOCK_LEGACY_KEY, normalized.camLock ? '1' : '0');
+      } catch { /* ignore */ }
     }
     notifySettingsListeners(normalized);
     return normalized;
@@ -335,12 +379,20 @@ export const SaveManager = {
   },
   /** Team FX quality lives in its own key (TeamModeScene reads it): 'auto' | 'high' | 'low'. */
   getTeamFx() {
-    try { const v = localStorage.getItem(TEAM_FX_KEY); return (v === 'high' || v === 'low') ? v : 'auto'; }
-    catch { return 'auto'; }
+    try {
+      const ls = safeLocalStorage();
+      if (!ls) return memTeamFx;
+      const v = ls.getItem(TEAM_FX_KEY);
+      return (v === 'high' || v === 'low') ? v : 'auto';
+    } catch { return memTeamFx; }
   },
   setTeamFx(v) {
     const val = (v === 'high' || v === 'low') ? v : 'auto';
-    try { localStorage.setItem(TEAM_FX_KEY, val); } catch {}
+    memTeamFx = val;
+    try {
+      const ls = safeLocalStorage();
+      if (ls) ls.setItem(TEAM_FX_KEY, val);
+    } catch {}
     return val;
   },
 
@@ -396,6 +448,15 @@ export const SaveManager = {
     }
     return careerOf(d);
   },
+  /** Evaluate cross-mode Office Trophy Wall milestones (8 trophies). */
+  getTrophies() {
+    return evaluateTrophies({
+      career: this.getCareer(),
+      matchHistory: this.getMatchHistory(),
+      champMastery: this.getAllChampMastery(),
+      story2: this.getStory2(),
+    });
+  },
 
   // -------- Hat (cosmetic id from src/data/cosmetics.js) — worn in Personal AND Team --------
   getHat() { return read().hat ?? ''; },
@@ -414,6 +475,7 @@ export const SaveManager = {
   },
 
   // -------- Team Mode: persistent match history (max 20) & champion mastery --------
+  sanitizeMatchRecord,
   /** Defensive copy of the newest completed matches (capped at MAX_MATCH_HISTORY = 20). */
   getMatchHistory() {
     const raw = read().matchHistory;
@@ -537,14 +599,16 @@ export const SaveManager = {
   },
 
   // -------- Story Mode 2.0 (2026-11-25): last pick + best clear per floor --------
-  /** { champ, spells: [d, f] | null, floors: { [floorId]: { clears, bestMs, smashed, champ } } } */
+  /** { champ, spells: [d, f] | null, floors: { [floorId]: { clears, bestMs, smashed, champ } }, campaignComplete: boolean } */
   getStory2() {
     const s = read().story2;
     const o = (s && typeof s === 'object') ? s : {};
+    const floors = (o.floors && typeof o.floors === 'object') ? o.floors : {};
     return {
       champ: typeof o.champ === 'string' ? o.champ : '',
       spells: Array.isArray(o.spells) && o.spells.length === 2 ? o.spells.slice(0, 2) : null,
-      floors: (o.floors && typeof o.floors === 'object') ? o.floors : {},
+      floors,
+      campaignComplete: !!(o.campaignComplete || (floors.f5 && (floors.f5.clears | 0) > 0)),
     };
   },
   /** Remember the champion (and summoner spells) picked for Story Mode. */
@@ -556,7 +620,7 @@ export const SaveManager = {
     d.story2 = s;
     write(d);
   },
-  /** A floor was cleared: count it and keep the best time. Returns the floor record plus `best` (a new best time). */
+  /** A floor was cleared: count it and keep the best time. Returns the floor record plus `best` and `campaignComplete`. */
   recordStory2Clear(floorId, { ms = 0, smashed = 0, champ = '' } = {}) {
     const d = read();
     const s = (d.story2 && typeof d.story2 === 'object') ? d.story2 : {};
@@ -568,9 +632,12 @@ export const SaveManager = {
     f.clears = (f.clears | 0) + 1;
     if (best) { f.bestMs = t; f.champ = String(champ || '').slice(0, 32); }
     f.smashed = Math.max(f.smashed | 0, smashed | 0);
-    floors[id] = f; s.floors = floors; d.story2 = s;
+    floors[id] = f;
+    s.floors = floors;
+    if (id === 'f5') s.campaignComplete = true;
+    d.story2 = s;
     write(d);
-    return { ...f, best };
+    return { ...f, best, campaignComplete: !!(s.campaignComplete || (floors.f5 && (floors.f5.clears | 0) > 0)) };
   },
 
   // -------- Daily missions (progress resets each local day) --------
@@ -626,7 +693,11 @@ export const SaveManager = {
   // -------- Reset (debug) --------
   reset() {
     memSave = null;
-    try { localStorage.removeItem(KEY); } catch {}
+    memTeamFx = 'auto';
+    try {
+      const ls = safeLocalStorage();
+      if (ls) ls.removeItem(KEY);
+    } catch {}
   },
 };
 
@@ -637,8 +708,11 @@ const CAREER_DEFAULTS = {
   // offline practice → teamPractice only.
   teamGames: 0, teamWins: 0, teamPractice: 0, teamTakedowns: 0,
   bestStreak: 0,                       // best daily-mission streak
+  huntBestWave: 0,                     // highest Bug Hunt Endless wave cleared
   campaignLevels: 0, campaignStars: 0, // derived from levelStars on read (writes are ignored)
 };
+
+export const getTrophies = () => SaveManager.getTrophies();
 
 export const getMatchHistory = () => SaveManager.getMatchHistory();
 export const getAllChampMastery = () => SaveManager.getAllChampMastery();

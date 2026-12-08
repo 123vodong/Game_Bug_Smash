@@ -14,8 +14,14 @@ import {
 } from '../../shared/moba/nav.js';
 import * as R from '../../shared/moba/rules.js';
 import { Mover } from '../game/moba/Mover.js';
+import { Attach } from '../game/moba/Attach.js';
 import { OfflineSim } from '../../src/entities/moba/OfflineSim.js';
+import { StorySim } from '../../src/story2/StorySim.js';
 import f1 from '../../src/story2/floors/f1.js';
+import f2 from '../../src/story2/floors/f2.js';
+import f3 from '../../src/story2/floors/f3.js';
+import f4 from '../../src/story2/floors/f4.js';
+import f5 from '../../src/story2/floors/f5.js';
 
 function ptSegDist2(px, py, x1, y1, x2, y2) {
   const vx = x2 - x1, vy = y2 - y1, l2 = vx * vx + vy * vy;
@@ -337,4 +343,280 @@ for (const cid of corridorWalks) {
   assert.ok(Math.hypot(openEnd.x - server.x, openEnd.y - server.y) < 5, 'Reopened f1 door must restore route into Server Room');
 }
 
-console.log(`nav_passability_smoke: OK (minGap=${minGap.toFixed(1)}px, 50/50 gaps, ${aroundCornerChecks} around-corner checks, concaveSnags=${concaveSnags}/${concaveTotal}, Mover+OfflineSim+Story2 verified)`);
+// ── Test 7: Attach._place wall-clamp safety & order clearing ──
+{
+  const attach = new Attach({});
+  const aide = { id: 'aide', x: 1000, y: 1000, nav: { i: 0 }, order: { type: 'move', x: 1200, y: 1200 }, atkTarget: 'u1' };
+  // Host hugging map border wall
+  const borderHost = { id: 'host1', x: CHAMP_RADIUS + 2, y: CHAMP_RADIUS + 2, faceX: 1, faceY: 0 };
+  attach._place(aide, borderHost, { offset: 80 });
+  assert.equal(isBlocked(aide.x, aide.y, CHAMP_RADIUS), false, 'Attach._place must keep Aide out of map border wall');
+  // Host hugging interior polygon wall edge (w4)
+  const w4 = WALLS[4];
+  const p0 = w4.pts[0], p1 = w4.pts[1];
+  const mx = (p0[0] + p1[0]) * 0.5, my = (p0[1] + p1[1]) * 0.5;
+  const vx = p1[0] - p0[0], vy = p1[1] - p0[1], vl = Math.hypot(vx, vy) || 1;
+  let nx = -vy / vl, ny = vx / vl;
+  if (pointInPoly(mx + nx * 2, my + ny * 2, w4.pts)) { nx = -nx; ny = -ny; }
+  const wallHost = { id: 'host2', x: mx + nx * (CHAMP_RADIUS + 4), y: my + ny * (CHAMP_RADIUS + 4), faceX: nx, faceY: ny };
+  if (!isBlocked(wallHost.x, wallHost.y, CHAMP_RADIUS)) {
+    attach._place(aide, wallHost, { offset: 85 });
+    assert.equal(isBlocked(aide.x, aide.y, CHAMP_RADIUS), false, 'Attach._place must keep Aide out of interior polygon wall');
+  }
+}
+
+// ── Test 8: Dynamic solid barrier tangent-glide & zero-stall recovery (Mover + OfflineSim parity) ──
+{
+  // A 240px-wide barrier centered at (2850, 3150) perpendicular to the NE mid-lane vector (1, -1)/sqrt2
+  const bx1 = 2765, by1 = 3065, bx2 = 2935, by2 = 3235, bHalf = 22 + CHAMP_RADIUS * 0.8;
+  const pushBarrier = (ent) => {
+    const seg = ptSegDist2(ent.x, ent.y, bx1, by1, bx2, by2);
+    const d = Math.sqrt(seg.d2);
+    if (d < bHalf) {
+      let nx = ent.x - seg.qx, ny = ent.y - seg.qy;
+      const l = Math.hypot(nx, ny) || 1;
+      ent.x = seg.qx + (nx / l) * (bHalf + 1);
+      ent.y = seg.qy + (ny / l) * (bHalf + 1);
+    }
+  };
+  // 8a. Server Mover.move()
+  const mover = new Mover();
+  const se = { x: 2680, y: 3320, radius: CHAMP_RADIUS, etype: 'champ', nav: null, navPathAt: 0 };
+  let now = 10000, arrivedS = false, maxStallMsS = 0, anX = se.x, anY = se.y, anAt = now;
+  for (let tick = 0; tick < 120; tick++) {
+    now += 50;
+    mover.beginTick();
+    arrivedS = mover.move(se, 3050, 2950, 350, 50, now);
+    pushBarrier(se);
+    if (Math.hypot(se.x - anX, se.y - anY) > 20) { anX = se.x; anY = se.y; anAt = now; }
+    else maxStallMsS = Math.max(maxStallMsS, now - anAt);
+    if (arrivedS) break;
+  }
+  assert.equal(arrivedS, true, 'Mover must glide around a dynamic solid barrier and arrive at goal');
+  assert.equal(mover.stats.unstick, 0, 'Mover dynamic barrier glide must need 0 unstick hops');
+  assert.ok(maxStallMsS < 1500, `Mover stalled too long against dynamic barrier: ${maxStallMsS}ms`);
+
+  // 8b. OfflineSim._moveAlong()
+  const oe = { champ: 'wire', x: 2680, y: 3320, _nav: null, _navKey: null, _navGoal: null };
+  const goal = { x: 3050, y: 2950 };
+  sim.t = 20000;
+  let arrivedO = false, maxStallMsO = 0;
+  anX = oe.x; anY = oe.y; anAt = sim.t;
+  for (let tick = 0; tick < 120; tick++) {
+    sim.t += 50;
+    arrivedO = sim._moveAlong(oe, goal, 350, 0.05, 'barrier_test');
+    pushBarrier(oe);
+    if (Math.hypot(oe.x - anX, oe.y - anY) > 20) { anX = oe.x; anY = oe.y; anAt = sim.t; }
+    else maxStallMsO = Math.max(maxStallMsO, sim.t - anAt);
+    if (arrivedO) break;
+  }
+  assert.equal(arrivedO, true, 'OfflineSim._moveAlong must glide around a dynamic solid barrier and arrive at goal');
+  assert.ok(maxStallMsO < 1500, `OfflineSim stalled too long against dynamic barrier: ${maxStallMsO}ms`);
+}
+
+// ── Test 9: StorySim kit/trap/object/activeProj ticks & _clearFloor object cleanup ──
+{
+  const f1Nav = createNav({ walls: f1.walls, w: f1.w, h: f1.h });
+  const world = { w: f1.w, h: f1.h, nav: f1Nav, fountain: { blue: f1.spawn, red: f1.spawn }, bushAt: () => '', bushes: [] };
+  const story = new StorySim({ floor: f1, world, champ: 'ops', name: 'NavSmoke', emit: () => {} });
+  story.update(16, story.t + 100);
+  const me = story.state.champions.get(story.localId);
+  story._traps.push({ tid: 't_smoke', owner: me, team: 'blue', x: me.x + 300, y: me.y, r: 50, armedAt: story.t, until: story.t + 40, color: 0xff0000, onHit: () => {} });
+  story._activeProjs.push({ x: me.x, y: me.y, dx: 1, dy: 0, speed: 500, left: 10, endAt: story.t + 500 });
+  story._objs.push({ oid: 'o_smoke', kind: 'pin', owner: story.localId, team: 'blue', x: me.x + 120, y: me.y, r: 30, until: story.t + 50000 });
+  story.update(50, story.t + 100);
+  assert.equal(story._traps.length, 0, 'StorySim.update must tick and expire traps');
+  assert.equal(story._activeProjs.length, 0, 'StorySim.update must step and expire active projectiles');
+  story._clearFloor();
+  assert.equal(story._objs.length, 0, 'StorySim._clearFloor must remove all placed objects');
+}
+
+// ── Test 10: Story Mode 2.0 f2.js (1F Open Office) reachability & dynamic lock-in/red-keycard doors ──
+{
+  assert.equal(f2.id, 'f2', 'f2.id must be f2');
+  assert.equal(f2.rooms.length, 7, 'f2 must declare 7 rooms');
+  assert.equal(f2.exit?.guardRoom, 'warroom', 'f2.exit.guardRoom must be warroom');
+  for (const rm of f2.rooms) {
+    assert.ok(Array.isArray(rm.sign) && rm.sign.length === 3, `f2 room ${rm.id} must define sign:[l1,l2,col]`);
+  }
+  const f2Nav = createNav({ walls: f2.walls, w: f2.w, h: f2.h });
+  const centers = f2.rooms.map((rm) => ({ id: rm.id, x: rm.rect[0] + rm.rect[2] * 0.5, y: rm.rect[1] + rm.rect[3] * 0.5 }));
+  const corridor = centers.find((c) => c.id === 'corridor');
+  const qalab = centers.find((c) => c.id === 'qalab');
+  const warroom = centers.find((c) => c.id === 'warroom');
+  assert.ok(corridor && qalab && warroom, 'f2 must have corridor, qalab, and warroom');
+
+  assert.equal(f2Nav.isBlocked(f2.spawn.x, f2.spawn.y, CHAMP_RADIUS), false, 'f2 spawn must be walkable');
+  assert.equal(f2Nav.isBlocked(f2.breakRoom.x, f2.breakRoom.y, CHAMP_RADIUS), false, 'f2 breakRoom must be walkable');
+  assert.equal(f2Nav.isBlocked(f2.exit.x, f2.exit.y, CHAMP_RADIUS), false, 'f2 exit must be walkable');
+
+  for (const rm of centers) {
+    const p = f2Nav.findPath(corridor.x, corridor.y, rm.x, rm.y, CHAMP_RADIUS);
+    const end = p[p.length - 1];
+    assert.ok(Math.hypot(end.x - rm.x, end.y - rm.y) < 5, `f2 room ${rm.id} unreachable from corridor`);
+  }
+  const pExit = f2Nav.findPath(f2.spawn.x, f2.spawn.y, f2.exit.x, f2.exit.y, CHAMP_RADIUS);
+  const endExit = pExit[pExit.length - 1];
+  assert.ok(Math.hypot(endExit.x - f2.exit.x, endExit.y - f2.exit.y) < 5, 'f2 exit must be reachable from spawn when doors open');
+
+  const dQa = f2.doors.find((d) => d.id === 'd_qalab' && d.kind === 'lockin');
+  const dWar = f2.doors.find((d) => d.id === 'd_warroom' && d.kind === 'keycard' && d.key === 'red');
+  assert.ok(dQa && dWar, 'f2 must define lockin d_qalab and red keycard d_warroom');
+
+  // QA Lab lock-in seal & reopen
+  f2Nav.setDynamic(dQa.id, { kind: 'seg', x1: dQa.x1, y1: dQa.y1, x2: dQa.x2, y2: dQa.y2, w: 60 });
+  const qaClosed = f2Nav.findPath(corridor.x, corridor.y, qalab.x, qalab.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(qaClosed[qaClosed.length - 1].x - qalab.x, qaClosed[qaClosed.length - 1].y - qalab.y) > 200, 'Closed d_qalab must block route into QA Lab');
+  f2Nav.setDynamic(dQa.id, null);
+  const qaOpen = f2Nav.findPath(corridor.x, corridor.y, qalab.x, qalab.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(qaOpen[qaOpen.length - 1].x - qalab.x, qaOpen[qaOpen.length - 1].y - qalab.y) < 5, 'Reopened d_qalab must restore route into QA Lab');
+
+  // War Room red keycard seal & reopen
+  f2Nav.setDynamic(dWar.id, { kind: 'seg', x1: dWar.x1, y1: dWar.y1, x2: dWar.x2, y2: dWar.y2, w: 60 });
+  const warClosed = f2Nav.findPath(corridor.x, corridor.y, warroom.x, warroom.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(warClosed[warClosed.length - 1].x - warroom.x, warClosed[warClosed.length - 1].y - warroom.y) > 200, 'Locked d_warroom must block route into War Room');
+  f2Nav.setDynamic(dWar.id, null);
+  const warOpen = f2Nav.findPath(corridor.x, corridor.y, f2.exit.x, f2.exit.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(warOpen[warOpen.length - 1].x - f2.exit.x, warOpen[warOpen.length - 1].y - f2.exit.y) < 5, 'Unlocked d_warroom must restore route to Floor 2 exit');
+}
+
+// ── Test 11: Story Mode 2.0 f3.js (2F Meeting Room Maze / CI-CD Pipeline Deck) reachability & doors ──
+{
+  assert.equal(f3.id, 'f3', 'f3.id must be f3');
+  assert.equal(f3.rooms.length, 7, 'f3 must declare 7 rooms');
+  assert.equal(f3.exit?.guardRoom, 'pipeline', 'f3.exit.guardRoom must be pipeline');
+  for (const rm of f3.rooms) {
+    assert.ok(Array.isArray(rm.sign) && rm.sign.length === 3, `f3 room ${rm.id} must define sign:[l1,l2,col]`);
+  }
+  const f3Nav = createNav({ walls: f3.walls, w: f3.w, h: f3.h });
+  const centers = f3.rooms.map((rm) => ({ id: rm.id, x: rm.rect[0] + rm.rect[2] * 0.5, y: rm.rect[1] + rm.rect[3] * 0.5 }));
+  const corridor = centers.find((c) => c.id === 'cicorridor');
+  const staging = centers.find((c) => c.id === 'staging');
+  const pipeline = centers.find((c) => c.id === 'pipeline');
+  assert.ok(corridor && staging && pipeline, 'f3 must have cicorridor, staging, and pipeline');
+
+  assert.equal(f3Nav.isBlocked(f3.spawn.x, f3.spawn.y, CHAMP_RADIUS), false, 'f3 spawn must be walkable');
+  assert.equal(f3Nav.isBlocked(f3.breakRoom.x, f3.breakRoom.y, CHAMP_RADIUS), false, 'f3 breakRoom must be walkable');
+  assert.equal(f3Nav.isBlocked(f3.exit.x, f3.exit.y, CHAMP_RADIUS), false, 'f3 exit must be walkable');
+
+  for (const rm of centers) {
+    const p = f3Nav.findPath(corridor.x, corridor.y, rm.x, rm.y, CHAMP_RADIUS);
+    const end = p[p.length - 1];
+    assert.ok(Math.hypot(end.x - rm.x, end.y - rm.y) < 5, `f3 room ${rm.id} unreachable from cicorridor`);
+  }
+  const pExit = f3Nav.findPath(f3.spawn.x, f3.spawn.y, f3.exit.x, f3.exit.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(pExit[pExit.length - 1].x - f3.exit.x, pExit[pExit.length - 1].y - f3.exit.y) < 5, 'f3 exit must be reachable from spawn when doors open');
+
+  const dStg = f3.doors.find((d) => d.id === 'd_staging' && d.kind === 'lockin');
+  const dPipe = f3.doors.find((d) => d.id === 'd_pipeline' && d.kind === 'keycard' && d.key === 'gold');
+  assert.ok(dStg && dPipe, 'f3 must define lockin d_staging and gold keycard d_pipeline');
+
+  f3Nav.setDynamic(dStg.id, { kind: 'seg', x1: dStg.x1, y1: dStg.y1, x2: dStg.x2, y2: dStg.y2, w: 60 });
+  const stgClosed = f3Nav.findPath(corridor.x, corridor.y, staging.x, staging.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(stgClosed[stgClosed.length - 1].x - staging.x, stgClosed[stgClosed.length - 1].y - staging.y) > 200, 'Closed d_staging must block route into Staging Sandbox');
+  f3Nav.setDynamic(dStg.id, null);
+  const stgOpen = f3Nav.findPath(corridor.x, corridor.y, staging.x, staging.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(stgOpen[stgOpen.length - 1].x - staging.x, stgOpen[stgOpen.length - 1].y - staging.y) < 5, 'Reopened d_staging must restore route into Staging Sandbox');
+
+  f3Nav.setDynamic(dPipe.id, { kind: 'seg', x1: dPipe.x1, y1: dPipe.y1, x2: dPipe.x2, y2: dPipe.y2, w: 60 });
+  const pipeClosed = f3Nav.findPath(corridor.x, corridor.y, pipeline.x, pipeline.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(pipeClosed[pipeClosed.length - 1].x - pipeline.x, pipeClosed[pipeClosed.length - 1].y - pipeline.y) > 200, 'Locked d_pipeline must block route into Production Pipeline Deck');
+  f3Nav.setDynamic(dPipe.id, null);
+  const pipeOpen = f3Nav.findPath(corridor.x, corridor.y, f3.exit.x, f3.exit.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(pipeOpen[pipeOpen.length - 1].x - f3.exit.x, pipeOpen[pipeOpen.length - 1].y - f3.exit.y) < 5, 'Unlocked d_pipeline must restore route to Floor 3 exit');
+}
+
+// ── Test 12: Story Mode 2.0 f4.js (3F QA Lab / Zero-Day Audit Vault) reachability & doors ──
+{
+  assert.equal(f4.id, 'f4', 'f4.id must be f4');
+  assert.equal(f4.rooms.length, 7, 'f4 must declare 7 rooms');
+  assert.equal(f4.exit?.guardRoom, 'auditvault', 'f4.exit.guardRoom must be auditvault');
+  for (const rm of f4.rooms) {
+    assert.ok(Array.isArray(rm.sign) && rm.sign.length === 3, `f4 room ${rm.id} must define sign:[l1,l2,col]`);
+  }
+  const f4Nav = createNav({ walls: f4.walls, w: f4.w, h: f4.h });
+  const centers = f4.rooms.map((rm) => ({ id: rm.id, x: rm.rect[0] + rm.rect[2] * 0.5, y: rm.rect[1] + rm.rect[3] * 0.5 }));
+  const corridor = centers.find((c) => c.id === 'stresshall');
+  const quarantine = centers.find((c) => c.id === 'quarantine');
+  const auditvault = centers.find((c) => c.id === 'auditvault');
+  assert.ok(corridor && quarantine && auditvault, 'f4 must have stresshall, quarantine, and auditvault');
+
+  assert.equal(f4Nav.isBlocked(f4.spawn.x, f4.spawn.y, CHAMP_RADIUS), false, 'f4 spawn must be walkable');
+  assert.equal(f4Nav.isBlocked(f4.breakRoom.x, f4.breakRoom.y, CHAMP_RADIUS), false, 'f4 breakRoom must be walkable');
+  assert.equal(f4Nav.isBlocked(f4.exit.x, f4.exit.y, CHAMP_RADIUS), false, 'f4 exit must be walkable');
+
+  for (const rm of centers) {
+    const p = f4Nav.findPath(corridor.x, corridor.y, rm.x, rm.y, CHAMP_RADIUS);
+    const end = p[p.length - 1];
+    assert.ok(Math.hypot(end.x - rm.x, end.y - rm.y) < 5, `f4 room ${rm.id} unreachable from stresshall`);
+  }
+  const pExit = f4Nav.findPath(f4.spawn.x, f4.spawn.y, f4.exit.x, f4.exit.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(pExit[pExit.length - 1].x - f4.exit.x, pExit[pExit.length - 1].y - f4.exit.y) < 5, 'f4 exit must be reachable from spawn when doors open');
+
+  const dQuar = f4.doors.find((d) => d.id === 'd_quarantine' && d.kind === 'lockin');
+  const dVault = f4.doors.find((d) => d.id === 'd_auditvault' && d.kind === 'keycard' && d.key === 'purple');
+  assert.ok(dQuar && dVault, 'f4 must define lockin d_quarantine and purple keycard d_auditvault');
+
+  f4Nav.setDynamic(dQuar.id, { kind: 'seg', x1: dQuar.x1, y1: dQuar.y1, x2: dQuar.x2, y2: dQuar.y2, w: 60 });
+  const quarClosed = f4Nav.findPath(corridor.x, corridor.y, quarantine.x, quarantine.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(quarClosed[quarClosed.length - 1].x - quarantine.x, quarClosed[quarClosed.length - 1].y - quarantine.y) > 200, 'Closed d_quarantine must block route into Quarantine Vault');
+  f4Nav.setDynamic(dQuar.id, null);
+  const quarOpen = f4Nav.findPath(corridor.x, corridor.y, quarantine.x, quarantine.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(quarOpen[quarOpen.length - 1].x - quarantine.x, quarOpen[quarOpen.length - 1].y - quarantine.y) < 5, 'Reopened d_quarantine must restore route into Quarantine Vault');
+
+  f4Nav.setDynamic(dVault.id, { kind: 'seg', x1: dVault.x1, y1: dVault.y1, x2: dVault.x2, y2: dVault.y2, w: 60 });
+  const vaultClosed = f4Nav.findPath(corridor.x, corridor.y, auditvault.x, auditvault.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(vaultClosed[vaultClosed.length - 1].x - auditvault.x, vaultClosed[vaultClosed.length - 1].y - auditvault.y) > 200, 'Locked d_auditvault must block route into Audit Vault');
+  f4Nav.setDynamic(dVault.id, null);
+  const vaultOpen = f4Nav.findPath(corridor.x, corridor.y, f4.exit.x, f4.exit.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(vaultOpen[vaultOpen.length - 1].x - f4.exit.x, vaultOpen[vaultOpen.length - 1].y - f4.exit.y) < 5, 'Unlocked d_auditvault must restore route to Floor 4 exit');
+}
+
+// ── Test 13: Story Mode 2.0 f5.js (Rooftop Data Center — GRAND FINALE) reachability & doors ──
+{
+  assert.equal(f5.id, 'f5', 'f5.id must be f5');
+  assert.equal(f5.finale, true, 'f5.finale must be true');
+  assert.equal(f5.rooms.length, 7, 'f5 must declare 7 rooms');
+  assert.equal(f5.exit?.guardRoom, 'prodcore', 'f5.exit.guardRoom must be prodcore');
+  for (const rm of f5.rooms) {
+    assert.ok(Array.isArray(rm.sign) && rm.sign.length === 3, `f5 room ${rm.id} must define sign:[l1,l2,col]`);
+  }
+  const f5Nav = createNav({ walls: f5.walls, w: f5.w, h: f5.h });
+  const centers = f5.rooms.map((rm) => ({ id: rm.id, x: rm.rect[0] + rm.rect[2] * 0.5, y: rm.rect[1] + rm.rect[3] * 0.5 }));
+  const corridor = centers.find((c) => c.id === 'backbone');
+  const cluster = centers.find((c) => c.id === 'cluster');
+  const prodcore = centers.find((c) => c.id === 'prodcore');
+  assert.ok(corridor && cluster && prodcore, 'f5 must have backbone, cluster, and prodcore');
+
+  assert.equal(f5Nav.isBlocked(f5.spawn.x, f5.spawn.y, CHAMP_RADIUS), false, 'f5 spawn must be walkable');
+  assert.equal(f5Nav.isBlocked(f5.breakRoom.x, f5.breakRoom.y, CHAMP_RADIUS), false, 'f5 breakRoom must be walkable');
+  assert.equal(f5Nav.isBlocked(f5.exit.x, f5.exit.y, CHAMP_RADIUS), false, 'f5 exit must be walkable');
+
+  for (const rm of centers) {
+    const p = f5Nav.findPath(corridor.x, corridor.y, rm.x, rm.y, CHAMP_RADIUS);
+    const end = p[p.length - 1];
+    assert.ok(Math.hypot(end.x - rm.x, end.y - rm.y) < 5, `f5 room ${rm.id} unreachable from backbone`);
+  }
+  const pExit = f5Nav.findPath(f5.spawn.x, f5.spawn.y, f5.exit.x, f5.exit.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(pExit[pExit.length - 1].x - f5.exit.x, pExit[pExit.length - 1].y - f5.exit.y) < 5, 'f5 exit must be reachable from spawn when doors open');
+
+  const dCluster = f5.doors.find((d) => d.id === 'd_cluster' && d.kind === 'lockin');
+  const dProd = f5.doors.find((d) => d.id === 'd_prodcore' && d.kind === 'keycard' && d.key === 'cyan');
+  assert.ok(dCluster && dProd, 'f5 must define lockin d_cluster and cyan keycard d_prodcore');
+
+  f5Nav.setDynamic(dCluster.id, { kind: 'seg', x1: dCluster.x1, y1: dCluster.y1, x2: dCluster.x2, y2: dCluster.y2, w: 60 });
+  const clClosed = f5Nav.findPath(corridor.x, corridor.y, cluster.x, cluster.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(clClosed[clClosed.length - 1].x - cluster.x, clClosed[clClosed.length - 1].y - cluster.y) > 200, 'Closed d_cluster must block route into Cluster Core');
+  f5Nav.setDynamic(dCluster.id, null);
+  const clOpen = f5Nav.findPath(corridor.x, corridor.y, cluster.x, cluster.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(clOpen[clOpen.length - 1].x - cluster.x, clOpen[clOpen.length - 1].y - cluster.y) < 5, 'Reopened d_cluster must restore route into Cluster Core');
+
+  f5Nav.setDynamic(dProd.id, { kind: 'seg', x1: dProd.x1, y1: dProd.y1, x2: dProd.x2, y2: dProd.y2, w: 60 });
+  const prodClosed = f5Nav.findPath(corridor.x, corridor.y, prodcore.x, prodcore.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(prodClosed[prodClosed.length - 1].x - prodcore.x, prodClosed[prodClosed.length - 1].y - prodcore.y) > 200, 'Locked d_prodcore must block route into Production Mainframe');
+  f5Nav.setDynamic(dProd.id, null);
+  const prodOpen = f5Nav.findPath(corridor.x, corridor.y, f5.exit.x, f5.exit.y, CHAMP_RADIUS);
+  assert.ok(Math.hypot(prodOpen[prodOpen.length - 1].x - f5.exit.x, prodOpen[prodOpen.length - 1].y - f5.exit.y) < 5, 'Unlocked d_prodcore must restore route to Floor 5 finale exit');
+}
+
+console.log(`nav_passability_smoke: OK (minGap=${minGap.toFixed(1)}px, 50/50 gaps, ${aroundCornerChecks} around-corner checks, concaveSnags=${concaveSnags}/${concaveTotal}, Mover+OfflineSim+Attach+Barrier+Story2(F1+F2+F3+F4+F5) verified)`);

@@ -4,8 +4,8 @@
 //
 //   import { Progress } from '../core/Progress.js';
 //   const { missions, hats } = Progress.add('teamGames', 1, { daily: 'teamGames' });
-//   for (const m of missions) toast(`✅ Daily mission complete: ${m.text}`);
-//   for (const h of hats)     toast(`🎉 New hat unlocked: ${h.emoji} ${h.name}`);
+//   for (const m of missions) toast(`[OK] Daily mission complete: ${m.text}`);
+//   for (const h of hats)     toast(`[NEW] Hat unlocked: ${h.name}`);
 //
 // `daily` is the mission METRIC to feed (see src/data/missions.js), or `true` for "same name
 // as the career key". Omit it to touch only the career. Pass careerKey = null to feed only a
@@ -51,8 +51,8 @@ export const Progress = {
 
   /**
    * A campaign level was cleared with `stars` (1..3). Saves the best stars, feeds the daily
-   * metrics campaignLevels (+1) and campaignStars3 (+1 on a 3★ clear), and the derived career
-   * stats campaignLevels / campaignStars (→ 🧹 Backlog Zero).
+   * metrics campaignLevels (+1) and campaignStars3 (+1 on a 3-star clear), and the derived career
+   * stats campaignLevels / campaignStars (-> Backlog Zero).
    * Returns { prev, best, improved, missions, hats } — improved = "NEW BEST!".
    */
   campaignClear(levelId, stars) {

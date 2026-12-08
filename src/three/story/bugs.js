@@ -20,21 +20,36 @@ const STEEL = 0x8b98ae;
 const COPPER = 0xb87344;
 const TINT = 0xdddddd;
 
-const BOSS_LOOKS = new Set(['boss_pm', 'boss_legacy', 'boss_deadline']);
+const BOSS_LOOKS = new Set(['boss_pm', 'boss_legacy', 'boss_deadline', 'boss_architect', 'boss_ci', 'boss_zero_day', 'boss_deadline_prime']);
 const BOSS_ACCENT = {
   boss_pm: 0xb084ff,
   boss_legacy: 0xff9800,
   boss_deadline: 0xff3b3b,
+  boss_architect: 0x00d9ff,
+  boss_ci: 0xff5252,
+  boss_zero_day: 0xc084fc,
+  boss_deadline_prime: 0xff2942,
 };
 const BOSS_P2_TINT = {
   boss_pm: 0xe6d4ff,
   boss_legacy: 0xffe0b2,
   boss_deadline: 0xffc6c6,
+  boss_architect: 0xaef6ff,
+  boss_ci: 0xffe69c,
+  boss_zero_day: 0xf5c2ff,
+  boss_deadline_prime: 0xffcf99,
+};
+const BOSS_P3_TINT = {
+  boss_deadline_prime: 0xaefcf0,
 };
 const PICKUP_COLOR = {
   coffee: 0xe6a45c,
   gold: 0xffd23f,
   keycard: 0x39c2ff,
+  keycard_red: 0xff3b5c,
+  keycard_gold: 0xffd23f,
+  keycard_purple: 0xc084fc,
+  keycard_cyan: 0x00f5d4,
   note: 0xfff27a,
 };
 
@@ -97,10 +112,38 @@ function geos() {
     sp(0.035, 0.18, 0.06, 0.1, 0x6bd24a), sp(0.03, -0.2, 0.05, -0.12, 0x6bd24a),
   ]);
 
-  // Heisenbug: violet bug with a floating "?"
+  // Memory Leak (bug_memory): bloated leaking heap chassis with stacked DDR RAM modules & overflowing golden-lime blocks
+  const memory = bakeAO(merge([
+    ell(0.28, 1.12, 0.78, 1.18, 0, 0.22, 0, 0x3db854),
+    ell(0.18, 1.0, 0.85, 0.95, 0.14, 0.22, 0.16, 0x5be36c),
+    ell(0.16, 1.0, 0.85, 0.95, -0.14, 0.20, -0.14, 0x2c9442),
+    // Glowing corrupted heap blocks erupting out of the slime back
+    chamferBox(0.18, 0.16, 0.16, 0.0, 0.42, 0.02, 0x9bff5e, 0.02, 0, 0.75),
+    chamferBox(0.13, 0.12, 0.13, -0.15, 0.36, 0.12, 0xffd23f, 0.02, 0, -1.1, 0, 1.2),
+    chamferBox(0.12, 0.14, 0.12, 0.16, 0.38, -0.10, 0x45ff98, 0.02, 0, -1.2, 0, 2.8),
+    // Twin DDR RAM DIMM sticks jammed diagonally across its back with gold connector pins
+    paint(new THREE.BoxGeometry(0.42, 0.11, 0.035).rotateZ(0.24).translate(-0.04, 0.56, -0.06), 0x165e28),
+    paint(new THREE.BoxGeometry(0.38, 0.022, 0.040).rotateZ(0.24).translate(-0.04, 0.505, -0.06), 0xffd23f, 0, 0.9),
+    paint(new THREE.BoxGeometry(0.34, 0.09, 0.032).rotateY(0.55).rotateZ(-0.22).translate(0.08, 0.50, 0.08), 0x1a6f30),
+    // Wide unblinking OOM eyes + leaking droplets around skirt
+    sp(0.048, 0.09, 0.27, 0.30, 0xffffff, 0, 0.9),
+    sp(0.048, -0.09, 0.27, 0.30, 0xffffff, 0, 0.9),
+    sp(0.022, 0.09, 0.27, 0.34, INK),
+    sp(0.022, -0.09, 0.27, 0.34, INK),
+    sp(0.045, 0.26, 0.06, 0.14, 0x80ff66, 0, 0.6),
+    sp(0.040, -0.25, 0.05, -0.16, 0x80ff66, 0, 0.6),
+    sp(0.036, 0.05, 0.05, -0.28, 0xffd23f, 0, 0.8),
+  ]), 0, 0.68, 0.62);
+
+  // Heisenbug: quantum-shimmering violet bug with 14 Hz stepped phase-jitter fins & quantized "?" hologram
   const heis = merge([
-    ell(0.2, 1, 0.75, 1.25, 0, 0.22, 0, 0xa07bff), ell(0.09, 1, 0.8, 0.9, 0, 0.2, 0.3, 0x7a55e0), sp(0.04, 0.06, 0.27, 0.37, 0xffffff, 0, 1.2), sp(0.04, -0.06, 0.27, 0.37, 0xffffff, 0, 1.2),
-    paint(new THREE.TorusGeometry(0.06, 0.018, 6, 10, Math.PI * 1.5).translate(0, 0.62, 0), 0xffe9ff, 0, 1.4), sp(0.02, 0, 0.5, 0, 0xffe9ff, 0, 1.4),
+    ell(0.2, 1, 0.75, 1.25, 0, 0.22, 0, 0x9b72ff), ell(0.09, 1, 0.8, 0.9, 0, 0.2, 0.3, 0x734ce0),
+    sp(0.042, 0.06, 0.27, 0.37, 0xffffff, 0, 1.35), sp(0.042, -0.06, 0.27, 0.37, 0xffffff, 0, 1.35),
+    // Stepped 14 Hz quantum glitch shards (|sway| > 1.8) + 12 Hz quantized flicker (phase >= 10)
+    bx(0.08, 0.06, 0.22, 0.22, 0.30, -0.02, 0x22e8ff, 2.45, -1.35, 0, 11.5),
+    bx(0.08, 0.06, 0.22, -0.22, 0.30, 0.04, 0xe879f9, -2.45, -1.35, 0, 13.0),
+    paint(new THREE.TorusGeometry(0.065, 0.019, 6, 10, Math.PI * 1.5).translate(0, 0.64, 0), 0xffe9ff, 2.35, -1.5, 0, 12.0),
+    sp(0.024, 0, 0.51, 0, 0x22e8ff, 2.35, -1.5, 0, 12.0),
     ...legs6(0.14, 0.12, 0.28, 0x2a1d5a, 0.013),
   ]);
 
@@ -286,6 +329,321 @@ function geos() {
     oct(0.068, 0.85, 1.5, 0.85, -0.68, 1.22, 0, 0xff3b3b, 0, 1.75, -2.3),
   ]), 0, 1.48, 0.52);
 
+  // ---------------------------------------------------------------------------
+  // Boss 4: boss_architect — THE ARCHITECT (Microservices Overlord, Floor 2)
+  // Towering brushed-titanium server-core obelisk with cyan fiber-optic conduits,
+  // crystalline container heart, drafting-compass crown, and 6 orbiting color-coded
+  // microservice cubes (Auth, DB, Queue, Cache, Gateway, Mesh).
+  // ---------------------------------------------------------------------------
+  const microCubes = [];
+  const svcCols = [0x00e5ff, 0xffd23f, 0xb084ff, 0x50e88a, 0xff6b6b, 0x7ef6ff];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const outer = i % 2 === 0;
+    const rad = outer ? 0.72 : 0.52;
+    const cy = outer ? 0.92 : 1.24;
+    const spin = outer ? -2.1 : -3.1;
+    const cx = Math.cos(a) * rad;
+    const cz = Math.sin(a) * rad;
+    microCubes.push(
+      chamferBox(0.17, 0.17, 0.17, cx, cy, cz, 0x162235, 0.025, 0, 0.25, spin),
+      bx(0.185, 0.032, 0.185, cx, cy + 0.04, cz, svcCols[i], 0, 1.65, spin),
+      bx(0.04, 0.185, 0.04, cx, cy, cz, svcCols[i], 0, 1.2, spin),
+    );
+  }
+  const boss_architect = bakeAO(merge([
+    // Tiered octagonal server-rack hover plinth + electric cyan underglow
+    cyl(0.46, 0.54, 0.14, 0, 0.10, 0, 0x121b2b, 8),
+    torus(0.49, 0.026, 0, 0.17, 0, 0x00d9ff, 6, 20, Math.PI / 2, 0, 0, 0, 1.4),
+    // Twin monolithic server-blade pylons framing the hollow crystalline core
+    chamferBox(0.24, 1.12, 0.34, -0.26, 0.76, 0, 0x1c273b, 0.04),
+    chamferBox(0.24, 1.12, 0.34, 0.26, 0.76, 0, 0x1c273b, 0.04),
+    // Vertical glowing cyan fiber-optic bus traces on all 4 pylon corners
+    bx(0.036, 1.04, 0.036, -0.37, 0.76, 0.15, 0x00e5ff, 0, 1.45),
+    bx(0.036, 1.04, 0.036, 0.37, 0.76, 0.15, 0x00e5ff, 0, 1.45),
+    bx(0.036, 1.04, 0.036, -0.37, 0.76, -0.15, 0x00b4d8, 0, 1.15),
+    bx(0.036, 1.04, 0.036, 0.37, 0.76, -0.15, 0x00b4d8, 0, 1.15),
+    // Horizontal server rack LED status slits along both pylons
+    ...[0.42, 0.62, 0.82, 1.02].map((ly, idx) => merge([
+      bx(0.14, 0.024, 0.04, -0.26, ly, 0.17, idx % 2 === 0 ? 0x00e5ff : 0xffd23f, 0, -1.4, 0, idx * 1.4),
+      bx(0.14, 0.024, 0.04, 0.26, ly, 0.17, idx % 2 === 0 ? 0x50e88a : 0x00e5ff, 0, -1.4, 0, idx * 1.4 + 0.8),
+    ])),
+    // Floating crystalline Container Orchestrator core heart spinning between pylons
+    oct(0.21, 0.92, 1.38, 0.92, 0, 0.76, 0, 0x22e8ff, 0, 1.85, -1.6),
+    torus(0.26, 0.022, 0, 0.76, 0, 0x7ef6ff, 6, 18, Math.PI / 2, 0, 0, 0, 1.5, -2.5),
+    // Armored Architect drafting-compass crown & forward cyan scanner visor
+    chamferBox(0.76, 0.18, 0.38, 0, 1.38, 0, 0x23324a, 0.04),
+    bx(0.54, 0.065, 0.06, 0, 1.38, 0.19, 0x00f0ff, 0, 1.75),
+    cone(0.26, 0.34, 0, 1.64, 0, 0x1a263a, 4, 0, Math.PI / 4, 0),
+    oct(0.095, 0.9, 1.5, 0.9, 0, 1.86, 0, 0x5ef8ff, 0, 1.9, -2.8),
+    // Orbital dependency rings + 6 orbiting microservice cubes
+    torus(0.72, 0.018, 0, 0.92, 0, 0x00d9ff, 6, 24, Math.PI / 2, 0, 0, 0, 1.15, -2.1),
+    torus(0.52, 0.015, 0, 1.24, 0, 0xb084ff, 6, 20, Math.PI / 2, 0, 0, 0, 1.1, -3.1),
+    ...microCubes,
+  ]), 0, 1.92, 0.54);
+
+  // Dedicated Phase 2 Overdrive satellite ring for boss_architect (flares electric cyan & spins rapidly)
+  const p2Nodes = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const rad = 0.96;
+    const cx = Math.cos(a) * rad;
+    const cz = Math.sin(a) * rad;
+    p2Nodes.push(
+      chamferBox(0.14, 0.14, 0.14, cx, 1.06 + (i % 2 ? 0.16 : -0.14), cz, 0x00f0ff, 0.02, 0, 1.9),
+      oct(0.08, 1.0, 1.4, 1.0, cx, 1.06 + (i % 2 ? 0.30 : -0.28), cz, 0xffffff, 0, 2.0),
+    );
+  }
+  const architect_p2 = merge([
+    torus(0.96, 0.024, 0, 1.06, 0, 0x22e8ff, 6, 28, Math.PI / 2, 0.18, 0, 0, 1.85),
+    torus(0.84, 0.018, 0, 0.62, 0, 0x7ef6ff, 6, 24, Math.PI / 2, -0.16, 0, 0, 1.6),
+    ...p2Nodes,
+  ]);
+
+  // ---------------------------------------------------------------------------
+  // Boss 5: boss_ci — THE BROKEN PIPELINE (CI/CD Overload, Floor 3)
+  // Heavy industrial CI gantry chassis, spinning build turbine ring, crimson
+  // EXIT 1 visor, and 3 upper build-stage nodes (BUILD / TEST / DEPLOY).
+  // ---------------------------------------------------------------------------
+  const turbineBlades = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const tx = Math.cos(a) * 0.58;
+    const tz = Math.sin(a) * 0.58;
+    turbineBlades.push(
+      paint(
+        new THREE.BoxGeometry(0.22, 0.07, 0.08).rotateY(-a + 0.35).translate(tx, 0.68, tz),
+        i % 2 === 0 ? 0xff5252 : 0xd97706,
+        0,
+        1.45,
+        -2.6,
+      ),
+    );
+  }
+  const stageNodes = [-0.36, 0, 0.36].map((nx, idx) => merge([
+    chamferBox(0.20, 0.22, 0.20, nx, 1.48, 0, 0x222938, 0.03),
+    bx(0.14, 0.10, 0.22, nx, 1.48, 0, 0x101522),
+    oct(0.068, 1.0, 1.25, 1.0, nx, 1.72, 0, 0xff3b3b, 0, -1.75, -1.8, idx * 1.9),
+    bx(0.12, 0.03, 0.23, nx, 1.48, 0, 0xff5252, 0, -1.6, 0, idx * 1.5),
+  ]));
+  const boss_ci = bakeAO(merge([
+    // Industrial gantry base skids + yellow-black safety bumpers
+    chamferBox(0.98, 0.16, 0.56, 0, 0.08, 0, 0x1c212c, 0.04),
+    bx(0.94, 0.05, 0.58, 0, 0.14, 0, 0xf59e0b),
+    bx(0.86, 0.052, 0.59, 0, 0.14, 0, 0x141720),
+    // Twin vertical industrial gantry pillars + cross manifold
+    chamferBox(0.22, 1.12, 0.34, -0.34, 0.72, 0, 0x2a3140, 0.04),
+    chamferBox(0.22, 1.12, 0.34, 0.34, 0.72, 0, 0x2a3140, 0.04),
+    chamferBox(0.96, 0.22, 0.42, 0, 1.28, 0, 0x333c4e, 0.04),
+    // Central boiler core + vertical crimson exhaust pipes
+    cyl(0.24, 0.26, 0.84, 0, 0.68, 0, 0x181e2a, 12),
+    cyl(0.065, 0.065, 0.96, -0.48, 0.70, -0.10, 0x991b1b, 8),
+    cyl(0.065, 0.065, 0.96, 0.48, 0.70, -0.10, 0x991b1b, 8),
+    // Glowing crimson EXIT 1 visor across upper gantry front
+    bx(0.56, 0.14, 0.06, 0, 1.28, 0.21, 0x0c0e14),
+    bx(0.46, 0.06, 0.05, 0, 1.28, 0.23, 0xff3b3b, 0, 1.75),
+    // Spinning CI Build Turbine Ring + 6 radial blades
+    torus(0.56, 0.045, 0, 0.68, 0, 0x475569, 8, 22, Math.PI / 2, 0, 0, 0, 0.2, -2.6),
+    torus(0.62, 0.022, 0, 0.68, 0, 0xff5252, 6, 22, Math.PI / 2, 0, 0, 0, 1.5, -2.6),
+    ...turbineBlades,
+    // 3 Build-Stage Status Nodes (BUILD / TEST / DEPLOY) along gantry crown
+    ...stageNodes,
+  ]), 0, 1.84, 0.54);
+
+  // Dedicated Phase 2 Overdrive ring for boss_ci (flips crimson -> blazing electric gold DEPLOY ROLLBACK)
+  const ciP2Nodes = [];
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2;
+    const cx = Math.cos(a) * 0.88;
+    const cz = Math.sin(a) * 0.88;
+    ciP2Nodes.push(
+      chamferBox(0.18, 0.18, 0.18, cx, 1.52, cz, 0xffd23f, 0.03, 0, 1.95),
+      oct(0.11, 1.0, 1.5, 1.0, cx, 1.74, cz, 0xfff5b8, 0, 2.0),
+    );
+  }
+  const ci_p2 = merge([
+    torus(0.88, 0.028, 0, 0.72, 0, 0xffd23f, 6, 28, Math.PI / 2, 0.12, 0, 0, 1.85),
+    torus(0.88, 0.022, 0, 1.52, 0, 0xffe885, 6, 26, Math.PI / 2, -0.10, 0, 0, 1.8),
+    ...ciP2Nodes,
+  ]);
+
+  // ---------------------------------------------------------------------------
+  // Boss 6: boss_zero_day — ZERO-DAY AUDITOR (SecOps Breach, Floor 4)
+  // Obsidian-violet security monolith, rotating hex-ring halo, twin floating
+  // exploit laser emitter pods, CVE ledger slits, and padlock crown crest.
+  // ---------------------------------------------------------------------------
+  const zdHexNodes = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const nx = Math.cos(a) * 0.70;
+    const nz = Math.sin(a) * 0.70;
+    const col = i % 2 === 0 ? 0xc084fc : 0x39e8ff;
+    zdHexNodes.push(
+      chamferBox(0.12, 0.12, 0.12, nx, 1.18, nz, 0x18112b, 0.02, 0, 0.35, -2.4),
+      oct(0.068, 1.0, 1.35, 1.0, nx, 1.30, nz, col, 0, 1.75, -2.4),
+    );
+  }
+  const zdEmitters = [-0.56, 0.56].map((ex) => merge([
+    chamferBox(0.20, 0.30, 0.36, ex, 0.84, 0.02, 0x1e1536, 0.03),
+    bx(0.22, 0.04, 0.34, ex, 0.94, 0.02, 0xc084fc, 0, 1.25),
+    cyl(0.052, 0.065, 0.32, ex, 0.84, 0.24, STEEL, 8, Math.PI / 2, 0, 0),
+    oct(0.078, 0.9, 1.35, 0.9, ex, 0.84, 0.42, 0xe879f9, 0, 1.85),
+    limb(ex > 0 ? 0.32 : -0.32, 0.88, 0, ex, 0.88, 0, 0.032, 0x39e8ff, 0, 1.1),
+  ]));
+  const boss_zero_day = bakeAO(merge([
+    // Floating octagonal obsidian-violet security hover plinth + neon violet halo
+    cyl(0.44, 0.54, 0.14, 0, 0.10, 0, 0x120d1f, 8),
+    torus(0.49, 0.026, 0, 0.18, 0, 0xc084fc, 6, 6, Math.PI / 2, 0, 0, 0, 1.5),
+    // Stepped obsidian-violet monolith chassis
+    chamferBox(0.64, 1.04, 0.38, 0, 0.72, 0, 0x171228, 0.06),
+    chamferBox(0.76, 0.24, 0.44, 0, 1.24, 0, 0x24193d, 0.05),
+    // Vertical glowing violet & cyan firewall traces along monolith corners
+    bx(0.038, 0.98, 0.038, -0.31, 0.72, 0.18, 0xc084fc, 0, 1.55),
+    bx(0.038, 0.98, 0.038, 0.31, 0.72, 0.18, 0xc084fc, 0, 1.55),
+    bx(0.034, 0.98, 0.034, -0.31, 0.72, -0.18, 0x39e8ff, 0, 1.2),
+    bx(0.034, 0.98, 0.034, 0.31, 0.72, -0.18, 0x39e8ff, 0, 1.2),
+    // Blinking CVE audit ledger slits on chest faceplate
+    ...[0.42, 0.58, 0.74, 0.90].map((ly, idx) =>
+      bx(0.36, 0.026, 0.045, 0, ly, 0.20, idx % 2 === 0 ? 0xe879f9 : 0x39e8ff, 0, -1.5, 0, idx * 1.6)),
+    // Recessed black-box security scanner visor + piercing electric magenta slit
+    bx(0.56, 0.14, 0.06, 0, 1.24, 0.22, 0x0b0814),
+    bx(0.46, 0.055, 0.05, 0, 1.24, 0.245, 0xe879f9, 0, 1.85),
+    sp(0.045, 0, 1.24, 0.26, 0x39e8ff, 0, 1.9),
+    // SecOps 0x00 Padlock Crown Crest atop the monolith
+    chamferBox(0.34, 0.24, 0.16, 0, 1.52, 0, 0x2a1b4a, 0.03),
+    torus(0.11, 0.028, 0, 1.68, 0, 0xc084fc, 6, 16, 0, 0, 0, 0, 1.5),
+    bx(0.05, 0.10, 0.18, 0, 1.52, 0, 0xe879f9, 0, 1.8),
+    // Twin floating exploit laser emitters + rotating hexagonal halo ring + 6 CVE nodes
+    ...zdEmitters,
+    torus(0.70, 0.024, 0, 1.18, 0, 0xc084fc, 6, 6, Math.PI / 2, 0, 0, 0, 1.45, -2.4),
+    torus(0.54, 0.016, 0, 0.62, 0, 0x39e8ff, 6, 6, Math.PI / 2, 0, 0, 0, 1.25, -3.2),
+    ...zdHexNodes,
+  ]), 0, 1.86, 0.54);
+
+  // Dedicated Phase 2 Overdrive ring for boss_zero_day (electric magenta KERNEL PANIC)
+  const zdP2Nodes = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const cx = Math.cos(a) * 0.94;
+    const cz = Math.sin(a) * 0.94;
+    zdP2Nodes.push(
+      chamferBox(0.15, 0.15, 0.15, cx, 1.08 + (i % 2 ? 0.18 : -0.16), cz, 0xe879f9, 0.02, 0, 1.95),
+      oct(0.095, 1.0, 1.5, 1.0, cx, 1.08 + (i % 2 ? 0.34 : -0.32), cz, 0xffffff, 0, 2.0),
+    );
+  }
+  const zeroday_p2 = merge([
+    torus(0.94, 0.028, 0, 1.08, 0, 0xe879f9, 6, 6, Math.PI / 2, 0.16, 0, 0, 1.9),
+    torus(0.84, 0.020, 0, 0.64, 0, 0x39e8ff, 6, 6, Math.PI / 2, -0.14, 0, 0, 1.75),
+    ...zdP2Nodes,
+  ]);
+
+  // ---------------------------------------------------------------------------
+  // Boss 7 (FINALE): boss_deadline_prime — THE DEADLINE PRIME (Production Cutover, Floor 5)
+  // Quantum Clock Mainframe chassis, 3 ticking crimson/amber/cyan clock hands,
+  // twin liquid-coolant chrono reactors, dual counter-spinning orbital rings,
+  // and dedicated Phase II (amber) + Phase III (electric cyan) overdrive cages.
+  // ---------------------------------------------------------------------------
+  const primeTicks = [];
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const major = i % 3 === 0;
+    primeTicks.push(paint(
+      new THREE.BoxGeometry(major ? 0.044 : 0.024, major ? 0.10 : 0.055, 0.032)
+        .translate(0, 0.39 - (major ? 0.02 : 0), 0)
+        .rotateZ(-a)
+        .translate(0, CLOCK_Y, 0.21),
+      major ? 0x00f5d4 : 0xff2942,
+      0,
+      major ? 1.55 : 0.85,
+    ));
+  }
+  const primeShards = [];
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2;
+    const ox = Math.cos(a) * 0.82, oz = Math.sin(a) * 0.82;
+    const ix = Math.cos(a + Math.PI / 4) * 0.66, iz = Math.sin(a + Math.PI / 4) * 0.66;
+    primeShards.push(
+      oct(0.085, 0.9, 1.55, 0.9, ox, 1.24, oz, i % 2 === 0 ? 0xff2942 : 0xff9800, 0, 1.8, -2.0),
+      oct(0.072, 0.9, 1.45, 0.9, ix, 0.82, iz, 0x00f5d4, 0, 1.85, -3.2),
+    );
+  }
+  const boss_deadline_prime = bakeAO(merge([
+    // Heavy octagonal quantum mainframe hover plinth + crimson/cyan bus rings
+    cyl(0.56, 0.66, 0.16, 0, 0.08, 0, 0x10131e, 8),
+    torus(0.60, 0.028, 0, 0.17, 0, 0xff2942, 6, 24, Math.PI / 2, 0, 0, 0, 1.5),
+    torus(0.48, 0.020, 0, 0.19, 0, 0x00f5d4, 6, 22, Math.PI / 2, 0, 0, 0, 1.4),
+    // Towering obsidian-titanium Quantum Clock Mainframe torso
+    chamferBox(0.96, 1.08, 0.42, 0, 0.68, -0.02, 0x141724, 0.07),
+    chamferBox(1.06, 0.18, 0.48, 0, 1.24, -0.02, 0x261428, 0.05),
+    bx(0.98, 0.04, 0.50, 0, 1.33, -0.02, 0x00f5d4, 0, 1.5),
+    // Flanking Twin Liquid-Coolant Chrono Reactors
+    ...[-0.64, 0.64].map((hx) => merge([
+      chamferBox(0.26, 0.10, 0.28, hx, 0.22, 0, 0x1f2536, 0.03),
+      chamferBox(0.26, 0.10, 0.28, hx, 1.08, 0, 0x1f2536, 0.03),
+      cyl(0.022, 0.022, 0.84, hx - 0.09, 0.65, 0.09, STEEL, 5),
+      cyl(0.022, 0.022, 0.84, hx + 0.09, 0.65, 0.09, STEEL, 5),
+      cone(0.11, 0.34, hx, 0.84, 0, 0x00f5d4, 8, Math.PI, 0, 0, 0, 1.65),
+      cone(0.11, 0.34, hx, 0.46, 0, 0xff9800, 8, 0, 0, 0, 0, 1.55),
+      cyl(0.020, 0.020, 0.36, hx, 0.65, 0, 0xffffff, 6, 0, 0, 0, 0, 1.85),
+    ])),
+    // Giant Quantum Clock Face at y = CLOCK_Y (0.62) + triple luminous bezel
+    cyl(0.46, 0.46, 0.08, 0, CLOCK_Y, 0.16, 0x0b0e18, 24, Math.PI / 2, 0, 0),
+    torus(0.47, 0.055, 0, CLOCK_Y, 0.19, 0xff2942, 8, 26, 0, 0, 0, 0, 1.3),
+    torus(0.41, 0.020, 0, CLOCK_Y, 0.21, 0xff9800, 6, 22, 0, 0, 0, 0, 1.35),
+    torus(0.35, 0.014, 0, CLOCK_Y, 0.22, 0x00f5d4, 6, 20, 0, 0, 0, 0, 1.45),
+    ...primeTicks,
+    // 3 Rotating Clock Hands (crimson hour, amber minute, electric-cyan second sweep)
+    bx(0.052, 0.23, 0.036, 0, CLOCK_Y + 0.10, 0.235, 0xff2942, 0, 1.6, 0.25),
+    bx(0.040, 0.33, 0.032, 0, CLOCK_Y + 0.145, 0.25, 0xff9800, 0, 1.75, 1.35),
+    bx(0.024, 0.37, 0.026, 0, CLOCK_Y + 0.165, 0.265, 0x00f5d4, 0, 1.95, 2.8),
+    sp(0.062, 0, CLOCK_Y, 0.275, 0xffffff, 0, 1.8),
+    // Blinking 11:59:59 countdown LED strip on lower front plinth
+    bx(0.56, 0.12, 0.06, 0, 0.19, 0.20, INK),
+    bx(0.46, 0.06, 0.05, 0, 0.19, 0.23, 0xff2942, 0, -1.85, 0, 2.4),
+    // Twin angled rooftop cooling fins + Quantum Cutover Apex Spire
+    chamferBox(0.24, 0.34, 0.18, -0.34, 1.48, -0.02, 0x1e2438, 0.03),
+    chamferBox(0.24, 0.34, 0.18, 0.34, 1.48, -0.02, 0x1e2438, 0.03),
+    cone(0.20, 0.36, 0, 1.54, 0, 0x1a2034, 4, 0, Math.PI / 4, 0),
+    oct(0.11, 0.9, 1.6, 0.9, 0, 1.82, 0, 0x00f5d4, 0, 1.95, -3.0),
+    // Dual counter-spinning orbital chrono rings + shards
+    torus(0.82, 0.024, 0, 1.24, 0, 0xff2942, 6, 26, Math.PI / 2, 0, 0, 0, 1.45, -2.0),
+    torus(0.66, 0.018, 0, 0.82, 0, 0x00f5d4, 6, 22, Math.PI / 2, 0, 0, 0, 1.4, -3.2),
+    ...primeShards,
+  ]), 0, 1.96, 0.52);
+
+  // Phase II Overdrive Cage for boss_deadline_prime (amber ZERO-HOUR MERGE)
+  const p2PrimeNodes = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const cx = Math.cos(a) * 0.98, cz = Math.sin(a) * 0.98;
+    p2PrimeNodes.push(
+      chamferBox(0.16, 0.16, 0.16, cx, 1.04 + (i % 2 ? 0.16 : -0.14), cz, 0xff9800, 0.02, 0, 1.9),
+      oct(0.095, 1.0, 1.45, 1.0, cx, 1.04 + (i % 2 ? 0.32 : -0.30), cz, 0xffe082, 0, 2.0),
+    );
+  }
+  const prime_p2 = merge([
+    torus(0.98, 0.028, 0, 1.04, 0, 0xff9800, 6, 28, Math.PI / 2, 0.15, 0, 0, 1.85),
+    torus(0.88, 0.020, 0, 0.56, 0, 0xffd23f, 6, 24, Math.PI / 2, -0.14, 0, 0, 1.75),
+    ...p2PrimeNodes,
+  ]);
+
+  // Phase III Overdrive Cage for boss_deadline_prime (electric-cyan PROD MELTDOWN)
+  const p3PrimeNodes = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const cx = Math.cos(a) * 1.12, cz = Math.sin(a) * 1.12;
+    p3PrimeNodes.push(
+      chamferBox(0.15, 0.28, 0.15, cx, 1.24, cz, 0x00f5d4, 0.02, 0, 1.95),
+      oct(0.11, 0.95, 1.65, 0.95, cx, 1.48, cz, 0xffffff, 0, 2.0),
+    );
+  }
+  const prime_p3 = merge([
+    torus(1.12, 0.032, 0, 1.24, 0, 0x00f5d4, 6, 28, Math.PI / 2, -0.18, 0, 0, 1.95),
+    torus(1.02, 0.024, 0, 0.66, 0, 0x7efce8, 6, 26, Math.PI / 2, 0.18, 0, 0, 1.85),
+    torus(0.58, 0.022, 0, 1.76, 0, 0x00f5d4, 6, 22, Math.PI / 2, 0, 0, 0, 1.9),
+    ...p3PrimeNodes,
+  ]);
+
   // Squash splat left behind: flat green goo + black X (cleaned up after ~1.4 s)
   const splat = merge([
     ell(0.3, 1, 0.1, 1, 0, 0.02, 0, 0x3b8f2b), ell(0.14, 1, 0.1, 1, 0.26, 0.02, 0.1, 0x3b8f2b), ell(0.1, 1, 0.1, 1, -0.24, 0.02, -0.14, 0x3b8f2b),
@@ -293,8 +651,9 @@ function geos() {
   ]);
 
   return {
-    nul, lady, beetle, legacy, race, leak, heis, nest, splat,
-    boss_pm, boss_legacy, boss_deadline,
+    nul, lady, beetle, legacy, race, leak, memory, heis, nest, splat,
+    boss_pm, boss_legacy, boss_deadline, boss_architect, architect_p2, boss_ci, ci_p2,
+    boss_zero_day, zeroday_p2, boss_deadline_prime, prime_p2, prime_p3,
   };
 }
 
@@ -304,19 +663,25 @@ function lookOf(kind) {
   if (k === 'boss_pm') return 'boss_pm';
   if (k === 'boss_legacy') return 'boss_legacy';
   if (k === 'boss_deadline') return 'boss_deadline';
+  if (k === 'boss_deadline_prime') return 'boss_deadline_prime';
+  if (k === 'boss_architect') return 'boss_architect';
+  if (k === 'boss_ci') return 'boss_ci';
+  if (k === 'boss_zero_day') return 'boss_zero_day';
   if (k === 'nest') return 'nest';
   if (/lady/.test(k)) return 'lady';
   if (/legacy/.test(k)) return 'legacy';
   if (/beetle/.test(k)) return 'beetle';
   if (/race/.test(k)) return 'race';
+  if (/mem/.test(k)) return 'memory';
   if (/leak/.test(k)) return 'leak';
   if (/heis/.test(k)) return 'heis';
   return 'nul';
 }
 
 const SCALE = {
-  nul: 1.25, lady: 1.2, beetle: 1.55, legacy: 1.8, race: 1.3, leak: 1.25, heis: 1.3, nest: 1.25,
-  boss_pm: 1.75, boss_legacy: 1.95, boss_deadline: 1.85,
+  nul: 1.25, lady: 1.2, beetle: 1.55, legacy: 1.8, race: 1.3, leak: 1.25, memory: 1.38, heis: 1.3, nest: 1.25,
+  boss_pm: 1.75, boss_legacy: 1.95, boss_deadline: 1.85, boss_architect: 1.92, boss_ci: 1.92,
+  boss_zero_day: 1.94, boss_deadline_prime: 2.02,
 };
 
 // =============================================================================
@@ -364,9 +729,10 @@ function createDonutTelegraphMaterial() {
         float rim = (rn < 0.08 || rn > 0.92) ? 0.92 : 0.0;
         float fillFront = smoothstep(uProg + 0.04, uProg - 0.06, rn);
         float pulse = 0.78 + 0.22 * sin(uTime * 11.0 - rn * 8.0);
-        float a = (0.16 * edge + 0.42 * fillFront * pulse + rim * 0.75) * uAlpha;
-        vec3 col = mix(uColor, vec3(1.0, 0.95, 0.85), rim * 0.45 + fillFront * 0.15);
-        gl_FragColor = vec4(col, clamp(a, 0.0, 0.95));
+        float detFlash = smoothstep(0.85, 0.99, uProg) * (0.65 + 0.35 * sin(uTime * 46.0));
+        float a = (0.16 * edge + 0.44 * fillFront * pulse + rim * 0.80 + detFlash * 0.42 * edge) * uAlpha;
+        vec3 col = mix(uColor, vec3(1.0, 0.96, 0.86), clamp(rim * 0.45 + fillFront * 0.16 + detFlash * 0.72, 0.0, 1.0));
+        gl_FragColor = vec4(col, clamp(a, 0.0, 0.98));
       }
     `,
   });
@@ -642,6 +1008,7 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
     if (isC) {
       const rW = Math.max(0.5, (Number(m.r) || 190) * S);
       slot.r = rW;
+      slot.baseColor = colHex;
       slot.group.position.set(sx * S, 0, sy * S);
       slot.cBorderMat.color.set(colHex);
       slot.cBaseMat.color.set(colHex);
@@ -659,6 +1026,7 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
       const wW = Math.max(0.4, (Number(m.w) || 110) * S);
       slot.len = lenW;
       slot.w = wW;
+      slot.baseColor = colHex;
       slot.group.position.set(ox, 0, oz);
       slot.group.rotation.y = ang;
       slot.lBaseMat.color.set(colHex);
@@ -759,13 +1127,28 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
     }
   }
 
-  function syncBossPhase2(bossId, look, wx, wz, active) {
+  function syncBossPhase2(bossId, look, wx, wz, phaseOrActive) {
     if (disposed) return;
-    if (!active) { clearBossAura(bossId); return; }
-    const col = BOSS_ACCENT[look] || 0xff9800;
-    const rad = look === 'boss_legacy' ? 1.85 : (look === 'boss_deadline' ? 1.75 : 1.55);
+    const phase = typeof phaseOrActive === 'number' ? phaseOrActive : (phaseOrActive ? 2 : 1);
+    if (phase < 2) { clearBossAura(bossId); return; }
+    let col = BOSS_ACCENT[look] || 0xff9800;
+    if (look === 'boss_ci') col = 0xffd23f;
+    else if (look === 'boss_zero_day') col = 0xe879f9;
+    else if (look === 'boss_deadline_prime') col = phase >= 3 ? 0x00f5d4 : 0xff9800;
+    const rad = look === 'boss_deadline_prime'
+      ? (phase >= 3 ? 2.18 : 1.96)
+      : ((look === 'boss_legacy' || look === 'boss_architect' || look === 'boss_ci' || look === 'boss_zero_day')
+        ? 1.88
+        : (look === 'boss_deadline' ? 1.75 : 1.55));
     const a = acquireBossAura(bossId, col, rad);
     if (a) {
+      if (a.color !== col) {
+        a.color = col;
+        a.segMat.color.set(col);
+        a.torMat.color.set(col).lerp(_col2.set(0xffffff), 0.35);
+        a.rimMat.color.set(col);
+      }
+      a.radius = rad;
       a.group.position.set(wx, 0, wz);
       a.lastSeenAt = performance.now();
     }
@@ -776,6 +1159,17 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
     if (camApi && typeof camApi.addTrauma === 'function') {
       camApi.addTrauma(amount);
     }
+  }
+
+  function resolveStoryClock() {
+    if (typeof window === 'undefined' || !window.__three) return null;
+    const clk = window.__three.clock || (window.__three.renderer && window.__three.renderer.clock) || null;
+    return clk && typeof clk.triggerHitstop === 'function' ? clk : null;
+  }
+
+  function triggerStoryHitstop(ms) {
+    const clk = resolveStoryClock();
+    if (clk && ms > 0) clk.triggerHitstop(ms);
   }
 
   // ---------------------------------------------------------------------------
@@ -870,8 +1264,13 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
       sclMax: big ? 1.85 : 1.25,
     });
 
-    if (isBoss) shakeCamera(0.55);
-    else if (isNest) shakeCamera(0.38);
+    if (isBoss) {
+      shakeCamera(0.55);
+      triggerStoryHitstop(60);
+    } else if (isNest) {
+      shakeCamera(0.38);
+      triggerStoryHitstop(42);
+    }
 
     if (poolRef && typeof poolRef.spawnEffect === 'function') {
       try {
@@ -959,6 +1358,7 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
     }
 
     shakeCamera(0.32);
+    triggerStoryHitstop(38);
 
     if (poolRef && typeof poolRef.spawnEffect === 'function') {
       try {
@@ -1040,6 +1440,7 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
       colorB: 0xffffff, spdMin: 3.0, spdMax: 7.4, upMin: 2.5, upMax: 6.8, lifeMin: 0.4, lifeMax: 0.85, sclMin: 1.0, sclMax: 1.8,
     });
     shakeCamera(0.38);
+    triggerStoryHitstop(48);
 
     if (poolRef && typeof poolRef.spawnEffect === 'function') {
       try {
@@ -1144,16 +1545,22 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
         spawnDeathRing(m.x, m.y, { unitId: m.id, color: BOSS_ACCENT[m.kind] || 0xffd23f, isBoss: true, fromEvent: true });
         break;
       case 'pickup': {
-        let px = m.x, py = m.y;
-        if (!Number.isFinite(px) || !Number.isFinite(py)) {
+        let px = m.x, py = m.y, pkKey = m.key || '';
+        if (!Number.isFinite(px) || !Number.isFinite(py) || (m.kind === 'keycard' && !pkKey)) {
           const arr = source.sim && source.sim.story && source.sim.story.pickups;
           if (arr) {
             for (let i = 0; i < arr.length; i++) {
-              if (arr[i].id === m.id) { px = arr[i].x; py = arr[i].y; break; }
+              if (arr[i].id === m.id) {
+                if (!Number.isFinite(px)) px = arr[i].x;
+                if (!Number.isFinite(py)) py = arr[i].y;
+                if (!pkKey && arr[i].key) pkKey = arr[i].key;
+                break;
+              }
             }
           }
         }
-        if (Number.isFinite(px) && Number.isFinite(py)) spawnPickupBurst(px, py, m.kind);
+        const pkVis = m.kind === 'keycard' && (pkKey === 'red' || pkKey === 'gold' || pkKey === 'purple' || pkKey === 'cyan') ? `keycard_${pkKey}` : m.kind;
+        if (Number.isFinite(px) && Number.isFinite(py)) spawnPickupBurst(px, py, pkVis);
         break;
       }
       default:
@@ -1163,7 +1570,11 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
 
   function update(dtSec = 0.016, tSec = 0) {
     if (disposed) return;
-    const dt = Math.min(0.1, Math.max(0, dtSec || 0));
+    let dt = Math.min(0.1, Math.max(0, dtSec || 0));
+    const clk = resolveStoryClock();
+    if (clk && Number.isFinite(clk.vfxDt) && clk.vfxScale < 0.999) {
+      dt = Math.min(dt, Math.max(0, clk.vfxDt));
+    }
 
     // 1. Update local spark InstancedMesh
     let liveSparks = 0;
@@ -1225,20 +1636,29 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
       }
       const u = Math.min(1, s.age / s.dur);
       const pulse = 0.8 + 0.2 * Math.sin(tSec * 14);
+      const detFlash = u > 0.85 ? ((u - 0.85) / 0.15) * (0.62 + 0.38 * Math.sin(tSec * 46)) : 0;
       if (s.shape === 'circle') {
         s.cFill.scale.setScalar(Math.max(0.05, s.r * u));
-        s.cFillMat.opacity = (0.18 + 0.36 * u) * pulse;
-        s.cBorderMat.opacity = 0.65 + 0.35 * pulse;
+        s.cFillMat.opacity = Math.min(0.88, (0.20 + 0.38 * u) * pulse + detFlash * 0.32);
+        s.cBorderMat.opacity = Math.min(1.0, 0.70 + 0.30 * pulse + detFlash * 0.25);
+        if (s.baseColor != null) {
+          s.cBorderMat.color.set(s.baseColor).lerp(_col2.set(0xfff6d6), detFlash * 0.85);
+          s.cFillMat.color.set(s.baseColor).lerp(_col2.set(0xffffff), detFlash * 0.55);
+        }
       } else if (s.shape === 'line') {
         const curLen = Math.max(0.08, s.len * u);
         s.lFill.scale.set(s.w * 0.92, 1, curLen);
         s.lFill.position.set(0, 0.062, curLen * 0.5);
-        s.lFillMat.opacity = (0.22 + 0.38 * u) * pulse;
-        s.lRailMat.opacity = 0.6 + 0.35 * pulse;
+        s.lFillMat.opacity = Math.min(0.92, (0.24 + 0.40 * u) * pulse + detFlash * 0.34);
+        s.lRailMat.opacity = Math.min(1.0, 0.68 + 0.32 * pulse + detFlash * 0.28);
+        if (s.baseColor != null) {
+          s.lRailMat.color.set(s.baseColor).lerp(_col2.set(0xffffff), 0.35 + detFlash * 0.62);
+          s.lFillMat.color.set(s.baseColor).lerp(_col2.set(0xfff6d6), detFlash * 0.50);
+        }
       } else {
         s.dMat.uniforms.uProg.value = u;
         s.dMat.uniforms.uTime.value = tSec;
-        s.dMat.uniforms.uAlpha.value = 0.88;
+        s.dMat.uniforms.uAlpha.value = Math.min(1.0, 0.88 + detFlash * 0.12);
       }
     }
 
@@ -1331,11 +1751,21 @@ export function createBugs({ scene, source, vfx = null } = {}) {
     legacy: new Batch(scene, g.legacy, std(), 20),
     race: new Batch(scene, g.race, std(), 40),
     leak: new Batch(scene, g.leak, std(), 40),
+    memory: new Batch(scene, g.memory, std({ roughness: 0.55, emissive: 0x0c2410 }), 40),
     heis: new Batch(scene, g.heis, std(), 20),
     nest: new Batch(scene, g.nest, std({ roughness: 0.8 }), 8),
     boss_pm: new Batch(scene, g.boss_pm, std({ roughness: 0.44, metalness: 0.34, emissive: 0x160a28 }), 4),
     boss_legacy: new Batch(scene, g.boss_legacy, std({ roughness: 0.48, metalness: 0.44, emissive: 0x221000 }), 4),
     boss_deadline: new Batch(scene, g.boss_deadline, std({ roughness: 0.36, metalness: 0.46, emissive: 0x26060a }), 4),
+    boss_architect: new Batch(scene, g.boss_architect, std({ roughness: 0.34, metalness: 0.52, emissive: 0x062030 }), 4),
+    architect_p2: new Batch(scene, g.architect_p2, std({ roughness: 0.22, metalness: 0.55, emissive: 0x0088b8 }), 4, { shadow: false }),
+    boss_ci: new Batch(scene, g.boss_ci, std({ roughness: 0.42, metalness: 0.48, emissive: 0x240a0a }), 4),
+    ci_p2: new Batch(scene, g.ci_p2, std({ roughness: 0.22, metalness: 0.55, emissive: 0xb8860b }), 4, { shadow: false }),
+    boss_zero_day: new Batch(scene, g.boss_zero_day, std({ roughness: 0.34, metalness: 0.52, emissive: 0x1e0836 }), 4),
+    zeroday_p2: new Batch(scene, g.zeroday_p2, std({ roughness: 0.20, metalness: 0.55, emissive: 0x9c1cb8 }), 4, { shadow: false }),
+    boss_deadline_prime: new Batch(scene, g.boss_deadline_prime, std({ roughness: 0.32, metalness: 0.54, emissive: 0x260612 }), 4),
+    prime_p2: new Batch(scene, g.prime_p2, std({ roughness: 0.22, metalness: 0.55, emissive: 0xb85800 }), 4, { shadow: false }),
+    prime_p3: new Batch(scene, g.prime_p3, std({ roughness: 0.18, metalness: 0.58, emissive: 0x00a896 }), 4, { shadow: false }),
     splat: new Batch(scene, g.splat, std(), 32, { shadow: false }),
     ghost: new Batch(scene, g.race, ghostMat, 80, { shadow: false }),
     ghostH: new Batch(scene, g.heis, ghostMat, 40, { shadow: false }),
@@ -1362,7 +1792,14 @@ export function createBugs({ scene, source, vfx = null } = {}) {
 
   function sync(st, dt = 0.016, t = 0) {
     if (disposed || !st || !st.units) return;
-    dt = Math.min(Math.max(dt, 0), 0.1);
+    const rawDt = Math.min(Math.max(dt, 0), 0.1);
+    const clk = typeof window !== 'undefined' && window.__three
+      ? (window.__three.clock || (window.__three.renderer && window.__three.renderer.clock) || null)
+      : null;
+    const animDt = (clk && Number.isFinite(clk.vfxDt) && clk.vfxScale < 0.999)
+      ? Math.min(rawDt, Math.max(0, clk.vfxDt))
+      : rawDt;
+    dt = animDt;
     FX.uT.value = t;
     for (let i = 0; i < list.length; i++) list[i].begin();
     hp.begin();
@@ -1376,7 +1813,7 @@ export function createBugs({ scene, source, vfx = null } = {}) {
       if (!e) {
         e = {
           x: u.x, y: u.y, yaw: -0.7, ph: Math.random() * 6.28,
-          hp: u.hp, lagHp: u.hp, fl: 0, look: lookOf(u.kind), age: 0, p2Mix: 0,
+          hp: u.hp, lagHp: u.hp, fl: 0, look: lookOf(u.kind), age: 0, p2Mix: 0, p3Mix: 0,
         };
         bugs.set(id, e);
       }
@@ -1433,16 +1870,34 @@ export function createBugs({ scene, source, vfx = null } = {}) {
       }
 
       if (isBoss) {
-        const isPhase2 = u._phase === 2;
-        const targetP2 = isPhase2 ? 1 : 0;
-        e.p2Mix += (targetP2 - e.p2Mix) * Math.min(1, dt * 6);
-        sc *= 1 + 0.12 * e.p2Mix; // Phase 2: 1.12x scale surge
-        const p2Pulse = e.p2Mix > 0.02 ? e.p2Mix * (0.14 + 0.16 * (0.5 + 0.5 * Math.sin(t * 11 + e.ph))) : 0;
+        const phase = Number(u._phase) || 1;
+        const isPhase2 = phase >= 2;
+        const isPhase3 = phase >= 3;
+        e.p2Mix += ((isPhase2 ? 1 : 0) - e.p2Mix) * Math.min(1, dt * 6);
+        e.p3Mix = (e.p3Mix || 0) + ((isPhase3 ? 1 : 0) - (e.p3Mix || 0)) * Math.min(1, dt * 6);
+        sc *= 1 + 0.10 * e.p2Mix + 0.08 * e.p3Mix; // Phase 2/3 escalating scale surge
+        const p2Pulse = e.p2Mix > 0.02
+          ? e.p2Mix * (0.14 + (isPhase3 ? 0.20 : 0.16) * (0.5 + 0.5 * Math.sin(t * (isPhase3 ? 15 : 11) + e.ph)))
+          : 0;
         const bossFlash = Math.min(1, fl + p2Pulse);
-        const bossTint = isPhase2 ? (BOSS_P2_TINT[look] || TINT) : TINT;
+        const bossTint = isPhase3
+          ? (BOSS_P3_TINT[look] || BOSS_P2_TINT[look] || TINT)
+          : (isPhase2 ? (BOSS_P2_TINT[look] || TINT) : TINT);
         if (look === 'boss_deadline') {
           py = 0.06 + Math.sin(t * 3.0 + e.ph) * 0.055; // ominous monolith hover
           top = 1.55 * sc + 0.32;
+        } else if (look === 'boss_deadline_prime') {
+          py = 0.10 + Math.sin(t * (isPhase3 ? 6.0 : isPhase2 ? 4.4 : 2.8) + e.ph) * 0.07; // Quantum Clock Mainframe levitation
+          top = 1.82 * sc + 0.36;
+        } else if (look === 'boss_architect') {
+          py = 0.08 + Math.sin(t * (isPhase2 ? 4.4 : 2.6) + e.ph) * 0.065; // levitating server-core obelisk
+          top = 1.66 * sc + 0.34;
+        } else if (look === 'boss_ci') {
+          py = 0.04 + Math.sin(t * (isPhase2 ? 5.2 : 2.8) + e.ph) * 0.045; // industrial gantry rumble
+          top = 1.64 * sc + 0.34;
+        } else if (look === 'boss_zero_day') {
+          py = 0.09 + Math.sin(t * (isPhase2 ? 5.0 : 2.7) + e.ph) * 0.065; // levitating obsidian-violet SecOps monolith
+          top = 1.68 * sc + 0.34;
         } else if (look === 'boss_pm') {
           py = moving ? Math.abs(Math.sin(e.ph * 0.85)) * 0.06 : Math.sin(t * 2.4 + e.ph) * 0.02;
           top = 1.50 * sc + 0.30;
@@ -1451,24 +1906,50 @@ export function createBugs({ scene, source, vfx = null } = {}) {
           top = 0.92 * sc + 0.35;
         }
         B[look].add(px, py, pz, e.yaw, sc, sc, sc, bossTint, bossFlash);
-        if (vfxRef) vfxRef.syncBossPhase2(id, look, px, pz, isPhase2);
+        if (look === 'boss_architect' && e.p2Mix > 0.05) {
+          const p2Sc = sc * (0.94 + 0.14 * e.p2Mix);
+          B.architect_p2.add(px, py, pz, e.yaw + t * 4.6, p2Sc, p2Sc, p2Sc, 0x9ef8ff, Math.min(1, fl + 0.35 * e.p2Mix));
+        } else if (look === 'boss_ci' && e.p2Mix > 0.05) {
+          const p2Sc = sc * (0.94 + 0.14 * e.p2Mix);
+          B.ci_p2.add(px, py, pz, e.yaw - t * 4.8, p2Sc, p2Sc, p2Sc, 0xffe89e, Math.min(1, fl + 0.38 * e.p2Mix));
+        } else if (look === 'boss_zero_day' && e.p2Mix > 0.05) {
+          const p2Sc = sc * (0.94 + 0.14 * e.p2Mix);
+          B.zeroday_p2.add(px, py, pz, e.yaw + t * 5.2, p2Sc, p2Sc, p2Sc, 0xf8c8ff, Math.min(1, fl + 0.38 * e.p2Mix));
+        } else if (look === 'boss_deadline_prime') {
+          if (e.p2Mix > 0.05) {
+            const p2Sc = sc * (0.95 + 0.12 * e.p2Mix);
+            B.prime_p2.add(px, py, pz, e.yaw + t * 4.8, p2Sc, p2Sc, p2Sc, 0xffd27a, Math.min(1, fl + 0.36 * e.p2Mix));
+          }
+          if (e.p3Mix > 0.05) {
+            const p3Sc = sc * (0.96 + 0.16 * e.p3Mix);
+            B.prime_p3.add(px, py, pz, e.yaw - t * 6.4, p3Sc, p3Sc, p3Sc, 0x9efcf0, Math.min(1, fl + 0.44 * e.p3Mix));
+          }
+        }
+        if (vfxRef) vfxRef.syncBossPhase2(id, look, px, pz, phase);
         if (!window.__three?.hud?.hideChampBars) {
           _hpOpts.maxHp = u.maxHp;
           _hpOpts.lag = u.maxHp > 0 ? e.lagHp / u.maxHp : 0;
-          hp.add(px, top, pz, 1.35, 0.12, u.maxHp > 0 ? u.hp / u.maxHp : 0, BOSS_ACCENT[look] || 0xff4f5f, _hpOpts);
+          const hpCol = look === 'boss_deadline_prime'
+            ? (isPhase3 ? 0x00f5d4 : isPhase2 ? 0xff9800 : 0xff2942)
+            : (look === 'boss_ci' && isPhase2
+              ? 0xffd23f
+              : (look === 'boss_zero_day' && isPhase2 ? 0xe879f9 : (BOSS_ACCENT[look] || 0xff4f5f)));
+          hp.add(px, top, pz, look === 'boss_deadline_prime' ? 1.55 : 1.35, 0.12, u.maxHp > 0 ? u.hp / u.maxHp : 0, hpCol, _hpOpts);
         }
         return;
       }
 
-      if (look === 'leak') sc *= (1 + Math.min(0.5, e.age * 0.03)) * (1 + 0.08 * Math.sin(e.ph * 0.7));
+      if (look === 'leak' || look === 'memory') sc *= (1 + Math.min(0.55, e.age * 0.032)) * (1 + 0.08 * Math.sin(e.ph * 0.75));
       if (look === 'race') {
         const f = (t * 2.7 + e.ph) % 1;
         if (f < 0.93) B.race.add(px, py, pz, e.yaw, sc, sc, sc, TINT, fl);
         const o = 0.22 + 0.12 * Math.sin(t * 9 + e.ph);
         B.ghost.add(px + Math.cos(e.yaw) * o, py, pz - Math.sin(e.yaw) * o, e.yaw, sc, sc, sc, 0x9ffcf0, 0);
       } else if (look === 'heis') {
-        if (Math.sin(t * 1.8 + e.ph) > -0.2) B.heis.add(px, py + 0.04, pz, e.yaw, sc, sc, sc, TINT, fl);
-        else B.ghostH.add(px, py + 0.04, pz, e.yaw, sc, sc, sc, 0xd8c8ff, 0);
+        const phaseWave = Math.sin(t * 2.2 + e.ph);
+        const jit = Math.sin(t * 11 + e.ph) * 0.22;
+        if (phaseWave > -0.25) B.heis.add(px, py + 0.04, pz, e.yaw, sc, sc, sc, TINT, fl);
+        if (phaseWave < 0.35) B.ghostH.add(px + jit, py + 0.05, pz - jit * 0.6, e.yaw, sc, sc, sc, 0x9ef8ff, 0);
       } else {
         B[look].add(px, py, pz, e.yaw, sc, sc, sc, TINT, fl);
       }

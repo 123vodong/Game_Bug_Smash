@@ -12,6 +12,7 @@ const MAX_FROST_ENTRIES = 10;
 const MAX_OVERLAY_ENTRIES = 10;
 const MAX_STASIS_OVERLAYS = 6;
 const MAX_LASTSTAND_OVERLAYS = 6;
+const MAX_SUMMON_ENTRIES = 8;
 
 function hasBuffTag(buffs, tok) {
   if (!buffs) return false;
@@ -347,6 +348,7 @@ export function createStatusFx({
   const airMap = new Map();
   const polyMap = new Map();
   const groundMap = new Map();
+  const summonMap = new Map(); // id -> { id, sid, kind, x, y, r, col, left, ph, dustAcc, ringH, hexH, glowH }
   const airMeta = new Map(); // records { dur } from onCc airborne events (<= 16 entries)
 
   const seenStasis = new Set();
@@ -486,6 +488,53 @@ export function createStatusFx({
     if (entry.sigil) { entry.sigil.release(); entry.sigil = null; }
   }
 
+  function releaseSummonEntry(entry) {
+    killHandle(entry.ringH); entry.ringH = null;
+    killHandle(entry.hexH); entry.hexH = null;
+    killHandle(entry.glowH); entry.glowH = null;
+  }
+
+  function upsertSummon(m, quiet = false) {
+    const key = m.id != null ? m.id : (m.sid != null ? 's:' + m.sid : null);
+    const p = resolvePos(m.id, m.x, m.y);
+    if (key == null || !p) return;
+    const prev = summonMap.get(key);
+    if (prev) {
+      releaseSummonEntry(prev);
+      summonMap.delete(key);
+    } else if (summonMap.size >= MAX_SUMMON_ENTRIES) {
+      const oldestKey = summonMap.keys().next().value;
+      if (oldestKey !== undefined) {
+        releaseSummonEntry(summonMap.get(oldestKey));
+        summonMap.delete(oldestKey);
+      }
+    }
+    const r = Math.max(80, Number(m.r) || 180);
+    const col = Number.isFinite(m.color) ? m.color : 0xffd23f;
+    const left = Math.max(0.5, (Number(m.ms) || 5000) / 1000);
+    summonMap.set(key, {
+      id: m.id != null ? m.id : null,
+      sid: m.sid != null ? m.sid : null,
+      kind: m.kind || 'light',
+      x: p.x,
+      y: p.y,
+      r,
+      col,
+      left,
+      ph: 0,
+      dustAcc: 0,
+      ringH: null,
+      hexH: null,
+      glowH: null,
+    });
+    if (!quiet && nearCam(p.x, p.y)) {
+      kit.flash(p.x, p.y, 76, 0xfff9d6, 0.24);
+      kit.ring(p.x, p.y, r, col, 0.42, 0, 0.90);
+      kit.rays(p.x, p.y, Math.min(130, r * 0.72), 0xfff3a8, 0.36);
+      light(p.x, p.y, 1.35, col, 9, 0.28);
+    }
+  }
+
   function clearAllOverlays() {
     for (const e of stasisMap.values()) releaseStasisEntry(e, false);
     stasisMap.clear();
@@ -503,6 +552,8 @@ export function createStatusFx({
     polyMap.clear();
     for (const e of groundMap.values()) releaseGroundEntry(e);
     groundMap.clear();
+    for (const e of summonMap.values()) releaseSummonEntry(e);
+    summonMap.clear();
     airMeta.clear();
     arenas.clear();
   }
@@ -1704,6 +1755,74 @@ export function createStatusFx({
         }
       }
     }
+
+    // Step timed Summon pet-following Ring Light auras (Clip W)
+    const ringDustRate = reducedMotion ? 0 : tierCount(4, 2, 0);
+    for (const [key, e] of summonMap) {
+      e.left -= dt;
+      const u = e.id != null ? lookupEnt(e.id) : null;
+      if (u) {
+        if (u.alive === false) {
+          releaseSummonEntry(e);
+          summonMap.delete(key);
+          continue;
+        }
+        if (fin2(u.x, u.y)) {
+          e.x = u.x;
+          e.y = u.y;
+        }
+      }
+      if (e.left <= 0 || !fin2(e.x, e.y)) {
+        releaseSummonEntry(e);
+        summonMap.delete(key);
+        continue;
+      }
+      if (!nearCam(e.x, e.y)) {
+        releaseSummonEntry(e);
+        continue;
+      }
+      e.ph += dt;
+      const wx = e.x * S;
+      const wz = e.y * S;
+      const fade = e.left < 0.45 ? Math.max(0.05, e.left / 0.45) : 1.0;
+      const pulse = reducedMotion ? 1.0 : (0.94 + 0.06 * Math.sin(e.ph * 5.2));
+      const radW = Math.max(0.85, e.r * S);
+      if (shPool) {
+        if (!e.ringH || !e.ringH.live) {
+          e.ringH = shPool.add({ type: SH.RING, x: wx, y: wz, z: 0.10, sx: radW, color: e.col, alpha: 0.78, dur: 0, prio: 1 });
+        }
+        if (!e.hexH || !e.hexH.live) {
+          e.hexH = shPool.add({ type: SH.HEX, x: wx, y: wz, z: 0.12, sx: radW * 0.56, color: 0xfff6cc, alpha: 0.55, dur: 0, prio: 0 });
+        }
+        if (!e.glowH || !e.glowH.live) {
+          e.glowH = shPool.add({ type: SH.RING, x: wx, y: wz, z: 1.32, sx: 0.54, color: 0xfff9d6, alpha: 0.90, dur: 0, prio: 1 });
+        }
+        if (e.ringH) {
+          shPool.set(e.ringH, wx, wz, 0.10, reducedMotion ? 0 : e.ph * 0.65);
+          e.ringH.sx = radW * pulse;
+          e.ringH.a = 0.78 * fade;
+        }
+        if (e.hexH) {
+          shPool.set(e.hexH, wx, wz, 0.12, reducedMotion ? 0 : -e.ph * 1.1);
+          e.hexH.a = 0.52 * fade;
+        }
+        if (e.glowH) {
+          const hy = 1.32 + (reducedMotion ? 0 : Math.sin(e.ph * 3.8) * 0.06);
+          shPool.set(e.glowH, wx, wz, hy, reducedMotion ? 0 : e.ph * 1.6);
+          e.glowH.a = 0.88 * fade;
+        }
+      }
+      if (ringDustRate > 0 && partPool) {
+        e.dustAcc += dt;
+        const step = 1 / ringDustRate;
+        if (e.dustAcc >= step) {
+          e.dustAcc -= step;
+          const a = rnd(6.283);
+          const rr = radW * rnd(0.45, 0.92);
+          partPool.puff(wx + Math.cos(a) * rr, 0.20, wz + Math.sin(a) * rr, 0, rnd(0.5, 1.1), 0, 0.44, 0.10, 0xfff6cc, 0.74 * fade, 0, 0.7);
+        }
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1751,6 +1870,21 @@ export function createStatusFx({
       kit.ring(p.x, p.y, r, 0x1fb5a8, 0.36, 0, 0.90);
       kit.ring(p.x, p.y, r * 0.66, 0xffd23f, 0.28, 0.06, 0.80);
       kit.ticks(p.x, p.y, r * 0.88, 0x7fffd4, 4 + step * 2, 0.32);
+    },
+
+    // 3b. Closer dash chain completion / clean dissipate
+    dashChainEnd(m) {
+      const p = resolvePos(m.sid, m.x, m.y);
+      if (!p) return;
+      if (m.why === 'done') {
+        kit.ring(p.x, p.y, 114, 0xffd23f, 0.36, 0, 0.92);
+        kit.rays(p.x, p.y, 88, 0x1fb5a8, 0.30);
+        kit.sparks(p.x, p.y, 0x7fffd4, tierCount(7, 4, 2), 3.1);
+        pulseRim(m.sid, 0xffd23f, 1.2, 0.24);
+      } else {
+        kit.ring(p.x, p.y, 74, 0x1fb5a8, 0.26, 0, 0.68);
+        kit.steam(p.x, p.y, 44, 0x7fffd4, tierCount(5, 3, 1), 1.2);
+      }
     },
 
     // 4. Growth ascending KPI metric chevrons
@@ -1850,15 +1984,27 @@ export function createStatusFx({
       }
     },
 
-    // 11. Arch cloud-migration upward lift rings + crisp landing ring
+    // 11. Arch cloud-migration upward lift rings + crisp landing / downed crimson crash slam
     flight(m) {
-      const p = pos(m.sid);
+      const p = resolvePos(m.sid, m.x, m.y);
       if (!p) return;
       if (m.on) {
         kit.ring(p.x, p.y, 94, 0x8a6cff, 0.46, 0, 0.90);
         shape(SH.RING, p.x, p.y, 72, 0xe8e8ff, { dur: 0.48, delay: 0.07, z: 0.55, alpha: 0.85, prio: 1 });
         shape(SH.RING, p.x, p.y, 52, 0x9be7ff, { dur: 0.46, delay: 0.14, z: 1.05, alpha: 0.80, prio: 1 });
         kit.steam(p.x, p.y, 76, 0xe8e8ff, 8, 1.9);
+      } else if (m.why === 'downed') {
+        kit.flash(p.x, p.y, 128, 0xff5a6a, 0.34);
+        kit.ring(p.x, p.y, 168, 0xff3b4e, 0.48, 0, 0.96);
+        kit.cross(p.x, p.y, 94, 0xff8a8a, 0.44);
+        kit.shards(p.x, p.y, 0xff4550, tierCount(8, 5, 3), 86, 0.42);
+        kit.sparks(p.x, p.y, 0xffd23f, tierCount(7, 4, 2), 3.6);
+        pulseRim(m.sid, 0xff3b4e, 1.85, 0.36);
+        light(p.x, p.y, 1.0, 0xff3b4e, 11, 0.28);
+        shake(0.06);
+        if (typeof onScorch === 'function') {
+          onScorch(p.x, p.y, 1.6, 0xff3b4e, 0, m.sid != null ? `flightDown:${m.sid}` : null);
+        }
       } else {
         kit.ring(p.x, p.y, 132, 0x8a6cff, 0.50, 0, 0.92);
         kit.hex(p.x, p.y, 92, 0xe8e8ff, 0.42, 0.04, 0.82);
@@ -1894,6 +2040,21 @@ export function createStatusFx({
       const col = Number.isFinite(m.color) ? m.color : 0xff4f8b;
       kit.pings(p.x, p.y, 98, col, 2, 0.09);
       kit.spiral(p.x, p.y, 68, col, 8, false, 0.48);
+    },
+
+    // 14b. Viral ricochet disk return / blocked burst
+    ricochetEnd(m) {
+      const p = resolvePos(m.sid, m.x, m.y);
+      if (!p) return;
+      if (m.why === 'blocked') {
+        kit.cross(p.x, p.y, 64, 0xff8fb8, 0.34);
+        kit.ring(p.x, p.y, 82, 0xff4f8b, 0.30, 0, 0.86);
+        kit.sparks(p.x, p.y, 0xffe4f0, tierCount(6, 4, 2), 3.2);
+      } else {
+        kit.flash(p.x, p.y, 54, 0xffe4f0, 0.22);
+        kit.ring(p.x, p.y, 86, 0xff4f8b, 0.32, 0, 0.84);
+        kit.sparks(p.x, p.y, 0xff4f8b, tierCount(5, 3, 2), 2.8);
+      }
     },
 
     // 15. Clip quick recoil step streak + footwork chevron
@@ -1985,7 +2146,17 @@ export function createStatusFx({
       kit.ring(m.x, m.y, 38, 0xffe14d, 0.26, 0, 0.72);
     },
 
-    // 21. Ticket express gold-cyan pull zip-line + windup beacon ring
+    // 20b. Cabler tether release flash
+    grappleEnd(m) {
+      const p = resolvePos(m.sid, m.x, m.y);
+      if (!p) return;
+      const snapCol = (m.why === 'cancel' || m.why === 'cc') ? 0x9fb4d0 : 0xffe14d;
+      kit.flash(p.x, p.y, 52, snapCol, 0.20);
+      kit.ring(p.x, p.y, 78, 0xf2a900, 0.30, 0, 0.82);
+      kit.sparks(p.x, p.y, snapCol, tierCount(7, 4, 2), 3.4);
+    },
+
+    // 21. Ticket express gold-cyan pull zip-line, windup beacon, resolved emerald stamp, or cancel abort
     ticketUse(m) {
       if (m.stage === 'go' && fin4(m.x0, m.y0, m.x1, m.y1)) {
         seg(m.x0, m.y0, m.x1, m.y1, 0xffd23f, 18, 0.52, 0.92);
@@ -2000,10 +2171,39 @@ export function createStatusFx({
         const dur = Math.max(0.3, (m.ms || 700) / 1000);
         kit.ring(p.x, p.y, 78, 0xffd23f, dur, 0, 0.92);
         kit.pings(p.x, p.y, 58, 0x4fc3f7, 2, 0.12);
+      } else if (m.stage === 'closed') {
+        const p = (fin2(m.x0, m.y0) ? { x: m.x0, y: m.y0 } : null) || pos(m.id);
+        if (!p) return;
+        kit.ring(p.x, p.y, 88, 0x39e6a8, 0.38, 0, 0.90);
+        kit.hex(p.x, p.y, 58, 0x55efc4, 0.34, 0.03, 0.82);
+        shape(SH.PLUS, p.x, p.y, 46, 0xeafff6, { dur: 0.34, z: 0.45, alpha: 0.92, prio: 1 });
+        kit.sparks(p.x, p.y, 0x55efc4, tierCount(6, 4, 2), 2.8);
+      } else if (m.stage === 'cancel') {
+        const p = pos(m.id) || (fin2(m.x0, m.y0) ? { x: m.x0, y: m.y0 } : null);
+        if (!p) return;
+        kit.cross(p.x, p.y, 54, 0xff7675, 0.32);
+        kit.ring(p.x, p.y, 64, 0x94a3b8, 0.28, 0, 0.72);
       } else {
         const p = pos(m.id) || (fin2(m.x0, m.y0) ? { x: m.x0, y: m.y0 } : null);
         if (p) kit.ring(p.x, p.y, 52, 0xb2ebf2, 0.28, 0, 0.65);
       }
+    },
+
+    // 24. Spell-shield / Unstoppable / Immune firewall-shield CC deflection burst
+    ccBlock(m) {
+      const p = resolvePos(m.id, m.x, m.y);
+      if (!p) return;
+      const col = m.why === 'unstoppable' ? 0xffb347 : (m.why === 'immune' ? 0x7efce8 : 0x48dbfb);
+      kit.hex(p.x, p.y, 92, col, 0.34, 0, 0.92);
+      kit.ring(p.x, p.y, 118, 0xffffff, 0.28, 0.02, 0.86);
+      shape(SH.CHEVRON, p.x, p.y, 58, col, { rot: 0, dur: 0.26, z: 0.72, alpha: 0.92, prio: 1 });
+      kit.sparks(p.x, p.y, col, tierCount(8, 5, 3), 3.4);
+      pulseRim(m.id, col, 1.5, 0.28);
+    },
+
+    // 25. Clip W Ring Light summon aura (bounded pet-following halo)
+    summon(m) {
+      upsertSummon(m, false);
     },
 
     // 22. Aide graceful lavender orbit link pulse
@@ -2064,6 +2264,18 @@ export function createStatusFx({
     if (statusGroup && statusGroup.parent) statusGroup.parent.remove(statusGroup);
   }
 
+  function handleOffscreen(m) {
+    if (disposed || !m) return;
+    if (m.k === 'summon') {
+      upsertSummon(m, true);
+    } else if (m.k === 'arena' && m.oid !== undefined && fin2(m.x, m.y)) {
+      if (arenas.size > 16) arenas.clear();
+      arenas.set(m.oid, { x: m.x, y: m.y, r: m.r || 340, col: Number.isFinite(m.color) ? m.color : 0x4a7bd0 });
+    } else if (m.k === 'arenaEnd' && m.oid !== undefined) {
+      arenas.delete(m.oid);
+    }
+  }
+
   if (quality) setQuality(quality);
 
   return {
@@ -2078,6 +2290,7 @@ export function createStatusFx({
       }
       return true;
     },
+    handleOffscreen,
     onCc,
     onCcBreak,
     update: stepPersistentOverlays,

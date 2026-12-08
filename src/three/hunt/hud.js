@@ -1,8 +1,12 @@
 // Hunt HUD: pure DOM over the canvas. createHuntHud({level, onPause, onMute}) -> {layer, update(sim), ...}.
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 // DEADLINE timer + urgency bar, BUGS n/total + hiding + Active Perks tray, SCORE, 4-tier combo badge + decay bar,
-// hint line, pause, coach pill, skill chips, toast, perk picker modal, pause card, and win / lose overlays.
+// Wave-5 boss-hotfix Shield+HP bar, active desk power-up chips, hint line, pause, coach pill, skill chips, toast, perk picker modal, pause card, and win / lose overlays.
 import { comboColor, comboLabel, comboTier, HUNT_PERKS, HUNT_PERK_IDS } from './sim.js';
+import { t } from '../../core/I18n.js';
+
+const tr = (key, fb) => { const v = t(key); return v && v !== key ? v : fb; };
+const POWERUP_IDS = new Set(['espresso', 'rubber_duck', 'firewall', 'git_revert', 'turret_active', 'time_slow', 'hotfix_slam']);
 
 const CSS = `
 .hx-root{position:fixed;inset:0;pointer-events:none;overflow:hidden;font-family:'Arial Black',Arial,sans-serif;color:#fff;user-select:none;-webkit-user-select:none}
@@ -14,8 +18,8 @@ const CSS = `
 .hx-time{font-size:24px;color:#ffd23f;line-height:1.1}
 .hx-bar{height:6px;margin-top:4px;background:rgba(0,0,0,.7);border:1px solid #555a6a;border-radius:3px;overflow:hidden}
 .hx-bar>i{display:block;height:100%;width:100%;background:#7ed957;transform-origin:left}
-.hx-left{position:absolute;top:24px;left:16px;display:flex;flex-direction:column;align-items:flex-start;gap:4px}
-.hx-right{position:absolute;top:24px;right:16px;text-align:right}
+.hx-left{position:absolute;top:34px;left:16px;display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+.hx-right{position:absolute;top:34px;right:16px;text-align:right}
 .hx-big{font-size:20px}.hx-sm{font-size:11px;color:#9aa3b2}
 .hx-wave-pill{display:inline-block;padding:2px 8px;border:1px solid rgba(34,211,238,.65);background:rgba(8,15,25,.85);color:#22d3ee;font-size:11px;letter-spacing:1px;border-radius:3px}
 .hx-perks{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;max-width:min(320px,44vw)}
@@ -24,6 +28,17 @@ const CSS = `
 .hx-perk-pill .pk-n{color:#e2e8f0;font-weight:700}
 .hx-perk-pill .pk-s{padding:1px 5px;border-radius:3px;background:rgba(255,255,255,.12);font-weight:900}
 .hx-combo{position:absolute;top:76px;left:50%;transform:translateX(-50%);display:none;flex-direction:column;align-items:center;gap:4px;padding:5px 14px 6px;min-width:220px;background:rgba(8,15,25,.88);border:1.5px solid #ffd23f;border-radius:6px;box-shadow:0 4px 18px rgba(0,0,0,.55);white-space:nowrap}
+.hx-root.has-boss .hx-combo{top:134px}
+.hx-boss{position:absolute;top:66px;left:50%;transform:translateX(-50%);width:min(380px,64vw);display:none;flex-direction:column;gap:4px;padding:6px 10px 7px;background:rgba(14,8,14,.92);border:1.5px solid #ff3b5c;border-radius:6px;box-shadow:0 6px 22px rgba(0,0,0,.62),0 0 16px rgba(255,59,92,.28)}
+.hx-boss-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;letter-spacing:.7px}
+.hx-boss-nm{display:inline-flex;align-items:center;gap:6px;color:#fff;font-weight:900}
+.hx-boss-alrt{padding:1px 6px;border-radius:3px;background:rgba(255,59,92,.22);border:1px solid #ff3b5c;color:#ff8fa3;font-size:10px;font-weight:800}
+.hx-boss-sh-wrap{display:none;align-items:center;gap:6px;font-size:10px;color:#7dd3fc}
+.hx-boss-sh-track{flex:1;height:6px;background:rgba(6,16,28,.9);border:1px solid rgba(56,189,248,.6);border-radius:3px;overflow:hidden}
+.hx-boss-sh-track>i{display:block;height:100%;width:100%;background:linear-gradient(90deg,#38bdf8,#a5f3fc)}
+.hx-boss-hp-track{position:relative;height:14px;background:rgba(28,8,12,.95);border:1px solid rgba(255,94,116,.65);border-radius:3px;overflow:hidden}
+.hx-boss-hp-track>i{display:block;height:100%;width:100%;background:linear-gradient(180deg,#ff6b6b,#c81e3a)}
+.hx-boss-hp-txt{position:absolute;right:6px;top:50%;transform:translateY(-50%);font-size:10px;color:#fff;font-weight:800;text-shadow:0 1px 2px #000}
 .hx-combo[data-tier="4"]{box-shadow:0 0 22px rgba(232,121,249,.55),0 4px 18px rgba(0,0,0,.6)}
 .hx-combo-row{display:flex;align-items:center;gap:8px;line-height:1.1}
 .hx-combo-cnt{font-size:20px}
@@ -36,9 +51,10 @@ const CSS = `
 .hx-coach{position:absolute;left:50%;bottom:110px;transform:translateX(-50%);text-align:center;max-width:min(760px,92vw)}
 .hx-coach .p{display:inline-block;background:rgba(5,12,24,.78);padding:10px 16px;font-size:20px;white-space:pre-line;border-radius:4px;transition:transform .15s}
 .hx-coach .n{font-size:12px;color:#7ec8ff;margin-bottom:6px}
-.hx-chips{position:absolute;top:144px;left:50%;transform:translateX(-50%);display:flex;gap:8px}
-.hx-chip{position:relative;width:130px;height:30px;border:2px solid;border-radius:3px;overflow:hidden;background:rgba(0,0,0,.35);font-size:11px;display:flex;align-items:center;gap:6px;padding-left:6px}
-.hx-chip i{position:absolute;left:0;top:0;bottom:0;opacity:.45}.hx-chip img{width:20px;height:20px;z-index:1}.hx-chip span{z-index:1}
+.hx-chips{position:absolute;top:144px;left:50%;transform:translateX(-50%);display:flex;gap:8px;flex-wrap:wrap;justify-content:center;max-width:min(600px,88vw)}
+.hx-root.has-boss .hx-chips{top:198px}
+.hx-chip{position:relative;min-width:132px;height:30px;border:2px solid;border-radius:3px;overflow:hidden;background:rgba(8,15,25,.78);font-size:11px;display:flex;align-items:center;gap:6px;padding:0 8px 0 6px}
+.hx-chip i{position:absolute;left:0;top:0;bottom:0;opacity:.42}.hx-chip img,.hx-chip .hx-ic{width:18px;height:18px;z-index:1;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto}.hx-chip span{z-index:1;white-space:nowrap}
 .hx-toast{position:absolute;top:182px;left:50%;transform:translateX(-50%);font-size:18px;color:#ffd23f;opacity:0;transition:opacity .25s;white-space:nowrap}
 .hx-fl{position:absolute;left:0;top:0;white-space:nowrap;font-weight:900;text-shadow:-1px -1px 0 #000,1px -1px 0 #000,-1px 1px 0 #000,1px 1px 0 #000;will-change:transform}
 .hx-flash{position:absolute;inset:0;opacity:0}
@@ -70,6 +86,67 @@ const CSS = `
 .hx-guide img{max-width:calc(100vw - 80px);max-height:calc(100vh - 140px);object-fit:contain;border-radius:8px;box-shadow:0 8px 32px rgba(0,0,0,.6)}
 .hx-guide .cap{font:14px Consolas,'Courier New',monospace;color:#ccc}
 @media (max-width:700px){.hx-time{font-size:20px}.hx-big{font-size:16px}.hx-hint{display:none}.hx-coach .p{font-size:15px}.hx-chip{width:104px}.hx-perk-grid{grid-template-columns:1fr;max-width:340px}.hx-combo{min-width:185px;padding:4px 10px}.hx-combo-cnt{font-size:16px}}
+@media (max-width:520px){
+  .hx-top{top:max(6px,env(safe-area-inset-top,6px));left:50%;width:min(176px,calc(100vw - 124px))}
+  .hx-dl{font-size:10px}
+  .hx-time{font-size:19px}
+  .hx-pause{top:max(8px,env(safe-area-inset-top,8px));left:auto;right:max(10px,env(safe-area-inset-right,10px));width:44px;height:44px}
+  .hx-left{top:calc(58px + env(safe-area-inset-top,0px));left:10px;max-width:54vw;gap:3px}
+  .hx-right{top:calc(58px + env(safe-area-inset-top,0px));right:10px;max-width:44vw}
+  .hx-big{font-size:15px}
+  .hx-sm{font-size:10px}
+  .hx-perks{max-width:calc(100vw - 20px);gap:4px}
+  .hx-boss{top:calc(106px + env(safe-area-inset-top,0px));width:calc(100vw - 20px);padding:5px 8px}
+  .hx-combo{top:calc(104px + env(safe-area-inset-top,0px));min-width:170px;max-width:calc(100vw - 20px);padding:4px 10px}
+  .hx-root.has-boss .hx-combo{top:calc(166px + env(safe-area-inset-top,0px))}
+  .hx-chips{top:calc(156px + env(safe-area-inset-top,0px));max-width:calc(100vw - 16px);gap:5px}
+  .hx-root.has-boss .hx-chips{top:calc(222px + env(safe-area-inset-top,0px))}
+  .hx-chip{min-width:0;width:auto;max-width:46vw;height:28px;font-size:10px;padding:0 7px 0 5px}
+  .hx-toast{top:calc(210px + env(safe-area-inset-top,0px));font-size:15px;max-width:calc(100vw - 20px);white-space:normal;text-align:center}
+  .hx-coach{bottom:calc(92px + env(safe-area-inset-bottom,0px));max-width:calc(100vw - 16px)}
+  .hx-coach .p{font-size:13.5px;padding:8px 12px}
+  .hx-modal{overflow-y:auto;overflow-x:hidden;padding:14px 12px;justify-content:flex-start}
+  .hx-modal>:first-child{margin-top:auto}
+  .hx-modal>:last-child{margin-bottom:auto}
+  .hx-btn{min-height:44px;padding:10px 16px;font-size:15px}
+  .hx-btns{width:100%;max-width:340px;gap:8px}
+  .hx-btns .hx-btn{flex:1 1 136px}
+  .hx-perk-grid{grid-template-columns:1fr;max-width:calc(100vw - 24px);gap:8px}
+  .hx-perk-card{padding:10px 12px;gap:6px}
+  .hx-bub{max-width:calc(100vw - 28px);font-size:13px}
+}
+@media (max-height:460px){
+  .hx-top{top:4px;width:min(220px,38vw)}
+  .hx-dl{font-size:10px}
+  .hx-time{font-size:18px}
+  .hx-pause{top:6px;left:calc(50% + min(132px,24vw));width:38px;height:38px}
+  .hx-left,.hx-right{top:14px}
+  .hx-big{font-size:15px}
+  .hx-boss{top:48px;width:min(340px,56vw);padding:4px 8px}
+  .hx-combo{top:54px;padding:3px 10px;min-width:170px}
+  .hx-root.has-boss .hx-combo{top:108px}
+  .hx-chips{top:106px;gap:5px}
+  .hx-root.has-boss .hx-chips{top:160px}
+  .hx-coach{bottom:68px}
+  .hx-coach .p{font-size:14px;padding:6px 12px}
+  .hx-modal{overflow-y:auto;overflow-x:hidden;padding:10px 14px;gap:5px;justify-content:flex-start}
+  .hx-modal>:first-child{margin-top:auto}
+  .hx-modal>:last-child{margin-bottom:auto}
+  .hx-modal h1{font-size:clamp(22px,4.5vw,32px)}
+  .hx-stars svg{width:28px;height:28px}
+  .hx-btns{margin-top:8px;gap:8px}
+  .hx-btn{min-height:40px;padding:7px 14px;font-size:13.5px}
+  .hx-talk{margin-top:6px;gap:8px}
+  .hx-bub{padding:6px 10px;font-size:12px;max-width:220px}
+  .hx-perk-kicker{font-size:10px;padding:2px 8px}
+  .hx-perk-sub{font-size:11px;margin-bottom:4px}
+  .hx-perk-grid{grid-template-columns:repeat(3,minmax(0,1fr));max-width:min(760px,calc(100vw - 20px));gap:8px}
+  .hx-perk-card{padding:8px 10px;gap:4px}
+  .hx-perk-mid{gap:7px}
+  .hx-perk-mid svg{width:28px;height:28px}
+  .hx-perk-name{font-size:12.5px}
+  .hx-perk-desc{font-size:10.5px;line-height:1.28}
+}
 `;
 
 const el = (tag, cls, parent, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; if (parent) parent.appendChild(e); return e; };
@@ -88,6 +165,53 @@ function pauseSvg() {
   return '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">'
     + '<rect x="4" y="3" width="4" height="14" rx="1.2" fill="#e8f4ff"/>'
     + '<rect x="12" y="3" width="4" height="14" rx="1.2" fill="#e8f4ff"/></svg>';
+}
+
+function bossSirenSvg() {
+  return '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">'
+    + '<path d="M5 13V9.5C5 6.7 7.2 4.5 10 4.5C12.8 4.5 15 6.7 15 9.5V13" fill="#ff3b5c" stroke="#ffd23f" stroke-width="1.6"/>'
+    + '<rect x="3" y="13" width="14" height="3.2" rx="1.2" fill="#ffd23f"/>'
+    + '<path d="M10 1.4V3M2.4 8.5H4M16 8.5H17.6M4.2 3.8L5.4 5M15.8 3.8L14.6 5" stroke="#ffd23f" stroke-width="1.5" stroke-linecap="round"/></svg>';
+}
+
+function powerupIconSvg(id) {
+  if (id === 'espresso') {
+    return '<svg viewBox="0 0 20 20" width="17" height="17" fill="none" aria-hidden="true">'
+      + '<rect x="3.5" y="7.5" width="9.5" height="8.5" rx="1.8" stroke="#ff9800" stroke-width="1.7" fill="#ff9800" fill-opacity="0.2"/>'
+      + '<path d="M13 9.5H15.2C16.3 9.5 17 10.3 17 11.4C17 12.5 16.3 13.3 15.2 13.3H13" stroke="#ff9800" stroke-width="1.6" stroke-linecap="round"/>'
+      + '<path d="M9.4 2.2L6.8 6.4H9L8 9.8L11.2 5.4H9L9.4 2.2Z" fill="#ffd23f"/></svg>';
+  }
+  if (id === 'rubber_duck' || id === 'turret_active') {
+    return '<svg viewBox="0 0 20 20" width="17" height="17" fill="none" aria-hidden="true">'
+      + '<ellipse cx="9.2" cy="13.2" rx="5.5" ry="3.6" fill="#ffd23f"/>'
+      + '<circle cx="10.4" cy="7.4" r="3.4" fill="#ffd23f"/>'
+      + '<polygon points="13.2,6.6 17.2,7.6 13.2,8.8" fill="#ff7a00"/>'
+      + '<circle cx="11.4" cy="6.8" r="0.9" fill="#0f172a"/></svg>';
+  }
+  if (id === 'firewall') {
+    return '<svg viewBox="0 0 20 20" width="17" height="17" fill="none" aria-hidden="true">'
+      + '<path d="M10 2.4L16.2 5.2V10.4C16.2 13.9 13.5 16.4 10 17.8C6.5 16.4 3.8 13.9 3.8 10.4V5.2L10 2.4Z" stroke="#22d3ee" stroke-width="1.7" fill="#22d3ee" fill-opacity="0.18"/>'
+      + '<path d="M6.4 9.5H13.6M6.8 12.6H13.2" stroke="#a5f3fc" stroke-width="1.5" stroke-linecap="round"/></svg>';
+  }
+  if (id === 'hotfix_slam') {
+    return '<svg viewBox="0 0 20 20" width="17" height="17" fill="none" aria-hidden="true">'
+      + '<path d="M10 2.6L17.4 16.4H2.6L10 2.6Z" stroke="#ff3b5c" stroke-width="1.7" fill="#ff3b5c" fill-opacity="0.2" stroke-linejoin="round"/>'
+      + '<line x1="10" y1="7.5" x2="10" y2="11.8" stroke="#ffd23f" stroke-width="1.8" stroke-linecap="round"/>'
+      + '<circle cx="10" cy="14" r="1" fill="#ffd23f"/></svg>';
+  }
+  return '<svg viewBox="0 0 20 20" width="17" height="17" fill="none" aria-hidden="true">'
+    + '<path d="M15.4 10A5.4 5.4 0 1 1 13.8 6.1" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round"/>'
+    + '<path d="M11.6 3.6L14.5 6.4L11.1 7.4" stroke="#38bdf8" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+}
+
+function powerupLabel(id, def) {
+  if (id === 'espresso') return tr('hunt.power.espresso', 'ESPRESSO');
+  if (id === 'rubber_duck') return tr('hunt.power.rubber_duck', 'RUBBER DUCK');
+  if (id === 'firewall') return tr('hunt.power.firewall', 'FIREWALL');
+  if (id === 'git_revert') return tr('hunt.power.git_revert', 'GIT REVERT');
+  if (id === 'turret_active') return tr('hunt.turretActive', 'DUCK TURRET');
+  if (id === 'time_slow') return tr('hunt.timeSlow', 'TIME SLOW');
+  return (def && def.name ? def.name.toUpperCase() : id.toUpperCase());
 }
 
 function starSvg(earned, size = 40, idx = 0) {
@@ -171,6 +295,21 @@ export function createHuntHud({ level, onPause, onMute }) {
   const right = el('div', 'hx-right', root);
   const score = el('div', 'hx-big hx-txt', right, 'SCORE 0'); score.style.color = '#ffd23f';
   const levelSub = el('div', 'hx-sm hx-mono', right, level.name);
+
+  // Wave-5 boss-hotfix dual Shield + HP bar
+  const bossBox = el('div', 'hx-boss hx-mono', root);
+  const bossHd = el('div', 'hx-boss-hd', bossBox);
+  const bossNm = el('span', 'hx-boss-nm', bossHd);
+  bossNm.innerHTML = `${bossSirenSvg()}<span>${tr('hunt.bossHotfix', 'BOSS HOTFIX')}</span>`;
+  const bossAlrt = el('span', 'hx-boss-alrt', bossHd, tr('hunt.bossAlert', 'PROD INCIDENT'));
+  const bossShWrap = el('div', 'hx-boss-sh-wrap', bossBox);
+  const bossShLbl = el('span', '', bossShWrap, tr('hunt.bossShield', 'SHIELD'));
+  const bossShTrack = el('div', 'hx-boss-sh-track', bossShWrap);
+  const bossShFill = el('i', '', bossShTrack);
+  const bossShNum = el('span', '', bossShWrap, '');
+  const bossHpTrack = el('div', 'hx-boss-hp-track', bossBox);
+  const bossHpFill = el('i', '', bossHpTrack);
+  const bossHpTxt = el('span', 'hx-boss-hp-txt', bossHpTrack, '');
 
   const combo = el('div', 'hx-combo', root);
   const comboRow = el('div', 'hx-combo-row', combo);
@@ -262,20 +401,84 @@ export function createHuntHud({ level, onPause, onMute }) {
       combo.style.display = 'none';
     }
 
-    // skill chips (rebuilt only when the set changes; bar width every frame)
-    const ids = Object.keys(sim.effects), key = ids.join(',');
+    // Wave-5 boss-hotfix Shield + HP bar
+    const boss = (sim.bugs || []).find((b) => b.alive && (b.boss || b.id === 'boss-hotfix')) || null;
+    root.classList.toggle('has-boss', !!boss);
+    if (boss) {
+      bossBox.style.display = 'flex';
+      const nmSpan = bossNm.querySelector('span');
+      if (nmSpan) nmSpan.textContent = tr('hunt.bossHotfix', 'BOSS HOTFIX');
+      bossAlrt.textContent = tr('hunt.bossAlert', 'PROD INCIDENT');
+      const maxHp = Math.max(1, boss.maxHp || 1);
+      const hp = Math.max(0, boss.hp || 0);
+      bossHpFill.style.width = `${(Math.min(1, hp / maxHp) * 100).toFixed(1)}%`;
+      bossHpTxt.textContent = `${Math.ceil(hp)} / ${Math.round(maxHp)}`;
+      const maxSh = Math.max(0, boss.maxShield || 0);
+      const sh = Math.max(0, boss.shield || 0);
+      if (maxSh > 0 && sh > 0) {
+        bossShWrap.style.display = 'flex';
+        bossShLbl.textContent = tr('hunt.bossShield', 'SHIELD');
+        bossShFill.style.width = `${(Math.min(1, sh / maxSh) * 100).toFixed(1)}%`;
+        bossShNum.textContent = `${Math.ceil(sh)}/${Math.round(maxSh)}`;
+      } else {
+        bossShWrap.style.display = 'none';
+      }
+    } else {
+      bossBox.style.display = 'none';
+    }
+
+    // skill + desk power-up chips (rebuilt only when the active set changes; bar width every frame)
+    const activeEntries = [];
+    for (const id of Object.keys(sim.effects || {})) {
+      const a = sim.effects[id];
+      if (!a) continue;
+      activeEntries.push({
+        id,
+        color: css((a.def && a.def.color) || 0xffd23f),
+        label: POWERUP_IDS.has(id) ? powerupLabel(id, a.def) : (a.modifiers?._label || (a.def && a.def.name ? a.def.name.toUpperCase() : id.toUpperCase())),
+        pct: Math.max(0, Math.min(1, (a.endsAt - sim.now) / Math.max(1, (a.def && a.def.durationMs) || 6000))),
+        isPowerup: POWERUP_IDS.has(id),
+      });
+    }
+    const activeTurrets = Array.isArray(sim.turrets) ? sim.turrets.filter((tu) => tu && tu.alive !== false && (!tu.endsAt || tu.endsAt > sim.now)) : [];
+    if (activeTurrets.length > 0 && !(sim.effects && sim.effects.rubber_duck)) {
+      const tu = activeTurrets[0];
+      const dur = Math.max(1, tu.durationMs || 8000);
+      activeEntries.push({
+        id: 'turret_active',
+        color: '#ffd23f',
+        label: tr('hunt.turretActive', 'DUCK TURRET'),
+        pct: tu.endsAt ? Math.max(0, Math.min(1, (tu.endsAt - sim.now) / dur)) : 1,
+        isPowerup: true,
+      });
+    }
+    if (sim.timeSlowUntil && sim.timeSlowUntil > sim.now && !(sim.effects && sim.effects.git_revert)) {
+      activeEntries.push({
+        id: 'time_slow',
+        color: '#38bdf8',
+        label: tr('hunt.timeSlow', 'TIME SLOW'),
+        pct: Math.max(0, Math.min(1, (sim.timeSlowUntil - sim.now) / 4500)),
+        isPowerup: true,
+      });
+    }
+    const key = activeEntries.map((e) => e.id).join(',');
     if (key !== lastChips) {
       lastChips = key; chips.textContent = '';
-      for (const id of ids) {
-        const a = sim.effects[id], col = css(a.def.color), ch = el('div', 'hx-chip hx-mono hx-txt', chips); ch.style.borderColor = col; ch.dataset.id = id;
-        const f = el('i', '', ch); f.style.background = col;
-        const im = el('img', '', ch); im.src = `assets/skill_icons/skill-${id}.svg`; im.alt = '';
-        el('span', '', ch, (a.modifiers._label || a.def.name.toUpperCase()));
+      for (const e of activeEntries) {
+        const ch = el('div', 'hx-chip hx-mono hx-txt', chips); ch.style.borderColor = e.color; ch.dataset.id = e.id;
+        const f = el('i', '', ch); f.style.background = e.color;
+        if (e.isPowerup) {
+          const ic = el('span', 'hx-ic', ch); ic.innerHTML = powerupIconSvg(e.id);
+        } else {
+          const im = el('img', '', ch); im.src = `assets/skill_icons/skill-${e.id}.svg`; im.alt = '';
+        }
+        el('span', '', ch, e.label);
       }
     }
-    for (const ch of chips.children) {
-      const a = sim.effects[ch.dataset.id]; if (!a) continue;
-      ch.firstChild.style.width = `${Math.max(0, (a.endsAt - sim.now) / Math.max(1, a.def.durationMs)) * 100}%`;
+    for (let i = 0; i < chips.children.length; i++) {
+      const e = activeEntries[i];
+      if (!e) continue;
+      chips.children[i].firstChild.style.width = `${(e.pct * 100).toFixed(1)}%`;
     }
     // coach pill
     if (sim.coach) {
@@ -298,7 +501,7 @@ export function createHuntHud({ level, onPause, onMute }) {
     el('div', 'cap', guide, 'press H, ESC, or click anywhere to close');
     guide.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); if (onClose) onClose(); else closeGuide(); });
   }
-  function hideGameplay() { for (const e of [top, left, right, combo, chips, coach, pb]) e.style.display = 'none'; }
+  function hideGameplay() { for (const e of [top, left, right, bossBox, combo, chips, coach, pb]) e.style.display = 'none'; }
   function showGameplay() { for (const e of [top, left, right, chips, pb]) e.style.display = ''; }
 
   function buttons(parent, list) {

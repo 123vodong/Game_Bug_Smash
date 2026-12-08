@@ -704,9 +704,20 @@ export default class MenuScene extends Phaser.Scene {
     c.add(this.add.text(tx + 98, py + 29, `${cleared}/${STORY_FLOORS.length} floors`, { fontFamily: 'Consolas, monospace', fontSize: 10, color: '#ffcf8a' }).setOrigin(0, 0.5));
 
     const rec = save.floors[floor.id];
-    const blurb = rec?.clears > 0
-      ? `Best ${fmtRunTime(rec.bestMs)} on this floor. Floors 2–5 are on the way.`
-      : 'Climb the office tower by midnight. Smash bug nests, recruit coworkers.';
+    const remaining = Math.max(0, STORY_FLOORS.length - cleared);
+    const allDone = cleared >= STORY_FLOORS.length || Boolean(save.campaignComplete);
+    let blurb;
+    if (allDone) {
+      blurb = rec?.bestMs
+        ? `Campaign complete (${STORY_FLOORS.length}/${STORY_FLOORS.length} floors)! Best ${fmtRunTime(rec.bestMs)} on Floor ${floor.n}.`
+        : `Campaign complete (${STORY_FLOORS.length}/${STORY_FLOORS.length} floors)! Replay any floor with any hero.`;
+    } else if (rec?.clears > 0) {
+      blurb = `Best ${fmtRunTime(rec.bestMs)} on Floor ${floor.n}. ${remaining} floor${remaining === 1 ? '' : 's'} left to ship Aurora.`;
+    } else if (cleared > 0) {
+      blurb = `Floor ${floor.n} ready (${remaining} floor${remaining === 1 ? '' : 's'} left). Smash bug nests, ship Aurora.`;
+    } else {
+      blurb = 'Climb all 5 office floors by midnight. Smash bug nests, ship Aurora.';
+    }
     c.add(this.add.text(0, py + 74, blurb, {
       fontFamily: 'Consolas, monospace', fontSize: 11, color: '#e6dccb', align: 'center',
       wordWrap: { width: panelW - 28, useAdvancedWrap: true },

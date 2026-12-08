@@ -653,6 +653,267 @@ const MID_BUSH = bushCenter(BUSHES[5]);
   assert.ok(champViewSrc.includes('this.bountyBadge') && champViewSrc.includes('this._stasis') && champViewSrc.includes('this._grievousMark') && champViewSrc.includes('this._lastStand'), 'ChampionView preserves Bounty pill + Spec B indicators');
 }
 
+// =========================================================================
+// 7. Round 8 Announce Metadata Parity (TeamRoom + OfflineSim), Fanfares, i18n & Structures Beacon
+// =========================================================================
+{
+  const REQUIRED_ANN_FIELDS = ['cue', 'team', 'title', 'sub', 'color', 'killerId', 'killerName', 'killerChamp', 'victimName', 'victimChamp', 'multiCount', 'streak', 'bounty'];
+  const assertAnnMeta = (ev, label) => {
+    assert.ok(ev, `${label}: announce emitted`);
+    for (const k of REQUIRED_ANN_FIELDS) {
+      assert.ok(k in ev, `${label}: missing field ${k}`);
+    }
+    assert.equal(/[^\x00-\x7f]/.test(String(ev.title || '')), false, `${label}: title must be pure ASCII`);
+    assert.equal(/[^\x00-\x7f]/.test(String(ev.sub || '')), false, `${label}: sub must be pure ASCII`);
+  };
+
+  // 7a. Server TeamRoom structured announce parity
+  const { room, broadcasts, addClient, startPlaying } = makeHeadlessRoom({});
+  addClient('kb', { name: 'BlueCarry', team: 'blue', champ: 'zero' });
+  startPlaying(fakeNow);
+  const killer = room.champs.get('kb');
+  const victims = [...room.champs.values()].filter((c) => c.team !== killer.team);
+  assert.equal(victims.length, 5, 'TeamRoom has 5 opposing champions for penta/ace parity check');
+  const srvAnns = () => broadcasts.filter((b) => b.type === 'announce').map((b) => b.payload);
+
+  broadcasts.length = 0;
+  room._onChampDeath(victims[0], killer, fakeNow);
+  const srvFb = srvAnns().find((a) => a.cue === 'first_blood');
+  assertAnnMeta(srvFb, 'TeamRoom first_blood');
+  assert.equal(srvFb.killerId, 'kb');
+  assert.equal(srvFb.killerChamp, 'zero');
+  assert.equal(srvFb.victimChamp, victims[0].champ);
+  assert.equal(srvFb.multiCount, 1);
+  assert.ok(srvFb.bounty > 0, 'TeamRoom first_blood includes FIRST_BLOOD_BONUS bounty');
+
+  for (let i = 1; i < 5; i++) {
+    advance(2000);
+    room._onChampDeath(victims[i], killer, fakeNow);
+  }
+  for (const [cue, mc] of [['double', 2], ['triple', 3], ['quadra', 4], ['penta', 5]]) {
+    const ev = srvAnns().find((a) => a.cue === cue);
+    assertAnnMeta(ev, `TeamRoom ${cue}`);
+    assert.equal(ev.multiCount, mc, `TeamRoom ${cue} multiCount === ${mc}`);
+    assert.equal(ev.killerChamp, 'zero');
+  }
+  const srvStreak = srvAnns().find((a) => a.cue === 'streak');
+  assertAnnMeta(srvStreak, 'TeamRoom streak');
+  assert.ok(srvStreak.streak >= 3, 'TeamRoom streak carries streak >= 3');
+  const srvAce = srvAnns().find((a) => a.cue === 'ace');
+  assertAnnMeta(srvAce, 'TeamRoom ace');
+  assert.equal(srvAce.multiCount, 5, 'TeamRoom penta-ace carries multiCount === 5');
+
+  victims[0].dead = false; victims[0].hp = victims[0].maxHp; victims[0].streak = 4;
+  broadcasts.length = 0;
+  advance(2000);
+  room._onChampDeath(victims[0], killer, fakeNow);
+  const srvSd = srvAnns().find((a) => a.cue === 'shutdown');
+  assertAnnMeta(srvSd, 'TeamRoom shutdown');
+  assert.equal(srvSd.streak, 4, 'TeamRoom shutdown carries victim streak');
+  assert.ok(srvSd.bounty > 0, 'TeamRoom shutdown carries bounty > 0');
+  room.onDispose();
+
+  // 7b. OfflineSim structured announce parity
+  const { sim, emitted } = makeOfflineSim({ champ: 'zero', name: 'BlueCarry' });
+  const me = sim.state.champions.get(sim.localId);
+  const reds = [...sim.state.champions.values()].filter((c) => c.team === 'red');
+  const offAnns = () => emitted.filter((e) => e.type === 'announce').map((e) => e.payload);
+
+  emitted.length = 0;
+  sim._kill(reds[0], me);
+  const offFb = offAnns().find((a) => a.cue === 'first_blood');
+  assertAnnMeta(offFb, 'OfflineSim first_blood');
+  assert.equal(offFb.color, srvFb.color, 'OfflineSim first_blood color matches TeamRoom');
+  assert.ok(offFb.sub.includes('found the first bug in'), 'OfflineSim first_blood copy matches TeamRoom');
+  assert.equal(offFb.killerChamp, 'zero');
+  assert.equal(offFb.victimChamp, reds[0].champ);
+  assert.equal(offFb.bounty, srvFb.bounty, 'OfflineSim first_blood bounty matches TeamRoom');
+
+  for (let i = 1; i < 5; i++) {
+    sim.t = advance(2000);
+    sim._kill(reds[i], me);
+  }
+  for (const [cue, mc] of [['double', 2], ['triple', 3], ['quadra', 4], ['penta', 5]]) {
+    const ev = offAnns().find((a) => a.cue === cue);
+    assertAnnMeta(ev, `OfflineSim ${cue}`);
+    assert.equal(ev.multiCount, mc, `OfflineSim ${cue} multiCount === ${mc}`);
+  }
+  const offStreak = offAnns().find((a) => a.cue === 'streak');
+  assertAnnMeta(offStreak, 'OfflineSim streak');
+  const offAce = offAnns().find((a) => a.cue === 'ace');
+  assertAnnMeta(offAce, 'OfflineSim ace');
+  assert.equal(offAce.multiCount, 5, 'OfflineSim penta-ace matches TeamRoom multiCount === 5');
+
+  sim._respawn(reds[0]);
+  reds[0]._streak = 4;
+  emitted.length = 0;
+  sim.t = advance(2000);
+  sim._kill(reds[0], me);
+  const offSd = offAnns().find((a) => a.cue === 'shutdown');
+  assertAnnMeta(offSd, 'OfflineSim shutdown');
+  assert.equal(offSd.streak, 4);
+  assert.equal(offSd.bounty, srvSd.bounty, 'OfflineSim shutdown bounty matches TeamRoom');
+  assert.equal(offSd.color, srvSd.color, 'OfflineSim shutdown color matches TeamRoom');
+
+  // 7c. AudioManager escalating fanfares headless safety
+  assert.doesNotThrow(() => AudioManager.announcer('streak', { streak: 5 }), 'AudioManager streak fanfare headless safe');
+  assert.doesNotThrow(() => AudioManager.announcer('shutdown', { bounty: 600 }), 'AudioManager shutdown fanfare headless safe');
+  assert.doesNotThrow(() => AudioManager.announcer('penta'), 'AudioManager penta fanfare headless safe');
+  assert.doesNotThrow(() => AudioManager.announcer('ace', { ally: true }), 'AudioManager allied ace fanfare headless safe');
+  assert.doesNotThrow(() => AudioManager.announcer('ace', { enemy: true }), 'AudioManager enemy ace fanfare headless safe');
+
+  // 7d. EN/VI ann.* i18n parity & pure ASCII
+  const i18nSrc = fs.readFileSync(new URL('../../src/core/I18n.js', import.meta.url), 'utf8');
+  const viRaw = fs.readFileSync(new URL('../../assets/locales/vi.json', import.meta.url), 'utf8');
+  assert.equal(/[^\x00-\x7f]/.test(i18nSrc), false, 'I18n.js must stay pure ASCII');
+  assert.equal(/[^\x00-\x7f]/.test(viRaw), false, 'vi.json must stay pure ASCII');
+  const vi = JSON.parse(viRaw);
+  for (const key of ['ann.firstBlood', 'ann.double', 'ann.triple', 'ann.quadra', 'ann.penta', 'ann.shutdown', 'ann.ace']) {
+    assert.ok(i18nSrc.includes(`'${key}':`), `I18n.js defines ${key}`);
+    assert.ok(typeof vi[key] === 'string' && vi[key].length > 0, `vi.json defines ${key}`);
+  }
+
+  // 7e. structures.js holographic beacon InstancedMesh disposal contract & zero raw emojis across Round 8 3D files
+  const structSrc = fs.readFileSync(new URL('../../src/three/units/structures.js', import.meta.url), 'utf8');
+  assert.ok(structSrc.includes('export function disposeStructures'), 'structures.js exports disposeStructures()');
+  assert.ok(structSrc.includes('new THREE.InstancedMesh(beaconGeo, beaconMat, MAX_BEACONS)'), 'structures.js pools holographic beacons into 1 InstancedMesh');
+  assert.ok(structSrc.includes('p.beaconMesh.dispose()') && structSrc.includes('p.beaconGeo.dispose()') && structSrc.includes('p.beaconMat.dispose()'), 'disposeStructures cleans up beaconMesh, beaconGeo, and beaconMat');
+  for (const rel of ['../../src/three/units/structures.js', '../../src/three/world/ground.js', '../../src/three/world/camps.js', '../../src/three/hud/feed.js']) {
+    const src = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
+    assert.ok(!/[\p{Extended_Pictographic}\uFE0F]/u.test(src), `Zero raw Unicode emojis in ${rel}`);
+  }
+}
+
+// =========================================================================
+// 8. Round 15: 86/86 Server fx.k 3D Coverage, 7/7 Obj Builders (incl. cv), Spatial Audio & Zero Emojis
+// =========================================================================
+{
+  // 8a. Programmatically scan EVERY fx.k emitted by TeamRoom.js + server/game/moba/*.js
+  const mobaDir = new URL('../game/moba/', import.meta.url);
+  const srvUrls = [new URL('../rooms/TeamRoom.js', import.meta.url)];
+  for (const name of fs.readdirSync(mobaDir)) {
+    if (name.endsWith('.js')) srvUrls.push(new URL(name, mobaDir));
+  }
+  const srvFx = new Set();
+  const srvObjKinds = new Set();
+  for (const u of srvUrls) {
+    const src = fs.readFileSync(u, 'utf8');
+    for (const m of src.matchAll(/\bk:\s*'([a-zA-Z0-9_]+)'/g)) srvFx.add(m[1]);
+    for (const m of src.matchAll(/\b_fx\(\s*\{[\s\S]*?\}\s*\)/g)) {
+      if (/\bk:\s*'obj'/.test(m[0])) {
+        const km = m[0].match(/\bkind:\s*'([a-zA-Z0-9_]+)'/);
+        if (km) srvObjKinds.add(km[1]);
+      }
+    }
+  }
+  assert.ok(srvFx.size >= 86, `Expected >= 86 server fx.k kinds, found ${srvFx.size}`);
+  assert.ok(srvObjKinds.size >= 7, `Expected >= 7 server obj kinds, found ${srvObjKinds.size}`);
+
+  // 8b. Extract every handled fx.k in 3D FX (router.js, objects.js, statusfx.js) -> assert 100% coverage!
+  const routerSrc = fs.readFileSync(new URL('../../src/three/fx/router.js', import.meta.url), 'utf8');
+  const objectsSrc = fs.readFileSync(new URL('../../src/three/fx/objects.js', import.meta.url), 'utf8');
+  const statusSrc = fs.readFileSync(new URL('../../src/three/fx/statusfx.js', import.meta.url), 'utf8');
+  const handled3d = new Set();
+  for (const src of [routerSrc, objectsSrc, statusSrc]) {
+    for (const m of src.matchAll(/\b(?:case\s+'([a-zA-Z0-9_]+)'|(?:m\.k|k)\s*===\s*'([a-zA-Z0-9_]+)')/g)) {
+      handled3d.add(m[1] || m[2]);
+    }
+  }
+  const hStart = statusSrc.indexOf('const H = {');
+  assert.ok(hStart >= 0, 'statusfx.js declares const H = { ... }');
+  const hEnd = statusSrc.indexOf('function handle(', hStart);
+  const hBlock = statusSrc.slice(hStart, hEnd > hStart ? hEnd : statusSrc.length);
+  for (const m of hBlock.matchAll(/^\s{2,4}([a-zA-Z0-9_]+)\s*(?:\([^)]*\)\s*\{|:)/gm)) {
+    handled3d.add(m[1]);
+  }
+  const missing3d = [...srvFx].filter((k) => !handled3d.has(k)).sort();
+  assert.deepEqual(missing3d, [], `All ${srvFx.size}/${srvFx.size} server fx.k must be handled in 3D FX; missing: ${missing3d.join(', ')}`);
+
+  // 8c. Assert ALL 7 server obj kinds (barrier, beacon, cv, firewall, pin, portal, ticket) have 3D builders
+  const trapsPinsSrc = fs.readFileSync(new URL('../../src/three/fx/objects/builders-traps-pins.js', import.meta.url), 'utf8');
+  const wallsPortalsSrc = fs.readFileSync(new URL('../../src/three/fx/objects/builders-walls-portals.js', import.meta.url), 'utf8');
+  const combinedObj3d = objectsSrc + '\n' + trapsPinsSrc + '\n' + wallsPortalsSrc;
+  for (const ok of ['barrier', 'beacon', 'cv', 'firewall', 'pin', 'portal', 'ticket']) {
+    assert.ok(srvObjKinds.has(ok), `server emits obj kind '${ok}'`);
+    assert.ok(combinedObj3d.includes(`'${ok}'`), `3D object builders handle obj kind '${ok}'`);
+  }
+  assert.ok(trapsPinsSrc.includes("by === 'take'") || trapsPinsSrc.includes("'take'"), 'builders-traps-pins handles cv take burst');
+  assert.ok(trapsPinsSrc.includes("by === 'deny'") || trapsPinsSrc.includes("'deny'"), 'builders-traps-pins handles cv deny burst');
+
+  // 8d. Runtime createStatusFx checks for newly wired Batch 1-3 FX (ccBlock, summon, *End, flight downed, ticketUse)
+  const calls = [];
+  const kitStub = {
+    ring: (...a) => calls.push(['ring', ...a]),
+    hex: (...a) => calls.push(['hex', ...a]),
+    sparks: (...a) => calls.push(['sparks', ...a]),
+    line: (...a) => calls.push(['line', ...a]),
+    flash: (...a) => calls.push(['flash', ...a]),
+    cross: (...a) => calls.push(['cross', ...a]),
+    rays: (...a) => calls.push(['rays', ...a]),
+    drops() {}, ticks() {}, chev() {}, steam() {}, pin() {}, pings() {}, shards() {}, blot() {}, spiral() {},
+    shape: (...a) => calls.push(['shape', ...a]),
+    pulseRim: (...a) => calls.push(['rim', ...a]),
+    light: (...a) => calls.push(['light', ...a]),
+    shake: (...a) => calls.push(['shake', ...a]),
+  };
+  const sf = createStatusFx({
+    pos: () => ({ x: 1200, y: 1200 }),
+    kit: kitStub,
+    floatNumber: (...a) => calls.push(['num', ...a]),
+    suppressHpNum: (...a) => calls.push(['sup', ...a]),
+  });
+  assert.equal(sf.handle({ k: 'ccBlock', id: 'c1', type: 'charm', why: 'shield', x: 1200, y: 1200 }), true, 'statusfx handles ccBlock');
+  assert.equal(sf.handle({ k: 'summon', sid: 'c1', id: 'u1', kind: 'light', x: 1200, y: 1200, ms: 4000, r: 220, color: 0xffd23f }), true, 'statusfx handles summon');
+  assert.equal(sf.handle({ k: 'dashChain', sid: 'c1', step: 1, ms: 2000 }), true, 'statusfx handles dashChain');
+  assert.equal(sf.handle({ k: 'dashChainEnd', sid: 'c1', why: 'done' }), true, 'statusfx handles dashChainEnd');
+  assert.equal(sf.handle({ k: 'grapple', sid: 'c1', x0: 1200, y0: 1200, x1: 1500, y1: 1200, ms: 400 }), true, 'statusfx handles grapple');
+  assert.equal(sf.handle({ k: 'grappleEnd', sid: 'c1', why: 'done' }), true, 'statusfx handles grappleEnd');
+  assert.equal(sf.handle({ k: 'ricochet', sid: 'c1', ms: 1600, color: 0xff4f8b }), true, 'statusfx handles ricochet');
+  assert.equal(sf.handle({ k: 'ricochetEnd', sid: 'c1', why: 'blocked' }), true, 'statusfx handles ricochetEnd');
+  assert.equal(sf.handle({ k: 'flight', sid: 'c1', why: 'downed', x: 1200, y: 1200 }), true, 'statusfx handles flight downed');
+  assert.equal(sf.handle({ k: 'ticketUse', sid: 'c1', why: 'closed', x: 1200, y: 1200 }), true, 'statusfx handles ticketUse closed');
+  sf.update(0.1, Date.now());
+  sf.dispose();
+
+  // 8e. Renderer.js spatial objective + 21 Batch 1-3 kit burst SFX wiring + AudioManager headless safety
+  const rendererSrc = fs.readFileSync(new URL('../../src/three/core/Renderer.js', import.meta.url), 'utf8');
+  for (const cue of ['plateBreak', 'releaseSoul', 'soulProc', 'siegeRam', 'heraldSlam', 'heraldCharge', 'heraldSpawn']) {
+    assert.ok(rendererSrc.includes(`'${cue}'`), `Renderer.js wires objective SFX '${cue}'`);
+  }
+  const kitBursts = [
+    'verdict', 'grapple', 'grappleMiss', 'ricochet', 'ricochetHop', 'flight', 'rush', 'budget',
+    'dashChain', 'hop', 'step', 'crunchHit', 'track', 'deny', 'ccBlock', 'objHit', 'ticketUse',
+    'arenaPulse', 'arenaEnd', 'summon', 'growth',
+  ];
+  for (const bk of kitBursts) {
+    assert.ok(rendererSrc.includes(`'${bk}'`), `Renderer.js SKILL_FX includes '${bk}'`);
+    assert.doesNotThrow(
+      () => AudioManager.champSkill({ champId: 'clip', slot: 'q', kind: bk, spatial: { gain: 1, pan: 0 } }),
+      `AudioManager.champSkill('${bk}') runs safely headless`,
+    );
+  }
+  for (const fn of ['plateBreak', 'releaseSoul', 'siegeRam', 'heraldSlam', 'heraldCharge', 'heraldSpawn']) {
+    assert.equal(typeof AudioManager[fn], 'function', `AudioManager.${fn} exists`);
+    assert.doesNotThrow(() => AudioManager[fn]({ gain: 1, pan: 0 }), `AudioManager.${fn} runs safely headless`);
+  }
+
+  // 8f. Zero raw Unicode emojis across Round 15 touched files
+  const r15Files = [
+    '../../src/three/fx/statusfx.js',
+    '../../src/three/fx/objects/builders-traps-pins.js',
+    '../../src/three/fx/objects.js',
+    '../../src/three/fx/router.js',
+    '../../src/core/AudioManager.js',
+    '../../src/three/core/Renderer.js',
+    '../../server/tests/vfx_overhaul_smoke.mjs',
+    '../../server/tests/kits_smoke.mjs',
+  ];
+  for (const rel of r15Files) {
+    const src = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
+    assert.ok(!/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]|\p{Extended_Pictographic}/u.test(src), `Zero raw Unicode emojis in ${rel}`);
+  }
+}
+
 Date.now = REAL_DATE_NOW;
 console.log = origLog;
 console.log('vfx_overhaul_smoke: all checks passed');

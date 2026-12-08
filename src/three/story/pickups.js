@@ -8,12 +8,39 @@ import * as THREE from 'three';
 import { paint, merge, bx } from '../units/geo.js';
 import { S } from '../world/ground.js';
 
-const GLOW = { coffee: 0xc8864a, gold: 0xffd23f, keycard: 0x39c2ff, note: 0xfff27a };
-const SPARKLE_TINT = { coffee: 0xf2b572, gold: 0xffe066, keycard: 0x5ee0ff, note: 0xfff69e };
+const GLOW = {
+  coffee: 0xc8864a,
+  gold: 0xffd23f,
+  keycard: 0x39c2ff,
+  keycard_red: 0xff3b5c,
+  keycard_gold: 0xffd23f,
+  keycard_purple: 0xc084fc,
+  keycard_cyan: 0x00f5d4,
+  note: 0xfff27a,
+};
+const SPARKLE_TINT = {
+  coffee: 0xf2b572,
+  gold: 0xffe066,
+  keycard: 0x5ee0ff,
+  keycard_red: 0xff6e89,
+  keycard_gold: 0xffe680,
+  keycard_purple: 0xe879f9,
+  keycard_cyan: 0x7efce8,
+  note: 0xfff69e,
+};
 const MAGNET_RANGE_PX = 200;
 const MAX_TETHER_SLOTS = 24;
 const MAX_SPARKLES = 48;
 const MAX_BURST_RINGS = 8;
+
+function visualKey(kind, keyName) {
+  if (kind !== 'keycard') return kind;
+  if (keyName === 'red') return 'keycard_red';
+  if (keyName === 'gold') return 'keycard_gold';
+  if (keyName === 'purple') return 'keycard_purple';
+  if (keyName === 'cyan') return 'keycard_cyan';
+  return 'keycard';
+}
 
 function resolveVfxRoot(scene) {
   if (!scene) return scene;
@@ -27,6 +54,13 @@ function resolveVfxRoot(scene) {
 
 function kindGeos() {
   const cyl = (rt, rb, h, x, y, z, c, g = 0) => paint(new THREE.CylinderGeometry(rt, rb, h, 10).translate(x, y, z), c, 0, g);
+  const mkKeycard = (bodyCol, ledCol, stripeCol) => merge([
+    bx(0.62, 0.04, 0.4, 0, 0.1, 0, bodyCol, 0.5),
+    bx(0.14, 0.045, 0.1, -0.18, 0.11, -0.08, 0xffd23f, 0.8),
+    bx(0.5, 0.045, 0.04, 0, 0.11, 0.12, stripeCol),
+    bx(0.5, 0.045, 0.02, 0, 0.11, 0.17, 0xffffff, 0.4),
+    bx(0.12, 0.05, 0.06, 0.2, 0.11, -0.1, ledCol, 1.5),
+  ]);
   return {
     coffee: merge([
       cyl(0.2, 0.16, 0.34, 0, 0.17, 0, 0xf4f4f0),
@@ -41,13 +75,11 @@ function kindGeos() {
       cyl(0.2, 0.2, 0.06, -0.01, 0.15, -0.01, 0xffd23f, 0.4),
       bx(0.12, 0.02, 0.02, 0, 0.19, 0, 0xb8860b),
     ]),
-    keycard: merge([
-      bx(0.62, 0.04, 0.4, 0, 0.1, 0, 0x2a7fd8, 0.5),
-      bx(0.14, 0.045, 0.1, -0.18, 0.11, -0.08, 0xffd23f, 0.8),
-      bx(0.5, 0.045, 0.04, 0, 0.11, 0.12, 0x0b1e3a),
-      bx(0.5, 0.045, 0.02, 0, 0.11, 0.17, 0xffffff, 0.4),
-      bx(0.12, 0.05, 0.06, 0.2, 0.11, -0.1, 0x39c2ff, 1.5),
-    ]),
+    keycard: mkKeycard(0x2a7fd8, 0x39c2ff, 0x0b1e3a),
+    keycard_red: mkKeycard(0xd82848, 0xff5270, 0x3a0b16),
+    keycard_gold: mkKeycard(0xd89f1c, 0xffe066, 0x382608),
+    keycard_purple: mkKeycard(0x7c3aed, 0xe879f9, 0x260c42),
+    keycard_cyan: mkKeycard(0x0b7a75, 0x00f5d4, 0x04282c),
     note: merge([
       bx(0.42, 0.03, 0.42, 0, 0.05, 0, 0xfff27a, 0.35),
       bx(0.3, 0.032, 0.02, 0, 0.055, -0.08, 0x8a7a1a),
@@ -230,38 +262,45 @@ export function createPickups({ scene, source } = {}) {
   const offStory = source && typeof source.on === 'function' ? source.on('story', (m) => {
     if (disposed || !m || m.k !== 'pickup') return;
     let px = m.x, py = m.y;
-    if (!Number.isFinite(px) || !Number.isFinite(py)) {
+    let keyName = m.key || '';
+    if (!Number.isFinite(px) || !Number.isFinite(py) || (m.kind === 'keycard' && !keyName)) {
       const v = m.id ? views.get(m.id) : null;
-      if (v) { px = v.sx; py = v.sy; }
+      if (v) { if (!Number.isFinite(px)) px = v.sx; if (!Number.isFinite(py)) py = v.sy; if (!keyName && v.keyName) keyName = v.keyName; }
       else {
         const arr = source.sim && source.sim.story && source.sim.story.pickups;
         if (arr) {
           for (let i = 0; i < arr.length; i++) {
-            if (arr[i].id === m.id) { px = arr[i].x; py = arr[i].y; break; }
+            if (arr[i].id === m.id) {
+              if (!Number.isFinite(px)) px = arr[i].x;
+              if (!Number.isFinite(py)) py = arr[i].y;
+              if (!keyName && arr[i].key) keyName = arr[i].key;
+              break;
+            }
           }
         }
       }
     }
     if (Number.isFinite(px) && Number.isFinite(py)) {
-      triggerSparkleBurst(px, py, m.kind, m.id || '');
+      triggerSparkleBurst(px, py, visualKey(m.kind, keyName), m.id || '');
     }
   }) : null;
 
   function make(p) {
+    const vk = visualKey(p.kind, p.key);
     const g = new THREE.Group();
     g.position.set(p.x * S, 0, p.y * S);
-    const mesh = new THREE.Mesh(geos[p.kind] || geos.note, mat);
+    const mesh = new THREE.Mesh(geos[vk] || geos[p.kind] || geos.note, mat);
     mesh.scale.setScalar(p.kind === 'keycard' ? 1.6 : 1.3);
     mesh.castShadow = false;
     g.add(mesh);
-    const glow = new THREE.Mesh(disc, discMats[p.kind] || discMats.note);
+    const glow = new THREE.Mesh(disc, discMats[vk] || discMats[p.kind] || discMats.note);
     glow.position.y = 0.04;
     g.add(glow);
     root.add(g);
-    const tether = acquireTether(p.kind);
+    const tether = acquireTether(vk);
     if (tether) tether.ring.position.set(p.x * S, 0.055, p.y * S);
     const ph = Math.random() * 6.28;
-    const v = { g, mesh, glow, tether, k: p.kind, taken: false, t: 0, ph, spin: ph, sx: p.x, sy: p.y };
+    const v = { g, mesh, glow, tether, k: p.kind, vk, keyName: p.key || '', taken: false, t: 0, ph, spin: ph, sx: p.x, sy: p.y };
     views.set(p.id, v);
     return v;
   }
@@ -286,7 +325,7 @@ export function createPickups({ scene, source } = {}) {
           v.sy = p.y;
           if (p.taken && !v.taken) {
             v.taken = true;
-            triggerSparkleBurst(p.x, p.y, p.kind, p.id);
+            triggerSparkleBurst(p.x, p.y, v.vk || p.kind, p.id);
           }
         }
       }

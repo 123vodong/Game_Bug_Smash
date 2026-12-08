@@ -384,12 +384,12 @@ export function skillFacts(s) {
 export function mechanicHints(c) {
   const sk = Object.values(c.skills || {});
   const out = [];
-  if (c.pet) out.push(`🤖 ${c.pet.name}: robot pet, follows you + zaps what you attack. Untargetable.`);
-  if (sk.some((s) => s.wallStun)) out.push('🧱 Knock enemies into office walls (partitions, shelves, glass) to STUN them.');
-  else if (sk.some((s) => s.knockback)) out.push('💨 Knockbacks shove enemies away from you.');
-  if (sk.some((s) => s.type === 'zone')) out.push('🧽 Zones stay on the floor and hit everyone inside every tick.');
-  if (sk.some((s) => s.count > 1)) out.push('📱 Fans throw several projectiles; each enemy is hit once per cast.');
-  if (c.look && c.look.vehicle === 'scooter') out.push('🛵 Rides a scooter: the fastest base move speed in the office.');
+  if (c.pet) out.push(`[PET] ${c.pet.name}: robot pet, follows you + zaps what you attack. Untargetable.`);
+  if (sk.some((s) => s.wallStun)) out.push('[WALL] Knock enemies into office walls (partitions, shelves, glass) to STUN them.');
+  else if (sk.some((s) => s.knockback)) out.push('[KB] Knockbacks shove enemies away from you.');
+  if (sk.some((s) => s.type === 'zone')) out.push('[ZONE] Zones stay on the floor and hit everyone inside every tick.');
+  if (sk.some((s) => s.count > 1)) out.push('[FAN] Fans throw several projectiles; each enemy is hit once per cast.');
+  if (c.look && c.look.vehicle === 'scooter') out.push('[SPEED] Rides a scooter: the fastest base move speed in the office.');
   return out;
 }
 

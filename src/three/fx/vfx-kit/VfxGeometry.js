@@ -260,8 +260,11 @@ export function createBeamHelixGeometry(
 export function createShardGeometry() {
   const geo = new THREE.OctahedronGeometry(0.5, 0);
   geo.scale(0.38, 1.0, 0.22);
-  const flat = geo.toNonIndexed();
-  geo.dispose();
+  let flat = geo;
+  if (geo.index) {
+    flat = geo.toNonIndexed();
+    geo.dispose();
+  }
   flat.computeVertexNormals();
   return flat;
 }
@@ -279,8 +282,11 @@ export function createDebrisChunkGeometry() {
     const n = 0.78 + 0.34 * Math.abs(Math.sin(x * 7.3 + y * 11.1 + z * 5.7));
     pos.setXYZ(i, x * n * 1.15, y * n * 0.62, z * n * 0.95);
   }
-  const flat = geo.toNonIndexed();
-  geo.dispose();
+  let flat = geo;
+  if (geo.index) {
+    flat = geo.toNonIndexed();
+    geo.dispose();
+  }
   flat.computeVertexNormals();
   return flat;
 }
@@ -502,8 +508,11 @@ export function createFaultSlabGeometry(
   indexed.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   indexed.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   indexed.setIndex(indices);
-  const flat = indexed.toNonIndexed();
-  indexed.dispose();
+  let flat = indexed;
+  if (indexed.index) {
+    flat = indexed.toNonIndexed();
+    indexed.dispose();
+  }
   flat.computeVertexNormals();
   return flat;
 }
@@ -614,8 +623,11 @@ export function createArchitecturalDropGeometry(
   indexed.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   indexed.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   indexed.setIndex(indices);
-  const flat = indexed.toNonIndexed();
-  indexed.dispose();
+  let flat = indexed;
+  if (indexed.index) {
+    flat = indexed.toNonIndexed();
+    indexed.dispose();
+  }
   flat.computeVertexNormals();
   return flat;
 }

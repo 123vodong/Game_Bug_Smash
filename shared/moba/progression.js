@@ -37,6 +37,29 @@ export const MASTERY_LEVELS = Object.freeze([
   { level: 7, title: 'Distinguished Architect', min: 56000, next: null  },
 ]);
 
+export const AWARD_META = Object.freeze({
+  mvp:           { id: 'mvp',           label: 'MVP',           labelKey: 'end.award.mvp',           color: '#f5b841', icon: 'star',   desc: 'Top performer on the winning squad' },
+  ace:           { id: 'ace',           label: 'ACE',           labelKey: 'end.award.ace',           color: '#38bdf8', icon: 'medal',  desc: 'Top performer on the defeated squad' },
+  demolitionist: { id: 'demolitionist', label: 'DEMOLITIONIST', labelKey: 'end.award.demolitionist', color: '#f97316', icon: 'tower',  desc: 'Highest structure damage in the match' },
+  tank:          { id: 'tank',          label: 'FIREWALL TANK', labelKey: 'end.award.tank',          color: '#22c55e', icon: 'shield', desc: 'Most damage absorbed in the match' },
+  unkillable:    { id: 'unkillable',    label: 'ZERO DOWNTIME', labelKey: 'end.award.unkillable',    color: '#5ef2e6', icon: 'check',  desc: 'Zero deaths with 3+ takedowns' },
+  carry:         { id: 'carry',         label: '10X CARRY',     labelKey: 'end.award.carry',         color: '#e879f9', icon: 'target', desc: 'Highest champion damage in the match' },
+});
+export const AWARD_IDS = Object.freeze(Object.keys(AWARD_META));
+
+const STORY_FLOOR_IDS = Object.freeze(['f1', 'f2', 'f3', 'f4', 'f5']);
+
+export const TROPHY_DEFS = Object.freeze([
+  Object.freeze({ id: 'aurora_shipped',   iconKey: 'crown',      target: 5,  titleKey: 'trophy.aurora_shipped.title',   descKey: 'trophy.aurora_shipped.desc' }),
+  Object.freeze({ id: 'p0_hotfix_slayer', iconKey: 'bug',        target: 5,  titleKey: 'trophy.p0_hotfix_slayer.title', descKey: 'trophy.p0_hotfix_slayer.desc' }),
+  Object.freeze({ id: 'overdrive_legend', iconKey: 'sparkle',    target: 10, titleKey: 'trophy.overdrive_legend.title', descKey: 'trophy.overdrive_legend.desc' }),
+  Object.freeze({ id: 'tenx_engineer',    iconKey: 'starFilled', target: 1,  titleKey: 'trophy.tenx_engineer.title',    descKey: 'trophy.tenx_engineer.desc' }),
+  Object.freeze({ id: 'first_blood_hero', iconKey: 'target',     target: 25, titleKey: 'trophy.first_blood_hero.title', descKey: 'trophy.first_blood_hero.desc' }),
+  Object.freeze({ id: 'gate_breaker',     iconKey: 'tower',      target: 3,  titleKey: 'trophy.gate_breaker.title',     descKey: 'trophy.gate_breaker.desc' }),
+  Object.freeze({ id: 'champ_master',     iconKey: 'medal',      target: 5,  titleKey: 'trophy.champ_master.title',     descKey: 'trophy.champ_master.desc' }),
+  Object.freeze({ id: 'zero_downtime',    iconKey: 'shield',     target: 1,  titleKey: 'trophy.zero_downtime.title',    descKey: 'trophy.zero_downtime.desc' }),
+]);
+
 const CS_TARGET = Object.freeze({ top: 6.5, jg: 5.5, mid: 6.5, bot: 7.0, sup: 1.5 });
 const DMG_SHARE_TARGET = Object.freeze({ top: 0.22, jg: 0.22, mid: 0.28, bot: 0.28, sup: 0.12 });
 const DPM_TARGET = Object.freeze({ top: 900, jg: 850, mid: 1100, bot: 1150, sup: 450 });
@@ -219,6 +242,79 @@ export function masteryLevelForPoints(points) {
   };
 }
 
+function awardPerfScore(r) {
+  const k = nonNeg(r?.kills);
+  const d = nonNeg(r?.deaths);
+  const a = nonNeg(r?.assists);
+  const kdaVal = (k + a * 0.75) / Math.max(1, d);
+  return kdaVal * 10 + k * 2.5 + a * 0.8 + nonNeg(r?.dmgChamps) / 1800
+    + nonNeg(r?.dmgStructs) / 1200 + nonNeg(r?.gold) / 500 + nonNeg(r?.cs) / 25;
+}
+
+/**
+ * Compute post-match programmer-office awards across all scoreboard rows.
+ * Returns Map<string, string[]> keyed by row id (`mvp`, `ace`, `carry`, `demolitionist`, `tank`, `unkillable`).
+ */
+export function computeMatchAwards(rows, winnerTeam = '') {
+  const map = new Map();
+  if (!Array.isArray(rows) || !rows.length) return map;
+  const list = rows
+    .filter((r) => r && r.id != null)
+    .map((r) => ({
+      id: String(r.id),
+      team: String(r.team || ''),
+      kills: nonNeg(r.kills),
+      deaths: nonNeg(r.deaths),
+      assists: nonNeg(r.assists),
+      cs: nonNeg(r.cs),
+      gold: nonNeg(r.gold),
+      dmgChamps: nonNeg(r.dmgChamps),
+      dmgStructs: nonNeg(r.dmgStructs),
+      dmgTaken: nonNeg(r.dmgTaken),
+      perf: awardPerfScore(r),
+    }));
+  if (!list.length) return map;
+
+  const grant = (id, award) => {
+    if (!id || !AWARD_META[award]) return;
+    let arr = map.get(id);
+    if (!arr) { arr = []; map.set(id, arr); }
+    if (!arr.includes(award)) arr.push(award);
+  };
+  const pickTop = (pool, fn, minVal = -Infinity) => {
+    let best = null, bestV = minVal, bestPerf = -Infinity;
+    for (const r of pool) {
+      const v = fn(r);
+      if (v > bestV || (v === bestV && v > minVal && r.perf > bestPerf)) {
+        best = r; bestV = v; bestPerf = r.perf;
+      }
+    }
+    return best && bestV > minVal ? best : null;
+  };
+
+  const winTeam = winnerTeam === 'blue' || winnerTeam === 'red' ? winnerTeam : '';
+  const winPool = winTeam ? list.filter((r) => r.team === winTeam) : list;
+  const losePool = winTeam ? list.filter((r) => r.team && r.team !== winTeam) : [];
+
+  const mvpRow = pickTop(winPool, (r) => r.perf, -1);
+  if (mvpRow) grant(mvpRow.id, 'mvp');
+  const aceRow = pickTop(losePool, (r) => r.perf, -1);
+  if (aceRow) grant(aceRow.id, 'ace');
+
+  const carryRow = pickTop(list, (r) => r.dmgChamps, 0);
+  if (carryRow) grant(carryRow.id, 'carry');
+  const demoRow = pickTop(list, (r) => r.dmgStructs, 0);
+  if (demoRow) grant(demoRow.id, 'demolitionist');
+  const tankRow = pickTop(list, (r) => r.dmgTaken, 0);
+  if (tankRow) grant(tankRow.id, 'tank');
+
+  for (const r of list) {
+    if (r.deaths === 0 && (r.kills + r.assists) >= 3) grant(r.id, 'unkillable');
+  }
+
+  return map;
+}
+
 /**
  * Record a completed match into `profile.matchHistory` (capped at MAX_MATCH_HISTORY) and
  * accumulate `profile.champMastery[champ]`, deduplicated by `matchId`.
@@ -274,6 +370,16 @@ export function recordMatchResult(profile, matchRecord) {
       ? 'custom'
       : (rec.mode === 'practice' || rec.mode === 'custom' || rec.mode === 'quick' ? rec.mode : 'quick'));
 
+  const durMs = Math.max(0, Math.floor(Number(rec.durationMs) || 0));
+  const goldAmt = Math.max(0, Math.floor(Number(rec.gold) || 0));
+  const rawGpm = Number(rec.gpm);
+  const gpm = Number.isFinite(rawGpm) && rawGpm >= 0
+    ? Math.round(rawGpm)
+    : (durMs > 0 ? Math.round(goldAmt / Math.max(1, durMs / 60000)) : 0);
+  const awards = Array.isArray(rec.awards)
+    ? [...new Set(rec.awards.map((a) => String(a || '').trim()).filter((a) => Boolean(AWARD_META[a])))].slice(0, 6)
+    : [];
+
   const record = {
     matchId,
     ts,
@@ -289,12 +395,17 @@ export function recordMatchResult(profile, matchRecord) {
     deaths: Math.max(0, Math.floor(Number(rec.deaths) || 0)),
     assists: Math.max(0, Math.floor(Number(rec.assists) || 0)),
     cs: Math.max(0, Math.floor(Number(rec.cs) || 0)),
-    gold: Math.max(0, Math.floor(Number(rec.gold) || 0)),
-    durationMs: Math.max(0, Math.floor(Number(rec.durationMs) || 0)),
+    gold: goldAmt,
+    gpm,
+    durationMs: durMs,
     dmgChamps: Math.max(0, Math.round(Number(rec.dmgChamps) || 0)),
     teamDmgChamps: Math.max(0, Math.round(Number(rec.teamDmgChamps) || 0)),
     dmgStructs: Math.max(0, Math.round(Number(rec.dmgStructs) || 0)),
+    dmgTaken: Math.max(0, Math.round(Number(rec.dmgTaken) || 0)),
+    healShield: Math.max(0, Math.round(Number(rec.healShield) || 0)),
+    ccMs: Math.max(0, Math.round(Number(rec.ccMs) || 0)),
     wardsPlaced: Math.max(0, Math.floor(Number(rec.wardsPlaced) || 0)),
+    awards,
     items: Array.from({ length: 6 }, (_, i) => String(rec.items?.[i] || '').slice(0, 32)),
     spells: [String(rec.spells?.[0] || '').slice(0, 16), String(rec.spells?.[1] || '').slice(0, 16)],
     blueKills: Math.max(0, Math.floor(Number(rec.blueKills) || 0)),
@@ -344,5 +455,109 @@ export function recordMatchResult(profile, matchRecord) {
     record,
     grade: gradeRes,
     mastery: { ...entry, ...lvlInfo, prevLevel, leveledUp },
+  };
+}
+
+/**
+ * Pure cross-mode Career Trophy Wall evaluator (8 Office Milestones).
+ * Accepts `{ career, matchHistory, champMastery, story2 }` and returns
+ * `{ unlocked, total, items: [{ id, iconKey, titleKey, descKey, current, target, pct, done }] }`.
+ */
+export function evaluateTrophies(snapshot = {}) {
+  const snap = snapshot && typeof snapshot === 'object' ? snapshot : {};
+  const career = snap.career && typeof snap.career === 'object' ? snap.career : {};
+  const history = Array.isArray(snap.matchHistory) ? snap.matchHistory : [];
+  const mastery = snap.champMastery && typeof snap.champMastery === 'object' && !Array.isArray(snap.champMastery)
+    ? snap.champMastery
+    : {};
+  const story2 = snap.story2 && typeof snap.story2 === 'object' ? snap.story2 : {};
+  const floors = story2.floors && typeof story2.floors === 'object' ? story2.floors : {};
+
+  // 1. Aurora Shipped: Story Mode 2.0 floors f1..f5 cleared (or campaignComplete)
+  let storyClears = 0;
+  for (let i = 0; i < STORY_FLOOR_IDS.length; i++) {
+    const rec = floors[STORY_FLOOR_IDS[i]];
+    if (rec && nonNeg(rec.clears) > 0) storyClears++;
+  }
+  const auroraRaw = (story2.campaignComplete || nonNeg(floors.f5?.clears) > 0)
+    ? Math.max(storyClears, STORY_FLOOR_IDS.length)
+    : storyClears;
+
+  // 2. P0 Hotfix Slayer: Bug Hunt 2.0 Endless best wave cleared (Boss Hotfix wave 5)
+  const huntWaveRaw = Math.floor(Math.max(nonNeg(career.huntBestWave), nonNeg(snap.huntBestWave)));
+
+  // 3. Overdrive Legend: Arena / Bug Smash best combo streak (x10 Overdrive)
+  const comboRaw = Math.floor(Math.max(nonNeg(career.bestCombo), nonNeg(snap.bestCombo)));
+
+  // 4-8. 5v5 Office Siege match history + lifetime career + champion mastery
+  let histTakedowns = 0;
+  let histWins = 0;
+  let hasTenX = false;
+  let hasDemolitionist = false;
+  let hasZeroDowntime = false;
+  for (let i = 0; i < history.length; i++) {
+    const m = history[i];
+    if (!m || typeof m !== 'object') continue;
+    const k = nonNeg(m.kills);
+    const d = nonNeg(m.deaths);
+    const a = nonNeg(m.assists);
+    histTakedowns += k + a;
+    if (m.win) histWins++;
+    const awards = Array.isArray(m.awards) ? m.awards : [];
+    if (m.grade === 'S' || m.grade === 'S+' || awards.includes('carry')) hasTenX = true;
+    if (awards.includes('demolitionist')) hasDemolitionist = true;
+    if (awards.includes('unkillable') || (d === 0 && (k + a) >= 3)) hasZeroDowntime = true;
+  }
+
+  let maxMasteryLv = 0;
+  for (const entry of Object.values(mastery)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const pts = nonNeg(entry.points);
+    const games = nonNeg(entry.games);
+    if (nonNeg(entry.sCount) > 0 || entry.bestGrade === 'S' || entry.bestGrade === 'S+') hasTenX = true;
+    if (pts > 0 || games > 0) {
+      const lv = masteryLevelForPoints(pts).level;
+      if (lv > maxMasteryLv) maxMasteryLv = lv;
+    }
+  }
+
+  const takedownsRaw = Math.floor(Math.max(nonNeg(career.teamTakedowns), histTakedowns));
+  const winsRaw = Math.floor(Math.max(nonNeg(career.teamWins), histWins));
+  const gateRaw = hasDemolitionist ? Math.max(winsRaw, 3) : winsRaw;
+
+  const rawById = {
+    aurora_shipped: auroraRaw,
+    p0_hotfix_slayer: huntWaveRaw,
+    overdrive_legend: comboRaw,
+    tenx_engineer: hasTenX ? 1 : 0,
+    first_blood_hero: takedownsRaw,
+    gate_breaker: gateRaw,
+    champ_master: maxMasteryLv,
+    zero_downtime: hasZeroDowntime ? 1 : 0,
+  };
+
+  let unlocked = 0;
+  const items = TROPHY_DEFS.map((def) => {
+    const raw = nonNeg(rawById[def.id]);
+    const done = raw >= def.target;
+    if (done) unlocked++;
+    const current = Math.min(def.target, Math.floor(raw));
+    const pct = Math.round(clamp01(current / Math.max(1, def.target)) * 100);
+    return {
+      id: def.id,
+      iconKey: def.iconKey,
+      titleKey: def.titleKey,
+      descKey: def.descKey,
+      current,
+      target: def.target,
+      pct,
+      done,
+    };
+  });
+
+  return {
+    unlocked,
+    total: TROPHY_DEFS.length,
+    items,
   };
 }

@@ -242,9 +242,9 @@ function makeCampDecorMaterial() {
   return mat;
 }
 
-function makeHoloRingMaterial(uTime) {
+function makeHoloRingMaterial(uTime, uLite) {
   return new THREE.ShaderMaterial({
-    uniforms: { uTime },
+    uniforms: { uTime, uLite },
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
@@ -266,6 +266,7 @@ function makeHoloRingMaterial(uTime) {
     fragmentShader: `
       precision highp float;
       uniform float uTime;
+      uniform float uLite;
       varying vec2 vUv;
       varying vec4 vState;
       varying vec3 vAccent;
@@ -282,10 +283,12 @@ function makeHoloRingMaterial(uTime) {
         float ready = vState.x;
         float progress = clamp(vState.y, 0.0, 1.0);
         float phase = vState.z;
+        float tier = clamp(vState.w, 0.25, 1.0);
 
-        // Crisp octagonal ring band aligned with the recessed pad rim
+        // Crisp octagonal Cyber-Server shrine perimeter + inner circuit ring
         float outerBand = smoothstep(0.76, 0.80, oct) * (1.0 - smoothstep(0.88, 0.93, oct));
-        float innerHair = smoothstep(0.66, 0.68, oct) * (1.0 - smoothstep(0.70, 0.72, oct));
+        float innerHair = smoothstep(0.64, 0.67, oct) * (1.0 - smoothstep(0.70, 0.73, oct));
+        float coreRing = smoothstep(0.38, 0.41, oct) * (1.0 - smoothstep(0.44, 0.47, oct));
         float ang = atan(vUv.y, vUv.x);
         float normAng = fract(ang / 6.2831853 + 0.25);
         float ticks = smoothstep(0.68, 0.92, cos(ang * 8.0));
@@ -295,23 +298,37 @@ function makeHoloRingMaterial(uTime) {
 
         if (ready > 0.5) {
           float breathe = 0.76 + 0.24 * sin(uTime * 2.2 + phase);
-          float scan = smoothstep(0.85, 0.99, cos(ang * 4.0 - uTime * 1.1 + phase));
-          vec3 readyTint = mix(vAccent, vec3(0.28, 0.82, 0.56), 0.32);
-          col = readyTint * (0.64 + 0.20 * scan);
-          alpha = (outerBand * (0.42 + 0.16 * ticks) + innerHair * 0.22) * breathe;
+          float scan = smoothstep(0.82, 0.99, cos(ang * 4.0 - uTime * 1.25 + phase));
+          float nodePulse = smoothstep(0.70, 0.96, cos(ang * 8.0 - uTime * 2.4 + phase));
+          // Expanding Cyber-Server shrine ripple pulse tinted in camp buff accent color (lite-gated)
+          float shrineWave = 0.0;
+          float innerGlyph = 0.0;
+          if (uLite < 0.5) {
+            float waveR = fract(uTime * 0.42 + phase * 0.17);
+            float waveDist = abs(oct - (0.28 + waveR * 0.54));
+            shrineWave = (1.0 - smoothstep(0.015, 0.075, waveDist)) * (1.0 - waveR) * (0.28 + 0.34 * tier);
+            innerGlyph = coreRing * (0.35 + 0.65 * smoothstep(0.35, 0.85, cos(ang * 4.0 + uTime * 1.6 + phase))) * tier;
+          }
+          vec3 readyTint = mix(vAccent, vec3(0.30, 0.86, 0.68), 0.22);
+          col = readyTint * (0.68 + 0.22 * scan + 0.16 * nodePulse);
+          alpha = (outerBand * (0.44 + 0.18 * ticks + 0.14 * nodePulse) + innerHair * 0.24 + shrineWave + innerGlyph * 0.30) * breathe;
         } else {
           float arcMask = step(normAng, progress);
           float headDist = abs(normAng - progress);
           float headGlow = exp(-pow(max(0.0001, headDist * 26.0), 2.0)) * step(0.01, progress);
-          float warnPulse = 0.72 + 0.28 * sin(uTime * (3.0 + progress * 4.5) + phase);
+          float imminent = smoothstep(0.82, 0.96, progress);
+          float warnPulse = 0.72 + 0.28 * sin(uTime * (3.0 + progress * 5.0) + phase);
+          float rebootInner = uLite < 0.5
+            ? coreRing * (0.14 + 0.22 * smoothstep(0.4, 0.85, cos(ang * 6.0 + uTime * 3.4 + phase))) * progress
+            : 0.0;
           vec3 trackCol = vAccent * 0.34;
-          vec3 fillCol = mix(vec3(0.84, 0.48, 0.14), vec3(0.92, 0.78, 0.30), progress);
+          vec3 fillCol = mix(mix(vec3(0.84, 0.48, 0.14), vAccent, 0.45), vec3(0.96, 0.84, 0.34), max(progress * 0.65, imminent));
           col = mix(trackCol, fillCol, max(arcMask, headGlow));
-          alpha = outerBand * (0.16 + 0.56 * arcMask * warnPulse + 0.26 * headGlow) + innerHair * 0.14;
+          alpha = outerBand * (0.18 + 0.58 * arcMask * warnPulse + 0.28 * headGlow) + innerHair * 0.16 + rebootInner;
         }
 
-        col = min(col, vec3(0.82));
-        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.82));
+        col = min(col, vec3(0.84));
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.84));
       }
     `,
   });
@@ -367,16 +384,18 @@ export function makeCamps(world) {
   decor.updateMatrix();
   decor.userData._altMat = decorLiteMat;
 
-  // Instanced octagonal holographic ready / respawn progress arcs (1 draw call)
+  // Instanced octagonal Cyber-Server shrine & respawn progress rings (1 draw call)
   const uTime = { value: 0 };
+  const uLite = { value: 0 };
   const ringGeo = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
   const stateData = new Float32Array(n * 4);
   const accentData = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) {
+    const cType = CAMPS[i].type;
     stateData[i * 4] = 1;
     stateData[i * 4 + 1] = 1;
     stateData[i * 4 + 2] = i * 1.37;
-    stateData[i * 4 + 3] = 1;
+    stateData[i * 4 + 3] = cType === 'big' ? 1.0 : cType === 'medium' ? 0.65 : 0.38;
     const rgb = themeList[i].rgb;
     accentData[i * 3] = rgb[0];
     accentData[i * 3 + 1] = rgb[1];
@@ -387,7 +406,7 @@ export function makeCamps(world) {
   ringGeo.setAttribute('aState', stateAttr);
   ringGeo.setAttribute('aAccent', new THREE.InstancedBufferAttribute(accentData, 3));
 
-  const ring = new THREE.InstancedMesh(ringGeo, makeHoloRingMaterial(uTime), n);
+  const ring = new THREE.InstancedMesh(ringGeo, makeHoloRingMaterial(uTime, uLite), n);
   ring.name = 'camp-respawn';
   ring.frustumCulled = false;
 
@@ -431,6 +450,7 @@ export function makeCamps(world) {
   let curHasShadow = true;
   const setLite = (lt) => {
     const isLite = !!lt;
+    uLite.value = isLite ? 1 : 0;
     decor.material = isLite ? decorLiteMat : decorStdMat;
     decor.userData._altMat = isLite ? decorStdMat : decorLiteMat;
     decor.castShadow = false;

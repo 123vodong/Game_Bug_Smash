@@ -133,8 +133,8 @@ export class EventDirector {
         if (g) { st.bugs.delete(this._goldenId); room._forgetBug(this._goldenId); }
       }
       if (reason === 'timeout') {
-        room._announce({ title: '🙄 THE CEO FIXED IT HIMSELF', sub: 'Nobody got the promotion', color: '#aab0c0' });
-        room._feed({ text: `✨ ${def.end}`, color: '#aab0c0' });
+        room._announce({ title: '[CEO] THE CEO FIXED IT HIMSELF', sub: 'Nobody got the promotion', color: '#aab0c0' });
+        room._feed({ text: `[EVENT] ${def.end}`, color: '#aab0c0' });
       }
       this._goldenId = null;
     } else if (id === 'deadline_boss') {
@@ -253,8 +253,8 @@ export class EventDirector {
     const pct = total > 0 ? Math.round((Math.max(0, best) / total) * 100) : 100;
     const xp = GOLDEN_BUG.rewardXp;
     room._grantXP(winSid, winner, xp);
-    room._announce({ title: `🏆 ${winner.name} FIXED THE CEO'S BUG!`, sub: `did ${pct}% of the fixing · +${xp} XP · instant promotion`, color: '#ffd700', big: true });
-    room._feed({ text: `🏆 ${winner.name} fixed the CEO's bug (+${xp}, ${pct}% of the work)`, color: '#ffd700', a: winSid });
+    room._announce({ title: `[PROMO] ${winner.name} FIXED THE CEO'S BUG!`, sub: `did ${pct}% of the fixing - +${xp} XP - instant promotion`, color: '#ffd700', big: true });
+    room._feed({ text: `[PROMO] ${winner.name} fixed the CEO's bug (+${xp}, ${pct}% of the work)`, color: '#ffd700', a: winSid });
     room._sendTo(winSid, 'reward', { kind: 'golden', xp });
     room.bots.onGoldenEnd(winSid);
     this._goldenId = null;
@@ -448,7 +448,7 @@ class BossFight {
     this.lastHitSid = sid;
     if (b.phase === 1 && b.hp <= b.maxHp * 0.5 && b.hp > 0) {
       b.phase = 2;
-      this.room._announce({ title: '⚠️ PHASE 2', sub: 'The PM added more requirements! The Deadline is enraged', color: '#ff3b3b' });
+      this.room._announce({ title: '[ALERT] PHASE 2', sub: 'The PM added more requirements! The Deadline is enraged', color: '#ff3b3b' });
       this.room._pmSay('Small change: the deadline moved up. To today. Smash harder!');
     }
     if (b.hp <= 0) this._win();
@@ -480,11 +480,11 @@ class BossFight {
     const mvp = mvpSid ? st.players.get(mvpSid) : null;
     const pct = Math.round((mvpDmg / total) * 100);
     room._announce({
-      title: '🚀 DEADLINE MET! SHIPPED!',
-      sub: mvp ? `MVP: ${mvp.name} (${pct}% damage) · XP shared by damage dealt` : 'XP shared by damage dealt',
+      title: '[SHIPPED] DEADLINE MET! SHIPPED!',
+      sub: mvp ? `MVP: ${mvp.name} (${pct}% damage) - XP shared by damage dealt` : 'XP shared by damage dealt',
       color: '#7ed957', big: true,
     });
-    room._feed({ text: `🚀 The Deadline was met! MVP ${mvp ? mvp.name : '—'} (${pct}%)`, color: '#7ed957', a: mvpSid });
+    room._feed({ text: `[SHIPPED] The Deadline was met! MVP ${mvp ? mvp.name : '-'} (${pct}%)`, color: '#7ed957', a: mvpSid });
     room._pmSay('Great job team! Anyway, the next deadline is tomorrow.');
     room.bots.onBossEnd(true);
     this._deleteLater();
@@ -509,8 +509,8 @@ class BossFight {
     const cfg = this.cfg;
     const b = st.bosses.get(this.id);
     this.slams.length = 0;
-    room._announce({ title: '⏰ DEADLINE MISSED!', sub: 'Everyone is dragged into a 2-hour post-mortem', color: '#ff5252', big: true });
-    room._feed({ text: '⏰ The Deadline was missed. Post-mortem at 9am.', color: '#ff5252' });
+    room._announce({ title: '[DEADLINE] DEADLINE MISSED!', sub: 'Everyone is dragged into a 2-hour post-mortem', color: '#ff5252', big: true });
+    room._feed({ text: '[DEADLINE] The Deadline was missed. Post-mortem at 9am.', color: '#ff5252' });
     const now = Date.now();
     st.players.forEach((p) => { if (!p.broken) p.stunnedUntil = now + cfg.failStunMs; });
     if (b) {

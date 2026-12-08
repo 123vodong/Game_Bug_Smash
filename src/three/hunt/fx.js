@@ -9,6 +9,8 @@ export const wz = (y) => (y - 360) * SC;
 const GLYPHS = ['{', '}', ';', '/*', '*/', '0', '1', 'NULL', 'ERR', '0xFF', '++', '<>'];
 const RING_POOL_SIZE = 12;
 const DISC_POOL_SIZE = 8;
+const ZAP_POOL_SIZE = 6;
+const TELE_POOL_SIZE = 4;
 const FLOATER_POOL_SIZE = 36;
 
 export function createFx({ scene, camera, layer, maxParticles = 420, project }) {
@@ -65,6 +67,88 @@ export function createFx({ scene, camera, layer, maxParticles = 420, project }) 
     const d = discs[discHead]; discHead = (discHead + 1) % discs.length;
     d.m.material.color.set(color); d.m.position.x = wx(x); d.m.position.z = wz(y);
     d.m.scale.set(0.25, 1, 0.25); d.m.visible = true; d.t = 0; d.dur = dur; d.max = maxR;
+  }
+
+  // ---- pooled 3D Rubber Duck turret lightning beams (fixed pool of 6, 0 allocs/frame) ----
+  const zaps = [];
+  const ZAP_SEGS = 6;
+  for (let i = 0; i < ZAP_POOL_SIZE; i++) {
+    const arr = new Float32Array(ZAP_SEGS * 3);
+    const zGeo = new THREE.BufferGeometry();
+    zGeo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
+    const zMat = new THREE.LineBasicMaterial({
+      color: 0xffe066, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending,
+    });
+    const line = new THREE.Line(zGeo, zMat);
+    line.visible = false; line.frustumCulled = false; line.renderOrder = 6;
+    scene.add(line);
+    zaps.push({ line, geo: zGeo, mat: zMat, arr, t: 0, dur: 0.14 });
+  }
+  let zapHead = 0;
+  function turretZap(x1, y1, x2, y2, color = 0xffe066) {
+    const z = zaps[zapHead]; zapHead = (zapHead + 1) % zaps.length;
+    const ax = wx(x1), az = wz(y1), bx = wx(x2), bz = wz(y2);
+    const dx = bx - ax, dz = bz - az;
+    const len = Math.max(0.01, Math.hypot(dx, dz));
+    const px = -dz / len, pz = dx / len;
+    const jitter = Math.min(0.24, len * 0.14);
+    for (let i = 0; i < ZAP_SEGS; i++) {
+      const u = i / (ZAP_SEGS - 1);
+      const j = (i === 0 || i === ZAP_SEGS - 1) ? 0 : ((Math.random() - 0.5) * 2 * jitter);
+      z.arr[i * 3] = ax + dx * u + px * j;
+      z.arr[i * 3 + 1] = 0.36 + (1 - u) * 0.08 + (i > 0 && i < ZAP_SEGS - 1 ? (Math.random() - 0.5) * 0.08 : 0);
+      z.arr[i * 3 + 2] = az + dz * u + pz * j;
+    }
+    z.geo.attributes.position.needsUpdate = true;
+    z.mat.color.set(color); z.mat.opacity = 1;
+    z.line.visible = true; z.t = 0; z.dur = 0.15;
+    impactFlash(x2, y2, color, 0.52, 0.10);
+    burst(x2, y2, color, 6, 2.4, 1.8);
+  }
+
+  // ---- pooled boss danger telegraphs (fixed pool of 4, fills & flashes at u > 0.85) ----
+  const telegraphs = [];
+  const teleRingGeo = new THREE.RingGeometry(0.90, 1.0, 44); teleRingGeo.rotateX(-Math.PI / 2);
+  const teleFillGeo = new THREE.CircleGeometry(1.0, 36); teleFillGeo.rotateX(-Math.PI / 2);
+  const tmpFlashCol = new THREE.Color(0xfff6d6);
+  for (let i = 0; i < TELE_POOL_SIZE; i++) {
+    const rMat = new THREE.MeshBasicMaterial({
+      color: 0xff3b5c, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending,
+    });
+    const fMat = new THREE.MeshBasicMaterial({
+      color: 0xff3b5c, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending,
+    });
+    const ring = new THREE.Mesh(teleRingGeo, rMat);
+    const fill = new THREE.Mesh(teleFillGeo, fMat);
+    ring.visible = fill.visible = false;
+    ring.position.y = 0.038; fill.position.y = 0.034;
+    ring.renderOrder = 4; fill.renderOrder = 3;
+    scene.add(ring, fill);
+    telegraphs.push({ ring, fill, rMat, fMat, baseColor: new THREE.Color(0xff3b5c), t: 0, dur: 1, rWorld: 1.4 });
+  }
+  let teleHead = 0;
+  function bossTelegraph(x, y, radiusPx = 140, durationMs = 950, color = 0xff3b5c) {
+    const tg = telegraphs[teleHead]; teleHead = (teleHead + 1) % telegraphs.length;
+    const rw = Math.max(0.55, (Number(radiusPx) || 140) * SC);
+    const cx = wx(x), cz = wz(y);
+    tg.baseColor.set(color);
+    tg.rMat.color.copy(tg.baseColor); tg.fMat.color.copy(tg.baseColor);
+    tg.ring.position.x = tg.fill.position.x = cx;
+    tg.ring.position.z = tg.fill.position.z = cz;
+    tg.ring.scale.set(rw, 1, rw);
+    tg.fill.scale.set(0.08, 1, 0.08);
+    tg.ring.visible = tg.fill.visible = true;
+    tg.t = 0; tg.dur = Math.max(0.25, (Number(durationMs) || 950) / 1000); tg.rWorld = rw;
+  }
+
+  function firewallWave(x, y, radiusPx = 260, color = 0x22d3ee) {
+    const rw = Math.max(1.2, (Number(radiusPx) || 260) * SC);
+    shockwave(x, y, color, rw, 0.56);
+    shockwave(x, y, 0xffffff, rw * 0.72, 0.38);
+    impactFlash(x, y, color, Math.min(1.6, rw * 0.55), 0.16);
+    burst(x, y, color, 24, 4.6, 2.8);
+    burst(x, y, 0xffffff, 10, 3.2, 3.2);
+    glyphs(x, y, 8);
   }
 
   // ---- composite tier kill & nova helpers ----
@@ -147,6 +231,25 @@ export function createFx({ scene, camera, layer, maxParticles = 420, project }) 
       d.m.scale.set(s, 1, s);
       d.m.material.opacity = 0.72 * (1 - k) * (1 - k);
     }
+    for (const z of zaps) {
+      if (!z.line.visible) continue;
+      z.t += dt; const k = z.t / z.dur;
+      if (k >= 1) { z.line.visible = false; continue; }
+      z.mat.opacity = 1 - k;
+    }
+    for (const tg of telegraphs) {
+      if (!tg.ring.visible) continue;
+      tg.t += dt; const u = tg.t / tg.dur;
+      if (u >= 1.08) { tg.ring.visible = tg.fill.visible = false; continue; }
+      const p = Math.min(1, u);
+      const detFlash = p > 0.85 ? ((p - 0.85) / 0.15) * (0.6 + 0.4 * Math.sin(tg.t * 44)) : 0;
+      const fs = Math.max(0.08, tg.rWorld * p);
+      tg.fill.scale.set(fs, 1, fs);
+      tg.rMat.opacity = Math.min(1, 0.68 + 0.28 * p + detFlash * 0.25);
+      tg.fMat.opacity = Math.min(0.82, 0.18 + 0.34 * p + detFlash * 0.32);
+      tg.rMat.color.copy(tg.baseColor).lerp(tmpFlashCol, detFlash * 0.85);
+      tg.fMat.color.copy(tg.baseColor).lerp(tmpFlashCol, detFlash * 0.55);
+    }
     for (const f of fl) {
       if (!f.on) continue;
       f.life -= dt;
@@ -164,7 +267,10 @@ export function createFx({ scene, camera, layer, maxParticles = 420, project }) 
     scene.remove(pts); geo.dispose(); pts.material.dispose();
     for (const r of rings) { scene.remove(r.m); r.m.material.dispose(); } ringGeo.dispose();
     for (const d of discs) { scene.remove(d.m); d.m.material.dispose(); } discGeo.dispose();
+    for (const z of zaps) { scene.remove(z.line); z.geo.dispose(); z.mat.dispose(); }
+    for (const tg of telegraphs) { scene.remove(tg.ring, tg.fill); tg.rMat.dispose(); tg.fMat.dispose(); }
+    teleRingGeo.dispose(); teleFillGeo.dispose();
     for (const f of fl) f.d.remove(); flashEl.remove();
   }
-  return { burst, shockwave, impactFlash, killBurst, novaPulse, number, floater, glyphs, flash, shake, update, dispose, shakeOff };
+  return { burst, shockwave, impactFlash, killBurst, novaPulse, turretZap, bossTelegraph, firewallWave, number, floater, glyphs, flash, shake, update, dispose, shakeOff };
 }

@@ -2,11 +2,16 @@
 // (one repeating texture, offset animated = free), a keyboard, coffee mug, rubber duck, floating code glyphs,
 // bug billboards scuttling over the desk, and the stickman idling. ~25 draw calls, no shadows, no post.
 // createBackdrop(host, {quality}) -> { stop(), setQuality(q) }.  quality: 'low' (default) | 'med'.
-// Pauses itself while the tab is hidden; low = 30 fps cap and 0.7x pixel ratio.
+// Pauses itself while the tab is hidden; low = 30 fps cap at native 1.0x desktop pixel ratio (0.75x mobile).
 import * as THREE from 'three';
 
+const IS_COARSE_MOBILE = typeof window !== 'undefined'
+  && window.matchMedia
+  && window.matchMedia('(pointer: coarse)').matches
+  && window.innerWidth <= 900;
+
 const PRESET = {
-  low: { pr: 0.7, fps: 30, glyphs: 14, bugs: 5, aa: false },
+  low: { pr: IS_COARSE_MOBILE ? 0.75 : 1.0, fps: 30, glyphs: 14, bugs: 5, aa: false },
   med: { pr: 1.25, fps: 60, glyphs: 26, bugs: 9, aa: true },
 };
 const GLYPHS = ['{ }', '</>', 'NULL', '0xDEAD', '// TODO', 'git blame', '404', 'undefined', 'NaN', '==', 'try{}', '#FIXME', 'rm -rf', 'sudo', ';', '[]'];
@@ -79,20 +84,29 @@ function keyboardTexture() {
   return tex(c);
 }
 
-function stickTexture(done) {
+function stickTexture(done, isDead) {
   const c = canvas(128, 160), g = c.getContext('2d');
   const t = tex(c);
   const draw = () => { // fallback stickman
+    if (isDead?.()) return;
     g.clearRect(0, 0, 128, 160); g.strokeStyle = '#fff'; g.lineWidth = 7; g.lineCap = 'round';
     g.beginPath(); g.arc(64, 34, 18, 0, 7); g.moveTo(64, 52); g.lineTo(64, 106); g.moveTo(64, 70); g.lineTo(34, 92); g.moveTo(64, 70); g.lineTo(94, 92);
     g.moveTo(64, 106); g.lineTo(40, 148); g.moveTo(64, 106); g.lineTo(88, 148); g.stroke(); t.needsUpdate = true;
   };
   const img = new Image();
-  img.onload = () => { g.clearRect(0, 0, 128, 160); const s = Math.min(128 / img.width, 160 / img.height); g.drawImage(img, (128 - img.width * s) / 2, (160 - img.height * s) / 2, img.width * s, img.height * s); t.needsUpdate = true; done?.(); };
+  img.onload = () => {
+    if (isDead?.()) return;
+    g.clearRect(0, 0, 128, 160); const s = Math.min(128 / img.width, 160 / img.height);
+    g.drawImage(img, (128 - img.width * s) / 2, (160 - img.height * s) / 2, img.width * s, img.height * s);
+    t.needsUpdate = true; done?.();
+  };
   img.onerror = draw;
   draw();
   img.src = new URL('../../../assets/characters/stickman/idle.svg', import.meta.url).href;
-  return t;
+  return {
+    texture: t,
+    cancel() { img.onload = null; img.onerror = null; },
+  };
 }
 
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -100,6 +114,7 @@ const rnd = (a, b) => a + Math.random() * (b - a);
 
 export function createBackdrop(host, { quality = 'low' } = {}) {
   let q = PRESET[quality] ? quality : 'low';
+  let dead = false, contextLost = false;
   const P = () => PRESET[q];
   const canvasEl = document.createElement('canvas');
   canvasEl.className = 'bsm-canvas';
@@ -144,20 +159,31 @@ export function createBackdrop(host, { quality = 'low' } = {}) {
   duck.add(dB, dH, dK); duck.position.set(-4.8, 0.5, 0.5); duck.rotation.y = -0.5; scene.add(duck);
 
   // stickman idle (billboard)
-  const stickMat = own(new THREE.SpriteMaterial({ map: own(stickTexture()), fog: false }));
+  const stickLoad = stickTexture(null, () => dead);
+  const stickMat = own(new THREE.SpriteMaterial({ map: own(stickLoad.texture), fog: false }));
   const stick = new THREE.Sprite(stickMat); stick.scale.set(1.7, 2.1, 1); stick.position.set(-3.2, 1.2, 1.6); scene.add(stick);
 
   // bugs
   const bugTex = ['lady', 'null', 'race', 'leak', 'legacy'].map((k) => own(bugTexture(k)));
   const bugs = [];
+  const bugMats = [];
   const gl = []; // glyph sprites
   const glyphMats = GLYPHS.map((t, i) => own(new THREE.SpriteMaterial({ map: own(glyphTexture(t, GCOL[i % GCOL.length])), transparent: true, depthWrite: false, fog: false })));
 
+  function disposeBugMats() {
+    for (let i = 0; i < bugMats.length; i++) {
+      try { bugMats[i].dispose(); } catch (_) { /* ignore */ }
+    }
+    bugMats.length = 0;
+  }
+
   function build() {
     for (const b of bugs) { scene.remove(b.s); } bugs.length = 0;
+    disposeBugMats();
     for (const s of gl) scene.remove(s); gl.length = 0;
     for (let i = 0; i < P().bugs; i++) {
-      const m = own(new THREE.SpriteMaterial({ map: bugTex[i % bugTex.length], transparent: true, depthWrite: false }));
+      const m = new THREE.SpriteMaterial({ map: bugTex[i % bugTex.length], transparent: true, depthWrite: false });
+      bugMats.push(m);
       const s = new THREE.Sprite(m); const sz = rnd(0.7, 1.2); s.scale.set(sz, sz, 1);
       s.position.set(rnd(-8, 8), 0.4, rnd(-1.5, 3.6)); scene.add(s);
       bugs.push({ s, sz, vx: (Math.random() < 0.5 ? -1 : 1) * rnd(0.5, 1.4), ph: Math.random() * 6, pause: 0 });
@@ -171,6 +197,7 @@ export function createBackdrop(host, { quality = 'low' } = {}) {
   build();
 
   function resize() {
+    if (dead) return;
     const w = Math.max(2, host.clientWidth), h = Math.max(2, host.clientHeight);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2) * (q === 'low' ? P().pr : 1) * (q === 'low' ? 1 : P().pr / 1.25));
     renderer.setSize(w, h, false);
@@ -182,10 +209,27 @@ export function createBackdrop(host, { quality = 'low' } = {}) {
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
   ro?.observe(host);
 
-  let raf = 0, last = performance.now(), t = 0, dead = false;
+  let raf = 0, last = performance.now(), t = 0;
+  const onContextLost = (e) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    contextLost = true;
+  };
+  const onContextRestored = () => {
+    if (dead) return;
+    contextLost = false;
+    try {
+      renderer.resetState?.();
+      for (const d of disposables) if (d && d.isTexture) d.needsUpdate = true;
+      resize();
+    } catch (_) { /* ignore */ }
+  };
+  canvasEl.addEventListener('webglcontextlost', onContextLost, false);
+  canvasEl.addEventListener('webglcontextrestored', onContextRestored, false);
+
   function frame(now) {
     if (dead) return;
     raf = requestAnimationFrame(frame);
+    if (contextLost) return;
     const gap = 1000 / P().fps;
     if (now - last < gap - 2) return;
     const dt = Math.min(0.1, (now - last) / 1000); last = now; t += dt;
@@ -222,12 +266,21 @@ export function createBackdrop(host, { quality = 'low' } = {}) {
 
   return {
     canvas: canvasEl,
-    setQuality(next) { if (PRESET[next] && next !== q) { q = next; build(); resize(); } },
+    setQuality(next) { if (!dead && PRESET[next] && next !== q) { q = next; build(); resize(); } },
     stop() {
       if (dead) return; dead = true; cancelAnimationFrame(raf);
+      stickLoad.cancel();
       document.removeEventListener('visibilitychange', onVis); ro?.disconnect();
+      canvasEl.removeEventListener('webglcontextlost', onContextLost, false);
+      canvasEl.removeEventListener('webglcontextrestored', onContextRestored, false);
+      for (const b of bugs) scene.remove(b.s); bugs.length = 0;
+      for (const s of gl) scene.remove(s); gl.length = 0;
+      disposeBugMats();
       for (const d of disposables) { try { d.dispose(); } catch (_) { /* ignore */ } }
-      renderer.dispose(); renderer.forceContextLoss?.(); canvasEl.remove();
+      disposables.length = 0;
+      renderer.dispose();
+      try { if (!contextLost && typeof renderer.forceContextLoss === 'function') renderer.forceContextLoss(); } catch (_) { /* ignore */ }
+      canvasEl.remove();
     },
   };
 }

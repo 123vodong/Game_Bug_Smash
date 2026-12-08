@@ -1,5 +1,5 @@
 // InfoPanel — Team Mode "champion sheet" (v3 contract §4.2 C3). Screen-pinned,
-// depth 80–95; toggled by key C and the HUD ℹ button (TeamModeScene owns that).
+// depth 80–95; toggled by key C and the HUD [i] button (TeamModeScene owns that).
 // Shows the champion's portrait / name / role, live stats, the BASIC ATTACK, Q W E R
 // with numbers scaled to the current level + items (cost, cooldown incl. haste,
 // remaining cooldown, mechanics badges) and the two summoner spells.
@@ -90,7 +90,7 @@ export class InfoPanel {
     const bg = scene.add.rectangle(0, 0, PW, PH, 0x070b12, 0.96).setOrigin(0).setStrokeStyle(2, 0x39c2ff, 0.9).setInteractive();
     bg.on('pointerdown', (p, lx, ly, ev) => ev?.stopPropagation?.());
     this.c.add(bg);
-    const close = scene.add.text(PW - 14, 10, '✕', { fontFamily: FONT, fontSize: 20, color: '#c9d3e6' }).setOrigin(1, 0)
+    const close = scene.add.text(PW - 14, 10, 'X', { fontFamily: FONT, fontSize: 20, color: '#c9d3e6' }).setOrigin(1, 0)
       .setInteractive({ useHandCursor: true });
     close.on('pointerdown', (p, lx, ly, ev) => { ev?.stopPropagation?.(); this.close(); this.onClose?.(); });
     this.c.add(close);
@@ -170,7 +170,7 @@ export class InfoPanel {
     for (const k of L.skills) {
       const left = Math.max(0, (c['cd' + k.K] || 0) - srvNow);
       const sk = k.sk;
-      const str = `💧${sk.mana} · ⏱ ${s1(k.cdTot)}${k.haste ? ` (${sk.cd}s base)` : ''}${left > 0 ? ` · ready in ${s1(left)}` : (k.locked ? '' : ' · READY')}${k.locked ? ` · 🔒 Lv ${ULT_UNLOCK_LEVEL}` : ''}`;
+      const str = `MP ${sk.mana} · CD ${s1(k.cdTot)}${k.haste ? ` (${sk.cd}s base)` : ''}${left > 0 ? ` · ready in ${s1(left)}` : (k.locked ? '' : ' · READY')}${k.locked ? ` · [LOCK] Lv ${ULT_UNLOCK_LEVEL}` : ''}`;
       this._setT(k.t, str, left > 0 || k.locked ? '#ffb347' : '#7ed957');
     }
     for (const k of L.spells) {
@@ -198,7 +198,7 @@ export class InfoPanel {
     else {
       const ring = s.add.circle(52, 52, 38, 0x141b28, 1).setStrokeStyle(3, def.color || 0xffd23f, 1);
       this.body.add(ring);
-      this._t(52, 54, def.emoji || '❔', { fontSize: 40 }, 0.5, 0.5);
+      this._t(52, 54, def.emoji || '?', { fontSize: 40 }, 0.5, 0.5);
     }
     this._t(104, 14, `${def.name}`, { fontFamily: FONT, fontSize: 24, color: css(def.color || 0xffd23f), stroke: '#000', strokeThickness: 4 });
     this._t(106, 48, `${def.title || ''}`, { fontSize: 13, color: '#c9d3e6' });
@@ -210,18 +210,18 @@ export class InfoPanel {
     const sx = 18, sy = 108;
     this._t(sx, sy, 'STATS', { fontFamily: FONT, fontSize: 13, color: '#ffd23f' });
     const rows = [
-      ['❤️ Health', `${Math.round(c.hp || 0)} / ${Math.round(c.maxHp || 0)}`],
-      ['💧 Mana', `${Math.round(c.mana || 0)} / ${Math.round(c.maxMana || 0)}`],
-      ['⚔️ Attack dmg', `${c.ad | 0}`],
-      ['✦ Ability pwr', `${c.ap | 0}`],
-      ['🛡️ Armor', `${c.armor | 0}  (−${Math.round(100 - 10000 / (100 + Math.max(0, c.armor || 0)))}% dmg)`],
-      ['⚡ Attack spd', `${(+c.as || 0).toFixed(2)} /s`],
-      ['🎯 Range', `${c.range | 0}`],
-      ['👟 Move spd', `${c.ms | 0}`],
-      ['⏱️ Haste', `${pct(haste)} cdr${(it.haste || 0) > MAX_HASTE_PCT ? ` (cap ${pct(MAX_HASTE_PCT)})` : ''}`],
+      ['[HP] Health', `${Math.round(c.hp || 0)} / ${Math.round(c.maxHp || 0)}`],
+      ['[MP] Mana', `${Math.round(c.mana || 0)} / ${Math.round(c.maxMana || 0)}`],
+      ['[AD] Attack dmg', `${c.ad | 0}`],
+      ['[AP] Ability pwr', `${c.ap | 0}`],
+      ['[AR] Armor', `${c.armor | 0}  (−${Math.round(100 - 10000 / (100 + Math.max(0, c.armor || 0)))}% dmg)`],
+      ['[AS] Attack spd', `${(+c.as || 0).toFixed(2)} /s`],
+      ['[RG] Range', `${c.range | 0}`],
+      ['[MS] Move spd', `${c.ms | 0}`],
+      ['[AH] Haste', `${pct(haste)} cdr${(it.haste || 0) > MAX_HASTE_PCT ? ` (cap ${pct(MAX_HASTE_PCT)})` : ''}`],
     ];
-    if (it.lifesteal) rows.push(['🩸 Lifesteal', pct(it.lifesteal)]);
-    if (buffPct) rows.push(['⏰ Deadline', `+${pct(buffPct)} damage`]);
+    if (it.lifesteal) rows.push(['[LS] Lifesteal', pct(it.lifesteal)]);
+    if (buffPct) rows.push(['[!] Deadline', `+${pct(buffPct)} damage`]);
     rows.forEach(([k, v], i) => {
       this._t(sx, sy + 22 + i * 19, k, { fontSize: 12, color: '#9fb0c8' });
       const vt = this._t(sx + 196, sy + 22 + i * 19, v, { fontSize: 12, color: '#ffffff' }, 1, 0);
@@ -233,14 +233,14 @@ export class InfoPanel {
     this._t(sx, by, 'BASIC ATTACK', { fontFamily: FONT, fontSize: 13, color: '#ffd23f' });
     const dmg = Math.round((c.ad || 0) * (1 + (buffPct || 0)));
     const ba = [
-      `${def.ranged ? '🏹 Ranged' : '🗡️ Melee'} · range ${c.range | 0}`,
+      `${def.ranged ? '[RNG] Ranged' : '[MEL] Melee'} · range ${c.range | 0}`,
       `${dmg} physical dmg (100% AD${buffPct ? ` +${pct(buffPct)}` : ''})`,
       `${(+c.as || 0).toFixed(2)} attacks/s · ${Math.round(dmg * (c.as || 0))} dps`,
     ];
     const onHit = [];
     if (it.lifesteal) onHit.push(`heals ${pct(it.lifesteal)} of damage`);
     for (const id of toArr(c.items)) { const x = ITEMS[id]; if (x?.onHit) onHit.push(`${x.emoji} ${x.onHit}`); }
-    if (def.pet) onHit.push(`${def.pet.emoji || '🤖'} ${def.pet.name} zaps your target`);
+    if (def.pet) onHit.push(`${def.pet.emoji || '[BOT]'} ${def.pet.name} zaps your target`);
     ba.push(onHit.length ? `on-hit: ${onHit.join(' · ')}` : 'on-hit: — (no item effects)');
     this._t(sx, by + 22, ba.join('\n'), { fontSize: 12, color: '#dfe7f5', lineSpacing: 4, wordWrap: { width: 222 } });
 
@@ -269,13 +269,13 @@ export class InfoPanel {
       this._iconBindings.push({ kind: 'skill', img: iconImg, txt: iconFallback, champId: def.id, slot, size: 38, fallback: sk.icon || '·', stance });
       applySkillIcon(s, iconImg, iconFallback, def.id, slot, 38, sk.icon || '·', stance);
       this._t(ax + 52, ay + 6, `[${K}] ${sk.name}`, { fontFamily: FONT, fontSize: 13, color: css(sk.color ?? 0xffffff), stroke: '#000', strokeThickness: 3 });
-      const meta = `💧${sk.mana} · ⏱ ${s1(cdTot)}${haste ? ` (${sk.cd}s base)` : ''}${left > 0 ? ` · ready in ${s1(left)}` : (locked ? '' : ' · READY')}${locked ? ` · 🔒 Lv ${ULT_UNLOCK_LEVEL}` : ''}`;
+      const meta = `MP ${sk.mana} · CD ${s1(cdTot)}${haste ? ` (${sk.cd}s base)` : ''}${left > 0 ? ` · ready in ${s1(left)}` : (locked ? '' : ' · READY')}${locked ? ` · [LOCK] Lv ${ULT_UNLOCK_LEVEL}` : ''}`;
       const mt = this._t(ax + aw - 8, ay + 8, meta, { fontSize: 11, color: left > 0 || locked ? '#ffb347' : '#7ed957' }, 1, 0);
       this._live.skills.push({ t: mt, sk, K, cdTot, haste, locked });
       const nums = [];
-      if (sk.dmg) nums.push(`⚔ ${amount(sk.dmg, c)} dmg${sk.type === 'zone' ? '/tick' : ''}`);
-      if (sk.heal) nums.push(`💚 ${amount(sk.heal, c)} heal`);
-      if (sk.shield) nums.push(`🛡 ${amount(sk.shield, c)} shield`);
+      if (sk.dmg) nums.push(`DMG ${amount(sk.dmg, c)}${sk.type === 'zone' ? '/tick' : ''}`);
+      if (sk.heal) nums.push(`HEAL ${amount(sk.heal, c)}`);
+      if (sk.shield) nums.push(`SHIELD ${amount(sk.shield, c)}`);
       const geo = [];
       if (sk.range && sk.at !== 'pet') geo.push(`range ${sk.range}`);
       if (sk.radius) geo.push(`radius ${sk.radius}`);

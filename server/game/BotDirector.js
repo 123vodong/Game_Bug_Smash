@@ -171,7 +171,7 @@ export class BotDirector {
     this.bots.delete(sid);
     room._removePlayer(sid);
     room._onBotsChanged();
-    if (name) room._feed({ text: `🏠 ${name} ${pick(BOT_LEAVE_REASONS)}`, color: '#8890a0' });
+    if (name) room._feed({ text: `[OUT] ${name} ${pick(BOT_LEAVE_REASONS)}`, color: '#8890a0' });
   }
 
   removeAll() {

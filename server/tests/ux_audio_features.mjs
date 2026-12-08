@@ -8,10 +8,22 @@
 //   5. TeamRoom multi-kill (double..penta) & Ace announcer cue parity
 //   6. TeamRoom custom room spectator mode (side:'spectate', 4-cap, host launch 10 bots, chat isolation, no hold)
 //   7. OfflineSim headless parity (ping bucket, attackMove, deathRecap, _stats/matchStats, multi-kill/Ace cues)
+//   8. i18n EN/VI parity, pure-ASCII locales, zero raw Unicode emojis, MISSION_MODES iconKey, and AudioManager.lowHpPulse
+//   9. Adaptive Audio (boss/victory states, -5 dB duckForDialogue), SaveManager.colorblind, and Round 12 EN/VI i18n
+//  10. Round 14 Zero-Warning Node 25 Storage Guard, Death Recap 2.0 (CC ledger, killer items, counter-item) Server/OfflineSim parity & EN/VI i18n
 // Run: node server/tests/ux_audio_features.mjs
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { CHAMPIONS } from '../../shared/moba/champions.js';
+import { MISSION_MODES, MISSION_POOL } from '../../src/data/missions.js';
+import { AudioManager } from '../../src/core/AudioManager.js';
+import { AudioMusic } from '../../src/core/AudioMusic.js';
+import { SaveManager } from '../../src/core/SaveManager.js';
+import { t, setLang, registerLocale, onLangChange } from '../../src/core/I18n.js';
 import { BUSHES, FOUNTAIN, bushAt } from '../../shared/moba/map.js';
 import {
   PING_BUCKET_MAX,
@@ -25,7 +37,7 @@ import {
   TEAM_SIZE,
   CRUNCH_MS,
 } from '../../shared/moba/rules.js';
-import { recordDamageLedger, buildDeathRecap } from '../../shared/moba/recap.js';
+import { recordDamageLedger, recordCcLedger, suggestCounterItem, buildDeathRecap } from '../../shared/moba/recap.js';
 import { TeamRoom } from '../rooms/TeamRoom.js';
 import { OfflineSim } from '../../src/entities/moba/OfflineSim.js';
 
@@ -906,7 +918,430 @@ try {
     assert.equal(offFinal[0].final, true, 'OfflineSim: debug end emits final matchStats');
   }
 
-  origLog('ux_audio_features: all 7 suites passed (recap, ping, attackMove, stats, multikill/ace, spectator, OfflineSim parity)');
+  // =========================================================================
+  // 8. i18n EN/VI parity, pure-ASCII locales, zero raw emojis & lowHpPulse
+  // =========================================================================
+  {
+    const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+    const i18nPath = path.join(rootDir, 'src/core/I18n.js');
+    const viPath = path.join(rootDir, 'assets/locales/vi.json');
+    const i18nSrc = fs.readFileSync(i18nPath, 'utf8');
+    const viRaw = fs.readFileSync(viPath, 'utf8');
+
+    assert.equal(/[^\x00-\x7f]/.test(i18nSrc), false, 'I18n.js must contain only pure ASCII bytes');
+    assert.equal(/[^\x00-\x7f]/.test(viRaw), false, 'assets/locales/vi.json must contain only pure ASCII bytes');
+
+    const vi = JSON.parse(viRaw);
+    const enStart = i18nSrc.indexOf('const EN = {');
+    const enEnd = i18nSrc.indexOf('\n};', enStart);
+    assert.ok(enStart >= 0 && enEnd > enStart, 'I18n.js must declare const EN = { ... };');
+    const enBlock = i18nSrc.slice(enStart + 'const EN = '.length, enEnd + 2);
+    const enDict = new Function(`return (${enBlock});`)();
+    const enKeys = Object.keys(enDict);
+    assert.ok(enKeys.length >= 480, `I18n.js EN dictionary expected >= 480 keys, got ${enKeys.length}`);
+
+    const missingVi = enKeys.filter((k) => !(k in vi));
+    assert.deepEqual(missingVi, [], `Every EN key must exist in vi.json; missing: ${missingVi.join(', ')}`);
+
+    const varRe = /\{([a-zA-Z0-9_]+)\}/g;
+    const varMismatches = [];
+    for (const k of enKeys) {
+      const enVars = [...String(enDict[k]).matchAll(varRe)].map((m) => m[1]).sort().join(',');
+      const viVars = [...String(vi[k]).matchAll(varRe)].map((m) => m[1]).sort().join(',');
+      if (enVars !== viVars) varMismatches.push(`${k}(en:${enVars} vs vi:${viVars})`);
+    }
+    assert.deepEqual(varMismatches, [], `i18n placeholder mismatch: ${varMismatches.join('; ')}`);
+
+    // Runtime live language switch & unsubscribe check
+    registerLocale('vi', vi);
+    let langCalls = 0;
+    const unsub = onLangChange(() => { langCalls++; });
+    setLang('vi');
+    assert.equal(langCalls, 1, 'onLangChange fires when switching to vi');
+    assert.notEqual(t('end.winTitle'), 'end.winTitle', 'end.winTitle resolves in vi');
+    assert.notEqual(t('end.winTitle'), enDict['end.winTitle'], 'end.winTitle is localized in vi');
+    assert.notEqual(t('prac.telemetry'), 'prac.telemetry', 'prac.telemetry resolves in vi');
+    assert.notEqual(t('mission.mode.arena'), 'mission.mode.arena', 'mission.mode.arena resolves in vi');
+    assert.ok(t('prac.hits', { n: 42 }).includes('42'), 't() interpolates vars in vi');
+    unsub();
+    setLang('en');
+    assert.equal(langCalls, 1, 'unsubscribed onLangChange listener no longer fires');
+    assert.equal(t('end.winTitle'), 'DEPLOYED TO PROD', 'end.winTitle restores to English');
+
+    // Every literal t('key') call in Round 3 i18n HUD files must exist in both EN and VI
+    const i18nHudFiles = [
+      'src/three/hud/endscreen.js',
+      'src/three/hud/emotewheel.js',
+      'src/three/hud/pingwheel.js',
+      'src/three/practice.js',
+    ];
+    const missingHudKeys = [];
+    for (const rel of i18nHudFiles) {
+      const src = fs.readFileSync(path.join(rootDir, rel), 'utf8');
+      for (const m of src.matchAll(/\bt\(\s*['"]([a-zA-Z0-9._-]+)['"]/g)) {
+        const key = m[1];
+        if (!(key in enDict) || !(key in vi)) missingHudKeys.push(`${rel}:${key}`);
+      }
+    }
+    assert.deepEqual(missingHudKeys, [], `All literal t() keys in HUD files must exist in EN & VI: ${missingHudKeys.join(', ')}`);
+
+    // MISSION_MODES iconKey + pure-ASCII icon fallback
+    for (const mode of ['arena', 'team', 'campaign']) {
+      const meta = MISSION_MODES[mode];
+      assert.ok(meta, `MISSION_MODES.${mode} exists`);
+      assert.equal(meta.iconKey, mode, `MISSION_MODES.${mode}.iconKey matches mode`);
+      assert.equal(/[^\x00-\x7f]/.test(String(meta.icon || '')), false, `MISSION_MODES.${mode}.icon is pure ASCII`);
+    }
+    assert.ok(MISSION_POOL.length >= 10, 'MISSION_POOL catalog remains populated');
+
+    // Zero raw Unicode emojis across audited HUD/menu/missions files
+    const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+    const emojiFiles = [
+      'src/data/missions.js',
+      'src/three/menu/menu.js',
+      'src/three/arena/view.js',
+      'src/three/arena/hud.js',
+      'src/three/hud/endscreen.js',
+      'src/three/hud/emotewheel.js',
+      'src/three/hud/pingwheel.js',
+      'src/three/practice.js',
+    ];
+    for (const rel of emojiFiles) {
+      const src = fs.readFileSync(path.join(rootDir, rel), 'utf8');
+      assert.equal(emojiRe.test(src), false, `${rel} must contain zero raw Unicode emojis`);
+    }
+
+    // AudioManager.lowHpPulse headless safety
+    assert.equal(typeof AudioManager.lowHpPulse, 'function', 'AudioManager.lowHpPulse exported');
+    assert.doesNotThrow(() => AudioManager.lowHpPulse(0.75), 'lowHpPulse runs safely headless');
+    assert.doesNotThrow(() => AudioManager.lowHpPulse(0.4), 'lowHpPulse throttle call runs safely headless');
+  }
+
+  // =========================================================================
+  // 9. Adaptive Audio (boss/victory + -5 dB ducking), Colorblind Setting & Round 12 EN/VI i18n
+  // =========================================================================
+  {
+    const validStates = AudioMusic.getValidStates();
+    assert.ok(Array.isArray(validStates), 'AudioMusic.getValidStates returns an array');
+    for (const st of ['idle', 'lobby', 'laning', 'skirmish', 'teamfight', 'crunch', 'boss', 'victory', 'ended']) {
+      assert.ok(validStates.includes(st), `AudioMusic valid states include "${st}"`);
+    }
+    AudioMusic.setState('boss');
+    assert.equal(AudioMusic.getState(), 'boss', 'AudioMusic transitions to boss state headless');
+    AudioMusic.setState('victory');
+    assert.equal(AudioMusic.getState(), 'victory', 'AudioMusic transitions to victory state headless');
+    AudioMusic.setState('nonexistent_state');
+    assert.equal(AudioMusic.getState(), 'idle', 'AudioMusic falls back to idle on unknown state');
+    AudioMusic.setState('ended');
+    assert.equal(AudioMusic.getState(), 'ended', 'AudioMusic transitions to ended state');
+    AudioMusic.dispose();
+    assert.equal(AudioMusic.getState(), 'idle', 'AudioMusic.dispose resets to idle');
+
+    // -5 dB ducking API & stingers run safely headless without throwing
+    assert.equal(typeof AudioManager.duckForDialogue, 'function', 'AudioManager.duckForDialogue exported');
+    assert.equal(AudioManager.duckForDialogue(150), 150, 'duckForDialogue returns clamped duration');
+    assert.doesNotThrow(() => AudioManager.bossRoar(), 'bossRoar runs safely headless with ducking');
+    assert.doesNotThrow(() => AudioManager.victory(), 'victory runs safely headless with ducking');
+    assert.doesNotThrow(() => AudioManager.failure(), 'failure runs safely headless with ducking');
+    assert.doesNotThrow(() => AudioManager.reward(), 'reward runs safely headless with ducking');
+
+    // SaveManager settings.colorblind persistence (defaults false, toggles true/false)
+    const prevCb = SaveManager.getSettings().colorblind;
+    assert.equal(prevCb, false, 'SaveManager settings.colorblind defaults to false');
+    const onSet = SaveManager.setSettings({ colorblind: true });
+    assert.equal(onSet.colorblind, true, 'SaveManager.setSettings persists colorblind: true');
+    assert.equal(SaveManager.getSettings().colorblind, true, 'SaveManager.getSettings reads back colorblind: true');
+    const offSet = SaveManager.setSettings({ colorblind: false });
+    assert.equal(offSet.colorblind, false, 'SaveManager.setSettings restores colorblind: false');
+
+    // Round 12 EN/VI i18n keys exist and localize cleanly
+    const r12Keys = [
+      'set.sfxVol', 'set.musicVol', 'set.annVol',
+      'set.reducedMotion', 'set.reducedMotionSub',
+      'set.colorblind', 'set.colorblindSub',
+      'ctrl.title', 'ctrl.sub', 'ctrl.combat', 'ctrl.economy', 'ctrl.tactical', 'ctrl.camera', 'ctrl.close',
+    ];
+    setLang('en');
+    const enVals = {};
+    for (const k of r12Keys) {
+      const v = t(k);
+      assert.notEqual(v, k, `EN key ${k} resolves`);
+      enVals[k] = v;
+    }
+    setLang('vi');
+    for (const k of r12Keys) {
+      const v = t(k);
+      assert.notEqual(v, k, `VI key ${k} resolves`);
+      assert.notEqual(v, enVals[k], `VI key ${k} is localized`);
+    }
+    setLang('en');
+  }
+
+  // =========================================================================
+  // 10. Round 14: Zero-Warning Storage Guard, Death Recap 2.0 Parity & EN/VI i18n
+  // =========================================================================
+  {
+    const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+    const T0 = 3_000_000;
+
+    // 10a. recordCcLedger (Array + Map + circular cap + <1 ms rejection)
+    const ccArr = [];
+    assert.equal(recordCcLedger(ccArr, 'v1', 'stun', 0, T0), null, '0 ms CC ignored');
+    assert.equal(recordCcLedger(ccArr, 'v1', 'stun', 0.4, T0), null, '<1 ms CC ignored');
+    for (let i = 1; i <= 40; i++) {
+      recordCcLedger(ccArr, 'v1', i % 2 === 0 ? 'stun' : 'slow', i * 50, T0 + i * 100);
+    }
+    assert.equal(ccArr.length, DEATH_RECAP_MAX_ENTRIES, 'CC ledger capped at 32 entries');
+    assert.equal(ccArr[0].durMs, 9 * 50, 'oldest 8 CC entries evicted');
+
+    const ccMap = new Map();
+    recordCcLedger(ccMap, 'v_map', 'charm', 1200, T0 + 1000);
+    recordCcLedger(ccMap, 'v_map', 'stun', 800, T0 + 2000);
+    recordCcLedger(ccMap, 'v_map', 'root', 900, T0 - DEATH_RECAP_WINDOW_MS - 50); // stale
+    const mapDmg = [];
+    recordDamageLedger(mapDmg, { ts: T0 + 1800, sourceId: 'k1', sourceName: 'Killer', champ: 'pixel', entityKind: 'champ', slot: 'q', kind: 'skill', dmgType: 'magic', amount: 700 });
+    const mapRecap = buildDeathRecap(mapDmg, { id: 'k1', name: 'Killer', champ: 'pixel', etype: 'champ' }, T0 + 2500, {
+      ccLedger: ccMap,
+      victimId: 'v_map',
+      killerItems: ['stackoverflow', '', 'coffee', 'invalid_id', 'headphones'],
+      victimItems: [],
+    });
+    assert.equal(mapRecap.ccMs, 2000, 'stale CC pruned; in-window CC summed accurately');
+    assert.equal(mapRecap.ccCount, 2, 'in-window CC count equals 2');
+    assert.deepEqual(mapRecap.killerItems, ['stackoverflow', 'headphones'], 'killerItems sanitized (empty/consumable/unknown stripped)');
+    assert.deepEqual(mapRecap.counter, { itemId: 'git_revert', reasonKey: 'recap.reason.cc' }, 'heavy CC recommends git_revert cleanse');
+
+    // 10b. suggestCounterItem coverage + skipping owned items & active-group conflicts
+    const ccOwned = suggestCounterItem(mapRecap, ['git_revert']);
+    assert.equal(ccOwned.reasonKey, 'recap.reason.cc', 'heavy CC keeps recap.reason.cc');
+    assert.notEqual(ccOwned.itemId, 'git_revert', 'owned git_revert is skipped');
+    const ccActiveConflict = suggestCounterItem(mapRecap, ['shadow_proxy']);
+    assert.notEqual(ccActiveConflict.itemId, 'git_revert', 'active-group conflict skips git_revert');
+
+    const physRecap = { totalDmg: 1000, totals: { phys: 820, magic: 120, trueDmg: 60 }, ccMs: 0, ccCount: 0, killerItems: ['ultrawide'] };
+    assert.deepEqual(suggestCounterItem(physRecap, []), { itemId: 'thornmail_rack', reasonKey: 'recap.reason.phys' }, 'high phys -> thornmail_rack');
+    assert.deepEqual(suggestCounterItem(physRecap, ['thornmail_rack']), { itemId: 'server_rack', reasonKey: 'recap.reason.phys' }, 'skip owned thornmail_rack -> server_rack');
+
+    const physHealRecap = { totalDmg: 1000, totals: { phys: 850, magic: 100, trueDmg: 50 }, ccMs: 0, ccCount: 0, killerItems: ['gauntlet', 'letter_opener'] };
+    assert.deepEqual(suggestCounterItem(physHealRecap, []), { itemId: 'grievous_linter', reasonKey: 'recap.reason.phys' }, 'heavy lifesteal phys killer -> grievous_linter');
+
+    const magicRecap = { totalDmg: 1000, totals: { phys: 100, magic: 850, trueDmg: 50 }, ccMs: 0, ccCount: 0, killerItems: ['stackoverflow'] };
+    assert.deepEqual(suggestCounterItem(magicRecap, []), { itemId: 'vpn_hoodie', reasonKey: 'recap.reason.magic' }, 'high magic -> vpn_hoodie');
+    assert.deepEqual(suggestCounterItem(magicRecap, ['vpn_hoodie']), { itemId: 'guardian_backup', reasonKey: 'recap.reason.magic' }, 'skip owned vpn_hoodie -> guardian_backup');
+
+    const burstRecap = { totalDmg: 1000, totals: { phys: 300, magic: 250, trueDmg: 450 }, ccMs: 0, ccCount: 0, killerItems: [] };
+    assert.deepEqual(suggestCounterItem(burstRecap, []), { itemId: 'guardian_backup', reasonKey: 'recap.reason.burst' }, 'high true/burst -> guardian_backup');
+
+    // 10c. TeamRoom + Cc.js Death Recap 2.0 integration
+    {
+      const h = makeHeadlessRoom({ custom: true, name: 'R14Blue', roomName: 'R14Recap' });
+      const { room } = h;
+      const blueCl = h.addClient('b1', { name: 'R14Blue', champ: 'pixel', autoLock: true }).client;
+      const redCl = h.addClient('r1', { name: 'R14Red', champ: 'oncall', autoLock: true }).client;
+      assert.equal(room._doSide(redCl, { team: 'red' }), true);
+      h.startPlaying();
+
+      const blue = room.champs.get('b1');
+      const red = room.champs.get('r1');
+      blue.x = 3000; blue.y = 3000;
+      red.x = 3120; red.y = 3000;
+      red.items[0] = 'ultrawide';
+      red.items[1] = 'rgb_keyboard';
+      blue.items[0] = 'mouse';
+      blueCl.sent.length = 0;
+
+      advance(200);
+      room._applyCC(blue, { stun: { ms: 1000 } }, fakeNow, red);
+      advance(300);
+      room._applyCC(blue, { charm: { ms: 900 } }, fakeNow, red);
+      advance(100);
+      room._dealDamage(red, blue, blue.maxHp + 500, { kind: 'skill', slot: 'q', dmgType: 'physical' });
+
+      const recaps = blueCl.sent.filter((m) => m.type === 'deathRecap').map((m) => m.payload);
+      assert.equal(recaps.length, 1, 'TeamRoom emits deathRecap 2.0');
+      assert.ok(recaps[0].ccMs >= 1000, `TeamRoom deathRecap records CC ms (got ${recaps[0].ccMs})`);
+      assert.equal(recaps[0].ccCount, 2, 'TeamRoom deathRecap counts both stun and charm');
+      assert.deepEqual(recaps[0].killerItems, ['ultrawide', 'rgb_keyboard'], 'TeamRoom deathRecap attaches killerItems');
+      assert.deepEqual(recaps[0].counter, { itemId: 'git_revert', reasonKey: 'recap.reason.cc' }, 'TeamRoom deathRecap suggests git_revert on heavy CC');
+
+      advance(500);
+      room._respawn(blue, fakeNow);
+      assert.equal(blue._ccLedger.length, 0, 'TeamRoom _respawn clears _ccLedger');
+      room.onDispose();
+    }
+
+    // 10d. OfflineSim Death Recap 2.0 parity
+    {
+      const emitted = [];
+      const sim = new OfflineSim({
+        champ: 'pixel',
+        name: 'R14Local',
+        emit: (type, payload) => { if (type === 'deathRecap') emitted.push(payload); },
+        lobbyMs: 0,
+        sandbox: false,
+        botLevel: 'standard',
+      });
+      sim.receive('startNow');
+
+      const me = sim.state.champions.get(sim.localId);
+      const foe = [...sim.state.champions.values()].find((c) => c.team === 'red');
+      me.x = 3000; me.y = 3000;
+      foe.x = 3120; foe.y = 3000;
+      foe.items[0] = 'ultrawide';
+      foe.items[1] = 'rgb_keyboard';
+      me.items[0] = 'mouse';
+
+      sim.t += 200;
+      sim._ccApply(foe, me, 'charm', { ms: 900 });
+      sim.t += 300;
+      sim._recordCcStat(foe, me, 1000, 'stun');
+      sim.t += 100;
+      sim._damage(me, me.maxHp * 3, foe, false, false, 'physical', { slot: 'q', kind: 'skill' });
+
+      assert.equal(emitted.length, 1, 'OfflineSim emits deathRecap 2.0');
+      assert.ok(emitted[0].ccMs >= 1000, `OfflineSim deathRecap records CC ms (got ${emitted[0].ccMs})`);
+      assert.equal(emitted[0].ccCount, 2, 'OfflineSim deathRecap counts both CC hits');
+      assert.deepEqual(emitted[0].killerItems, ['ultrawide', 'rgb_keyboard'], 'OfflineSim deathRecap attaches killerItems');
+      assert.deepEqual(emitted[0].counter, { itemId: 'git_revert', reasonKey: 'recap.reason.cc' }, 'OfflineSim deathRecap suggests git_revert on heavy CC');
+
+      sim._respawn(me);
+      assert.equal(me._ccLedger.length, 0, 'OfflineSim _respawn clears _ccLedger');
+    }
+
+    // 10e. Round 14 EN/VI i18n keys (14 keys + placeholder interpolation)
+    const r14Keys = [
+      'recap.ccSuffered', 'recap.killerBuild', 'recap.counterHint', 'recap.openShop',
+      'recap.reason.phys', 'recap.reason.magic', 'recap.reason.cc', 'recap.reason.burst',
+      'mm.epicUp', 'mm.inhibRespawn', 'mm.clickPan', 'mm.bossDragon', 'mm.bossBaron', 'mm.bossRift',
+    ];
+    setLang('en');
+    const enR14 = {};
+    for (const k of r14Keys) {
+      const v = t(k);
+      assert.notEqual(v, k, `EN key ${k} resolves`);
+      enR14[k] = v;
+    }
+    assert.equal(t('recap.ccSuffered', { sec: '2.4', count: 3 }), '2.4s CC (3)', 'EN recap.ccSuffered interpolates');
+    assert.ok(t('mm.inhibRespawn', { time: '3:45' }).includes('3:45'), 'EN mm.inhibRespawn interpolates');
+    setLang('vi');
+    for (const k of r14Keys) {
+      const v = t(k);
+      assert.notEqual(v, k, `VI key ${k} resolves`);
+      assert.notEqual(v, enR14[k], `VI key ${k} is localized`);
+    }
+    assert.ok(t('recap.ccSuffered', { sec: '2.4', count: 3 }).includes('2.4') && t('recap.ccSuffered', { sec: '2.4', count: 3 }).includes('3'), 'VI recap.ccSuffered interpolates');
+    assert.ok(t('mm.inhibRespawn', { time: '3:45' }).includes('3:45'), 'VI mm.inhibRespawn interpolates');
+    setLang('en');
+
+    // 10f. Zero Node 25 --localstorage-file stderr warnings in fresh headless subprocess
+    const probeScript = [
+      "import { SaveManager } from './src/core/SaveManager.js';",
+      "import { fxAllowed } from './src/core/FxPrefs.js';",
+      "import { getRendererPref, resolveRendererMode } from './src/core/RendererPref.js';",
+      "import { AudioManager } from './src/core/AudioManager.js';",
+      "SaveManager.getSettings();",
+      "SaveManager.setSettings({ colorblind: true });",
+      "if (SaveManager.getSettings().colorblind !== true) process.exit(2);",
+      "if (SaveManager.getTrophies().total !== 8) process.exit(3);",
+      "fxAllowed('shake');",
+      "getRendererPref();",
+      "resolveRendererMode({ probeFn: () => ({ supported: false, reason: 'no_webgl2' }) });",
+      "AudioManager.isMuted();",
+    ].join(' ');
+    const proc = spawnSync(process.execPath, ['--input-type=module', '-e', probeScript], {
+      cwd: rootDir,
+      encoding: 'utf8',
+    });
+    assert.equal(proc.status, 0, `headless storage probe exited cleanly (stderr=${proc.stderr})`);
+    assert.equal(String(proc.stderr || '').includes('--localstorage-file'), false, `zero --localstorage-file stderr warnings (got: ${proc.stderr})`);
+
+    // 10g. Round 18 Trophy Wall EN/VI i18n (21 keys + {done}/{total} interpolation)
+    const trophyIds = [
+      'aurora_shipped', 'p0_hotfix_slayer', 'overdrive_legend', 'tenx_engineer',
+      'first_blood_hero', 'gate_breaker', 'champ_master', 'zero_downtime',
+    ];
+    const r18Keys = [
+      'trophy.tab', 'trophy.wall', 'trophy.progress', 'trophy.unlocked', 'trophy.locked',
+      ...trophyIds.flatMap((id) => [`trophy.${id}.title`, `trophy.${id}.desc`]),
+    ];
+    assert.equal(r18Keys.length, 21, 'Round 18 defines exactly 21 trophy.* i18n keys');
+    setLang('en');
+    const enR18 = {};
+    for (const k of r18Keys) {
+      const v = t(k);
+      assert.notEqual(v, k, `EN key ${k} resolves`);
+      enR18[k] = v;
+    }
+    assert.ok(t('trophy.progress', { done: 3, total: 8 }).includes('3/8'), 'EN trophy.progress interpolates {done}/{total}');
+    setLang('vi');
+    for (const k of r18Keys) {
+      const v = t(k);
+      assert.notEqual(v, k, `VI key ${k} resolves`);
+      assert.notEqual(v, enR18[k], `VI key ${k} is localized`);
+    }
+    assert.ok(t('trophy.progress', { done: 3, total: 8 }).includes('3/8'), 'VI trophy.progress interpolates {done}/{total}');
+    setLang('en');
+  }
+
+  // =========================================================================
+  // 11. Round 23: Unified / Search Hotkey, Shop Affordability Pulse & EN/VI Parity
+  // =========================================================================
+  {
+    const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+    const viRaw = fs.readFileSync(path.join(rootDir, 'assets/locales/vi.json'), 'utf8');
+    const i18nRaw = fs.readFileSync(path.join(rootDir, 'src/core/I18n.js'), 'utf8');
+    assert.equal(/[^\x00-\x7f]/.test(viRaw), false, 'vi.json remains pure ASCII');
+    assert.equal(/[^\x00-\x7f]/.test(i18nRaw), false, 'I18n.js remains pure ASCII');
+
+    const r23Keys = [
+      'select.searchPlaceholder',
+      'select.searchKeyHint',
+      'shop.searchKeyHint',
+      'ctrl.shopSearch',
+    ];
+    setLang('en');
+    const enR23 = {};
+    for (const k of r23Keys) {
+      const v = t(k);
+      assert.notEqual(v, k, `EN key ${k} resolves`);
+      enR23[k] = v;
+    }
+    setLang('vi');
+    for (const k of r23Keys) {
+      const v = t(k);
+      assert.notEqual(v, k, `VI key ${k} resolves`);
+      assert.notEqual(v, enR23[k], `VI key ${k} is localized`);
+    }
+    setLang('en');
+
+    const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+    const shopSrc = fs.readFileSync(path.join(rootDir, 'src/three/hud/shop.js'), 'utf8');
+    const selectSrc = fs.readFileSync(path.join(rootDir, 'src/three/screens/select.js'), 'utf8');
+    const hudCss = fs.readFileSync(path.join(rootDir, 'src/three/hud/hud-lol.css'), 'utf8');
+
+    assert.equal(emojiRe.test(shopSrc), false, 'shop.js contains zero raw Unicode emojis');
+    assert.equal(emojiRe.test(selectSrc), false, 'select.js contains zero raw Unicode emojis');
+
+    // Shop unified /, Esc, Enter & .bsx-kbd wiring
+    assert.ok(shopSrc.includes('bsx-kbd'), 'shop.js renders .bsx-kbd shortcut hint');
+    assert.ok(/['"]\/['"]|Slash/.test(shopSrc), 'shop.js binds / search shortcut');
+    assert.ok(shopSrc.includes('Escape'), 'shop.js handles Escape clear-or-close');
+    assert.ok(shopSrc.includes('Enter'), 'shop.js handles Enter quick-focus on first search match');
+
+    // Champ Select unified /, Esc, Enter & .sel-kbd wiring
+    assert.ok(selectSrc.includes('sel-kbd'), 'select.js renders .sel-kbd shortcut badge');
+    assert.ok(/['"]\/['"]|Slash/.test(selectSrc), 'select.js binds / search shortcut');
+    assert.ok(selectSrc.includes('Escape'), 'select.js handles Escape clear-or-blur');
+    assert.ok(selectSrc.includes('Enter'), 'select.js handles Enter pick first filtered champion');
+    assert.ok(selectSrc.includes('select.searchPlaceholder'), 'select.js uses select.searchPlaceholder i18n key');
+
+    // Shop affordability pulse & reduced-motion guard in hud-lol.css
+    assert.ok(hudCss.includes('.bsx-kbd'), 'hud-lol.css styles .bsx-kbd');
+    assert.ok(hudCss.includes('.bsx-it.can-full'), 'hud-lol.css styles .bsx-it.can-full gold affordability pulse');
+    assert.ok(hudCss.includes('prefers-reduced-motion'), 'hud-lol.css guards animations with prefers-reduced-motion');
+  }
+
+  origLog('ux_audio_features: all 11 suites passed (recap, ping, attackMove, stats, multikill/ace, spectator, OfflineSim parity, i18n/emoji/lowHpPulse, adaptiveAudio/colorblind/controlsI18n, zeroWarnStorage/recap2.0, searchHotkeys/shopPulse)');
 } finally {
   Date.now = REAL_DATE_NOW;
   console.log = origLog;

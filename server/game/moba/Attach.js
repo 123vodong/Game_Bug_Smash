@@ -5,7 +5,7 @@
 // has no collision, cannot walk or attack, and is placed on the host every tick. Her skills cast from the host's position
 // (SkillEngine.cast lends her the host's coordinates). The host is healed and sped up every `tickMs`.
 import { CHAMP_RADIUS, clampToMap } from '../../../shared/moba/map.js';
-import { nearestFree } from '../../../shared/moba/nav.js';
+import { clipMove, isBlocked, nearestFree } from '../../../shared/moba/nav.js';
 import { KIT_TUNING } from '../../../shared/moba/champions.js';
 
 const round = (v) => Math.round(v);
@@ -34,7 +34,9 @@ export class Attach {
   _place(ch, host, a) {
     let fx = host.faceX || 1, fy = host.faceY || 0;
     const l = Math.hypot(fx, fy) || 1;
-    const p = clampToMap(host.x - (fx / l) * a.offset, host.y - (fy / l) * a.offset, 0);
+    const raw = clampToMap(host.x - (fx / l) * a.offset, host.y - (fy / l) * a.offset, CHAMP_RADIUS);
+    let p = isBlocked(raw.x, raw.y, CHAMP_RADIUS) ? clipMove(host.x, host.y, raw.x, raw.y, CHAMP_RADIUS) : raw;
+    if (isBlocked(p.x, p.y, CHAMP_RADIUS)) p = nearestFree(p.x, p.y, CHAMP_RADIUS);
     ch.x = p.x; ch.y = p.y; ch.nav = null;
   }
 
@@ -59,6 +61,8 @@ export class Attach {
     if (now >= s.until) return this.end(ch, 'time', now);
     if (s.a.ejectOnHardCc && hardCc(host, now)) return this.end(ch, 'host_cc', now);
     if (hardCc(ch, now)) return this.end(ch, 'cc', now);
+    if (ch.order) ch.order = null;
+    if (ch.atkTarget) ch.atkTarget = '';
     this._place(ch, host, s.a);
     if (now < s.nextAt) return;
     s.nextAt += Math.max(s.a.tickMs, KIT_TUNING.ATTACH_TICK_MS);

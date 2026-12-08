@@ -574,14 +574,20 @@ try {
   // 5. Practice Tool 2.0 Sandbox & Combat Telemetry Assertions (OfflineSim)
   // =========================================================================
   {
-    // 5a. Non-sandbox strictly ignores all 5 Practice Tool 2.0 commands
+    // 5a. Non-sandbox strictly ignores all Practice Tool 2.0 & 3.0 commands
     const { sim: nonSbx } = makeOfflineSim({ sandbox: false });
     const units0 = nonSbx.state.units.size;
+    const champs0 = nonSbx.state.champions.size;
     nonSbx.receive('spawnEpic', { kind: 'golden' });
     nonSbx.receive('spawnWave', {});
     nonSbx.receive('setTowerInvuln', { enabled: true });
+    nonSbx.receive('setDummyResist', { armor: 200, mr: 200 });
+    nonSbx.receive('spawnSparBot', { champ: 'dev' });
     assert.equal(nonSbx.towersInvuln, false, 'Non-sandbox ignores setTowerInvuln');
     assert.equal(nonSbx.state.units.size, units0, 'Non-sandbox ignores spawnEpic/spawnWave');
+    assert.deepEqual(nonSbx.dummyResist, { armor: 0, mr: 0 }, 'Non-sandbox ignores setDummyResist');
+    assert.equal(nonSbx.sparBotId, '', 'Non-sandbox ignores spawnSparBot');
+    assert.equal(nonSbx.state.champions.size, champs0, 'Non-sandbox does not add spar_bot');
 
     // 5b. 5v5 Sandbox
     const { sim: sbx, emitted } = makeOfflineSim({ sandbox: true, practiceGround: false });
@@ -652,18 +658,134 @@ try {
     assert.equal(rstEvt?.peakBurst, 0);
     assert.equal(rstEvt?.sessionTotal, 0);
 
-    // 5c. Practice Ground (2600x1900) bounds check
+    // 5c. Practice Tool 3.0: setDummyResist (zero-resist fix + HP scaling + dummyDps fields) & Spar Bot AI
+    {
+      me.items = ['', '', '', '', '', ''];
+      sbx._recalc(me, true);
+      me._armorPen = 0; me._mrPen = 0;
+      sbx.receive('clearDummies', {});
+      sbx.receive('setDummyResist', { armor: 0, mr: 0 });
+      assert.deepEqual(sbx.dummyResist, { armor: 0, mr: 0 }, 'setDummyResist sets 0/0 preset');
+      sbx.receive('spawnDummy', {});
+      const d0 = [...sbx.state.units.values()].find((u) => u.alive && u.kind === 'dummy');
+      assert.ok(d0, 'spawnDummy creates dummy at 0/0 resist');
+      assert.equal(d0.armor, 0);
+      assert.equal(d0.mr, 0);
+      assert.equal(d0.maxHp, 10000, 'Dummy maxHp is 10000 at 0 resist');
+
+      // Zero-resist accuracy: 200 physical & 150 magic deal full unmitigated damage (no || 40 fallback)
+      emitted.length = 0;
+      const pDmg0 = sbx._damage(d0, 200, me, false, false, 'physical', { kind: 'skill' });
+      const mDmg0 = sbx._damage(d0, 150, me, false, false, 'magic', { kind: 'skill' });
+      assert.ok(Math.abs(pDmg0 - 200) < 1, `0-armor dummy takes full ~200 physical (got ${pDmg0})`);
+      assert.ok(Math.abs(mDmg0 - 150) < 1, `0-MR dummy takes full ~150 magic (got ${mDmg0})`);
+      const dps0 = emitted.filter((e) => e.type === 'dummyDps').pop()?.payload;
+      assert.equal(dps0?.armor, 0, 'dummyDps reports armor=0');
+      assert.equal(dps0?.mr, 0, 'dummyDps reports mr=0');
+
+      // Step through presets [0 -> 50 -> 100 -> 150 -> 200 -> 0]
+      const expectedSteps = [50, 100, 150, 200, 0];
+      for (const step of expectedSteps) {
+        sbx.receive('setDummyResist', {});
+        assert.equal(sbx.dummyResist.armor, step, `stepper advances armor to ${step}`);
+        assert.equal(sbx.dummyResist.mr, step, `stepper advances mr to ${step}`);
+        assert.equal(d0.armor, step, `live dummy armor updates to ${step}`);
+        assert.equal(d0.maxHp, 10000 + step * 50, `live dummy maxHp scales to ${10000 + step * 50}`);
+      }
+
+      // Explicit AR 200 / MR 200 mitigation & newly spawned dummy inheritance
+      emitted.length = 0;
+      sbx.receive('setDummyResist', { armor: 200, mr: 200 });
+      assert.equal(d0.maxHp, 20000, '200 resist dummy has 20000 maxHp');
+      const pDmg200 = sbx._damage(d0, 300, me, false, false, 'physical', { kind: 'skill' });
+      const mDmg200 = sbx._damage(d0, 300, me, false, false, 'magic', { kind: 'skill' });
+      assert.ok(Math.abs(pDmg200 - 100) < 1.5, `200-armor dummy mitigates 300 phys to ~100 (got ${pDmg200})`);
+      assert.ok(Math.abs(mDmg200 - 100) < 1.5, `200-MR dummy mitigates 300 magic to ~100 (got ${mDmg200})`);
+      const dps200 = emitted.filter((e) => e.type === 'dummyDps').pop()?.payload;
+      assert.equal(dps200?.armor, 200, 'dummyDps reports armor=200');
+      assert.equal(dps200?.mr, 200, 'dummyDps reports mr=200');
+      assert.equal(sbx.debug('setDummyResist', 100).armor, 100, 'debug setDummyResist works');
+      sbx.receive('spawnDummy', {});
+      const allDummies = [...sbx.state.units.values()].filter((u) => u.alive && u.kind === 'dummy');
+      assert.ok(allDummies.every((u) => u.armor === 100 && u.mr === 100 && u.maxHp === 15000), 'newly spawned dummy inherits active resist & HP');
+
+      // Spawning Spar Bot while local player stands in Blue Fountain must place it safely outside friendly towers & fountain
+      const blueF = sbx.world.fountain.blue;
+      sbx.debug('tp', blueF.x, blueF.y);
+      sbx.receive('spawnSparBot', { champ: 'pixel' });
+      const fSpar = sbx.state.champions.get('spar_bot');
+      assert.ok(fSpar && fSpar._sparBot, 'Fountain spawnSparBot creates spar_bot');
+      assert.ok(Math.hypot(fSpar.x - blueF.x, fSpar.y - blueF.y) >= 500, 'Fountain spar_bot spawns outside Blue Fountain laser');
+      for (const st of sbx.state.structures.values()) {
+        if (st.alive && st.team === 'blue' && st.kind === 'tower') {
+          const dt = Math.hypot(fSpar.x - st.x, fSpar.y - st.y);
+          assert.ok(dt >= TOWER.range + 100, `Fountain spar_bot safely outside ${st.id} range (dist=${dt.toFixed(1)})`);
+        }
+      }
+      // Stepping several ticks while local stays in fountain must NOT suicide spar_bot into friendly towers
+      for (let i = 0; i < 20; i++) sbx.update(50, advance(50));
+      assert.equal(fSpar.dead, false, 'Fountain-spawned spar_bot survives cleanly without walking into friendly towers');
+      sbx.receive('clearSparBot', {});
+
+      // spawnSparBot & clearSparBot (in open mid lane outside fountain laser)
+      sbx.debug('tp', 3000, 3000);
+      sbx.debug('level', 11);
+      me.gold = 3450;
+      sbx.receive('spawnSparBot', { champ: 'dev' });
+      assert.equal(sbx.sparBotId, 'spar_bot', 'spawnSparBot sets sim.sparBotId');
+      const spar = sbx.state.champions.get('spar_bot');
+      assert.ok(spar && spar._sparBot === true && spar.isBot === true, 'spar_bot champion exists with _sparBot & isBot');
+      assert.equal(spar.team, 'red', 'spar_bot spawns on enemy team');
+      assert.equal(spar.champ, 'dev', 'spawnSparBot honors requested champ');
+      assert.equal(spar.level, me.level, 'spar_bot matches local champion level');
+      assert.equal(spar.gold, me.gold, 'spar_bot matches local champion gold');
+      assert.ok(sbx.clientState.champions.has('spar_bot'), 'spar_bot is visible in clientState');
+
+      // Run _botThink combat ticks so spar_bot actively engages local player (moves/attacks/casts)
+      const sparPos0 = { x: spar.x, y: spar.y };
+      const sparAct0 = spar.action_seq;
+      spar._thinkAt = 0;
+      for (let i = 0; i < 12; i++) sbx.update(50, advance(50));
+      const sparEngaged = !!(spar._order && (spar._order.type === 'attack' || spar._order.type === 'move'))
+        || spar.action_seq > sparAct0
+        || Math.hypot(spar.x - sparPos0.x, spar.y - sparPos0.y) > 5;
+      assert.equal(sparEngaged, true, 'spar_bot executes _botThink combat AI');
+
+      // Fast 3s practice respawn in-arena
+      sbx._kill(spar, me);
+      assert.equal(spar.dead, true);
+      assert.equal(spar.respawnAt - fakeNow, 3000, 'spar_bot respawns in 3000ms');
+      sbx.update(50, advance(3100));
+      assert.equal(spar.dead, false, 'spar_bot respawns cleanly');
+
+      // clearSparBot removes champion and resets sparBotId
+      sbx.receive('clearSparBot', {});
+      assert.equal(sbx.sparBotId, '', 'clearSparBot resets sim.sparBotId');
+      assert.equal(sbx.state.champions.has('spar_bot'), false, 'clearSparBot deletes spar_bot from state');
+      assert.equal(sbx.clientState.champions.has('spar_bot'), false, 'clearSparBot deletes spar_bot from clientState');
+    }
+
+    // 5d. Practice Ground (2600x1900) bounds check (including Spar Bot & Dummy Resist)
     const pgWorld = makeWorld({
       id: 'practice', w: 2600, h: 1900,
       fountain: { blue: { x: 260, y: 1630 }, red: { x: 2340, y: 260 } },
     });
     const { sim: pg } = makeOfflineSim({ sandbox: true, practiceGround: true, world: pgWorld });
+    pg.receive('setDummyResist', { armor: 150, mr: 150 });
     pg.receive('spawnEpic', { kind: 'golden' });
     pg.receive('spawnWave', {});
+    pg.receive('spawnSparBot', { champ: 'zero' });
+    const pgSpar = pg.state.champions.get('spar_bot');
+    assert.ok(pgSpar && pgSpar._sparBot, 'Practice Ground spawns Spar AI');
+    pgSpar._thinkAt = 0;
+    for (let i = 0; i < 8; i++) pg.update(50, advance(50));
+    assert.ok(pgSpar.x >= 0 && pgSpar.x <= 2600 && pgSpar.y >= 0 && pgSpar.y <= 1900, `Practice Ground spar_bot stays inside 2600x1900 (${pgSpar.x},${pgSpar.y})`);
     for (const u of pg.state.units.values()) {
       if (!u.alive) continue;
       assert.ok(u.x >= 0 && u.x <= 2600 && u.y >= 0 && u.y <= 1900, `Practice Ground unit ${u.kind} inside 2600x1900 (${u.x},${u.y})`);
     }
+    pg.receive('clearSparBot', {});
+    assert.equal(pg.sparBotId, '', 'Practice Ground clearSparBot cleans up');
   }
 
   console.log('endgame_practice_smoke: all checks passed');
