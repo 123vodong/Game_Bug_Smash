@@ -1,12 +1,13 @@
-// world/vision.js - 64x64 tactical Fog of War DataTexture, static bush occlusion lookup,
-// temporal smoothing, quality-tier upload cadence, and lazy offscreen minimap shroud mask.
+// world/vision.js - Adaptive 96x96 (desktop high/med) / 64x64 (low/mobile) tactical Fog of War DataTexture,
+// static bush occlusion lookup, temporal smoothing, quality-tier upload cadence, and lazy minimap shroud mask.
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import * as THREE_NS from 'three';
 import { MAP_W, MAP_H, BUSHES, FOUNTAIN, bushAt, distToSeg } from '../../../shared/moba/map.js';
 import { WARD, TOWER, CORE, INHIBITOR } from '../../../shared/moba/rules.js';
+import { IS_MOBILE } from '../core/Quality.js';
 
-const GRID = 64;
-const CELLS = GRID * GRID;
+const GRID_LOW = 64;
+const GRID_HIGH = 96;
 const FEATHER_PX = 140;
 const BUSH_UNREVEALED_CAP = 0.16;
 const UPLOAD_DELTA_EPS = 0.003;
@@ -68,6 +69,9 @@ function resolveTier(settings) {
 
 export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = {}) {
   const T = THREE || THREE_NS;
+  const initTier = resolveTier(quality);
+  const GRID = (initTier === 'low' || IS_MOBILE) ? GRID_LOW : GRID_HIGH;
+  const CELLS = GRID * GRID;
   const worldId = (world && world.id) || '5v5';
   const is5v5World = worldId === '5v5';
   const worldW = (world && world.w) || MAP_W;
@@ -117,12 +121,13 @@ export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = 
   const targetBuf = new Float32Array(CELLS);
   const smoothBuf = new Float32Array(CELLS);
   const exploredBuf = new Float32Array(CELLS);
+  const bushShroudBuf = new Float32Array(CELLS);
   const texData = new Uint8Array(CELLS * 4);
   for (let i = 0; i < CELLS; i++) {
     texData[i * 4 + 3] = 255;
   }
 
-  // Live 64x64 RGBA DataTexture
+  // Live RGBA DataTexture (96x96 on desktop high/med, 64x64 on low/mobile)
   const texture = new T.DataTexture(texData, GRID, GRID, T.RGBAFormat, T.UnsignedByteType);
   texture.minFilter = T.LinearFilter;
   texture.magFilter = T.LinearFilter;
@@ -133,8 +138,8 @@ export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = 
   texture.colorSpace = T.NoColorSpace;
   texture.needsUpdate = true;
 
-  // 1x1 white fallback DataTexture when Fog of War is disabled (uVisionOn === 0.0)
-  const dummyTex = new T.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, T.RGBAFormat, T.UnsignedByteType);
+  // 1x1 fallback DataTexture when Fog of War is disabled (r=seen, g=explored, b=0 unrevealed-bush off)
+  const dummyTex = new T.DataTexture(new Uint8Array([255, 255, 0, 255]), 1, 1, T.RGBAFormat, T.UnsignedByteType);
   dummyTex.minFilter = T.LinearFilter;
   dummyTex.magFilter = T.LinearFilter;
   dummyTex.wrapS = T.ClampToEdgeWrapping;
@@ -352,10 +357,29 @@ export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = 
         exploredBuf[i] = next;
       }
 
+      // Smooth unrevealed-bush shroud channel (tVision.b) for crisp bush-pocket transitions
+      const bIdx = bushCellMap[i];
+      const bushTgt = (bIdx > 0 && allyBushMask[bIdx] === 0) ? 1.0 : 0.0;
+      let bushNext;
+      if (snapImmediate) {
+        bushNext = bushTgt;
+      } else {
+        const bCur = bushShroudBuf[i];
+        const bDiff = bushTgt - bCur;
+        const bAd = bDiff < 0 ? -bDiff : bDiff;
+        bushNext = bAd < SNAP_EPS ? bushTgt : (bCur + bDiff * k);
+      }
+      bushShroudBuf[i] = bushNext;
+
       const prevR = texData[i * 4] * (1 / 255);
       const d = next - prevR;
       const ad = d < 0 ? -d : d;
       if (ad > maxDelta) maxDelta = ad;
+
+      const prevB = texData[i * 4 + 2] * (1 / 255);
+      const db = bushNext - prevB;
+      const adb = db < 0 ? -db : db;
+      if (adb > maxDelta) maxDelta = adb;
     }
 
     if (maxDelta > UPLOAD_DELTA_EPS || forceUpload || snapImmediate) {
@@ -363,8 +387,7 @@ export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = 
         const o = i * 4;
         texData[o] = Math.round(clamp01(smoothBuf[i]) * 255);
         texData[o + 1] = Math.round(clamp01(exploredBuf[i]) * 255);
-        const bIdx = bushCellMap[i];
-        texData[o + 2] = (bIdx > 0 && allyBushMask[bIdx] === 0) ? 255 : 0;
+        texData[o + 2] = Math.round(clamp01(bushShroudBuf[i]) * 255);
         texData[o + 3] = 255;
       }
       texture.needsUpdate = true;
@@ -408,6 +431,7 @@ export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = 
     targetBuf.fill(0);
     smoothBuf.fill(0);
     exploredBuf.fill(0);
+    bushShroudBuf.fill(0);
     allyBushMask.fill(0);
     prevAllyBushMask.fill(0);
     hasInitialBake = false;
@@ -546,6 +570,7 @@ export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = 
   return {
     texture,
     uniforms,
+    gridSize: GRID,
     get minimapCanvas() {
       return syncMinimapCanvas();
     },

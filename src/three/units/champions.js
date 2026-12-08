@@ -594,6 +594,8 @@ export class ChampView {
     this.skillClips = null;
 
     this._alpha = 1;
+    this._ghosted = false;
+    this._bushHidden = false;
     this._buffs = null; // null forces initial tag/stance sync on first update
     this._kitTags = {};
     this._explicitStance = undefined;
@@ -994,6 +996,18 @@ export class ChampView {
       this._baseRimInt = 0.58;
       return;
     }
+    if (this._ghosted) {
+      // Un-dimmed violet cloak silhouette rim while stealthed/untargetable
+      this._baseRimCol.setHex(0xa78bfa);
+      this._baseRimInt = 0.66;
+      return;
+    }
+    if (this._bushHidden) {
+      // Un-dimmed emerald silhouette rim while concealed inside friendly bush
+      this._baseRimCol.setHex(0x34d399);
+      this._baseRimInt = 0.56;
+      return;
+    }
     if (this._relRole === 'local') {
       this._baseRimCol.setHex(0x39e8ff);
       this._baseRimInt = 0.26;
@@ -1015,7 +1029,8 @@ export class ChampView {
       this._rimUniforms.uRimIntensity.value = 0;
       return;
     }
-    const baseInt = this._baseRimInt * this._alpha;
+    // Keep emerald bush & violet stealth Fresnel rims un-dimmed even while translucent
+    const baseInt = (this._ghosted || this._bushHidden) ? this._baseRimInt : (this._baseRimInt * this._alpha);
     const pulseInt = (this.rimT > 0 && this.rimDur > 0)
       ? this.rimPeak * (this.rimT / this.rimDur) * (this.rimT / this.rimDur)
       : 0;
@@ -1347,12 +1362,17 @@ export class ChampView {
     }
     if (!inStasis) this._stepPropAnim(dt);
 
-    // Stealth / untargetable / friendly bush translucency across all 3 PBR materials.
+    // Stealth / untargetable / friendly bush translucency + un-dimmed Fresnel silhouette rim.
     const st = src && src.state && src.state();
     const me = st && st.champions && st.champions.get && st.champions.get(src.localId);
     const isOwnTeam = !me || c.team === me.team;
-    const ghosted = !!c.stealthed || hasBuffTag(tags, 'stealth') || (!!tags && (tags.includes('cc:untarget') || tags.includes('cc:ghost')));
+    const ghosted = !this.dead && (!!c.stealthed || hasBuffTag(tags, 'stealth') || (!!tags && (tags.includes('cc:untarget') || tags.includes('cc:ghost'))));
     const bushHidden = !this.dead && !!c.inBush && isOwnTeam;
+    if (ghosted !== this._ghosted || bushHidden !== this._bushHidden) {
+      this._ghosted = ghosted;
+      this._bushHidden = bushHidden;
+      this._computeBaseRim();
+    }
     const wantA = ghosted ? 0.38 : bushHidden ? 0.48 : 1;
     if (wantA !== this._alpha) {
       this._alpha = wantA;

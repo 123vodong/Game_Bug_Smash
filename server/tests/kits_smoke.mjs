@@ -3,7 +3,11 @@
 // Covers: hold scale, portal teleport + gap lock, spend/resource gate, rewind restore, link share (never lethal), turret heat explode.
 // Author: Duke Nguyen
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { CHAMPIONS, KIT_TUNING } from '../../shared/moba/champions.js';
+import { WALLS } from '../../shared/moba/map.js';
+import { isBlocked, nearestFree } from '../../shared/moba/nav.js';
+import { buildDeathRecap } from '../../shared/moba/recap.js';
 import { SkillEngine } from '../game/moba/SkillEngine.js';
 import { Kits } from '../game/moba/Kits.js';
 import { Objects } from '../game/moba/Objects.js';
@@ -13,6 +17,10 @@ import { Cv } from '../game/moba/Cv.js';
 import { Chain } from '../game/moba/Chain.js';
 import { Grapple } from '../game/moba/Grapple.js';
 import { Ricochet } from '../game/moba/Ricochet.js';
+import { TeamRoom } from '../rooms/TeamRoom.js';
+import { OfflineSim } from '../../src/entities/moba/OfflineSim.js';
+import * as B1 from '../../src/entities/moba/OfflineBatch1.js';
+import * as B2 from '../../src/entities/moba/OfflineBatch2.js';
 
 const fx = [];
 const room = {
@@ -275,5 +283,194 @@ const T0 = 1_000_000;
   room.ricochet.end(viral, 'done', T0 + 250);
   const rEndDone = fx.slice(fx0).find((e) => e.k === 'ricochetEnd' && e.sid === viral.id);
   assert.ok(rEndDone && rEndDone.why === 'done', 'ricochetEnd done payload verified');
+}
+
+// 9. Round 17: OfflineBatch1/2/3 Death Recap meta, Viral ricochetEnd, healShield/stack parity & MobaBots skill AI
+{
+  // 9a. Static check: every sim._damage(...) call in OfflineBatch1/2/3 carries explicit meta ({ kind, slot })
+  for (const rel of ['../../src/entities/moba/OfflineBatch1.js', '../../src/entities/moba/OfflineBatch2.js', '../../src/entities/moba/OfflineBatch3.js']) {
+    const src = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
+    const calls = [...src.matchAll(/sim\._damage\([^;\n]+\)/g)];
+    assert.ok(calls.length >= 2, `${rel} contains _damage calls`);
+    for (const c of calls) {
+      assert.ok(c[0].includes('kind:') && c[0].includes('slot'), `${rel}: _damage call must pass { kind, slot } meta: ${c[0]}`);
+    }
+  }
+
+  // 9b. Runtime OfflineBatch1/2/3 parity checks (recap meta, Viral shield ricochetEnd, Recruiter/Ticket/Aide healShield + shield stacking)
+  const emitted = [];
+  const sim = new OfflineSim({
+    champ: 'lex',
+    name: 'OfflineParity',
+    emit: (type, payload) => emitted.push({ type, payload }),
+    lobbyMs: 0,
+    sandbox: false,
+    botLevel: 'standard',
+  });
+  sim.receive('startNow');
+  const me = sim.state.champions.get(sim.localId);
+  const ally = [...sim.state.champions.values()].find((c) => c.team === 'blue' && c.id !== me.id);
+  const foe = [...sim.state.champions.values()].find((c) => c.team === 'red');
+  foe.champ = 'pixel'; sim._kitInit(foe); sim._recalc(foe, true);
+  me.x = 3000; me.y = 3000; foe.x = 3120; foe.y = 3000; ally.x = 2900; ally.y = 3000;
+
+  // Lex passive Bleed -> Death Recap labels as passive (NOT Basic Attack)
+  foe._dmgLedger = [];
+  B1.bleedApply(sim, me, foe, 2);
+  sim.t += CHAMPIONS.lex.kit.bleed.tickMs + 20;
+  B1.bleedTick(sim, sim.t);
+  const bleedRecap = buildDeathRecap(foe._dmgLedger, me, sim.t);
+  assert.ok(bleedRecap.sources[0]?.breakdown?.length >= 1, 'Bleed tick recorded in _dmgLedger');
+  assert.notEqual(bleedRecap.sources[0].breakdown[0].label, 'Basic Attack', 'Bleed tick labeled as passive, not Basic Attack');
+  assert.equal(bleedRecap.sources[0].breakdown[0].slot, 'p', 'Bleed tick carries slot p');
+
+  // Indie Crunch passive -> slot p, true damage
+  me.champ = 'indie'; sim._kitInit(me); sim._recalc(me, true);
+  foe._dmgLedger = []; foe.hp = foe.maxHp;
+  B1.onBasic(sim, me, foe);
+  B1.onBasic(sim, me, foe);
+  B1.onBasic(sim, me, foe);
+  const crunchRecap = buildDeathRecap(foe._dmgLedger, me, sim.t);
+  assert.ok(crunchRecap.sources[0]?.breakdown?.some((b) => b.slot === 'p' && b.dmgType === 'true'), 'Indie Crunch recorded as passive true damage');
+
+  // Viral spell-shield block emits ricochetEnd { why: 'blocked' }
+  me.champ = 'viral'; sim._kitInit(me); sim._recalc(me, true);
+  foe._spellShieldUntil = sim.t + 3000;
+  emitted.length = 0;
+  sim.b3.ricochet({
+    c: me, t: sim.t, slot: 'r', key: 'cdR',
+    fx: (p) => sim.emit('fx', p),
+    getSk: () => CHAMPIONS.viral.skills.r,
+    hit: () => {},
+  }, foe);
+  assert.ok(
+    emitted.some((e) => e.type === 'fx' && e.payload.k === 'ricochetEnd' && e.payload.sid === me.id && e.payload.why === 'blocked'),
+    'OfflineBatch3 Viral spell-shield block emits ricochetEnd why:blocked',
+  );
+
+  // Recruiter CV heal credits _stats.healShield
+  me.champ = 'recruiter'; sim._kitInit(me); sim._recalc(me, true);
+  me.hp = Math.max(1, me.maxHp - 200);
+  const recHs0 = me._stats.healShield;
+  B2.cvDrop(sim, me, me.x, me.y, 1);
+  B2.b2Tick(sim, me, sim.t + 50, 0.05);
+  assert.ok(me._stats.healShield > recHs0, 'OfflineBatch2 Recruiter CV heal credits _stats.healShield');
+
+  // Ticket arrive shield stacks via _grantShield and credits owner _stats.healShield
+  me.champ = 'ticket'; sim._kitInit(me); sim._recalc(me, true);
+  const tkHs0 = me._stats.healShield;
+  ally.shield = 80; ally._shieldUntil = sim.t + 5000;
+  ally.x = 3005; ally.y = 3000;
+  ally._tkPull = { x: 3000, y: 3000, speed: 2200, shield: CHAMPIONS.ticket.skills.e.obj.arriveShield, shieldMs: 3000, owner: me };
+  sim.b3._ticketTick(ally, sim.t + 50, 0.05);
+  assert.ok(ally.shield > 80, `OfflineBatch3 Ticket shield stacks via _grantShield (got ${ally.shield})`);
+  assert.ok(me._stats.healShield > tkHs0, 'OfflineBatch3 Ticket shield credits owner _stats.healShield');
+
+  // Aide attach heal credits caster _stats.healShield
+  me.champ = 'aide'; sim._kitInit(me); sim._recalc(me, true);
+  ally.hp = Math.max(1, ally.maxHp - 200);
+  const aideHs0 = me._stats.healShield;
+  me._attach = { hostId: ally.id, until: sim.t + 5000, next: sim.t, ab: CHAMPIONS.aide.skills.e.attach, slot: 'e', key: 'cdE', amount: 60 };
+  sim.b3._attachTick(me, sim.t + 10);
+  assert.ok(me._stats.healShield > aideHs0, 'OfflineBatch3 Aide attach heal credits caster _stats.healShield');
+
+  // 9c. MobaBots tactical casts for summon (clip.w, tester.w), zero.q, ticket.e, and lint.r resolve
+  const origLog = console.log;
+  console.log = (...a) => { if (typeof a[0] === 'string' && a[0].startsWith('[TeamRoom]')) return; origLog(...a); };
+  try {
+    const makeBotTest = (champId, setup) => {
+      const tr = new TeamRoom();
+      tr.roomId = `bot_r17_${champId}`;
+      tr.clients = [];
+      tr.broadcast = () => {};
+      tr.setSimulationInterval = () => {};
+      tr.lock = async () => {}; tr.unlock = async () => {}; tr.disconnect = async () => {}; tr.setMetadata = async () => {};
+      tr.onMessage = () => () => {};
+      tr.onCreate({ custom: true, name: 'Host' });
+      const cl = { sessionId: 'h1', auth: {}, userData: {}, view: null, sent: [], send() {} };
+      tr.clients.push(cl);
+      tr.onJoin(cl, { name: 'Host', champ: 'pixel', autoLock: true });
+      tr._startSelect();
+      const now = Date.now();
+      tr._startLoading(now);
+      tr._startPlaying();
+      const blueBot = [...tr.champs.values()].find((c) => c.team === 'blue' && c.isBot);
+      const blueAlly = [...tr.champs.values()].find((c) => c.team === 'blue' && c.id !== blueBot.id);
+      const redFoe = [...tr.champs.values()].find((c) => c.team === 'red');
+      blueBot.champ = champId; blueBot.def = CHAMPIONS[champId];
+      blueBot.level = 6; blueBot.ranks = { q: 1, w: 1, e: 1, r: 1 };
+      tr.kits.reset(blueBot); tr._recalc(blueBot, now);
+      blueBot.hp = blueBot.maxHp; blueBot.mana = blueBot.maxMana;
+      blueBot.cd = { q: 0, w: 0, e: 0, r: 0 };
+      blueBot.x = 3000; blueBot.y = 3000;
+      blueAlly.x = 2650; blueAlly.y = 3000; blueAlly.hp = blueAlly.maxHp * 0.45;
+      redFoe.x = 3280; redFoe.y = 3000; redFoe.hp = redFoe.maxHp * 0.5;
+      const b = tr.bots.brains.get(blueBot.id);
+      const ctx = {
+        hp: blueBot.hp / blueBot.maxHp,
+        mana: blueBot.mana / Math.max(1, blueBot.maxMana),
+        enemyChamps: [{ e: redFoe, d: Math.hypot(redFoe.x - blueBot.x, redFoe.y - blueBot.y) }],
+        allyChamps: [{ e: blueAlly, d: Math.hypot(blueAlly.x - blueBot.x, blueAlly.y - blueBot.y) }],
+        enemyMinions: [], monsters: [],
+      };
+      if (setup) setup(tr, blueBot, redFoe, now);
+      tr.bots._kitCasts(b, blueBot, ctx, now);
+      const res = { tr, blueBot, redFoe, now };
+      return res;
+    };
+
+    const rClip = makeBotTest('clip');
+    assert.ok(rClip.blueBot._drone && rClip.tr.units.get(rClip.blueBot._drone)?.alive, 'MobaBots casts clip.w summon Ring Light');
+    rClip.tr.onDispose();
+
+    // 9d. Summon wall-clamp: spawning/stepping a summon aimed straight into a solid wall stays outside walls
+    {
+      let wx = 0, wy = 0, minX = 0, found = false;
+      for (const w of WALLS) {
+        if (!w.pts?.length) continue;
+        let sx = 0, sy = 0, mx = Infinity;
+        for (const [px, py] of w.pts) { sx += px; sy += py; if (px < mx) mx = px; }
+        const cx = sx / w.pts.length, cy = sy / w.pts.length;
+        if (isBlocked(cx, cy, 13)) { wx = cx; wy = cy; minX = mx; found = true; break; }
+      }
+      assert.ok(found, 'map has a solid polygon wall for summon wall-clamp check');
+      const outside = nearestFree(minX - 120, wy, 36);
+      const clipWall = champ('clip', 'blue', outside.x, outside.y);
+      assert.equal(room.rewind.summon(clipWall, 'w', clipWall.def.skills.w, { x: wx, y: wy }, T0), true);
+      const du = room.units.get(clipWall._drone);
+      assert.ok(du && !isBlocked(du.x, du.y, 13), 'summon starts outside solid wall');
+      assert.equal(isBlocked(du.tx, du.ty, 13), false, 'summon target snapped outside solid wall');
+      for (let step = 1; step <= 15; step++) {
+        room.rewind._tickDrones(T0 + step * 50);
+        assert.equal(isBlocked(du.x, du.y, 13), false, `summon step ${step} stays outside solid wall`);
+      }
+      room.rewind.removeDrone(clipWall, true);
+    }
+
+    const rTester = makeBotTest('tester');
+    assert.ok(rTester.blueBot._drone && rTester.tr.units.get(rTester.blueBot._drone)?.alive, 'MobaBots casts tester.w summon Scout Drone');
+    rTester.tr.onDispose();
+
+    const rZero = makeBotTest('zero');
+    assert.ok(rZero.blueBot._shadow && rZero.blueBot._shadow.until > rZero.now, 'MobaBots casts zero.q shadow clone');
+    rZero.tr.onDispose();
+
+    const rTicket = makeBotTest('ticket', (tr, bot, foe, now) => {
+      bot.cd.w = now + 5000; // W tether on CD so _kitCasts evaluates E rescue kiosk
+    });
+    assert.ok([...rTicket.tr.objects.list.values()].some((o) => o.ownerId === rTicket.blueBot.id && o.kind === 'ticket'), 'MobaBots casts ticket.e rescue kiosk');
+    rTicket.tr.onDispose();
+
+    const rLint = makeBotTest('lint', (tr, bot, foe, now) => {
+      // Place 1 live Nit pin near the enemy and put Q/W on CD so _kitCasts evaluates R resolve cleanly
+      tr.skills.cast(bot, 'q', bot.def.skills.q, { x: foe.x - 140, y: foe.y }, now);
+      bot.cd.q = now + 5000; bot.cd.w = now + 5000; bot.cd.e = now + 5000;
+      bot.cd.r = 0; bot.mana = bot.maxMana;
+    });
+    assert.ok(rLint.blueBot.cd.r > rLint.now && rLint.blueBot._npin === 0, 'MobaBots casts lint.r resolve detonating live pin');
+    rLint.tr.onDispose();
+  } finally {
+    console.log = origLog;
+  }
 }
 console.log('kits smoke: all checks passed');

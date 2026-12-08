@@ -58,7 +58,7 @@ export function bleedTick(sim, t) {
       while (t >= b.next && sim._alive(e)) {
         b.next += cfg.tickMs;
         sim._noOnHit = true;
-        sim._damage(e, b.n * R.scaledAmount(cfg.tick, src.level, src.ad, src.ap, src.maxHp), src);
+        sim._damage(e, b.n * R.scaledAmount(cfg.tick, src.level, src.ad, src.ap, src.maxHp), src, false, false, 'physical', { kind: 'bleed', slot: 'p' });
         sim._noOnHit = false;
       }
       if (!sim._alive(e)) break;
@@ -83,7 +83,7 @@ export function lifesteal(sim, src, t, hpLoss) {
   else if (isMinion(t) || isMonster(t)) pct = cfg.unitPct;
   if (!(pct > 0)) return;
   pct = Math.min(cfg.cap ?? 1, pct + buffStat(sim, src, 'lifestealPct'));
-  src.hp = Math.min(src.maxHp, src.hp + hpLoss * pct * sim._healMul(src));
+  sim._healChamp(src, hpLoss * pct, src, true);
 }
 
 /** Closer leads: `kit.res.gainOnHit` units per attack / skill hit on an enemy champion (server Kits.onChampHit). */
@@ -101,7 +101,7 @@ export function onBasic(sim, src, target) {
   const tb = src._tumble;
   if (tb) {
     src._tumble = null;
-    if (tb.until > t) { sim._noOnHit = true; sim._damage(target, tb.bonus, src); sim._noOnHit = false; }
+    if (tb.until > t) { sim._noOnHit = true; sim._damage(target, tb.bonus, src, false, false, 'physical', { kind: 'skill', slot: 'q' }); sim._noOnHit = false; }
   }
   crunchCount(sim, src, target);
 }
@@ -117,7 +117,7 @@ function crunchCount(sim, src, target) {
   let dmg = Math.max(R.scaledAmount(cfg.min, src.level, src.ad, src.ap, src.maxHp), cfg.pctMaxHp * target.maxHp);
   if (isMinion(target)) dmg *= cfg.unitPct;
   else if (isMonster(target)) dmg = Math.min(dmg, cfg.capMonster);
-  const dealt = sim._damage(target, dmg, src, false, true);
+  const dealt = sim._damage(target, dmg, src, false, true, 'true', { kind: 'passive', slot: 'p' });
   emit(sim, { k: 'crunchHit', sid: src.id, tid: target.id, dmg: rd(dealt), x: rd(target.x), y: rd(target.y) });
   if (cfg.qCdRefundMs && src.cdQ > t) src.cdQ = Math.max(t, src.cdQ - cfg.qCdRefundMs);
 }
@@ -141,7 +141,7 @@ export function skillHit(sim, ctx, sk, e, wasChampAlive) {
     const n = bleedConsume(sim, c, e);
     if (n > 0) {
       const dmg = n * amt(sk.trueBleed.perStack) + n * (sk.trueBleed.missingHpPctPerStack || 0) * (e.maxHp - e.hp);
-      sim._damage(e, dmg, c, false, true);
+      sim._damage(e, dmg, c, false, true, 'true', { kind: 'skill', slot });
       emit(sim, { k: 'verdict', sid: c.id, tid: e.id, n, x: rd(e.x), y: rd(e.y), kill: !sim._alive(e) });
     }
   }
@@ -230,7 +230,7 @@ export function post(sim, ctx, sk, m) {
     const e = sim._ent(m.id);
     if (e && sim._alive(e) && e.hp >= ctx._hp0 && sk.dmg && Math.hypot(e.x - c.x, e.y - c.y) < 300) ctx.hit(e, 0, { x: c.x, y: c.y });
     if (e?._marks?.[sk.requires.mark]) { delete e._marks[sk.requires.mark]; emit(sim, { k: 'track', id: e.id }); }
-    if (sk.shield) { c.shield = rd(amt(sk.shield)); c._shieldUntil = t + (sk.duration || 3000); }
+    if (sk.shield) sim._grantShield(c, rd(amt(sk.shield)), t + (sk.duration || 3000), c, 'add');
   }
   if (sk.killRefund && sk.type === 'self') c._krf = { slot: sk.killRefund.slot || slot, pct: sk.killRefund.pct, until: t + (sk.duration || 0) };
   if (sk.dashChain && !m._chainStep) {

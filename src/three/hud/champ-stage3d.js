@@ -18,11 +18,16 @@ const GOLD_HEX = 0xf0d58a;
 const SKY_HEX = 0xc8e4ff;
 const GROUND_BOUNCE_HEX = 0x16202c;
 const KEY_WARM_HEX = 0xfff1dc;
+const FRONT_FILL_HEX = 0xdbeafe;
 const RIM_COOL_HEX = 0x4fc3f7;
 
 const HERO_Y = 0.08;
 const RIG_STAGE_UNIT = 0.68;
 const DEFAULT_HERO_SCALE = 1.25;
+const ZOOM_MIN = 3.15;
+const ZOOM_MAX = 4.65;
+const ZOOM_DEFAULT = 4.35;
+const ZOOM_LOCK = 3.74;
 const AUTO_ROTATE_RAD_S = 0.22;
 const RESUME_DRIFT_DELAY_S = 2.5;
 const SWAP_ANIM_S = 0.42;
@@ -41,6 +46,9 @@ const NOOP_CONTROLLER = Object.freeze({
   playCast() {},
   triggerLock() {},
   playLockIn() {},
+  resetView() {},
+  setZoom() {},
+  getZoom() { return ZOOM_DEFAULT; },
   resize() {},
   dispose() {},
 });
@@ -322,10 +330,13 @@ export function createChampStage3D(containerEl, opts = {}) {
   }
 
   const camera = new THREE.PerspectiveCamera(38, 16 / 9, 0.1, 40);
-  const camBasePos = new THREE.Vector3(0, 1.62, 4.35);
-  const camLockPos = new THREE.Vector3(0, 1.50, 3.74);
+  const camGoalPos = new THREE.Vector3(0, 1.62, ZOOM_DEFAULT);
   const camLookAt = new THREE.Vector3(0, 0.96, 0);
-  camera.position.copy(camBasePos);
+  let zoomTarget = ZOOM_DEFAULT;
+  let zoomCur = ZOOM_DEFAULT;
+  let resetYawT = 0;
+  let contextLost = false;
+  camera.position.copy(camGoalPos);
   camera.lookAt(camLookAt);
 
   // Track owned GPU resources for deterministic disposal.
@@ -336,7 +347,7 @@ export function createChampStage3D(containerEl, opts = {}) {
   const trackMat = (m) => { ownedMats.push(m); return m; };
   const trackTex = (t) => { ownedTex.push(t); return t; };
 
-  // 3-Point Hero Stage Lighting + Dynamic Champion Back-Rim
+  // 3-Point Hero Stage Lighting + Soft Front Key-Fill + Dynamic Champion Back-Rim
   const hemiLight = new THREE.HemisphereLight(SKY_HEX, GROUND_BOUNCE_HEX, envRT ? 0.88 : 1.35);
   scene.add(hemiLight);
 
@@ -354,6 +365,10 @@ export function createChampStage3D(containerEl, opts = {}) {
   keyLight.shadow.normalBias = 0.022;
   keyLight.shadow.radius = 2.2;
   scene.add(keyLight);
+
+  const frontFillLight = new THREE.DirectionalLight(FRONT_FILL_HEX, 0.72);
+  frontFillLight.position.set(-1.6, 2.1, 3.8);
+  scene.add(frontFillLight);
 
   const coolRimDir = new THREE.DirectionalLight(RIM_COOL_HEX, 1.15);
   coolRimDir.position.set(-3.4, 2.8, -3.2);
@@ -866,10 +881,31 @@ export function createChampStage3D(containerEl, opts = {}) {
     requestSpawnHero(opts.initialChamp);
   }
 
-  // Pointer drag turntable + tap-to-pose.
+  function setZoom(z) {
+    if (disposed || !Number.isFinite(z)) return;
+    zoomTarget = THREE.MathUtils.clamp(z, ZOOM_MIN, ZOOM_MAX);
+    idleResumeT = Math.max(idleResumeT, 1.4);
+  }
+
+  function getZoom() {
+    return zoomTarget;
+  }
+
+  function resetView() {
+    if (disposed) return;
+    zoomTarget = ZOOM_DEFAULT;
+    yawVel = 0;
+    resetYawT = 0.55;
+    idleResumeT = RESUME_DRIFT_DELAY_S;
+    stageFidgetT = 0;
+    ringPulse = Math.max(ringPulse, 0.36);
+  }
+
+  // Pointer drag turntable + tap-to-pose + wheel zoom + dblclick camera reset.
   function onPointerDown(e) {
     if (disposed || e.button > 0) return;
     dragging = true;
+    resetYawT = 0;
     activePointerId = e.pointerId;
     lastPointerX = e.clientX;
     lastPointerMs = performance.now();
@@ -908,6 +944,50 @@ export function createChampStage3D(containerEl, opts = {}) {
     }
   }
 
+  function onWheel(e) {
+    if (disposed) return;
+    e.preventDefault();
+    const step = THREE.MathUtils.clamp(e.deltaY, -160, 160) * 0.0024;
+    zoomTarget = THREE.MathUtils.clamp(zoomTarget + step, ZOOM_MIN, ZOOM_MAX);
+    idleResumeT = Math.max(idleResumeT, 1.6);
+  }
+
+  function onDblClick(e) {
+    if (disposed) return;
+    e.preventDefault();
+    resetView();
+  }
+
+  function onContextLost(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    contextLost = true;
+  }
+
+  function onContextRestored() {
+    if (disposed) return;
+    contextLost = false;
+    try {
+      if (typeof renderer.resetState === 'function') renderer.resetState();
+      for (let i = 0; i < ownedTex.length; i++) if (ownedTex[i]) ownedTex[i].needsUpdate = true;
+      hatTexCache.forEach((t) => { if (t) t.needsUpdate = true; });
+      scene.traverse((obj) => {
+        if (!obj.material) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (let i = 0; i < mats.length; i++) {
+          const m = mats[i];
+          if (m) {
+            if (m.map) m.map.needsUpdate = true;
+            m.needsUpdate = true;
+          }
+        }
+      });
+      resize();
+      renderer.render(scene, camera);
+    } catch (err) {
+      console.warn('[champ-stage3d] context restore failed', err);
+    }
+  }
+
   const onPointerUp = (e) => endDrag(e, true);
   const onPointerCancel = (e) => endDrag(e, false);
 
@@ -915,6 +995,10 @@ export function createChampStage3D(containerEl, opts = {}) {
   canvas.addEventListener('pointermove', onPointerMove);
   canvas.addEventListener('pointerup', onPointerUp);
   canvas.addEventListener('pointercancel', onPointerCancel);
+  canvas.addEventListener('wheel', onWheel, { passive: false });
+  canvas.addEventListener('dblclick', onDblClick);
+  canvas.addEventListener('webglcontextlost', onContextLost, false);
+  canvas.addEventListener('webglcontextrestored', onContextRestored, false);
 
   // Responsive canvas sizing.
   function resize() {
@@ -952,12 +1036,18 @@ export function createChampStage3D(containerEl, opts = {}) {
     lastMs = nowMs;
     elapsed += dt;
 
-    // Turntable inertia, lock-in camera-facing settle, and idle auto-drift.
+    // Turntable inertia, double-click reset, lock-in camera-facing settle, and idle auto-drift.
     let frameYawVel = yawVel;
     if (!dragging) {
       if (lockT > 0) {
         const diff = shortestAngleDiff(yaw, 0.16);
         const step = diff * (1 - Math.exp(-7.5 * dt));
+        yaw += step;
+        frameYawVel = step / dt;
+      } else if (resetYawT > 0) {
+        resetYawT = Math.max(0, resetYawT - dt);
+        const diff = shortestAngleDiff(yaw, 0);
+        const step = diff * (1 - Math.exp(-9.0 * dt));
         yaw += step;
         frameYawVel = step / dt;
       } else {
@@ -1010,15 +1100,19 @@ export function createChampStage3D(containerEl, opts = {}) {
       heroPivot.position.z = 0;
     }
 
-    // Lock-in dramatic celebration (0.80s camera zoom + gold rim/pedestal surge).
+    // Lock-in dramatic celebration (0.80s camera zoom + gold rim/pedestal surge) & smooth wheel zoom.
     let lockFlash = 0;
     if (lockT > 0) {
       lockT = Math.max(0, lockT - dt);
       const p = 1 - lockT / LOCK_ANIM_S;
       lockFlash = Math.sin(p * Math.PI);
     }
-    const camGoal = lockedHold ? camLockPos : camBasePos;
-    camera.position.lerp(camGoal, 1 - Math.exp(-5.5 * dt));
+    const goalZ = lockedHold ? Math.min(zoomTarget, ZOOM_LOCK) : zoomTarget;
+    zoomCur += (goalZ - zoomCur) * (1 - Math.exp(-8.5 * dt));
+    const zoomU = THREE.MathUtils.clamp((zoomCur - ZOOM_MIN) / (ZOOM_MAX - ZOOM_MIN), 0, 1);
+    camGoalPos.set(0, THREE.MathUtils.lerp(1.42, 1.66, zoomU), zoomCur);
+    camLookAt.set(0, THREE.MathUtils.lerp(1.06, 0.94, zoomU), 0);
+    camera.position.lerp(camGoalPos, 1 - Math.exp(-7.5 * dt));
     camera.lookAt(camLookAt);
 
     // Fresnel rim intensity decay.
@@ -1100,7 +1194,9 @@ export function createChampStage3D(containerEl, opts = {}) {
       rig.update(dt, 0, false, { yawVel: frameYawVel });
     }
 
-    renderer.render(scene, camera);
+    const rawGl = renderer.getContext && renderer.getContext();
+    const glLost = contextLost || !!(rawGl && typeof rawGl.isContextLost === 'function' && rawGl.isContextLost());
+    if (!glLost) renderer.render(scene, camera);
   }
 
   function startLoop() {
@@ -1143,6 +1239,10 @@ export function createChampStage3D(containerEl, opts = {}) {
     canvas.removeEventListener('pointermove', onPointerMove);
     canvas.removeEventListener('pointerup', onPointerUp);
     canvas.removeEventListener('pointercancel', onPointerCancel);
+    canvas.removeEventListener('wheel', onWheel);
+    canvas.removeEventListener('dblclick', onDblClick);
+    canvas.removeEventListener('webglcontextlost', onContextLost, false);
+    canvas.removeEventListener('webglcontextrestored', onContextRestored, false);
 
     clearCurrentHero();
     hatTexCache.clear();
@@ -1169,6 +1269,7 @@ export function createChampStage3D(containerEl, opts = {}) {
     ownedTex.length = 0;
 
     renderer.dispose();
+    try { if (!contextLost && typeof renderer.forceContextLoss === 'function') renderer.forceContextLoss(); } catch (_) { /* ignore */ }
     if (canvas.parentNode) canvas.parentNode.removeChild(canvas);
   }
 
@@ -1179,6 +1280,9 @@ export function createChampStage3D(containerEl, opts = {}) {
     playCast: triggerPose,
     triggerLock,
     playLockIn: triggerLock,
+    resetView,
+    setZoom,
+    getZoom,
     resize,
     dispose,
   };

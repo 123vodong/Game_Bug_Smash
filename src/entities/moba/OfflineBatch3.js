@@ -38,7 +38,7 @@ export class B3Sim {
       const tt = sim.t;
       const valid = sim._alive(c) && sim._alive(e) && sim._isTargetable(e) && dist(e, { x: cx, y: cy }) <= ar.r - 30 && dist(c, { x: cx, y: cy }) <= ar.r - 30;
       if (!valid) { sim.emit('fx', { k: 'arenaEnd', oid, why: 'whiff' }); if (sim._alive(c)) c[key] = tt + cdMs * (ar.whiffCdPct ?? 0.5); return; }
-      const A = { oid, owner: c.id, tid, cx, cy, r: ar.r, thick: ar.thick, until: tt + ar.ms, nextPulse: tt + ar.pulse.tickMs, pulse: ar.pulse, dmg, buff: ar.selfBuff, breakHpPct: ar.breakHpPct };
+      const A = { oid, owner: c.id, tid, slot, cx, cy, r: ar.r, thick: ar.thick, until: tt + ar.ms, nextPulse: tt + ar.pulse.tickMs, pulse: ar.pulse, dmg, buff: ar.selfBuff, breakHpPct: ar.breakHpPct };
       c._arena = A; this.arenas.push(A);
       this.pushOut(A);
       sim._recalc(c, false);
@@ -84,7 +84,7 @@ export class B3Sim {
     this.pushOut(A);
     while (t >= A.nextPulse) {
       A.nextPulse += A.pulse.tickMs;
-      sim._damage(e, A.dmg, c, false, false, 'magic');
+      sim._damage(e, A.dmg, c, false, false, 'magic', { kind: 'skill', slot: A.slot || 'r' });
       sim.emit('fx', { k: 'arenaPulse', oid: A.oid, tid: A.tid });
     }
   }
@@ -176,14 +176,20 @@ export class B3Sim {
     const sim = this.sim, t = sim.t, def = CHAMPIONS[c.champ];
     const amt = (spec) => R.scaledAmount(spec, c.level, c.ad, c.ap, c.maxHp);
     const enemies = (pred) => { const out = []; const add = (e) => { if (sim._alive(e) && e.team !== c.team && e.kind !== 'tower' && e.kind !== 'core' && e.kind !== 'pet' && pred(e)) out.push(e); }; sim.state.units.forEach(add); sim.state.champions.forEach(add); return out; };
-    const hit = (e) => { if (!sim._alive(e)) return; if (e.champ && (e._spellShieldUntil || 0) > sim.t) { e._spellShieldUntil = 0; return; } sim._damage(e, amt(sk.dmg), c, false, false, 'physical'); sim.emit('fx', { k: 'hit', id: e.id, color: sk.color }); };
+    const hit = (e) => { if (!sim._alive(e)) return; if (e.champ && (e._spellShieldUntil || 0) > sim.t) { e._spellShieldUntil = 0; return; } sim._damage(e, amt(sk.dmg), c, false, false, 'physical', { kind: 'skill', slot }); sim.emit('fx', { k: 'hit', id: e.id, color: sk.color }); };
     this.grapple({ c, m, t, slot, key, fx: (p) => sim.emit('fx', p), getSk: () => sk, enemies, hit, aimX: Number.isFinite(m.x) ? m.x : c.x + 100, aimY: Number.isFinite(m.y) ? m.y : c.y, amt }, def);
   }
 
   // ───────────────────────── Viral: ricochet ─────────────────────────
   ricochet(ctx, e1) {
     const { c, t, slot, key, fx } = ctx, sk = ctx.getSk(), sim = this.sim, rc = sk.ricochet, cdMs = this._cdMs(c, sk, slot);
-    if ((e1._spellShieldUntil || 0) > t) { e1._spellShieldUntil = 0; fx({ k: 'hit', id: e1.id, color: 0xffffff }); c[key] = t + cdMs * 0.4; return; }
+    if ((e1._spellShieldUntil || 0) > t) {
+      e1._spellShieldUntil = 0;
+      fx({ k: 'hit', id: e1.id, color: 0xffffff });
+      fx({ k: 'ricochetEnd', sid: c.id, why: 'blocked' });
+      c[key] = t + cdMs * 0.4;
+      return;
+    }
     c._b3Lock = t + rc.maxMs; c._untargetUntil = t + rc.maxMs; c._order = null; c._nav = null;
     c[key] = t + 1e9; // the cooldown starts when the chain ends
     fx({ k: 'ricochet', sid: c.id, ms: rc.maxMs, color: sk.color });
@@ -297,7 +303,9 @@ export class B3Sim {
     const moved = Math.hypot(p.x - c.x, p.y - c.y);
     c.x = p.x; c.y = p.y; c._order = null; c._nav = null;
     if (d <= step + 1 || moved < 1) { // arrived (or blocked by a wall / ring)
-      if (d <= step + 1 && P.shield && P.owner) { c.shield = Math.round(R.scaledAmount(P.shield, P.owner.level, P.owner.ad, P.owner.ap, P.owner.maxHp)); c._shieldUntil = Math.max(c._shieldUntil || 0, t + (P.shieldMs || 3000)); }
+      if (d <= step + 1 && P.shield && P.owner) {
+        sim._grantShield(c, Math.round(R.scaledAmount(P.shield, P.owner.level, P.owner.ad, P.owner.ap, P.owner.maxHp)), t + (P.shieldMs || 3000), P.owner, 'add');
+      }
       c._tkPull = null;
     }
   }
@@ -345,7 +353,7 @@ export class B3Sim {
     this._slave(c, host); c._order = null; c._untargetUntil = Math.max(c._untargetUntil, A.until);
     while (t >= A.next) {
       A.next += A.ab.tickMs;
-      host.hp = Math.min(host.maxHp, host.hp + A.amount * sim._healMul(host));
+      sim._healChamp(host, A.amount, c, true);
       sim._setExt(host, `attach_${c.id}`, { msPct: A.ab.allyMsPct }, A.ab.tickMs + 150);
       sim.emit('fx', { k: 'heal', sid: c.id, slot: A.slot, x: rd(host.x), y: rd(host.y), r: 60, color: 0xb39ddb });
     }

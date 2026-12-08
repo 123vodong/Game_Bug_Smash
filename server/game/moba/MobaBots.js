@@ -34,7 +34,7 @@ import {
   damageAfterArmor, scaledAmount, parseObjectivesState, parseDraftJson, roleTagToLane,
 } from '../../../shared/moba/rules.js';
 import { FOUNTAIN, CHAMP_RADIUS, EPIC_SPOTS, clampToMap, nearestLane } from '../../../shared/moba/map.js';
-import { clipMove, segmentClear } from '../../../shared/moba/nav.js';
+import { clipMove, segmentClear, nearestFree } from '../../../shared/moba/nav.js';
 import { ITEMS, buyBlocker } from '../../../shared/moba/items.js';
 import { SPELLS } from '../../../shared/moba/spells.js';
 import { classifySkill } from './SkillEngine.js';
@@ -627,9 +627,9 @@ export class MobaBots {
     return { spec, cls };
   }
 
-  _ready(ch, slot, now) {
+  _ready(ch, slot, now, allowSkip = false) {
     const spec = resolveSkill(ch.def, slot, ch._stance);
-    if (!spec || spec.bot === 'skip' || now < ch.cd[slot] || ch.mana < spec.mana) return false;
+    if (!spec || (!allowSkip && spec.bot === 'skip') || now < ch.cd[slot] || ch.mana < spec.mana) return false;
     if (this.room.ground.active(ch, now) && this.room.ground.blocks(spec)) return false; // batch 1: never cast a denied skill into a ground zone
     if (slot === 'r' && ch.level < ULT_UNLOCK_LEVEL) return false;
     if (ch._reload?.lock) return false;
@@ -997,13 +997,30 @@ export class MobaBots {
     }
     for (const slot of SLOTS) {
       const k = this._sk(b, slot);
-      if (!k || !this._ready(ch, slot, now)) continue;
+      if (!k) continue;
       const { spec } = k;
+      const allowKitSkip = spec.type === 'summon'
+        || (spec.type === 'shadow' && spec.shadow?.mode === 'place')
+        || (spec.type === 'place' && spec.obj?.kind === 'ticket');
+      if (!this._ready(ch, slot, now, allowKitSkip)) continue;
       const hint = spec.bot || '';
       switch (spec.type) {
         case 'place': {
           const kind = spec.obj.kind;
-          if (kind === 'portal' || kind === 'beacon' || !foe || spared) break;
+          if (kind === 'portal' || kind === 'beacon') break;
+          if (kind === 'ticket') {
+            let hasTicket = false;
+            for (const ob of room.objects.list.values()) {
+              if (ob.ownerId === ch.id && ob.kind === 'ticket') { hasTicket = true; break; }
+            }
+            if (hasTicket || this._enemyTowerAt(ch.x, ch.y, ch.team, 60)) break;
+            const useRange = spec.obj.useRange || 1500;
+            const allyNeedsPull = ctx.allyChamps.some((a) => a.d >= 220 && a.d <= useRange && (hpPct(a.e) < 0.72 || (foe && dist(a.e, foe.e) <= 650)));
+            const skirmishAlly = foe && !spared && dFoe <= 900 && ctx.allyChamps.some((a) => a.d <= 1200);
+            if ((allyNeedsPull || skirmishAlly) && this._cast(b, slot, ch.x, ch.y)) return;
+            break;
+          }
+          if (!foe || spared) break;
           if (kind === 'turret' && (ch._ntur || 0) >= 2) break;
           if (kind === 'pin' && spec.obj.trigger === 'ally') break;
           if (kind === 'barricade' && ctx.hp < 0.5 && dFoe < 500) { // peel: wall between me and the chaser
@@ -1013,6 +1030,12 @@ export class MobaBots {
           }
           if (dFoe <= spec.range + 40 && (spec.dmg || kind === 'barricade' || kind === 'turret')) {
             const p = this._lead(b, ch, foe.e, 300);
+            if (kind === 'pin' && this._ready(ch, 'r', now) && (ch._npin || 0) === 1) {
+              // Place a 2nd pin slightly offset past the target so both stay armed for an R chain resolve.
+              const dx = p.x - ch.x, dy = p.y - ch.y, len = Math.hypot(dx, dy) || 1;
+              const aim = clampToMap(ch.x + (dx / len) * Math.min(spec.range, len + 150), ch.y + (dy / len) * Math.min(spec.range, len + 150));
+              if (this._cast(b, slot, aim.x, aim.y)) return;
+            }
             if (this._cast(b, slot, p.x, p.y)) return;
           }
           break;
@@ -1028,10 +1051,36 @@ export class MobaBots {
           break;
         }
         case 'shadow':
-          if (hint === 'escape' && spec.shadow.mode === 'swap' && ch._shadow && ctx.hp < 0.35 && now - b.hurtAt < 900) {
+          if (spec.shadow.mode === 'place') {
+            const hasLiveShadow = !!(ch._shadow && (ch._shadow.until || 0) > now);
+            if (!hasLiveShadow && foe && !spared && dFoe <= (spec.range || 700) + 120 && ctx.mana >= 0.22) {
+              const p = this._lead(b, ch, foe.e, 180);
+              const dx = p.x - ch.x, dy = p.y - ch.y, len = Math.hypot(dx, dy) || 1;
+              const reach = Math.min(spec.range || 700, len);
+              const aim = clampToMap(ch.x + (dx / len) * reach, ch.y + (dy / len) * reach);
+              if (this._cast(b, slot, aim.x, aim.y)) return;
+            }
+          } else if (hint === 'escape' && spec.shadow.mode === 'swap' && ch._shadow && ctx.hp < 0.35 && now - b.hurtAt < 900) {
             if (this._cast(b, slot, ch.x, ch.y)) return;
           }
           break;
+        case 'summon': {
+          const liveDrone = ch._drone ? room.units.get(ch._drone) : null;
+          if (liveDrone && liveDrone.alive) break;
+          if (!foe || spared) break;
+          const sm = spec.summon || {};
+          const maxR = (spec.range || 650) + (sm.aura ? 200 : 120);
+          if (dFoe > maxR) break;
+          const tx = sm.aura ? (ch.x + foe.e.x) * 0.5 : foe.e.x;
+          const ty = sm.aura ? (ch.y + foe.e.y) * 0.5 : foe.e.y;
+          const dx = tx - ch.x, dy = ty - ch.y, len = Math.hypot(dx, dy) || 1;
+          const reach = Math.min(spec.range || 650, len);
+          const rawAim = clampToMap(ch.x + (dx / len) * reach, ch.y + (dy / len) * reach, 24);
+          const clipped = clipMove(ch.x, ch.y, rawAim.x, rawAim.y, 18);
+          const aim = nearestFree(clipped.x, clipped.y, 18);
+          if (this._cast(b, slot, aim.x, aim.y)) return;
+          break;
+        }
         case 'tether':
         case 'link': {
           let best = null;
@@ -1049,10 +1098,27 @@ export class MobaBots {
           if (hint === 'self' && foe && dFoe <= 700 && this._cast(b, slot, ch.x, ch.y)) return; // Peak Hours
           break;
         case 'resolve': {
-          if (!foe || (ch._npin || 0) < 2) break;
-          let near = false;
+          if (!foe || spared || (ch._npin || 0) < 1) break;
+          const myPins = [];
           for (const ob of room.objects.list.values()) {
-            if (ob.ownerId === ch.id && ob.kind === 'pin' && Math.hypot(ob.x - foe.e.x, ob.y - foe.e.y) <= 400) { near = true; break; }
+            if (ob.ownerId === ch.id && ob.kind === 'pin') myPins.push(ob);
+          }
+          if (!myPins.length) break;
+          const rMul = spec.resolve?.radiusMul || 1.5;
+          const halfW = (spec.resolve?.chainWidth || 72) * 0.5 + CHAMP_RADIUS + 35;
+          let near = false;
+          for (let i = 0; i < myPins.length && !near; i++) {
+            const p = myPins[i];
+            const blastR = Math.max(p.r * rMul + 40, myPins.length >= 2 ? 400 : 210);
+            if (Math.hypot(p.x - foe.e.x, p.y - foe.e.y) <= blastR) {
+              if (myPins.length >= 2 || hpPct(foe.e) < 0.72 || (foe.e._marks?.nit?.n || 0) >= 1) near = true;
+            }
+            if (!near && i < myPins.length - 1) {
+              const q = myPins[i + 1];
+              const sx = q.x - p.x, sy = q.y - p.y, l2 = sx * sx + sy * sy;
+              const frac = l2 > 0 ? Math.max(0, Math.min(1, ((foe.e.x - p.x) * sx + (foe.e.y - p.y) * sy) / l2)) : 0;
+              if (Math.hypot(foe.e.x - (p.x + sx * frac), foe.e.y - (p.y + sy * frac)) <= halfW) near = true;
+            }
           }
           if (near && this._cast(b, slot, ch.x, ch.y)) return;
           break;
@@ -1084,7 +1150,7 @@ export class MobaBots {
           if (best && this._cast(b, slot, best.e.x, best.e.y, best.e.id)) return;
           break;
         }
-        default: break; // summon, pickup, deliver, stance toggles w/o botPref: skipped by design
+        default: break; // pickup, deliver, stance toggles w/o botPref: skipped by design
       }
     }
   }

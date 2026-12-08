@@ -4,6 +4,7 @@
 import { KIT_TUNING } from '../../../shared/moba/champions.js';
 import { CHAMP_RADIUS, clampToMap } from '../../../shared/moba/map.js';
 import { clipMove, nearestFree } from '../../../shared/moba/nav.js';
+import { resolveWalls } from './Mover.js';
 import { TeamUnit } from './schema.js';
 import { UNIT_REMOVE_MS } from './tuning.js';
 import { aimDir } from './SkillEngine.js';
@@ -246,15 +247,19 @@ export class Rewind {
     this.removeDrone(ch, true);
     const { dx, dy, d } = aimDir(ch, aim.x, aim.y);
     const reach = d > 0 ? Math.min(spec.range || 800, d) : spec.range || 800;
-    const tgt = clampToMap(ch.x + dx * reach, ch.y + dy * reach, 0);
+    const start = nearestFree(ch.x, ch.y, 18);
+    const rawTgt = clampToMap(start.x + dx * reach, start.y + dy * reach, 24);
+    const clipped = clipMove(start.x, start.y, rawTgt.x, rawTgt.y, 18);
+    const tgt = nearestFree(clipped.x, clipped.y, 18);
     const id = 'u' + (room._nextUnitId++);
     const s = new TeamUnit();
     const u = {
       id, etype: 'unit', utype: 'pet', drone: true, team: ch.team, kind: 'pet', campId: '', owner: ch.champ, ownerId: ch.id, s,
-      x: ch.x, y: ch.y, radius: 16, faceX: dx, faceY: dy, maxHp: 1, hp: 1, alive: true, armor: 0,
+      x: start.x, y: start.y, radius: 16, faceX: dx, faceY: dy, maxHp: 1, hp: 1, alive: true, armor: 0,
       tx: tgt.x, ty: tgt.y, speed: sm.speed, until: now + sm.ms, sightRadius: sm.vision, mark: sm.mark, aura: sm.aura, markAt: 0, lastAt: now,
       hitSeq: 0, removeAt: 0, stunnedUntil: 0, rootedUntil: 0, slowUntil: 0, slowPct: 0, nav: null, knock: null,
     };
+    resolveWalls(u);
     s.team = ch.team; s.kind = 'pet'; s.campId = ''; s.owner = ch.champ;
     room.units.set(id, u);
     room._syncUnit(u);
@@ -284,7 +289,13 @@ export class Rewind {
       const dt = Math.min(100, now - u.lastAt) / 1000;
       u.lastAt = now;
       const dx = u.tx - u.x, dy = u.ty - u.y, d = Math.hypot(dx, dy);
-      if (d > 1) { const st = Math.min(d, u.speed * dt); u.x += (dx / d) * st; u.y += (dy / d) * st; }
+      if (d > 1) {
+        const st = Math.min(d, u.speed * dt);
+        const c = clipMove(u.x, u.y, u.x + (dx / d) * st, u.y + (dy / d) * st, u.radius || 16);
+        u.x = c.x; u.y = c.y;
+        if (c.hit) { u.tx = u.x; u.ty = u.y; }
+      }
+      resolveWalls(u);
       if (now >= u.markAt && u.aura) { // Clip's ring light: allied champions near it attack faster, enemy champions near it are marked
         u.markAt = now + 500;
         const au = u.aura;

@@ -410,10 +410,15 @@ const SELECT_CSS = `
 #bs3d-select .sk-name{font-size:12px;font-weight:750;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #bs3d-select .sk-meta{font-size:10px;color:#829cb0;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #bs3d-select .sk-detail{margin-top:8px;padding-top:8px;border-top:1px solid rgba(114,158,182,.16);display:flex;flex-direction:column;gap:4px}
-#bs3d-select .sk-det-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#bs3d-select .sk-det-head{display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap}
 #bs3d-select .sk-det-title{font-size:13px;font-weight:800;color:#fff}
-#bs3d-select .sk-tag{padding:2px 7px;border-radius:2px;background:rgba(10,200,185,.12);border:1px solid rgba(10,200,185,.32);color:#7fe7de;font-size:10.5px;font-weight:700;font-variant-numeric:tabular-nums}
+#bs3d-select .sk-tag{padding:2px 7px;border-radius:2px;background:rgba(10,200,185,.12);border:1px solid rgba(10,200,185,.32);color:#7fe7de;font-size:10.5px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
 #bs3d-select .sk-tag.mana{background:rgba(57,194,255,.12);border-color:rgba(57,194,255,.32);color:#8ed4ff}
+#bs3d-select .sk-tag.dmg{background:rgba(255,94,108,.14);border-color:rgba(255,107,107,.44);color:#ffb3b8}
+#bs3d-select .sk-tag.cc{background:rgba(245,184,65,.16);border-color:rgba(245,184,65,.48);color:#ffe49c}
+#bs3d-select .sk-tag.shield{background:rgba(56,189,248,.14);border-color:rgba(56,189,248,.46);color:#9ce2ff}
+#bs3d-select .sk-tag.heal{background:rgba(52,211,153,.15);border-color:rgba(52,211,153,.46);color:#9bf2d0}
+#bs3d-select .sk-tag.range{background:rgba(148,163,184,.14);border-color:rgba(148,163,184,.36);color:#cbd5e1}
 #bs3d-select .sk-det-desc{margin:0;font-size:12px;line-height:1.42;color:#c2d2de}
 
 #bs3d-select .action-dock{pointer-events:auto;position:relative;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:rgba(8,14,22,.9);border:1px solid rgba(114,158,182,.26);border-radius:4px;padding:10px 12px}
@@ -535,6 +540,7 @@ const SELECT_CSS = `
   #bs3d-select .sk-btn{padding:4px 5px;gap:5px}
   #bs3d-select .sk-meta{display:none}
   #bs3d-select .sk-detail{margin-top:5px;padding-top:5px}
+  #bs3d-select .sk-tag{font-size:9.5px;padding:1px 5px}
   #bs3d-select .sk-det-desc{font-size:11px;line-height:1.3}
   #bs3d-select .action-dock{padding:6px 8px;gap:6px}
   #bs3d-select .sp-slot,#bs3d-select .sp-util,#bs3d-select .btn{height:36px;font-size:11px}
@@ -744,7 +750,7 @@ function showSelect(deps, preset = {}) {
 
           <div class="stage-hint">
             <span class="ic">${UI_ICONS.rotate}</span>
-            <span>Drag to rotate &middot; Click to pose</span>
+            <span>Drag to rotate &middot; Scroll to zoom &middot; Dbl-click reset &middot; Q/W/E/R preview</span>
           </div>
 
           <div class="stage-bottom">
@@ -891,6 +897,76 @@ function showSelect(deps, preset = {}) {
       </div>`;
   };
 
+  const buildSkillTags = (cur) => {
+    if (!cur) return [];
+    const stanceFallback = cur.stances && typeof cur.stances === 'object' ? Object.values(cur.stances)[0] : null;
+    const src = (stanceFallback && !cur.dmg && !cur.heal && !cur.shield && !cur.range) ? { ...stanceFallback, ...cur } : cur;
+    const tags = [];
+    const fmtAmt = (spec) => {
+      if (typeof spec === 'number' && spec > 0) return String(Math.round(spec));
+      if (!spec || typeof spec !== 'object') return '';
+      const base = Number(spec.base) > 0 ? Math.round(spec.base) : 0;
+      const ratio = spec.ad > 0 ? '+AD' : spec.ap > 0 ? '+AP' : spec.hp > 0 ? '+HP' : '';
+      return base > 0 ? `${base}${ratio}` : ratio.replace(/^\+/, '');
+    };
+    const dmgSpec = src.dmg || src.obj?.dmg || src.trail?.dmg;
+    const holdDmg = src.hold?.scale?.dmg;
+    if (Array.isArray(holdDmg) && holdDmg.length >= 2 && Number(holdDmg[1]) > 0) {
+      tags.push({ cls: 'dmg', text: `DMG ${Math.round(holdDmg[0])}-${Math.round(holdDmg[1])}` });
+    } else if (dmgSpec) {
+      const txt = fmtAmt(dmgSpec);
+      if (txt) tags.push({ cls: 'dmg', text: `DMG ${txt}` });
+    }
+    const ccChecks = [
+      ['STUN', src.stun || src.wallStun || src.obj?.stun],
+      ['SUPPRESS', src.suppress],
+      ['AIR', src.airborne || src.obj?.airborne],
+      ['ROOT', src.root || src.obj?.root],
+      ['CHARM', src.charm],
+      ['FEAR', src.fear],
+      ['TAUNT', src.taunt],
+      ['SILENCE', src.silence],
+      ['POLY', src.poly],
+      ['DISARM', src.disarm],
+      ['BLIND', src.blind],
+    ];
+    let addedCc = false;
+    for (const [label, spec] of ccChecks) {
+      if (spec && (Number(spec.ms) > 0 || spec === true)) {
+        const ms = Number(spec.ms);
+        tags.push({ cls: 'cc', text: ms > 0 ? `${label} ${(ms / 1000).toFixed(1)}s` : label });
+        addedCc = true;
+        break;
+      }
+    }
+    if (!addedCc) {
+      const slow = src.slow || src.obj?.slow || src.trail?.slow;
+      if (slow && (Number(slow.pct) > 0 || Number(slow.ms) > 0)) {
+        const pct = Number(slow.pct);
+        tags.push({ cls: 'cc', text: pct > 0 ? `SLOW ${Math.round(pct <= 1 ? pct * 100 : pct)}%` : 'SLOW' });
+      }
+    }
+    const shieldSpec = src.shield || src.self?.shield || src.tether?.shield || src.obj?.shield;
+    if (shieldSpec) {
+      const txt = fmtAmt(shieldSpec);
+      tags.push({ cls: 'shield', text: txt ? `SHIELD ${txt}` : 'SHIELD' });
+    }
+    const healSpec = src.heal || src.self?.heal || src.tether?.heal || src.obj?.heal;
+    if (healSpec || (src.rewind && src.rewind.hp)) {
+      const txt = fmtAmt(healSpec);
+      tags.push({ cls: 'heal', text: txt ? `HEAL ${txt}` : 'HEAL' });
+    }
+    if (src.global) {
+      tags.push({ cls: 'range', text: 'RANGE GLOBAL' });
+    } else {
+      const rng = Number(src.range) || Number(src.charge?.range) || Number(src.reach) || Number(src.obj?.range) || 0;
+      const rad = Number(src.radius) || Number(src.obj?.radius) || 0;
+      if (rng > 0) tags.push({ cls: 'range', text: `RANGE ${Math.round(rng)}` });
+      else if (rad > 0) tags.push({ cls: 'range', text: `RANGE ${Math.round(rad)}` });
+    }
+    return tags;
+  };
+
   const renderSkills = () => {
     const d = CHAMPIONS[champ];
     const sk = d?.skills || {};
@@ -915,6 +991,9 @@ function showSelect(deps, preset = {}) {
     const desc = cur ? tText(`skill.${champ}.${activeSkill}`, cur.desc || '') : '';
     const cdTag = cur && cur.cd > 0 ? `${cur.cd}s CD` : 'INSTANT';
     const mpTag = cur && cur.mana > 0 ? `${cur.mana} MANA` : 'NO COST';
+    const extraTagsHtml = buildSkillTags(cur)
+      .map((tg) => `<span class="sk-tag ${tg.cls}">${esc(tg.text)}</span>`)
+      .join('');
 
     skillDock.innerHTML = `
       <div class="skill-keys">${keysHtml}</div>
@@ -924,6 +1003,7 @@ function showSelect(deps, preset = {}) {
             <span class="sk-det-title">[${activeSkill.toUpperCase()}] ${esc(cur.name || '')}</span>
             <span class="sk-tag">${esc(cdTag)}</span>
             <span class="sk-tag mana">${esc(mpTag)}</span>
+            ${extraTagsHtml}
           </div>
           <p class="sk-det-desc">${esc(desc)}</p>
         </div>` : ''}`;
@@ -1162,6 +1242,21 @@ function showSelect(deps, preset = {}) {
     }
     const tag = e.target?.tagName;
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      const low = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+      if (SKILL_SLOTS.includes(low) && CHAMPIONS[champ]?.skills?.[low]) {
+        activeSkill = low;
+        renderSkills();
+        stage.triggerPose(low);
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'Home') {
+        stage.resetView?.();
+        e.preventDefault();
+        return;
+      }
+    }
     if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
       const ids = filteredIds();
       if (!ids.length) return;

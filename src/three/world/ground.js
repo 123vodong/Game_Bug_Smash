@@ -54,7 +54,7 @@ function makeDummyTex() {
 }
 
 function makeWhiteVisionTex() {
-  const t = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+  const t = new THREE.DataTexture(new Uint8Array([255, 255, 0, 255]), 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
   t.minFilter = THREE.LinearFilter;
   t.magFilter = THREE.LinearFilter;
   t.wrapS = THREE.ClampToEdgeWrapping;
@@ -990,7 +990,7 @@ uniform sampler2D tSplat, tTile, tDeck, nTile, nDeck, tFlowNoise, tVision;
 uniform float uTime, uTeamSplit, uLow, uVisionOn, uVisionDark;
 uniform vec2 uWorld;
 uniform vec3 uVisionTint;
-float gLane, gJ, gBase, gRiver, gLaneEdge, gConduit, gBaseSpoke, gWet, gRedSide, gEdgeBlend, gFow;
+float gLane, gJ, gBase, gRiver, gLaneEdge, gConduit, gBaseSpoke, gWet, gRedSide, gEdgeBlend, gFow, gVisEdge, gBushFog;
 vec2 gUv;
 `;
 
@@ -1040,7 +1040,7 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
 
   const stdMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, metalness: 0.04 });
   stdMat.userData.uniforms = uniforms;
-  stdMat.customProgramCacheKey = () => 'ground-std-v2';
+  stdMat.customProgramCacheKey = () => 'ground-std-v3';
 
   stdMat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, uniforms);
@@ -1123,15 +1123,22 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
         gJ = mix(gJ, 1.0, gEdgeBlend);
         diffuseColor.rgb = albedo;
 
-        // Pillar 1: Fog of War shroud (NaN-safe, zero extra draw calls)
+        // Pillar 1: Fog of War shroud + unrevealed-bush shroud (tVision.b) + cyan vision-frontier rim (0 extra draws)
         vec4 vSample = texture2D(tVision, suv);
-        float vRaw = mix(1.0, clamp(vSample.r, 0.0, 1.0), clamp(uVisionOn, 0.0, 1.0));
-        float vExplored = mix(1.0, clamp(vSample.g, 0.0, 1.0), clamp(uVisionOn, 0.0, 1.0));
-        gFow = mix(uVisionDark * mix(0.84, 1.0, vExplored), 1.0, smoothstep(0.06, 0.92, vRaw));
+        float vOn = clamp(uVisionOn, 0.0, 1.0);
+        float vRaw = mix(1.0, clamp(vSample.r, 0.0, 1.0), vOn);
+        float vExplored = mix(1.0, clamp(vSample.g, 0.0, 1.0), vOn);
+        float vBushUnrev = clamp(vSample.b, 0.0, 1.0) * vOn;
+        float vClear = smoothstep(0.06, 0.92, vRaw);
+        gFow = mix(uVisionDark * mix(0.84, 1.0, vExplored), 1.0, vClear);
+        gBushFog = vBushUnrev * (1.0 - gEdgeBlend);
+        gVisEdge = smoothstep(0.12, 0.42, vRaw) * (1.0 - smoothstep(0.46, 0.80, vRaw)) * vOn * (1.0 - gEdgeBlend) * (1.0 - gBushFog * 0.65);
         float vLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
         vec3 shrouded = mix(diffuseColor.rgb, uVisionTint + vec3(vLuma * 0.42), 0.36);
-        float outMask = mix(gFow, min(gFow, 0.72), gEdgeBlend * clamp(uVisionOn, 0.0, 1.0));
-        diffuseColor.rgb = mix(shrouded * outMask, diffuseColor.rgb, smoothstep(0.06, 0.92, vRaw));
+        float outMask = mix(gFow, min(gFow, 0.72), gEdgeBlend * vOn);
+        vec3 litOrFog = mix(shrouded * outMask, diffuseColor.rgb, vClear);
+        vec3 bushShroud = mix(litOrFog * 0.52, vec3(0.024, 0.086, 0.096) + vec3(vLuma * 0.14), 0.44);
+        diffuseColor.rgb = mix(litOrFog, bushShroud, gBushFog * 0.78);
       `)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
         if (uLow < 0.5) {
@@ -1185,6 +1192,12 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
 
           vec3 floorEmit = min(conduitGlow + baseGrid + riverBedGlow, vec3(0.45));
           totalEmissiveRadiance += floorEmit * (1.0 - gEdgeBlend) * mix(0.24, 1.0, gFow);
+
+          // Subtle Cyber-IDE cyan vision-frontier rim along live FoW boundary (0 extra draw calls)
+          if (gVisEdge > 0.001) {
+            float edgePulse = 0.84 + 0.16 * sin((vWPos.x + vWPos.z) * 0.65 - uTime * 1.8);
+            totalEmissiveRadiance += vec3(0.05, 0.44, 0.52) * (gVisEdge * 0.18 * edgePulse);
+          }
         }
       `);
   };
@@ -1202,7 +1215,7 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
   };
   const liteMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
   liteMat.userData.uniforms = liteUniforms;
-  liteMat.customProgramCacheKey = () => 'ground-lite-v2';
+  liteMat.customProgramCacheKey = () => 'ground-lite-v3';
 
   liteMat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, liteUniforms);
@@ -1246,9 +1259,16 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
           * (1.0 - smoothstep(6.0, 42.0, outside) * 0.48);
         diffuseColor.rgb = mix(albedo, outskirtsCol, edgeBlend);
 
-        float vRaw = mix(1.0, clamp(texture2D(tVision, suv).r, 0.0, 1.0), clamp(uVisionOn, 0.0, 1.0));
-        float fow = mix(uVisionDark, 1.0, smoothstep(0.08, 0.90, vRaw));
+        vec4 vSample = texture2D(tVision, suv);
+        float vOn = clamp(uVisionOn, 0.0, 1.0);
+        float vRaw = mix(1.0, clamp(vSample.r, 0.0, 1.0), vOn);
+        float vBushUnrev = clamp(vSample.b, 0.0, 1.0) * vOn * (1.0 - edgeBlend);
+        float vClear = smoothstep(0.08, 0.90, vRaw);
+        float fow = mix(uVisionDark, 1.0, vClear);
         diffuseColor.rgb = mix(uVisionTint * 0.65, diffuseColor.rgb, fow);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.028, 0.088, 0.098), vBushUnrev * 0.56);
+        float vEdge = smoothstep(0.14, 0.44, vRaw) * (1.0 - smoothstep(0.48, 0.80, vRaw)) * vOn * (1.0 - edgeBlend) * (1.0 - vBushUnrev * 0.65);
+        diffuseColor.rgb += vec3(0.04, 0.24, 0.28) * (vEdge * 0.42);
       `);
   };
 
