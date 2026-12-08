@@ -26,11 +26,11 @@
   --text-dim: #8ea3b0;
   --positive: #52e07a;
   --danger: #ff5e5e;
-  --panel-0: rgba(6, 11, 18, 0.97);
-  --panel-1: rgba(11, 21, 31, 0.94);
+  --panel-0: rgba(6, 11, 18, 0.96);
+  --panel-1: rgba(9, 15, 23, 0.92);
   --panel-2: rgba(16, 32, 43, 0.95);
-  --panel-bg: linear-gradient(160deg, rgba(11, 21, 31, 0.94), rgba(6, 11, 18, 0.97) 72%);
-  --glass: linear-gradient(160deg, rgba(11, 21, 31, 0.95), rgba(6, 11, 18, 0.98) 72%);
+  --panel-bg: linear-gradient(160deg, rgba(11, 21, 31, 0.94), rgba(9, 15, 23, 0.96) 72%);
+  --glass: linear-gradient(160deg, rgba(11, 21, 31, 0.94), rgba(9, 15, 23, 0.97) 72%);
   --edge-dim: rgba(72, 114, 132, 0.46);
   --edge-hot: rgba(240, 213, 138, 0.92);
   --frame-shadow: 0 6px 22px rgba(0, 0, 0, 0.74), inset 0 1px 0 rgba(240, 213, 138, 0.12), inset 0 0 0 1px rgba(72, 114, 132, 0.16);
@@ -75,12 +75,13 @@
 }
 
 /* ======================= Overhead Nameplates ======================= */
-.bsh-np-layer { position: absolute; inset: 0; pointer-events: none; z-index: 40; overflow: hidden; }
+.bsh-np-layer { position: absolute; inset: 0; pointer-events: none; z-index: 40; overflow: hidden; contain: layout style; }
 .bsh-np {
   position: absolute;
   left: 0;
   top: 0;
   will-change: transform;
+  contain: layout style;
   display: flex;
   align-items: flex-end;
   gap: 4px;
@@ -657,6 +658,8 @@
 #bsh-root .bsh-toasts > div { font-size: 15px; }
 #bsh-root .bsh-chat { left: calc(12px + var(--sa-l)); bottom: calc(164px * var(--hs) + var(--sa-b)); width: min(340px, 26vw); z-index: 53; }
 #bsh-root .bsh-feed { top: calc(10px + var(--sa-t)); z-index: 53; }
+#bsh-root .bsh-feed > div { background: rgba(9, 15, 23, 0.92); border: 1px solid var(--steel-line); border-radius: 3px; }
+#bsh-root .bsh-feed > div.mine { background: rgba(42, 34, 14, 0.92); border-color: var(--gold); }
 #bsh-root .bsh-banner { top: 15%; z-index: 58; }
 
 /* Practice Mode Toolbar: strictly below #bs-perf-hud (36px), shifts target & left down */
@@ -683,9 +686,7 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  background: rgba(5, 8, 14, 0.42);
-  -webkit-backdrop-filter: grayscale(1) brightness(0.78);
-  backdrop-filter: grayscale(1) brightness(0.78);
+  background: rgba(9, 15, 23, 0.72);
   z-index: 51;
 }
 #bsh-root .bsh-death .dt { display: inline-flex; align-items: center; gap: 8px; font-size: 24px; font-weight: 800; letter-spacing: 0.08em; color: var(--enemy); }
@@ -1010,9 +1011,7 @@
 
 /* ======================= Pause / Settings Modal ======================= */
 #bsh-root .bsx-pause {
-  background: radial-gradient(circle at 50% 42%, rgba(11, 28, 36, 0.42), rgba(3, 6, 10, 0.88));
-  -webkit-backdrop-filter: blur(3px) saturate(0.76);
-  backdrop-filter: blur(3px) saturate(0.76);
+  background: radial-gradient(circle at 50% 42%, rgba(9, 15, 23, 0.84), rgba(4, 8, 14, 0.94));
 }
 #bsh-root .bsx-pause-box {
   width: min(520px, 94vw);
@@ -1041,4 +1040,37 @@
   #bsh-root .bsx-shop-b { grid-template-columns: minmax(0, 1fr) 210px; padding: 8px; gap: 7px; }
   #bsh-root .bsx-shop .bsx-grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
   #bsh-root .bsx-pause-box { width: min(480px, 95vw); }
+}
+
+/* ======================= Low-FX / Mobile GPU Fast Path ======================= */
+body.bs-low-fx #bsh-root,
+body.bs-low-fx #bsh-root *,
+body.bs-low-fx #bsh-root *::before,
+body.bs-low-fx #bsh-root *::after,
+#bsh-root.bsh-low-fx,
+#bsh-root.bsh-low-fx *,
+#bsh-root.bsh-low-fx *::before,
+#bsh-root.bsh-low-fx *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+  animation: none !important;
+}
+body.bs-low-fx #bsh-root .bsh-np-layer,
+body.bs-low-fx #bsh-root .bsh-np,
+#bsh-root.bsh-low-fx .bsh-np-layer,
+#bsh-root.bsh-low-fx .bsh-np {
+  contain: layout style;
+}
+body.bs-low-fx #bsh-root .bsh-np .hb,
+#bsh-root.bsh-low-fx .bsh-np .hb {
+  border-color: rgba(200, 155, 60, 0.62);
+}
+body.bs-low-fx #bsh-root .bsh-bar,
+#bsh-root.bsh-low-fx .bsh-bar {
+  border-color: var(--gold);
+}
+body.bs-low-fx #bsh-root .bsh-bar.mp,
+#bsh-root.bsh-low-fx .bsh-bar.mp {
+  border-color: var(--steel-line);
 }

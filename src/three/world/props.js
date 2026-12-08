@@ -439,13 +439,17 @@ export function makeProps(world, lite = false) {
   const _up = new THREE.Vector3(0, 1, 0);
   const _c = new THREE.Color();
 
-  const buildBatch = (name, geo, mat, list, castShadow) => {
-    if (!list.length) { geo.dispose(); mat.dispose(); return null; }
-    const im = new THREE.InstancedMesh(geo, mat, list.length);
+  const sharedLiteMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+
+  const buildBatch = (name, geo, stdMat, list, castShadow) => {
+    if (!list.length) { geo.dispose(); stdMat.dispose(); return null; }
+    const im = new THREE.InstancedMesh(geo, lite ? sharedLiteMat : stdMat, list.length);
     im.name = name;
     im.castShadow = castShadow;
-    im.receiveShadow = true;
+    im.receiveShadow = !lite;
     im.frustumCulled = false;
+    im.userData._stdMat = stdMat;
+    im.userData._altMat = lite ? stdMat : sharedLiteMat;
     for (let i = 0; i < list.length; i++) {
       const [x, z, yaw, sc, tint] = list[i];
       _m.compose(_p.set(x, 0.002, z), _q.setFromAxisAngle(_up, yaw), _s.set(sc, sc, sc));
@@ -454,6 +458,8 @@ export function makeProps(world, lite = false) {
     }
     im.instanceMatrix.needsUpdate = true;
     if (im.instanceColor) im.instanceColor.needsUpdate = true;
+    im.matrixAutoUpdate = false;
+    im.updateMatrix();
     group.add(im);
     return im;
   };
@@ -468,26 +474,59 @@ export function makeProps(world, lite = false) {
   const dmFull = buckets.dm.length;
   const hzFull = buckets.hz.length;
 
-  group.userData.setLite = (lt) => {
+  let curHasShadow = !lite;
+  let curNoSmallShadow = !!lite;
+
+  const swapBatchMat = (im, isLite) => {
+    if (!im) return;
+    const stdMat = im.userData._stdMat;
+    im.material = isLite ? sharedLiteMat : stdMat;
+    im.userData._altMat = isLite ? stdMat : sharedLiteMat;
+  };
+
+  const setLite = (lt) => {
     const isLite = !!lt;
+    const recvSh = !isLite && curHasShadow;
+    const castSh = !isLite && !curNoSmallShadow && curHasShadow;
     if (wsMesh) {
-      wsMesh.count = isLite ? Math.max(1, Math.ceil(wsFull * 0.5)) : wsFull;
-      wsMesh.castShadow = !isLite;
+      swapBatchMat(wsMesh, isLite);
+      wsMesh.visible = !isLite;
+      wsMesh.count = isLite ? 0 : wsFull;
+      wsMesh.castShadow = castSh;
+      wsMesh.receiveShadow = recvSh;
     }
     if (rkMesh) {
+      swapBatchMat(rkMesh, isLite);
+      rkMesh.visible = true;
       rkMesh.count = isLite ? Math.max(1, Math.ceil(rkFull * 0.5)) : rkFull;
-      rkMesh.castShadow = !isLite;
+      rkMesh.castShadow = castSh;
+      rkMesh.receiveShadow = recvSh;
     }
     if (dmMesh) {
-      dmMesh.visible = !isLite;
-      dmMesh.count = isLite ? 0 : dmFull;
+      swapBatchMat(dmMesh, isLite);
+      dmMesh.visible = true;
+      dmMesh.count = isLite ? Math.max(1, Math.ceil(dmFull * 0.5)) : dmFull;
+      dmMesh.castShadow = false;
+      dmMesh.receiveShadow = recvSh;
     }
     if (hzMesh) {
+      swapBatchMat(hzMesh, isLite);
       hzMesh.visible = !isLite;
       hzMesh.count = isLite ? 0 : hzFull;
+      hzMesh.castShadow = false;
+      hzMesh.receiveShadow = recvSh;
     }
   };
-  group.userData.setLite(lite);
+  const setQuality = (s) => {
+    const isLite = !!(s && s.lite);
+    curHasShadow = !isLite && (!s || s.shadow !== 'off');
+    curNoSmallShadow = isLite || !!(s && (s.lodMode === 'med' || s.lodMode === 'low' || s.shadow === 'low' || s.shadow === 'off'));
+    setLite(isLite);
+  };
+
+  group.userData.setLite = setLite;
+  group.setQuality = setQuality;
+  setLite(lite);
   group.userData.count = placed.length;
   return group;
 }

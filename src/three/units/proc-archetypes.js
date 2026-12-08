@@ -1,5 +1,5 @@
 // units/proc-archetypes.js - Non-boxy 8-archetype procedural character sculpting kit,
-// 3-role PBR geometry merger (matte / metal / accent), and Champion Visual Profile Registry.
+// single-draw-call per-vertex PBR (aPbr) geometry merger, and Champion Visual Profile Registry.
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 
 import * as THREE from 'three';
@@ -223,45 +223,69 @@ export function addPart(
   bucket.push(g);
 }
 
+const PBR_MATTE = Object.freeze([0.78, 0.06, 0.0]);
+const PBR_METAL = Object.freeze([0.32, 0.80, 0.0]);
+const PBR_ACCENT = Object.freeze([0.42, 0.15, 1.0]);
+
+function tagPbrBucket(list, pbr, out) {
+  if (!list || !list.length) return;
+  const rx = pbr[0];
+  const my = pbr[1];
+  const az = pbr[2];
+  for (let i = 0; i < list.length; i++) {
+    const g = list[i];
+    const pos = g.attributes && g.attributes.position;
+    if (!pos) continue;
+    const count = pos.count;
+    const arr = new Float32Array(count * 3);
+    for (let j = 0; j < count; j++) {
+      const j3 = j * 3;
+      arr[j3] = rx;
+      arr[j3 + 1] = my;
+      arr[j3 + 2] = az;
+    }
+    g.setAttribute('aPbr', new THREE.BufferAttribute(arr, 3));
+    out.push(g);
+  }
+}
+
+function mergeBucketTranslated(dst, src, dy) {
+  const roles = ['matte', 'metal', 'accent'];
+  for (let r = 0; r < roles.length; r++) {
+    const role = roles[r];
+    const list = src[role];
+    if (!list || !list.length) continue;
+    for (let i = 0; i < list.length; i++) {
+      list[i].translate(0, dy, 0);
+      dst[role].push(list[i]);
+    }
+    list.length = 0;
+  }
+}
+
 /**
- * Merge 3 PBR role buckets into a single multi-group BufferGeometry
- * (group materialIndex: 0 = matte, 1 = metal, 2 = accent).
- * When lite === true, merges everything into a single-group LOD1 BufferGeometry.
+ * Merge 3 PBR role buckets (matte / metal / accent) into a single non-grouped
+ * BufferGeometry with a per-vertex `aPbr` vec3 attribute (roughness, metalness, accentMask).
+ * Pads boundingSphere.radius by +1.2 so frustum culling never pops during cast/swing animations.
  * Disposes all intermediate geometries.
  */
-export function mergeRoleBuckets(matte, metal, accent, lite = false) {
-  const b0 = matte && matte.length ? matte : null;
-  const b1 = metal && metal.length ? metal : null;
-  const b2 = accent && accent.length ? accent : null;
-  if (!b0 && !b1 && !b2) return null;
+export function mergeRoleBuckets(matte, metal, accent, _lite = false) {
+  const all = [];
+  tagPbrBucket(matte, PBR_MATTE, all);
+  tagPbrBucket(metal, PBR_METAL, all);
+  tagPbrBucket(accent, PBR_ACCENT, all);
+  if (!all.length) return null;
 
-  if (lite) {
-    const all = [];
-    if (b0) for (let i = 0; i < b0.length; i++) all.push(b0[i]);
-    if (b1) for (let i = 0; i < b1.length; i++) all.push(b1[i]);
-    if (b2) for (let i = 0; i < b2.length; i++) all.push(b2[i]);
-    const merged = mergeGeometries(all, false);
+  const merged = all.length === 1 ? all[0] : mergeGeometries(all, false);
+  if (all.length > 1) {
     for (let i = 0; i < all.length; i++) all[i].dispose();
-    return merged;
   }
+  if (!merged) return null;
 
-  const slots = [];
-  const rawBuckets = [b0, b1, b2];
-  for (let idx = 0; idx < 3; idx++) {
-    const list = rawBuckets[idx];
-    if (!list) continue;
-    const sub = list.length === 1 ? list[0] : mergeGeometries(list, false);
-    if (list.length > 1) {
-      for (let i = 0; i < list.length; i++) list[i].dispose();
-    }
-    slots.push({ matIdx: idx, geo: sub });
-  }
-
-  const geos = slots.map((s) => s.geo);
-  const merged = mergeGeometries(geos, true);
-  for (let i = 0; i < slots.length; i++) {
-    if (merged.groups[i]) merged.groups[i].materialIndex = slots[i].matIdx;
-    slots[i].geo.dispose();
+  merged.clearGroups();
+  merged.computeBoundingSphere();
+  if (merged.boundingSphere) {
+    merged.boundingSphere.radius += 1.2;
   }
   return merged;
 }
@@ -1138,6 +1162,15 @@ export function buildArchetypeGeos(champId, kindOrArch, legacyPal, variant = '',
     }
   }
 
+  // On lite LOD1 (low / mobile), bake static forearms & shins into upper arms & thighs
+  // so empty pivot groups preserve exact handslot / weapon_tip sockets with 4 fewer draw calls.
+  if (lite) {
+    mergeBucketTranslated(armLB, foreLB, -K.elbowY);
+    mergeBucketTranslated(armRB, foreRB, -K.elbowY);
+    mergeBucketTranslated(legLB, shinLB, -K.kneeY);
+    mergeBucketTranslated(legRB, shinRB, -K.kneeY);
+  }
+
   const entry = {
     K,
     archId,
@@ -1148,13 +1181,13 @@ export function buildArchetypeGeos(champId, kindOrArch, legacyPal, variant = '',
       torso: mergeRoleBuckets(torsoB.matte, torsoB.metal, torsoB.accent, lite),
       head: mergeRoleBuckets(headB.matte, headB.metal, headB.accent, lite),
       armL: mergeRoleBuckets(armLB.matte, armLB.metal, armLB.accent, lite),
-      forearmL: mergeRoleBuckets(foreLB.matte, foreLB.metal, foreLB.accent, lite),
+      forearmL: lite ? null : mergeRoleBuckets(foreLB.matte, foreLB.metal, foreLB.accent, lite),
       armR: mergeRoleBuckets(armRB.matte, armRB.metal, armRB.accent, lite),
-      forearmR: mergeRoleBuckets(foreRB.matte, foreRB.metal, foreRB.accent, lite),
+      forearmR: lite ? null : mergeRoleBuckets(foreRB.matte, foreRB.metal, foreRB.accent, lite),
       legL: mergeRoleBuckets(legLB.matte, legLB.metal, legLB.accent, lite),
-      shinL: mergeRoleBuckets(shinLB.matte, shinLB.metal, shinLB.accent, lite),
+      shinL: lite ? null : mergeRoleBuckets(shinLB.matte, shinLB.metal, shinLB.accent, lite),
       legR: mergeRoleBuckets(legRB.matte, legRB.metal, legRB.accent, lite),
-      shinR: mergeRoleBuckets(shinRB.matte, shinRB.metal, shinRB.accent, lite),
+      shinR: lite ? null : mergeRoleBuckets(shinRB.matte, shinRB.metal, shinRB.accent, lite),
     },
     secondary: buildSecondaryMap(secB, lite),
     stances,

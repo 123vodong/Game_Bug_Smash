@@ -16,7 +16,14 @@ const _vDir = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
 
 const RANGE_WARN_PAD = 320;
+const OVERLAY_CULL_DIST = 26;
+const OVERLAY_CULL_DIST_SQ = OVERLAY_CULL_DIST * OVERLAY_CULL_DIST;
 const scenePools = new WeakMap();
+let _structuresLite = false;
+
+export function setStructuresLite(isLite) {
+  _structuresLite = !!isLite;
+}
 
 const RING_VERT = `
 varying vec2 vUv;
@@ -136,8 +143,10 @@ function getOverlayPool(overlayRoot) {
     p = {
       group,
       ringGeo: new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2),
+      ringLiteGeo: new THREE.RingGeometry(0.93, 1.0, 28).rotateX(-Math.PI / 2),
       beamGeo: new THREE.CylinderGeometry(0.048, 0.048, 1, 8, 1, true),
       domeGeo: new THREE.SphereGeometry(1, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.60),
+      domeLiteGeo: new THREE.SphereGeometry(1, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.60),
       rings: [],
       beams: [],
       domes: [],
@@ -152,83 +161,196 @@ function getOverlayPool(overlayRoot) {
   return p;
 }
 
-function nextRing(p) {
+export function disposeStructures(overlayRoot) {
+  if (!overlayRoot) return;
+  const p = scenePools.get(overlayRoot);
+  if (!p) return;
+  const disposeMeshList = (list) => {
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
+      if (m.userData.stdMat) m.userData.stdMat.dispose();
+      if (m.userData.liteMat) m.userData.liteMat.dispose();
+    }
+    list.length = 0;
+  };
+  disposeMeshList(p.rings);
+  disposeMeshList(p.beams);
+  disposeMeshList(p.domes);
+  p.ringGeo.dispose();
+  p.ringLiteGeo.dispose();
+  p.beamGeo.dispose();
+  p.domeGeo.dispose();
+  p.domeLiteGeo.dispose();
+  p.turretYaw.clear();
+  if (p.group.parent) p.group.parent.remove(p.group);
+  scenePools.delete(overlayRoot);
+}
+
+function createRingStdMat() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(0xff4a4a) },
+      uAlpha: { value: 0.35 },
+      uTime: { value: 0 },
+      uDanger: { value: 0 },
+    },
+    vertexShader: RING_VERT,
+    fragmentShader: RING_FRAG,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+}
+
+function createRingLiteMat() {
+  return new THREE.MeshBasicMaterial({
+    color: 0xff4a4a,
+    transparent: true,
+    opacity: 0.45,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+}
+
+function nextRing(p, isLite) {
   let m = p.rings[p.ri++];
   if (!m) {
-    const mat = new THREE.ShaderMaterial({
-      uniforms: {
-        uColor: { value: new THREE.Color(0xff4a4a) },
-        uAlpha: { value: 0.35 },
-        uTime: { value: 0 },
-        uDanger: { value: 0 },
-      },
-      vertexShader: RING_VERT,
-      fragmentShader: RING_FRAG,
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      toneMapped: false,
-    });
-    m = new THREE.Mesh(p.ringGeo, mat);
+    const stdMat = isLite ? null : createRingStdMat();
+    const liteMat = isLite ? createRingLiteMat() : null;
+    m = new THREE.Mesh(isLite ? p.ringLiteGeo : p.ringGeo, isLite ? liteMat : stdMat);
+    m.userData.stdMat = stdMat;
+    m.userData.liteMat = liteMat;
+    m.userData.isLite = !!isLite;
     m.renderOrder = 10;
     m.frustumCulled = false;
     p.group.add(m);
     p.rings.push(m);
+  } else if (m.userData.isLite !== !!isLite) {
+    if (isLite) {
+      if (!m.userData.liteMat) m.userData.liteMat = createRingLiteMat();
+      m.geometry = p.ringLiteGeo;
+      m.material = m.userData.liteMat;
+    } else {
+      if (!m.userData.stdMat) m.userData.stdMat = createRingStdMat();
+      m.geometry = p.ringGeo;
+      m.material = m.userData.stdMat;
+    }
+    m.userData.isLite = !!isLite;
   }
   m.visible = true;
   return m;
 }
 
-function nextBeam(p) {
+function createBeamStdMat() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(0xff3040) },
+      uTime: { value: 0 },
+      uIntensity: { value: 1.45 },
+      uSpeed: { value: 18.0 },
+    },
+    vertexShader: BEAM_VERT,
+    fragmentShader: BEAM_FRAG,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+}
+
+function createBeamLiteMat() {
+  return new THREE.MeshBasicMaterial({
+    color: 0xff3040,
+    transparent: true,
+    opacity: 0.82,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+}
+
+function nextBeam(p, isLite) {
   let m = p.beams[p.bi++];
   if (!m) {
-    const mat = new THREE.ShaderMaterial({
-      uniforms: {
-        uColor: { value: new THREE.Color(0xff3040) },
-        uTime: { value: 0 },
-        uIntensity: { value: 1.45 },
-        uSpeed: { value: 18.0 },
-      },
-      vertexShader: BEAM_VERT,
-      fragmentShader: BEAM_FRAG,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      toneMapped: false,
-    });
-    m = new THREE.Mesh(p.beamGeo, mat);
+    const stdMat = isLite ? null : createBeamStdMat();
+    const liteMat = isLite ? createBeamLiteMat() : null;
+    m = new THREE.Mesh(p.beamGeo, isLite ? liteMat : stdMat);
+    m.userData.stdMat = stdMat;
+    m.userData.liteMat = liteMat;
+    m.userData.isLite = !!isLite;
     m.renderOrder = 14;
     m.frustumCulled = false;
     p.group.add(m);
     p.beams.push(m);
+  } else if (m.userData.isLite !== !!isLite) {
+    if (isLite) {
+      if (!m.userData.liteMat) m.userData.liteMat = createBeamLiteMat();
+      m.material = m.userData.liteMat;
+    } else {
+      if (!m.userData.stdMat) m.userData.stdMat = createBeamStdMat();
+      m.material = m.userData.stdMat;
+    }
+    m.userData.isLite = !!isLite;
   }
   m.visible = true;
   return m;
 }
 
-function nextDome(p) {
+function createDomeStdMat() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(0x39c8ff) },
+      uTime: { value: 0 },
+      uOpacity: { value: 0.65 },
+    },
+    vertexShader: DOME_VERT,
+    fragmentShader: DOME_FRAG,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: true,
+  });
+}
+
+function createDomeLiteMat() {
+  return new THREE.MeshBasicMaterial({
+    color: 0x39c8ff,
+    transparent: true,
+    opacity: 0.22,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: true,
+  });
+}
+
+function nextDome(p, isLite) {
   let m = p.domes[p.di++];
   if (!m) {
-    const mat = new THREE.ShaderMaterial({
-      uniforms: {
-        uColor: { value: new THREE.Color(0x39c8ff) },
-        uTime: { value: 0 },
-        uOpacity: { value: 0.65 },
-      },
-      vertexShader: DOME_VERT,
-      fragmentShader: DOME_FRAG,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      toneMapped: true,
-    });
-    m = new THREE.Mesh(p.domeGeo, mat);
+    const stdMat = isLite ? null : createDomeStdMat();
+    const liteMat = isLite ? createDomeLiteMat() : null;
+    m = new THREE.Mesh(isLite ? p.domeLiteGeo : p.domeGeo, isLite ? liteMat : stdMat);
+    m.userData.stdMat = stdMat;
+    m.userData.liteMat = liteMat;
+    m.userData.isLite = !!isLite;
     m.renderOrder = 11;
     m.frustumCulled = false;
     p.group.add(m);
     p.domes.push(m);
+  } else if (m.userData.isLite !== !!isLite) {
+    if (isLite) {
+      if (!m.userData.liteMat) m.userData.liteMat = createDomeLiteMat();
+      m.geometry = p.domeLiteGeo;
+      m.material = m.userData.liteMat;
+    } else {
+      if (!m.userData.stdMat) m.userData.stdMat = createDomeStdMat();
+      m.geometry = p.domeGeo;
+      m.material = m.userData.stdMat;
+    }
+    m.userData.isLite = !!isLite;
   }
   m.visible = true;
   return m;
@@ -276,13 +398,28 @@ function emitChassisSpark(b, x, y, z, t, seed) {
 /**
  * Synchronize all towers, Production Cores, progressive damage states, rubble, and pooled overlays.
  * st: state with .structures; b: batches from makeBatches; hp: HpBars; flashes: Map id->secs left; myTeam: team key.
+ * opts: optional { lite, camX, camZ, hasCam } for lite overlay swapping and off-screen overlay/smoke culling.
  */
-export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayRootArg = null) {
+export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayRootArg = null, opts = null) {
   if (!st.structures || !st.structures.forEach) return;
   const overlayRoot = resolveOverlayRoot(b, overlayRootArg);
   const pool = getOverlayPool(overlayRoot);
+  const isLite = (opts && opts.lite !== undefined) ? !!opts.lite : _structuresLite;
   const myId = (typeof window !== 'undefined' && window.__three && window.__three.source && window.__three.source.localId) || null;
   const me = myId && st.champions && st.champions.get ? st.champions.get(myId) : null;
+
+  let camX = 0;
+  let camZ = 0;
+  let hasCam = false;
+  if (opts && opts.hasCam) {
+    camX = opts.camX;
+    camZ = opts.camZ;
+    hasCam = true;
+  } else if (me && Number.isFinite(me.x) && Number.isFinite(me.y)) {
+    camX = me.x * S;
+    camZ = me.y * S;
+    hasCam = true;
+  }
 
   st.structures.forEach((s, key) => {
     const id = s.id || key;
@@ -291,6 +428,7 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
     const isCore = s.kind === 'core';
     const x = s.x * S;
     const z = s.y * S;
+    const nearCam = !hasCam || ((x - camX) * (x - camX) + (z - camZ) * (z - camZ) <= OVERLAY_CULL_DIST_SQ);
     const seed = s.x * 0.031 + s.y * 0.017;
     const hpRatio = Math.max(0, Math.min(1, s.maxHp > 0 ? s.hp / s.maxHp : 1));
     const pulse = 0.75 + 0.25 * Math.sin(t * 2.2 + seed);
@@ -308,7 +446,7 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
 
     // Resolve live attack target (if any) once so both optical turret head and targeting laser share it
     let tgt = null;
-    if (!dead && s.targetId) {
+    if (!dead && nearCam && s.targetId) {
       const cand = findTarget(st, s.targetId);
       if (cand && Number.isFinite(cand.x) && Number.isFinite(cand.y) && !cand.dead && cand.alive !== false) {
         tgt = cand;
@@ -318,7 +456,9 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
     if (dead) {
       const k = isCore ? 2.25 : 1.38;
       b.rubble.add(x, 0, z, seed * 3.7, k, k, k, 0xbec4d2, fl);
-      emitSmokePlume(b, x, 0.24, z, t, isCore ? 1.45 : 0.92, seed, 3, true);
+      if (!isLite && nearCam) {
+        emitSmokePlume(b, x, 0.24, z, t, isCore ? 1.45 : 0.92, seed, 3, true);
+      }
     } else if (isCore) {
       const coreScale = 1.1;
       b.cBody.add(x, 0, z, 0, coreScale, coreScale, coreScale, _bodyCol, fl);
@@ -328,7 +468,7 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
       b.cCrystal.add(x, bobY, z, t * 0.72, coreScale, coreScale, coreScale, _c);
 
       // Counter-rotating tilted holographic uptime rings around Production Core reactor prism
-      if (b.cRings) {
+      if (b.cRings && nearCam) {
         const ringY = (2.72 + bobY) * coreScale;
         const ringHex = !s.invulnerable && hpRatio < 0.35 ? 0xff4654 : col;
         const ringMult = s.invulnerable ? 0.32 : (0.95 + 0.22 * pulse);
@@ -338,8 +478,8 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
         b.cRings.add(x, ringY, z - 0.02 * coreScale, -t * 1.15 - seed, 0.90, 0.90, 0.90, _c, 0, -0.38, -0.06);
       }
 
-      // Progressive exhaust smoke on damaged Production Core
-      if (hpRatio < 0.45) {
+      // Progressive exhaust smoke on damaged Production Core (skipped on lite or off-screen)
+      if (!isLite && nearCam && hpRatio < 0.45) {
         emitSmokePlume(b, x + 0.95, 0.85, z, t, 0.85, seed + 1.1, 2, false);
         if (hpRatio < 0.25) {
           emitSmokePlume(b, x - 0.95, 0.85, z, t, 0.95, seed + 4.2, 2, true);
@@ -382,13 +522,17 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
       let turretYaw = s.team === 'blue' ? 2.35 : -0.78;
       if (pool) {
         const prev = pool.turretYaw.has(id) ? pool.turretYaw.get(id) : turretYaw;
-        const want = tgt
-          ? Math.atan2(tgt.x - s.x, tgt.y - s.y)
-          : turretYaw + Math.sin(t * 0.55 + seed) * 0.72;
-        let diff = want - prev;
-        diff = Math.atan2(Math.sin(diff), Math.cos(diff));
-        turretYaw = prev + diff * Math.min(1, Math.max(0.016, dt) * 8.5);
-        pool.turretYaw.set(id, turretYaw);
+        if (nearCam) {
+          const want = tgt
+            ? Math.atan2(tgt.x - s.x, tgt.y - s.y)
+            : turretYaw + Math.sin(t * 0.55 + seed) * 0.72;
+          let diff = want - prev;
+          diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+          turretYaw = prev + diff * Math.min(1, Math.max(0.016, dt) * 8.5);
+          pool.turretYaw.set(id, turretYaw);
+        } else {
+          turretYaw = prev;
+        }
       }
 
       const emitterMult = s.invulnerable
@@ -403,8 +547,8 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
       _c.set(col).multiplyScalar(s.invulnerable ? 0.30 : tgt ? (1.18 + 0.16 * pulse) : 0.74);
       b.tRing.add(x, 0, z, t * 1.65 + seed, 1.0, 1.0, 1.0, _c, 0, tiltPitch, tiltRoll);
 
-      // Progressive exhaust smoke & chassis sparks at 50% and 25% HP thresholds
-      if (hpRatio < 0.50) {
+      // Progressive exhaust smoke & chassis sparks at 50% and 25% HP thresholds (skipped on lite or off-screen)
+      if (!isLite && nearCam && hpRatio < 0.50) {
         emitSmokePlume(b, x + 0.50, 1.62, z, t, 0.72, seed + 1.3, 2, false);
         if (hpRatio < 0.25) {
           emitSmokePlume(b, x - 0.50, 1.62, z, t, 0.86, seed + 5.7, 2, true);
@@ -413,7 +557,7 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
       }
     }
 
-    if (!dead && s.hp < s.maxHp) {
+    if (!dead && nearCam && s.hp < s.maxHp) {
       hp.add(
         x,
         isCore ? 4.3 : 5.3,
@@ -425,45 +569,63 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
       );
     }
 
-    if (!dead && pool) {
+    if (!dead && pool && nearCam) {
       const atkRange = isCore ? (CORE.range || 650) : (TOWER.range || 600);
 
       // 1. Crisp tactical ground attack-range ring when local champion approaches enemy structure
       if (me && !me.dead && s.team && s.team !== myTeam) {
         const d = Math.hypot(me.x - s.x, me.y - s.y);
         if (d <= atkRange + RANGE_WARN_PAD) {
-          const ring = nextRing(pool);
+          const ring = nextRing(pool, isLite);
           const targetingMe = !!(myId && s.targetId === myId);
           const inside = d <= atkRange;
           const baseR = atkRange * S;
-          const u = ring.material.uniforms;
           ring.position.set(x, 0.045, z);
-          u.uTime.value = t;
-          if (targetingMe) {
-            const p = 0.5 + 0.5 * Math.sin(t * 14);
-            ring.scale.setScalar(baseR * (1 + 0.012 * p));
-            u.uColor.value.setHex(0xff2238);
-            u.uAlpha.value = 0.72 + 0.22 * p;
-            u.uDanger.value = 1.0;
-          } else if (inside) {
-            const p = 0.5 + 0.5 * Math.sin(t * 7.5);
-            ring.scale.setScalar(baseR * (1 + 0.006 * p));
-            u.uColor.value.setHex(0xff4a54);
-            u.uAlpha.value = 0.48 + 0.18 * p;
-            u.uDanger.value = 0.45;
+          if (isLite) {
+            if (targetingMe) {
+              const p = 0.5 + 0.5 * Math.sin(t * 14);
+              ring.scale.setScalar(baseR * (1 + 0.012 * p));
+              ring.material.color.setHex(0xff2238);
+              ring.material.opacity = 0.72 + 0.22 * p;
+            } else if (inside) {
+              ring.scale.setScalar(baseR);
+              ring.material.color.setHex(0xff4a54);
+              ring.material.opacity = 0.55;
+            } else {
+              const prox = Math.max(0, Math.min(1, 1 - (d - atkRange) / RANGE_WARN_PAD));
+              ring.scale.setScalar(baseR);
+              ring.material.color.setHex(0xff5258);
+              ring.material.opacity = 0.14 + 0.34 * prox;
+            }
           } else {
-            const prox = Math.max(0, Math.min(1, 1 - (d - atkRange) / RANGE_WARN_PAD));
-            ring.scale.setScalar(baseR);
-            u.uColor.value.setHex(0xff5258);
-            u.uAlpha.value = 0.12 + 0.34 * prox;
-            u.uDanger.value = 0.0;
+            const u = ring.material.uniforms;
+            u.uTime.value = t;
+            if (targetingMe) {
+              const p = 0.5 + 0.5 * Math.sin(t * 14);
+              ring.scale.setScalar(baseR * (1 + 0.012 * p));
+              u.uColor.value.setHex(0xff2238);
+              u.uAlpha.value = 0.72 + 0.22 * p;
+              u.uDanger.value = 1.0;
+            } else if (inside) {
+              const p = 0.5 + 0.5 * Math.sin(t * 7.5);
+              ring.scale.setScalar(baseR * (1 + 0.006 * p));
+              u.uColor.value.setHex(0xff4a54);
+              u.uAlpha.value = 0.48 + 0.18 * p;
+              u.uDanger.value = 0.45;
+            } else {
+              const prox = Math.max(0, Math.min(1, 1 - (d - atkRange) / RANGE_WARN_PAD));
+              ring.scale.setScalar(baseR);
+              u.uColor.value.setHex(0xff5258);
+              u.uAlpha.value = 0.12 + 0.34 * prox;
+              u.uDanger.value = 0.0;
+            }
           }
         }
       }
 
-      // 2. Upgraded aggro targeting laser beam (outer sheath + 1.75x HDR hot core + marching dashes)
+      // 2. Upgraded aggro targeting laser beam (outer sheath + 1.75x HDR hot core + marching dashes; unlit beam on lite)
       if (tgt) {
-        const beam = nextBeam(pool);
+        const beam = nextBeam(pool, isLite);
         const topY = isCore ? 2.98 : 3.22;
         _vA.set(x, topY, z);
         _vB.set(tgt.x * S, 0.88, tgt.y * S);
@@ -472,38 +634,55 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
         if (len > 0.05) {
           beam.position.addVectors(_vA, _vB).multiplyScalar(0.5);
           beam.quaternion.setFromUnitVectors(_up, _vDir.divideScalar(len));
-          const u = beam.material.uniforms;
-          u.uTime.value = t;
           const targetingMe = !!(myId && s.targetId === myId);
-          if (targetingMe) {
-            const p = 0.5 + 0.5 * Math.sin(t * 16);
-            const th = 1.25 + 0.35 * p;
-            beam.scale.set(th, len, th);
-            u.uColor.value.setHex(0xff2236);
-            u.uIntensity.value = 1.65 + 0.25 * p;
-            u.uSpeed.value = 24.0;
+          if (isLite) {
+            if (targetingMe) {
+              beam.scale.set(1.2, len, 1.2);
+              beam.material.color.setHex(0xff2236);
+              beam.material.opacity = 0.90;
+            } else {
+              beam.scale.set(0.78, len, 0.78);
+              beam.material.color.setHex(s.team === 'blue' ? 0x39b8ff : 0xff4c58);
+              beam.material.opacity = 0.75;
+            }
           } else {
-            const p = 0.5 + 0.5 * Math.sin(t * 8);
-            beam.scale.set(0.82, len, 0.82);
-            u.uColor.value.setHex(s.team === 'blue' ? 0x39b8ff : 0xff4c58);
-            u.uIntensity.value = 1.30 + 0.18 * p;
-            u.uSpeed.value = 16.0;
+            const u = beam.material.uniforms;
+            u.uTime.value = t;
+            if (targetingMe) {
+              const p = 0.5 + 0.5 * Math.sin(t * 16);
+              const th = 1.25 + 0.35 * p;
+              beam.scale.set(th, len, th);
+              u.uColor.value.setHex(0xff2236);
+              u.uIntensity.value = 1.65 + 0.25 * p;
+              u.uSpeed.value = 24.0;
+            } else {
+              const p = 0.5 + 0.5 * Math.sin(t * 8);
+              beam.scale.set(0.82, len, 0.82);
+              u.uColor.value.setHex(s.team === 'blue' ? 0x39b8ff : 0xff4c58);
+              u.uIntensity.value = 1.30 + 0.18 * p;
+              u.uSpeed.value = 16.0;
+            }
           }
         } else {
           beam.visible = false;
         }
       }
 
-      // 3. Fresnel-rimmed hexagonal firewall dome for invulnerable structures (luminance <= 0.85)
+      // 3. Fresnel-rimmed hexagonal firewall dome for invulnerable structures (simple translucent dome on lite)
       if (s.invulnerable) {
-        const dome = nextDome(pool);
+        const dome = nextDome(pool, isLite);
         const rad = (isCore ? 2.18 : 1.48) * (1 + 0.018 * Math.sin(t * 3.0 + seed));
-        const u = dome.material.uniforms;
         dome.position.set(x, 0.02, z);
         dome.scale.set(rad, rad * 1.18, rad);
-        u.uTime.value = t;
-        u.uColor.value.setHex(s.team === 'blue' ? 0x39b8ff : 0xff6270);
-        u.uOpacity.value = 0.55 + 0.14 * (0.5 + 0.5 * Math.sin(t * 3.8 + seed));
+        if (isLite) {
+          dome.material.color.setHex(s.team === 'blue' ? 0x39b8ff : 0xff6270);
+          dome.material.opacity = 0.22;
+        } else {
+          const u = dome.material.uniforms;
+          u.uTime.value = t;
+          u.uColor.value.setHex(s.team === 'blue' ? 0x39b8ff : 0xff6270);
+          u.uOpacity.value = 0.55 + 0.14 * (0.5 + 0.5 * Math.sin(t * 3.8 + seed));
+        }
       }
     }
   });

@@ -334,10 +334,22 @@ function computeLocalTip(obj, out, fallbackX = 0, fallbackY = 0, fallbackZ = 0.5
 
 /**
  * Patch a MeshStandardMaterial with Fresnel rim lighting driven by per-champion rim uniforms.
- * Shares program cache key 'bs-champ-rim-v1' across all 3 PBR roles (matte, metal, accent).
+ * Shares built-in ProcRig rimUniforms when present (preserving aPbr shaders) and skips MeshLambertMaterial / lite.
  */
-function patchChampRim(mat, rimUniforms) {
-  if (!mat || !mat.isMeshStandardMaterial) return;
+function patchChampRim(mat, rimUniforms, isLite = false) {
+  if (!mat || mat.isMeshLambertMaterial || !mat.isMeshStandardMaterial) return false;
+  if (mat.userData && mat.userData.rimUniforms) {
+    const builtIn = mat.userData.rimUniforms;
+    if (builtIn.uRimColor) rimUniforms.uRimColor = builtIn.uRimColor;
+    else builtIn.uRimColor = rimUniforms.uRimColor;
+    if (builtIn.uRimIntensity) rimUniforms.uRimIntensity = builtIn.uRimIntensity;
+    else builtIn.uRimIntensity = rimUniforms.uRimIntensity;
+    mat.userData._bsRimBound = true;
+    return false;
+  }
+  if (isLite || (mat.userData && mat.userData._bsRimBound)) return false;
+  mat.userData = mat.userData || {};
+  mat.userData._bsRimBound = true;
   mat.customProgramCacheKey = () => 'bs-champ-rim-v1';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uRimColor = rimUniforms.uRimColor;
@@ -358,6 +370,7 @@ if (uRimIntensity > 0.001) {
 }`
       );
   };
+  return true;
 }
 
 /**
@@ -419,13 +432,12 @@ export class ChampView {
     this.own = [];
     this._lite = initLite;
     this._reducedMotion = initRM;
+    this._culled = false;
 
-    // Route all champions through the sculpted non-boxy ProcRig (3 PBR role materials).
+    // Route all champions through the sculpted non-boxy ProcRig.
     this.rig = new ProcRig(c.champ, archHint, pal, '', { lite: initLite, reducedMotion: initRM });
     this.model = this.rig.model;
-    for (let i = 0; i < this.rig.mats.length; i++) {
-      this.mats.push(this.rig.mats[i]);
-    }
+    this._collectRigMats();
     const bones = this.rig.bones;
 
     const CK = 0.8;
@@ -433,7 +445,7 @@ export class ChampView {
     this.model.position.set(0, 0, 0); // Ground-pinned at y = 0.
     this.root.add(this.model);
 
-    // Patch ALL 3 PBR role materials (matte, metal, accent) with Fresnel rim shader.
+    // Bind built-in ProcRig rim uniforms or patch standard PBR materials (skip MeshLambertMaterial / lite).
     this._rimUniforms = {
       uRimColor: { value: new THREE.Color(0xffffff) },
       uRimIntensity: { value: 0.0 },
@@ -442,7 +454,10 @@ export class ChampView {
     this.rimDur = 0;
     this.rimPeak = 0;
     for (let i = 0; i < this.mats.length; i++) {
-      patchChampRim(this.mats[i], this._rimUniforms);
+      patchChampRim(this.mats[i], this._rimUniforms, initLite);
+    }
+    if (initLite) {
+      this._setShadowCasting(false);
     }
 
     // Unified 6-socket API contract.
@@ -510,6 +525,7 @@ export class ChampView {
     );
     this.shadowDisc.position.y = 0.012;
     this.shadowDisc.renderOrder = 1;
+    this.shadowDisc.visible = !initLite;
     this.root.add(this.shadowDisc);
 
     this.ring = new THREE.Mesh(
@@ -599,8 +615,41 @@ export class ChampView {
     this.busy = dur;
   }
 
+  _collectRigMats() {
+    if (!this.rig) return;
+    const list = this.rig.mats;
+    if (Array.isArray(list)) {
+      for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (m && !this.mats.includes(m)) this.mats.push(m);
+      }
+    }
+    if (this.rig.stdMat && !this.mats.includes(this.rig.stdMat)) this.mats.push(this.rig.stdMat);
+    if (this.rig.liteMat && !this.mats.includes(this.rig.liteMat)) this.mats.push(this.rig.liteMat);
+    if (this.rig.mat && !this.mats.includes(this.rig.mat)) this.mats.push(this.rig.mat);
+  }
+
+  _setShadowCasting(enabled) {
+    const cast = !!enabled;
+    if (this.model) {
+      this.model.traverse((child) => {
+        if (child && child.isMesh) child.castShadow = cast;
+      });
+    }
+    for (let i = 0; i < this.own.length; i++) {
+      this.own[i].castShadow = cast;
+    }
+  }
+
+  setCulled(culled) {
+    const next = !!culled;
+    if (next === this._culled) return;
+    this._culled = next;
+    this.root.visible = !next;
+  }
+
   triggerCast(slot, kind = '', dur) {
-    if (!this.rig || this.dead) return;
+    if (!this.rig || this.dead || this._culled) return;
     const s = typeof slot === 'string' ? slot.toLowerCase() : '';
     const d = Number.isFinite(dur) ? Math.max(0.22, dur) : (s === 'r' ? 0.54 : 0.42);
     if (kind) {
@@ -625,8 +674,18 @@ export class ChampView {
     if (next === this._lite) return;
     this._lite = next;
     if (this.rig) this.rig.setLite(next);
-    for (let i = 0; i < this.own.length; i++) {
-      this.own[i].castShadow = !next;
+    this._collectRigMats();
+    if (!next) {
+      for (let i = 0; i < this.mats.length; i++) {
+        const m = this.mats[i];
+        if (patchChampRim(m, this._rimUniforms, false)) {
+          m.needsUpdate = true;
+        }
+      }
+    }
+    this._setShadowCasting(!next);
+    if (this.shadowDisc) {
+      this.shadowDisc.visible = !next && !this.dead;
     }
   }
 
@@ -690,7 +749,7 @@ export class ChampView {
 
   flash() {
     this.flashT = 0.14;
-    if (this.rig && !this.dead) {
+    if (this.rig && !this.dead && !this._culled) {
       this.rig.triggerFlinch(0.65);
     }
   }
@@ -727,13 +786,15 @@ export class ChampView {
   getSocketWorldPos(socketName, outVec3) {
     if (!outVec3) return false;
     const key = socketName || 'chest';
-    const node = this._resolveSocketNode(key);
-    if (node) {
-      node.updateWorldMatrix(true, false);
-      node.getWorldPosition(outVec3);
-      if (key === 'feet') outVec3.y = this.root.position.y + SOCKET_HEIGHT.feet;
-      if (Number.isFinite(outVec3.x) && Number.isFinite(outVec3.y) && Number.isFinite(outVec3.z)) {
-        return true;
+    if (!this._culled) {
+      const node = this._resolveSocketNode(key);
+      if (node) {
+        node.updateWorldMatrix(true, false);
+        node.getWorldPosition(outVec3);
+        if (key === 'feet') outVec3.y = this.root.position.y + SOCKET_HEIGHT.feet;
+        if (Number.isFinite(outVec3.x) && Number.isFinite(outVec3.y) && Number.isFinite(outVec3.z)) {
+          return true;
+        }
       }
     }
     const yaw = Number.isFinite(this.yaw) ? this.yaw : 0;
@@ -771,6 +832,7 @@ export class ChampView {
     if (Number.isFinite(tx) && Number.isFinite(ty)) {
       this.faceYaw = Math.atan2(tx - this.px, ty - this.py);
     }
+    if (this._culled) return;
     const wStyle = WEAPON_STYLE[this.champ] || (this.ranged ? 'channel' : 'chop');
     if (this.rig) {
       this.rig.triggerAttack(null, 0.34);
@@ -787,6 +849,7 @@ export class ChampView {
     const accentBase = this.rig ? this.rig._accentCol : null;
     for (let i = 0; i < this.mats.length; i++) {
       const m = this.mats[i];
+      if (!m || !m.emissive) continue;
       if (m.userData && m.userData.isAccentRole && accentBase) {
         if (this._hoverCol) {
           _tmpCol.copy(accentBase).lerp(_tmpCol2.setHex(this._hoverCol), 0.42);
@@ -837,6 +900,13 @@ export class ChampView {
     // Ground-pinned root at y = 0.
     this.root.position.set(c.x * S, 0, c.y * S);
     this.model.rotation.y = this.yaw;
+
+    // Off-screen culled fast path: keep position/yaw/sockets accurate and skip rig animation math.
+    if (this._culled) {
+      this.seq = c.action_seq || 0;
+      if (Number.isFinite(c.hp)) this._lastHp = c.hp;
+      return;
+    }
 
     // Death / Respawn transitions.
     if (c.dead && !this.dead) {
@@ -895,7 +965,7 @@ export class ChampView {
     }
 
     this.ring.visible = !c.dead;
-    this.shadowDisc.visible = !c.dead;
+    this.shadowDisc.visible = !c.dead && !this._lite;
 
     const tags = c.buffs || '';
     const src = typeof window !== 'undefined' && window.__three ? window.__three.source : null;
@@ -1031,7 +1101,8 @@ export class ChampView {
       } else {
         const k = Math.max(0, this.flashT / 0.14) * 0.9;
         for (let i = 0; i < this.mats.length; i++) {
-          this.mats[i].emissive.setRGB(k, k * 0.8, k * 0.7);
+          const m = this.mats[i];
+          if (m && m.emissive) m.emissive.setRGB(k, k * 0.8, k * 0.7);
         }
       }
     }

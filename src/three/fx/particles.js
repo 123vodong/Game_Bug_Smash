@@ -8,11 +8,15 @@ import { DEPTH_FADE_GLSL, makeDepthUniforms } from './vfx-kit/VfxShaders.js';
 export function createParticles(THREE, scene, N = 2500, opts = {}) {
   const P = { pos: new Float32Array(N * 3), col: new Float32Array(N * 4), size: new Float32Array(N), vel: new Float32Array(N * 3), life: new Float32Array(N), max: new Float32Array(N), grav: new Float32Array(N), drag: new Float32Array(N), s0: new Float32Array(N) };
   let pn = 0;
+  let maxActive = N;
+  let spawnScale = 1.0;
+  let dirty = false;
   const g = new THREE.BufferGeometry();
   const aPos = new THREE.BufferAttribute(P.pos, 3).setUsage(THREE.DynamicDrawUsage);
   const aCol = new THREE.BufferAttribute(P.col, 4).setUsage(THREE.DynamicDrawUsage);
   const aSize = new THREE.BufferAttribute(P.size, 1).setUsage(THREE.DynamicDrawUsage);
   g.setAttribute('position', aPos); g.setAttribute('color', aCol); g.setAttribute('size', aSize);
+  g.setDrawRange(0, 0);
   const depthUniforms = makeDepthUniforms(opts.depthShared || null);
   const mat = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
@@ -38,22 +42,54 @@ export function createParticles(THREE, scene, N = 2500, opts = {}) {
         gl_FragColor = vec4(vC.rgb * alpha, alpha);
       }`,
   });
-  const points = new THREE.Points(g, mat); points.frustumCulled = false; points.renderOrder = 10; scene.add(points);
+  const points = new THREE.Points(g, mat); points.frustumCulled = false; points.renderOrder = 10; points.visible = false; scene.add(points);
   const tmpC = new THREE.Color();
   let rngFn = typeof opts.rng === 'function' ? opts.rng : createSeededRng(1337);
   const rnd = (a = 1, b) => (b === undefined ? rngFn() * a : a + rngFn() * (b - a));
   function setRng(fn) { if (typeof fn === 'function') rngFn = fn; }
 
+  function setQuality(settings) {
+    if (!settings || typeof settings !== 'object') return;
+    const isLow = !!(settings.lite || settings.lodMode === 'low');
+    spawnScale = isLow ? 0.35 : (settings.lodMode === 'med' ? 0.65 : 1.0);
+    if (Number.isFinite(settings.particles)) {
+      maxActive = Math.max(0, Math.min(N, settings.particles | 0));
+    } else {
+      maxActive = isLow ? Math.min(N, 400) : (settings.lodMode === 'med' ? Math.min(N, 1200) : N);
+    }
+    if (pn > maxActive) {
+      pn = maxActive;
+      g.setDrawRange(0, pn);
+      if (pn === 0) {
+        points.visible = false;
+        dirty = false;
+      } else {
+        aPos.needsUpdate = aCol.needsUpdate = aSize.needsUpdate = true;
+        dirty = true;
+      }
+    }
+  }
+
   function puff(x, y, z, vx, vy, vz, life, size, color, alpha = 1, grav = 0, drag = 0.5) {
-    if (pn >= N) return; const i = pn++;
+    if (pn >= maxActive) return; const i = pn++;
     P.pos[i * 3] = x; P.pos[i * 3 + 1] = y; P.pos[i * 3 + 2] = z; P.vel[i * 3] = vx; P.vel[i * 3 + 1] = vy; P.vel[i * 3 + 2] = vz;
     P.life[i] = P.max[i] = life; P.size[i] = P.s0[i] = size; P.grav[i] = grav; P.drag[i] = drag;
     const c = tmpC.set(color); P.col[i * 4] = c.r * 1.6; P.col[i * 4 + 1] = c.g * 1.6; P.col[i * 4 + 2] = c.b * 1.6; P.col[i * 4 + 3] = alpha;
+    points.visible = true;
+    dirty = true;
   }
   function burst(x, y, z, color, n = 24, speed = 3, size = 0.12, life = 0.6, up = 1.5) {
-    for (let i = 0; i < n; i++) { const a = rnd(6.283), s = rnd(0.3, 1) * speed; puff(x, y, z, Math.cos(a) * s, rnd(0.2, 1) * up + 0.5, Math.sin(a) * s, rnd(0.6, 1) * life, rnd(0.6, 1.2) * size, color, 1, -4, 1.2); }
+    const count = n <= 1 ? n : Math.max(1, Math.round(n * spawnScale));
+    for (let i = 0; i < count; i++) { const a = rnd(6.283), s = rnd(0.3, 1) * speed; puff(x, y, z, Math.cos(a) * s, rnd(0.2, 1) * up + 0.5, Math.sin(a) * s, rnd(0.6, 1) * life, rnd(0.6, 1.2) * size, color, 1, -4, 1.2); }
   }
   function step(dt) {
+    if (pn === 0) {
+      if (!dirty) return;
+      g.setDrawRange(0, 0);
+      points.visible = false;
+      dirty = false;
+      return;
+    }
     for (let i = 0; i < pn;) {
       P.life[i] -= dt;
       if (P.life[i] <= 0) {
@@ -71,12 +107,19 @@ export function createParticles(THREE, scene, N = 2500, opts = {}) {
       i++;
     }
     g.setDrawRange(0, pn);
-    aPos.needsUpdate = aCol.needsUpdate = aSize.needsUpdate = true;
+    if (pn === 0) {
+      points.visible = false;
+      dirty = false;
+    } else {
+      points.visible = true;
+      aPos.needsUpdate = aCol.needsUpdate = aSize.needsUpdate = true;
+      dirty = true;
+    }
   }
   return {
-    puff, burst, step, rnd, setRng,
+    puff, burst, step, rnd, setRng, setQuality,
     get count() { return pn; },
     setViewport(hPx, fovDeg) { mat.uniforms.uScale.value = (hPx * 0.5) / Math.tan(THREE.MathUtils.degToRad(fovDeg) / 2); },
-    dispose() { scene.remove(points); g.dispose(); mat.dispose(); pn = 0; },
+    dispose() { scene.remove(points); g.dispose(); mat.dispose(); pn = 0; dirty = false; },
   };
 }

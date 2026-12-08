@@ -6,10 +6,18 @@
 // Author: Duke Nguyen <duc.nguyen@onethesis.com>
 import { TEAM_INFO } from '../../../shared/moba/rules.js';
 import { LANES, LANE_WIDTH, RIVER, RIVER_PATH, CAMPS, EPIC_SPOTS, BASE_RADIUS } from '../../../shared/moba/map.js';
+import { IS_MOBILE } from '../core/Quality.js';
 
 const hex = (n) => '#' + ((n >>> 0) & 0xffffff).toString(16).padStart(6, '0');
 const teamCol = (t) => (t === 'blue' ? '#39c2ff' : t === 'red' ? '#ff5e5e' : (TEAM_INFO[t] ? hex(TEAM_INFO[t].color) : '#e6b33c'));
 const MOVE_MIN_MS = 120;
+
+function resolveLowFx(settings) {
+  if (typeof settings === 'string') return settings === 'low' || IS_MOBILE;
+  if (!settings) return IS_MOBILE;
+  if (typeof settings.lowFx === 'boolean') return settings.lowFx;
+  return !!(settings.lite || settings.lodMode === 'low' || settings.level === 'low' || IS_MOBILE);
+}
 
 const CHAMP_MONOGRAMS = {
   pixel: 'PI', stack: 'ST', ops: 'OP', tester: 'TE', zero: 'ZE', model: 'MD',
@@ -40,8 +48,13 @@ export function createMinimap({ source, project, parent, hooks = null }) {
   const world = source.world || {};
   const WW = world.w || 6000, WH = world.h || 6000;
   let size = 0, dpr = 1, k = 1, aim = null, lastSend = 0, drag = false;
+  let lowFx = IS_MOBILE, lastDraw = 0, needLayout = true;
   const gpings = [];
   const ripples = [];
+  const markLayout = () => { needLayout = true; };
+  addEventListener('resize', markLayout);
+  const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(markLayout) : null;
+  if (ro) ro.observe(root);
 
   function addGping(m) {
     if (!m || ![m.x0, m.y0, m.x1, m.y1].every(Number.isFinite)) return;
@@ -73,8 +86,10 @@ export function createMinimap({ source, project, parent, hooks = null }) {
   }) : null;
 
   function layout() {
+    if (!needLayout && size > 0) return;
+    needLayout = false;
     const s = Math.round(root.clientWidth) || 160;
-    const ndpr = Math.min(2, window.devicePixelRatio || 1);
+    const ndpr = lowFx ? 1 : Math.min(2, window.devicePixelRatio || 1);
     if (s === size && ndpr === dpr) return;
     size = s;
     dpr = ndpr;
@@ -406,6 +421,10 @@ export function createMinimap({ source, project, parent, hooks = null }) {
   }
 
   function draw(st, myId, mePos, view) {
+    const now = performance.now();
+    const minGap = lowFx ? 160 : 100;
+    if (lastDraw && now - lastDraw < minGap) return;
+    lastDraw = now;
     layout();
     const g = dyn.getContext('2d');
     g.save();
@@ -413,7 +432,6 @@ export function createMinimap({ source, project, parent, hooks = null }) {
     g.clearRect(0, 0, size, size);
     if (!st) { g.restore(); return; }
 
-    const now = performance.now();
     const srvNow = source.srvNow ? source.srvNow() : Date.now();
     const myChamp = st.champions && st.champions.get ? st.champions.get(myId) : null;
     const myTeam = myChamp ? myChamp.team : 'blue';
@@ -616,9 +634,19 @@ export function createMinimap({ source, project, parent, hooks = null }) {
     draw,
     addGping,
     setAim(p) { aim = p ? { x: p.x, y: p.y } : null; },
+    setQuality(settings) {
+      const next = resolveLowFx(settings);
+      if (next === lowFx) return;
+      lowFx = next;
+      needLayout = true;
+      lastDraw = 0;
+      if (size > 0) layout();
+    },
     dispose() {
       if (typeof offFx === 'function') offFx();
       if (typeof offPing === 'function') offPing();
+      removeEventListener('resize', markLayout);
+      if (ro) ro.disconnect();
       gpings.length = 0;
       ripples.length = 0;
       dyn.removeEventListener('pointerdown', down);

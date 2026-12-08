@@ -642,42 +642,55 @@ function make5v5Walls(world, aniso, lite) {
   if (metalPacked) (lite ? bodyGeos : metalGeos).push(metalPacked);
 
   const bake = (list, mat, castShadow, receiveShadow, name) => {
-    if (!list.length) return;
+    if (!list.length) return null;
     const merged = mergeGeometries(list, false);
     for (const g of list) g.dispose();
-    if (!merged) return;
+    if (!merged) return null;
     const m = new THREE.Mesh(merged, mat);
     m.name = name;
     m.castShadow = castShadow;
     m.receiveShadow = receiveShadow;
+    m.matrixAutoUpdate = false;
+    m.updateMatrix();
     group.add(m);
+    return m;
   };
 
   // Draw Call 1: Stepped architectural concrete/slate wall chassis & plinths
-  const bodyMat = lite
-    ? new THREE.MeshLambertMaterial({ map: diffTex, vertexColors: true })
-    : new THREE.MeshStandardMaterial({
-      map: diffTex,
-      normalMap: normTex,
-      normalScale: new THREE.Vector2(0.42, 0.42),
-      vertexColors: true,
-      roughness: 0.72,
-      metalness: 0.14,
-    });
-  bake(bodyGeos, bodyMat, true, true, 'wall-body');
+  const bodyStdOpts = {
+    map: diffTex,
+    vertexColors: true,
+    roughness: 0.72,
+    metalness: 0.14,
+  };
+  if (normTex) {
+    bodyStdOpts.normalMap = normTex;
+    bodyStdOpts.normalScale = new THREE.Vector2(0.42, 0.42);
+  }
+  const bodyStdMat = new THREE.MeshStandardMaterial(bodyStdOpts);
+  const bodyLiteMat = new THREE.MeshLambertMaterial({ map: diffTex, vertexColors: true });
+  const bodyMesh = bake(bodyGeos, lite ? bodyLiteMat : bodyStdMat, !lite, !lite, 'wall-body');
+  if (bodyMesh) bodyMesh.userData._altMat = lite ? bodyStdMat : bodyLiteMat;
+  else { bodyStdMat.dispose(); bodyLiteMat.dispose(); }
 
   // Draw Call 2 (desktop): Brushed metallic top coping strips, stanchions & bollards
+  let metalMesh = null;
+  let metalStdMat = null;
+  let metalLiteMat = null;
   if (!lite && metalGeos.length) {
-    const metalMat = new THREE.MeshStandardMaterial({
+    metalStdMat = new THREE.MeshStandardMaterial({
       map: diffTex,
       vertexColors: true,
       roughness: 0.36,
       metalness: 0.72,
     });
-    bake(metalGeos, metalMat, true, true, 'wall-metal');
+    metalLiteMat = new THREE.MeshLambertMaterial({ map: diffTex, vertexColors: true });
+    metalMesh = bake(metalGeos, metalStdMat, true, true, 'wall-metal');
+    if (metalMesh) metalMesh.userData._altMat = metalLiteMat;
   }
 
   // Draw Call 3: Grounded floor AO contact skirts
+  let aoMesh = null;
   const aoGeo = packBuffers(aoArrs.pos, aoArrs.norm, aoArrs.uv, null);
   if (aoGeo) {
     const aoMat = new THREE.MeshBasicMaterial({
@@ -689,25 +702,56 @@ function make5v5Walls(world, aniso, lite) {
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
-    const aoMesh = new THREE.Mesh(aoGeo, aoMat);
+    aoMesh = new THREE.Mesh(aoGeo, aoMat);
     aoMesh.name = 'wall-ao-skirt';
     aoMesh.castShadow = false;
     aoMesh.receiveShadow = false;
+    aoMesh.matrixAutoUpdate = false;
+    aoMesh.updateMatrix();
     group.add(aoMesh);
   } else {
     aoAlphaTex.dispose();
   }
 
   // Draw Call 4: Recessed sub-threshold server-status LED trim strips (luminance < 0.80 -> zero bloom)
+  let ledMesh = null;
   if (ledGeos.length) {
     const ledMat = new THREE.MeshBasicMaterial({
       vertexColors: true,
       toneMapped: true,
     });
-    bake(ledGeos, ledMat, false, false, 'wall-trim-led');
+    ledMesh = bake(ledGeos, ledMat, false, false, 'wall-trim-led');
   }
 
-  return { group, setDoor() {}, update() {} };
+  let curHasShadow = !lite;
+  const setLite = (lt) => {
+    const isLite = !!lt;
+    const sh = !isLite && curHasShadow;
+    if (bodyMesh) {
+      bodyMesh.material = isLite ? bodyLiteMat : bodyStdMat;
+      bodyMesh.userData._altMat = isLite ? bodyStdMat : bodyLiteMat;
+      bodyMesh.castShadow = sh;
+      bodyMesh.receiveShadow = sh;
+    }
+    if (metalMesh) {
+      metalMesh.material = isLite ? metalLiteMat : metalStdMat;
+      metalMesh.userData._altMat = isLite ? metalStdMat : metalLiteMat;
+      metalMesh.castShadow = sh;
+      metalMesh.receiveShadow = sh;
+    }
+    if (aoMesh) aoMesh.visible = !isLite;
+    if (ledMesh) ledMesh.visible = !isLite;
+  };
+  const setQuality = (s) => {
+    const isLite = !!(s && s.lite);
+    curHasShadow = !isLite && (!s || s.shadow !== 'off');
+    setLite(isLite);
+  };
+  setLite(lite);
+  group.userData.setLite = setLite;
+  group.userData.setQuality = setQuality;
+
+  return { group, setDoor() {}, update() {}, setLite, setQuality };
 }
 
 export function makeWalls(world, aniso = 8, lite = false) {
@@ -768,52 +812,80 @@ export function makeWalls(world, aniso = 8, lite = false) {
   const metalPacked = packBuffers(metalArrs.pos, metalArrs.norm, metalArrs.uv, metalArrs.col);
   if (metalPacked) (lite ? solid : metal).push(metalPacked);
 
-  const mk = (list, mat, shadow, name) => {
-    if (!list.length) return;
+  const mk = (list, mat, castShadow, receiveShadow, name) => {
+    if (!list.length) return null;
     const merged = mergeGeometries(list, false);
     for (const g of list) g.dispose();
-    if (!merged) return;
+    if (!merged) return null;
     const m = new THREE.Mesh(merged, mat);
     m.name = name;
-    m.castShadow = shadow;
-    m.receiveShadow = true;
+    m.castShadow = castShadow;
+    m.receiveShadow = receiveShadow;
+    m.matrixAutoUpdate = false;
+    m.updateMatrix();
     group.add(m);
+    return m;
   };
 
-  mk(solid, lite
-    ? new THREE.MeshLambertMaterial({ map: diffTex, vertexColors: true })
-    : new THREE.MeshStandardMaterial({
-      map: diffTex,
-      normalMap: normTex,
-      normalScale: new THREE.Vector2(0.4, 0.4),
-      vertexColors: true,
-      roughness: 0.72,
-      metalness: 0.14,
-    }), true, 'story-wall-body');
+  const solidStdOpts = {
+    map: diffTex,
+    vertexColors: true,
+    roughness: 0.72,
+    metalness: 0.14,
+  };
+  if (normTex) {
+    solidStdOpts.normalMap = normTex;
+    solidStdOpts.normalScale = new THREE.Vector2(0.4, 0.4);
+  }
+  const solidStdMat = new THREE.MeshStandardMaterial(solidStdOpts);
+  const solidLiteMat = new THREE.MeshLambertMaterial({ map: diffTex, vertexColors: true });
+  const solidMesh = mk(solid, lite ? solidLiteMat : solidStdMat, !lite, !lite, 'story-wall-body');
+  if (solidMesh) solidMesh.userData._altMat = lite ? solidStdMat : solidLiteMat;
+  else { solidStdMat.dispose(); solidLiteMat.dispose(); }
 
+  let metalMesh = null;
+  let metalStdMat = null;
+  let metalLiteMat = null;
   if (!lite && metal.length) {
-    mk(metal, new THREE.MeshStandardMaterial({
+    metalStdMat = new THREE.MeshStandardMaterial({
       map: diffTex,
       vertexColors: true,
       roughness: 0.36,
       metalness: 0.72,
-    }), true, 'story-wall-metal');
+    });
+    metalLiteMat = new THREE.MeshLambertMaterial({ map: diffTex, vertexColors: true });
+    metalMesh = mk(metal, metalStdMat, true, true, 'story-wall-metal');
+    if (metalMesh) metalMesh.userData._altMat = metalLiteMat;
   }
 
-  mk(glass, new (lite ? THREE.MeshLambertMaterial : THREE.MeshStandardMaterial)({
-    vertexColors: true,
-    transparent: true,
-    opacity: 0.34,
-    roughness: 0.18,
-    metalness: 0.12,
-    depthWrite: false,
-  }), false, 'story-wall-glass');
+  let glassMesh = null;
+  let glassStdMat = null;
+  let glassLiteMat = null;
+  if (glass.length) {
+    glassStdMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.34,
+      roughness: 0.18,
+      metalness: 0.12,
+      depthWrite: false,
+    });
+    glassLiteMat = new THREE.MeshLambertMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+    });
+    glassMesh = mk(glass, lite ? glassLiteMat : glassStdMat, false, !lite, 'story-wall-glass');
+    if (glassMesh) glassMesh.userData._altMat = lite ? glassStdMat : glassLiteMat;
+  }
 
-  mk(trim, new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: true }), false, 'story-wall-trim');
+  const trimMesh = mk(trim, new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: true }), false, false, 'story-wall-trim');
 
+  let aoMesh = null;
   const aoGeo = packBuffers(aoArrs.pos, aoArrs.norm, aoArrs.uv, null);
   if (aoGeo) {
-    const aoMesh = new THREE.Mesh(aoGeo, new THREE.MeshBasicMaterial({
+    aoMesh = new THREE.Mesh(aoGeo, new THREE.MeshBasicMaterial({
       color: 0x070a0f,
       alphaMap: aoAlphaTex,
       transparent: true,
@@ -823,6 +895,10 @@ export function makeWalls(world, aniso = 8, lite = false) {
       polygonOffsetUnits: -1,
     }));
     aoMesh.name = 'story-wall-ao';
+    aoMesh.castShadow = false;
+    aoMesh.receiveShadow = false;
+    aoMesh.matrixAutoUpdate = false;
+    aoMesh.updateMatrix();
     group.add(aoMesh);
   } else {
     aoAlphaTex.dispose();
@@ -833,15 +909,13 @@ export function makeWalls(world, aniso = 8, lite = false) {
   const KEY_COL = { blue: 0x39c2ff, red: 0xff5e5e, gold: 0xffd23f };
   const recs = new Map(), list = [];
   let slabs = null, lamps = null;
+  let slabStdMat = null, slabLiteMat = null;
   if (dl.length) {
     const slabGeo = new THREE.BoxGeometry(1, 1, 1).translate(0.5, 0.5, 0);
-    slabs = new THREE.InstancedMesh(
-      slabGeo,
-      lite
-        ? new THREE.MeshLambertMaterial({ color: 0xffffff })
-        : new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.38, metalness: 0.52 }),
-      dl.length,
-    );
+    slabStdMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.38, metalness: 0.52 });
+    slabLiteMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    slabs = new THREE.InstancedMesh(slabGeo, lite ? slabLiteMat : slabStdMat, dl.length);
+    slabs.userData._altMat = lite ? slabStdMat : slabLiteMat;
     lamps = new THREE.InstancedMesh(
       new THREE.BoxGeometry(0.22, 0.10, 0.22),
       new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: true }),
@@ -849,8 +923,8 @@ export function makeWalls(world, aniso = 8, lite = false) {
     );
     slabs.name = 'story-door-slabs';
     lamps.name = 'story-door-lamps';
-    slabs.castShadow = true;
-    slabs.receiveShadow = true;
+    slabs.castShadow = !lite;
+    slabs.receiveShadow = !lite;
     slabs.frustumCulled = lamps.frustumCulled = false;
     group.add(slabs, lamps);
 
@@ -887,8 +961,50 @@ export function makeWalls(world, aniso = 8, lite = false) {
   };
   list.forEach(writeDoor);
 
+  let curHasShadow = !lite;
+  const setLite = (lt) => {
+    const isLite = !!lt;
+    const sh = !isLite && curHasShadow;
+    if (solidMesh) {
+      solidMesh.material = isLite ? solidLiteMat : solidStdMat;
+      solidMesh.userData._altMat = isLite ? solidStdMat : solidLiteMat;
+      solidMesh.castShadow = sh;
+      solidMesh.receiveShadow = sh;
+    }
+    if (metalMesh) {
+      metalMesh.material = isLite ? metalLiteMat : metalStdMat;
+      metalMesh.userData._altMat = isLite ? metalStdMat : metalLiteMat;
+      metalMesh.castShadow = sh;
+      metalMesh.receiveShadow = sh;
+    }
+    if (glassMesh) {
+      glassMesh.material = isLite ? glassLiteMat : glassStdMat;
+      glassMesh.userData._altMat = isLite ? glassStdMat : glassLiteMat;
+      glassMesh.castShadow = false;
+      glassMesh.receiveShadow = sh;
+    }
+    if (trimMesh) trimMesh.visible = !isLite;
+    if (aoMesh) aoMesh.visible = !isLite;
+    if (slabs) {
+      slabs.material = isLite ? slabLiteMat : slabStdMat;
+      slabs.userData._altMat = isLite ? slabStdMat : slabLiteMat;
+      slabs.castShadow = sh;
+      slabs.receiveShadow = sh;
+    }
+  };
+  const setQuality = (s) => {
+    const isLite = !!(s && s.lite);
+    curHasShadow = !isLite && (!s || s.shadow !== 'off');
+    setLite(isLite);
+  };
+  setLite(lite);
+  group.userData.setLite = setLite;
+  group.userData.setQuality = setQuality;
+
   return {
     group,
+    setLite,
+    setQuality,
     setDoor(id, state) {
       const r = recs.get(id);
       if (r) {

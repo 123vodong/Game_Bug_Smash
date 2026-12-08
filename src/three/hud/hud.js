@@ -21,6 +21,14 @@ import { createScoreboard } from './scoreboard.js';
 import { createAugments } from './augments.js';
 import { createEndScreen } from './endscreen.js';
 import { createNameplates } from './nameplates.js';
+import { IS_MOBILE } from '../core/Quality.js';
+
+function resolveLowFx(settings) {
+  if (typeof settings === 'string') return settings === 'low' || IS_MOBILE;
+  if (!settings) return IS_MOBILE;
+  if (typeof settings.lowFx === 'boolean') return settings.lowFx;
+  return !!(settings.lite || settings.lodMode === 'low' || settings.level === 'low' || IS_MOBILE);
+}
 
 const SLOTS = ['q', 'w', 'e', 'r'];
 const SPELL_SLOTS = ['d', 'f'];
@@ -170,6 +178,14 @@ export function createHud({ source, project, mode, opts = {} }) {
 
   const nameplates = createNameplates({ source, project, root });
   const rootEl = root;
+  let lowFx = false, hpBarW = 0;
+  function setQuality(settings) {
+    lowFx = resolveLowFx(settings);
+    root.classList.toggle('bsh-low-fx', lowFx);
+    nameplates.setQuality(settings);
+    mm.setQuality(settings);
+  }
+  setQuality(opts.quality || (opts.getQuality ? opts.getQuality() : null));
   const SCALE_KEY = 'bugsmash.hud.scale';
   // Start at the smallest supported HUD size. The minimap has its own fixed
   // medium-size CSS token and deliberately does not use this scale.
@@ -186,6 +202,7 @@ export function createHud({ source, project, mode, opts = {} }) {
     const base = compact ? Math.max(0.6, Math.min(1, w / 900, h / 460)) : Math.max(0.72, Math.min(1.3, w / 1280, h / 720));
     const hs = Math.max(0.5, Math.min(1.6, base * userScale));
     rootEl.style.setProperty('--hs', hs.toFixed(3));
+    hpBarW = 0;
   };
 
   const scaleBox = el(panel, 'div', 'bsh-scale');
@@ -366,7 +383,7 @@ export function createHud({ source, project, mode, opts = {} }) {
   const offs = [onLangChange(() => { lobbySig = ''; tooltip.hide(); })];
   const sub = (type, fn) => { const o = source.on(type, (m) => { if (disposed) return; fn(m); }); if (typeof o === 'function') offs.push(o); };
   sub('gold', (m) => {
-    if (!m || !Number.isFinite(m.n) || !Number.isFinite(m.x) || !Number.isFinite(m.y)) return;
+    if (lowFx || !m || !Number.isFinite(m.n) || !Number.isFinite(m.x) || !Number.isFinite(m.y)) return;
     const p = project ? project(m.x, m.y) : null; if (!p || !p.visible) return;
     const d = goldPool[goldI++ % goldPool.length];
     d.textContent = `+${Math.round(m.n)}g`;
@@ -376,6 +393,7 @@ export function createHud({ source, project, mode, opts = {} }) {
 
   // ---- per-update state ----
   let slowAt = 0, mmAt = 0, endClock = null, hpLag = 1, activeCdTotal = 60000, prevActiveReadyAt = 0;
+  let prevBlueKills = -1, prevRedKills = -1, prevGoldVal = -1, prevKdaSig = '';
   let kitBuffs = null, kitTags = {}, kitSince = {}, ccBuffs = null, ccList = [], ccSince = {}, ccIcons = [], kitNodes = [];
   const ccFx = {};
   sub('fx', (m) => {
@@ -525,6 +543,7 @@ export function createHud({ source, project, mode, opts = {} }) {
   }
 
   function triggerReadyFlash(box) {
+    if (lowFx) return;
     box.classList.remove('bsh-ready-flash');
     void box.offsetWidth;
     box.classList.add('bsh-ready-flash');
@@ -569,11 +588,12 @@ export function createHud({ source, project, mode, opts = {} }) {
       else setHtml(sl.lock, '');
 
       setHidden(sl.nm, !noMana);
-      sl.box.classList.toggle('oom', noMana);
-      sl.ic.style.opacity = locked || unlearned ? '0.28' : '1';
+      if (sl._oom !== noMana) { sl._oom = noMana; sl.box.classList.toggle('oom', noMana); }
+      setStyle(sl.ic, 'opacity', locked || unlearned ? '0.28' : '1');
       const dimSolid = locked || unlearned || !!me.dead;
       setHidden(sl.dim, !(dimSolid || left > 0));
-      sl.dim.classList.toggle('solid', dimSolid && !(left > 0));
+      const isSolid = dimSolid && !(left > 0);
+      if (sl._solid !== isSolid) { sl._solid = isSolid; sl.dim.classList.toggle('solid', isSolid); }
       setStyle(sl.dim, '--f', String(left > 0 ? Math.round(Math.min(1, left / sl.cdTotal) * 100) : 0));
       setText(sl.cd, left > 0 && !locked && !unlearned ? (left >= 1000 ? String(Math.ceil(left / 1000)) : (left / 1000).toFixed(1)) : '');
 
@@ -608,7 +628,8 @@ export function createHud({ source, project, mode, opts = {} }) {
 
       const dimSolid = !!me.dead || !sp;
       setHidden(sl.dim, !(dimSolid || left > 0));
-      sl.dim.classList.toggle('solid', dimSolid && !(left > 0));
+      const isSolid = dimSolid && !(left > 0);
+      if (sl._solid !== isSolid) { sl._solid = isSolid; sl.dim.classList.toggle('solid', isSolid); }
       setStyle(sl.dim, '--f', String(left > 0 ? Math.round(Math.min(1, left / sl.cdTotal) * 100) : 0));
       setText(sl.cd, left > 0 ? (left >= 1000 ? String(Math.ceil(left / 1000)) : (left / 1000).toFixed(1)) : '');
     }
@@ -632,7 +653,7 @@ export function createHud({ source, project, mode, opts = {} }) {
     if (sh > 0) {
       const shFrac = Math.min(1, sh / maxHp);
       const ovf = p + shFrac > 1;
-      shFill.classList.toggle('ovf', ovf);
+      if (shFill._ovf !== ovf) { shFill._ovf = ovf; shFill.classList.toggle('ovf', ovf); }
       if (ovf) {
         setStyle(shFill, 'left', 'auto');
         setStyle(shFill, 'right', '0px');
@@ -643,17 +664,22 @@ export function createHud({ source, project, mode, opts = {} }) {
         setStyle(shFill, 'width', `${(shFrac * 100).toFixed(2)}%`);
       }
     } else {
+      if (shFill._ovf) { shFill._ovf = false; shFill.classList.remove('ovf'); }
       setStyle(shFill, 'width', '0%');
     }
     setText(hpTxt, `${Math.round(hp)} / ${Math.round(maxHp)}${sh > 0 ? ` (+${Math.round(sh)})` : ''}`);
 
-    const bw = hpBar.clientWidth || 420;
-    const minorUnit = maxHp > 3500 ? 500 : maxHp > 1600 ? 250 : 100;
-    const majorUnit = maxHp > 3500 ? 1000 : 500;
-    const tk = Math.max(4, (bw * minorUnit) / maxHp);
-    const tkMaj = Math.max(tk * 2, (bw * majorUnit) / maxHp);
-    setStyle(hpTicks, '--tk', `${tk.toFixed(2)}px`);
-    setStyle(hpTicks, '--tk-maj', `${tkMaj.toFixed(2)}px`);
+    const bw = hpBarW || (hpBarW = hpBar.clientWidth) || 420;
+    if (hpTicks._tw !== bw || hpTicks._tm !== maxHp) {
+      hpTicks._tw = bw;
+      hpTicks._tm = maxHp;
+      const minorUnit = maxHp > 3500 ? 500 : maxHp > 1600 ? 250 : 100;
+      const majorUnit = maxHp > 3500 ? 1000 : 500;
+      const tk = Math.max(4, (bw * minorUnit) / maxHp);
+      const tkMaj = Math.max(tk * 2, (bw * majorUnit) / maxHp);
+      setStyle(hpTicks, '--tk', `${tk.toFixed(2)}px`);
+      setStyle(hpTicks, '--tk-maj', `${tkMaj.toFixed(2)}px`);
+    }
 
     const maxMp = Math.max(1, me.maxMana || 1), mp = Math.max(0, me.mana || 0);
     setStyle(mpFill, 'width', `${(Math.min(1, mp / maxMp) * 100).toFixed(2)}%`);
@@ -691,17 +717,27 @@ export function createHud({ source, project, mode, opts = {} }) {
         setStyle(d._dim, '--f', String(Math.round(Math.min(1, actLeft / Math.max(tot, activeCdTotal)) * 100)));
         setText(d._cd, actLeft >= 1000 ? String(Math.ceil(actLeft / 1000)) : (actLeft / 1000).toFixed(1));
       }
-      d.classList.toggle('active-ready', !!(it && it.active && actLeft <= 0 && !me.dead));
+      const actReady = !!(it && it.active && actLeft <= 0 && !me.dead);
+      if (d._actReady !== actReady) { d._actReady = actReady; d.classList.toggle('active-ready', actReady); }
     });
 
-    setHtml(goldEl, `${statIconHtml('gold', 16, '#f0d58a')}<span class="bsh-mono">${me.gold | 0}</span>`);
-    goldEl.classList.toggle('shop', !!ctx.canShop);
-    setHtml(
-      kdaEl,
-      `${statIconHtml('kda', 13, '#8ea3b0')}<span class="bsh-mono">${me.kills | 0}/${me.deaths | 0}/${me.assists | 0}</span>`
-      + `<span class="kda-gap"></span>`
-      + `${statIconHtml('cs', 13, '#f0d58a')}<span class="bsh-mono">${me.cs | 0}</span>`,
-    );
+    const gVal = me.gold | 0;
+    if (prevGoldVal !== gVal) {
+      prevGoldVal = gVal;
+      setHtml(goldEl, `${statIconHtml('gold', 16, '#f0d58a')}<span class="bsh-mono">${gVal}</span>`);
+    }
+    const canShopOn = !!ctx.canShop;
+    if (goldEl._shop !== canShopOn) { goldEl._shop = canShopOn; goldEl.classList.toggle('shop', canShopOn); }
+    const kdaSig = `${me.kills | 0}/${me.deaths | 0}/${me.assists | 0}|${me.cs | 0}`;
+    if (prevKdaSig !== kdaSig) {
+      prevKdaSig = kdaSig;
+      setHtml(
+        kdaEl,
+        `${statIconHtml('kda', 13, '#8ea3b0')}<span class="bsh-mono">${me.kills | 0}/${me.deaths | 0}/${me.assists | 0}</span>`
+        + `<span class="kda-gap"></span>`
+        + `${statIconHtml('cs', 13, '#f0d58a')}<span class="bsh-mono">${me.cs | 0}</span>`,
+      );
+    }
 
     setText(statCells.ad, String(me.ad | 0));
     setText(statCells.ap, String(me.ap | 0));
@@ -755,8 +791,15 @@ export function createHud({ source, project, mode, opts = {} }) {
     const myTeam = me && me.team;
     meRef = me;
 
-    setHtml(kb, `${teamIconHtml('blue', 16)}<span class="bsh-mono">${st.blueKills | 0}</span>`);
-    setHtml(kr, `<span class="bsh-mono">${st.redKills | 0}</span>${teamIconHtml('red', 16)}`);
+    const bKills = st.blueKills | 0, rKills = st.redKills | 0;
+    if (prevBlueKills !== bKills) {
+      prevBlueKills = bKills;
+      setHtml(kb, `${teamIconHtml('blue', 16)}<span class="bsh-mono">${bKills}</span>`);
+    }
+    if (prevRedKills !== rKills) {
+      prevRedKills = rKills;
+      setHtml(kr, `<span class="bsh-mono">${rKills}</span>${teamIconHtml('red', 16)}`);
+    }
     const tMs = phase === 'playing' && st.startedAt ? srvNow - st.startedAt : (phase === 'ended' && st.startedAt ? (endClock == null ? (endClock = srvNow - st.startedAt) : endClock) : 0);
     setText(clockEl, fmtTime(tMs));
 
@@ -787,7 +830,7 @@ export function createHud({ source, project, mode, opts = {} }) {
       if (buffs.length) setStyle(buffEl, 'color', TEAM_INFO[buffs[0].team].css);
     }
 
-    if (now >= mmAt) { mmAt = now + 120; mm.draw(st, myId, ctx.mePos || null, ctx.view || null); }
+    if (now >= mmAt) { mmAt = now + (lowFx ? 160 : 100); mm.draw(st, myId, ctx.mePos || null, ctx.view || null); }
     const selId = ctx.selectedId || (me && me.targetId) || null;
     target.update(st, selId, myTeam);
     if (me) updatePanel(me, srvNow, c2);
@@ -823,6 +866,7 @@ export function createHud({ source, project, mode, opts = {} }) {
     setStatus: feeds.setStatus,
     setTarget: target.set,
     setMinimapAim: mm.setAim,
+    setQuality,
     dispose() {
       if (disposed) return;
       disposed = true;

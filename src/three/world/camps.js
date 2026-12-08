@@ -356,11 +356,16 @@ export function makeCamps(world) {
 
   const decorGeo = mergeGeometries(parts, false);
   for (let i = 0; i < parts.length; i++) parts[i].dispose();
-  const decor = new THREE.Mesh(decorGeo, makeCampDecorMaterial());
+  const decorStdMat = makeCampDecorMaterial();
+  const decorLiteMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const decor = new THREE.Mesh(decorGeo, decorStdMat);
   decor.name = 'camp-decor';
   decor.receiveShadow = true;
   decor.castShadow = false;
   decor.frustumCulled = false;
+  decor.matrixAutoUpdate = false;
+  decor.updateMatrix();
+  decor.userData._altMat = decorLiteMat;
 
   // Instanced octagonal holographic ready / respawn progress arcs (1 draw call)
   const uTime = { value: 0 };
@@ -398,6 +403,8 @@ export function makeCamps(world) {
     ring.setMatrixAt(i, _m);
   }
   ring.instanceMatrix.needsUpdate = true;
+  ring.matrixAutoUpdate = false;
+  ring.updateMatrix();
 
   const down = new Uint8Array(n);
   const downAt = new Float64Array(n);
@@ -421,8 +428,26 @@ export function makeCamps(world) {
   group.name = 'camps';
   group.add(decor, ring);
 
+  let curHasShadow = true;
+  const setLite = (lt) => {
+    const isLite = !!lt;
+    decor.material = isLite ? decorLiteMat : decorStdMat;
+    decor.userData._altMat = isLite ? decorStdMat : decorLiteMat;
+    decor.castShadow = false;
+    decor.receiveShadow = !isLite && curHasShadow;
+  };
+  const setQuality = (s) => {
+    const isLite = !!(s && s.lite);
+    curHasShadow = !isLite && (!s || s.shadow !== 'off');
+    setLite(isLite);
+  };
+  group.userData.setLite = setLite;
+  group.userData.setQuality = setQuality;
+
   return {
     group,
+    setLite,
+    setQuality,
     update(ctx, localId) {
       const st = ctx && ctx.state;
       if (!st || !st.units) return;

@@ -125,9 +125,25 @@ function createAmbientMotes() {
   return { points, geo, mat, uniforms };
 }
 
+function resolveShadowSize(shadowOpt) {
+  if (typeof shadowOpt === 'number' && Number.isFinite(shadowOpt)) {
+    return shadowOpt > 0 ? Math.round(shadowOpt) : 0;
+  }
+  if (shadowOpt && SHADOW_SIZE[shadowOpt] != null) return SHADOW_SIZE[shadowOpt];
+  return 0;
+}
+
+function shadowRadiusFor(size) {
+  if (size >= 2048) return 2.5;
+  if (size >= 1024) return 1.5;
+  return 1.0;
+}
+
 export function makeLights(scene, opts = {}) {
   const initQ = opts && opts.quality ? opts.quality : null;
-  const initSize = initQ && initQ.shadow ? (SHADOW_SIZE[initQ.shadow] || 0) : SHADOW_SIZE.medium;
+  const initSize = initQ && initQ.shadow !== undefined
+    ? resolveShadowSize(initQ.shadow)
+    : (SHADOW_SIZE.medium || 1024);
 
   // Layer 1: Warm-cool split hemisphere bounce (zero muddy AmbientLight)
   const hemi = new THREE.HemisphereLight(0xc8e4ff, 0x1c2530, 0.85);
@@ -137,7 +153,7 @@ export function makeLights(scene, opts = {}) {
   sun.castShadow = initSize > 0;
   sun.shadow.bias = -0.00035;
   sun.shadow.normalBias = 0.028;
-  sun.shadow.radius = initSize >= 2048 ? 2.5 : 1.5;
+  sun.shadow.radius = shadowRadiusFor(initSize);
   Object.assign(sun.shadow.camera, {
     left: -SHADOW_HALF,
     right: SHADOW_HALF,
@@ -147,7 +163,7 @@ export function makeLights(scene, opts = {}) {
     far: 54.0,
   });
   sun.shadow.camera.updateProjectionMatrix();
-  const mapDim = initSize > 0 ? initSize : SHADOW_SIZE.low;
+  const mapDim = initSize > 0 ? initSize : (SHADOW_SIZE.low || 512);
   sun.shadow.mapSize.set(mapDim, mapDim);
 
   // Layer 3: Cool cyan-slate rim fill opposite key (non-shadow-casting, zero PointLights)
@@ -207,26 +223,34 @@ export function makeLights(scene, opts = {}) {
     sun.target.updateMatrixWorld();
     sun.updateMatrixWorld();
 
-    rim.target.position.set(x, 0.0, z);
-    rim.position.set(x + rimOffset.x, rimOffset.y, z + rimOffset.z);
-    rim.target.updateMatrixWorld();
-    rim.updateMatrixWorld();
+    if (rim.visible) {
+      rim.target.position.set(x, 0.0, z);
+      rim.position.set(x + rimOffset.x, rimOffset.y, z + rimOffset.z);
+      rim.target.updateMatrixWorld();
+      rim.updateMatrixWorld();
+    }
 
-    motesObj.uniforms.uFocus.value.set(x, z);
+    if (motesObj.points.visible) {
+      motesObj.uniforms.uFocus.value.set(x, z);
+    }
   };
 
   const setQuality = (settings) => {
     if (!settings) return;
-    const size = SHADOW_SIZE[settings.shadow] || 0;
-    const isLite = !!(settings.lite || settings.ibl === false);
+    const size = resolveShadowSize(settings.shadow);
+    const isLite = !!(settings.lite || settings.ibl === false || settings.lodMode === 'low');
     const hasIbl = !isLite && !!(scene.environment || settings.ibl);
 
+    const prevRimVisible = rim.visible;
+    const prevMotesVisible = motesObj.points.visible;
+
     hemi.intensity = hasIbl ? 0.85 : 1.35;
-    sun.intensity = isLite ? 2.20 : 2.45;
-    rim.intensity = isLite ? 0.45 : 0.55;
+    sun.intensity = isLite ? 2.25 : 2.45;
+    rim.visible = !isLite;
+    rim.intensity = isLite ? 0.0 : 0.55;
 
     sun.castShadow = size > 0;
-    sun.shadow.radius = size >= 2048 ? 2.5 : 1.5;
+    sun.shadow.radius = shadowRadiusFor(size);
 
     let resized = false;
     if (size > 0 && sun.shadow.mapSize.x !== size) {
@@ -246,7 +270,9 @@ export function makeLights(scene, opts = {}) {
 
     motesObj.points.visible = !isLite && settings.ambientMotes !== false;
 
-    if (resized) follow(lastX, lastZ);
+    if (resized || (rim.visible && !prevRimVisible) || (motesObj.points.visible && !prevMotesVisible)) {
+      follow(lastX, lastZ);
+    }
   };
 
   const setBiome = (world) => {

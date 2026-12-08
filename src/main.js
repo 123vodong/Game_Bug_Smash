@@ -13,7 +13,7 @@ import { mountPerfHud } from './ui/PerfHud.js';
 mountPerfHud();
 
 // Three.js renderer opt-in: ?renderer=3d or localStorage bs.renderer='3d'; ?renderer=2d forces classic.
-// When active, Phaser boots with no scenes (idle) and src/three/boot.js takes over. Absent flag = untouched 2D path.
+// When active, Phaser is not instantiated and src/three/boot.js takes over. Absent flag = untouched 2D path.
 const _qs = new URLSearchParams(window.location.search);
 let _rend = _qs.get('renderer');
 if (!_rend) { try { _rend = localStorage.getItem('bs.renderer'); } catch (_) { /* no storage */ } }
@@ -37,7 +37,7 @@ const config = {
   scene: use3d ? [] : [MenuScene, HuntScene, MultiPlayScene, TeamLobbyScene, TeamCustomScene, TeamSelectScene, TeamModeScene],
 };
 
-const game = new Phaser.Game(config);
+const game = use3d ? null : new Phaser.Game(config);
 // Exposed for the playtest harness (tools/playtest) and console debugging.
 window.__game = game;
 
@@ -52,7 +52,7 @@ if (use3d) {
 }
 // Custom-room invite link: ?room=<roomId> → straight to the rooms screen, joining that code (EP-11).
 const inviteRoom = params.get('room');
-if (!use3d && inviteRoom && /^[A-Za-z0-9_-]{1,32}$/.test(inviteRoom) && !deepScene) {
+if (game && !use3d && inviteRoom && /^[A-Za-z0-9_-]{1,32}$/.test(inviteRoom) && !deepScene) {
   game.events.once('ready', () => {
     game.scene.stop('MenuScene');
     let name = '';
@@ -62,7 +62,7 @@ if (!use3d && inviteRoom && /^[A-Za-z0-9_-]{1,32}$/.test(inviteRoom) && !deepSce
 }
 // Story Mode 2.0 (lazy-loaded): ?scene=story → the champion pick (the menu's STORY card does the same);
 // ?scene=story&champ=dev[&name=X][&floor=f1] → straight onto the floor (shareable, used by the harness).
-if (deepScene === 'story') {
+if (game && deepScene === 'story') {
   game.events.once('ready', async () => {
     game.scene.stop('MenuScene');
     try {
@@ -75,7 +75,7 @@ if (deepScene === 'story') {
     }
   });
 }
-if (deepScene === 'lobby' || deepScene === 'team' || deepScene === 'select') {
+if (game && (deepScene === 'lobby' || deepScene === 'team' || deepScene === 'select')) {
   game.events.once('ready', () => {
     game.scene.stop('MenuScene');
     if (deepScene === 'lobby') {
