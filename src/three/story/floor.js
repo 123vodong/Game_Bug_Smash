@@ -23,10 +23,12 @@ const SIGN = {
 function textTex(l1, l2, color, w = 512, h = 128) {
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   const x = c.getContext('2d');
-  x.fillStyle = 'rgba(8,12,20,0.55)'; x.fillRect(0, 0, w, h); x.strokeStyle = color; x.lineWidth = 4; x.strokeRect(2, 2, w - 4, h - 4);
+  x.fillStyle = 'rgba(6,10,18,0.80)'; x.fillRect(0, 0, w, h);
+  x.strokeStyle = color; x.lineWidth = 4; x.strokeRect(2, 2, w - 4, h - 4);
+  x.fillStyle = color; x.globalAlpha = 0.28; x.fillRect(4, 4, w - 8, 8); x.globalAlpha = 1;
   x.fillStyle = color; x.font = 'bold 44px Consolas, "Courier New", monospace'; x.textAlign = 'center'; x.textBaseline = 'middle';
   x.fillText(l1, w / 2, l2 ? h * 0.36 : h / 2);
-  if (l2) { x.font = '30px Consolas, "Courier New", monospace'; x.globalAlpha = 0.85; x.fillText(l2, w / 2, h * 0.74); }
+  if (l2) { x.font = '30px Consolas, "Courier New", monospace'; x.globalAlpha = 0.88; x.fillText(l2, w / 2, h * 0.74); }
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 1; return t;
 }
 
@@ -66,20 +68,81 @@ export function createFloor({ scene, floor } = {}) {
   const disposables = [];
   const keep = (o) => { disposables.push(o); return o; };
 
-  // ---- room tints: all rooms in one vertex-coloured mesh ----
+  // ---- room tints: all rooms in one vertex-coloured mesh (elevated contrast for dark server floor) ----
   const pos = [], col = [], c = new THREE.Color();
+  const trimPos = [], trimCol = [];
+  const pushQuad = (arr, cArr, x0, z0, x1, z1, y, hex) => {
+    arr.push(x0, y, z0, x0, y, z1, x1, y, z0, x1, y, z0, x0, y, z1, x1, y, z1);
+    c.set(hex);
+    for (let i = 0; i < 6; i++) cArr.push(c.r, c.g, c.b);
+  };
   for (const r of floor.rooms) {
     const t = TINT[r.kind]; if (!t) continue;
     const [x, y, w, h] = r.rect, x0 = x * S, z0 = y * S, x1 = (x + w) * S, z1 = (y + h) * S;
-    pos.push(x0, 0.02, z0, x0, 0.02, z1, x1, 0.02, z0, x1, 0.02, z0, x0, 0.02, z1, x1, 0.02, z1);
-    c.set(t); for (let i = 0; i < 6; i++) col.push(c.r, c.g, c.b);
+    pushQuad(pos, col, x0, z0, x1, z1, 0.02, t);
+    const bw = 0.14;
+    pushQuad(trimPos, trimCol, x0, z0, x1, z0 + bw, 0.026, t);
+    pushQuad(trimPos, trimCol, x0, z1 - bw, x1, z1, 0.026, t);
+    pushQuad(trimPos, trimCol, x0, z0 + bw, x0 + bw, z1 - bw, 0.026, t);
+    pushQuad(trimPos, trimCol, x1 - bw, z0 + bw, x1, z1 - bw, 0.026, t);
   }
   if (pos.length) {
     const g = keep(new THREE.BufferGeometry());
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    const m = keep(new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.16, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    const m = keep(new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.21, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
     const mesh = new THREE.Mesh(g, m); mesh.renderOrder = 1; mesh.frustumCulled = false; root.add(mesh);
+  }
+  if (trimPos.length) {
+    const tg = keep(new THREE.BufferGeometry());
+    tg.setAttribute('position', new THREE.Float32BufferAttribute(trimPos, 3));
+    tg.setAttribute('color', new THREE.Float32BufferAttribute(trimCol, 3));
+    const tm = keep(new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.56, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    const tMesh = new THREE.Mesh(tg, tm); tMesh.renderOrder = 2; tMesh.frustumCulled = false; root.add(tMesh);
+  }
+
+  // ---- Server-room telemetry rack LED strips (1 InstancedMesh draw call) ----
+  const rackLedMeta = [];
+  const LED_PALETTE = [0x39e8ff, 0x5fe36a, 0xffb347, 0xff4d5e];
+  for (const r of (floor.rooms || [])) {
+    if (r.id !== 'server' && r.id !== 'records' && r.id !== 'office' && r.kind !== 'nest') continue;
+    const [rx, ry, rw, rh] = r.rect;
+    const x0 = rx * S + 0.55, x1 = (rx + rw) * S - 0.55;
+    const z0 = ry * S + 0.36;
+    const cols = Math.max(2, Math.min(8, Math.floor((x1 - x0) / 1.55)));
+    for (let i = 0; i < cols; i++) {
+      const lx = x0 + ((i + 0.5) / cols) * (x1 - x0);
+      for (let row = 0; row < 2; row++) {
+        rackLedMeta.push({
+          x: lx,
+          y: 0.92 + row * 0.28,
+          z: z0,
+          col: LED_PALETTE[(i + row + (r.id === 'server' ? 0 : 1)) % LED_PALETTE.length],
+          ph: i * 1.37 + row * 2.41,
+          rate: r.kind === 'nest' ? 5.2 : 2.6,
+        });
+      }
+    }
+  }
+  let rackLedInst = null;
+  const _ledMat4 = new THREE.Matrix4();
+  const _ledCol = new THREE.Color();
+  if (rackLedMeta.length) {
+    const ledGeo = keep(new THREE.BoxGeometry(0.16, 0.055, 0.055));
+    const ledMat = keep(new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }));
+    rackLedInst = keep(new THREE.InstancedMesh(ledGeo, ledMat, rackLedMeta.length));
+    rackLedInst.frustumCulled = false;
+    rackLedInst.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(rackLedMeta.length * 3), 3);
+    rackLedInst.instanceColor.setUsage(THREE.DynamicDrawUsage);
+    for (let i = 0; i < rackLedMeta.length; i++) {
+      const m = rackLedMeta[i];
+      _ledMat4.makeTranslation(m.x, m.y, m.z);
+      rackLedInst.setMatrixAt(i, _ledMat4);
+      rackLedInst.setColorAt(i, _ledCol.setHex(m.col));
+    }
+    rackLedInst.instanceMatrix.needsUpdate = true;
+    rackLedInst.instanceColor.needsUpdate = true;
+    root.add(rackLedInst);
   }
 
   // ---- room signs (flat on the floor, readable from the camera side) ----
@@ -341,6 +404,16 @@ export function createFloor({ scene, floor } = {}) {
 
     if (anyHazard) {
       hazardTex.offset.x = (t * 0.45) % 1;
+    }
+
+    if (rackLedInst) {
+      for (let i = 0; i < rackLedMeta.length; i++) {
+        const m = rackLedMeta[i];
+        const blink = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * m.rate + m.ph));
+        _ledCol.setHex(m.col).multiplyScalar(blink);
+        rackLedInst.setColorAt(i, _ledCol);
+      }
+      rackLedInst.instanceColor.needsUpdate = true;
     }
 
     ringM.opacity = 0.55 + 0.35 * Math.sin(t * 3);

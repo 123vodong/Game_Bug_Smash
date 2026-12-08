@@ -364,9 +364,10 @@ function createDonutTelegraphMaterial() {
         float rim = (rn < 0.08 || rn > 0.92) ? 0.92 : 0.0;
         float fillFront = smoothstep(uProg + 0.04, uProg - 0.06, rn);
         float pulse = 0.78 + 0.22 * sin(uTime * 11.0 - rn * 8.0);
-        float a = (0.16 * edge + 0.42 * fillFront * pulse + rim * 0.75) * uAlpha;
-        vec3 col = mix(uColor, vec3(1.0, 0.95, 0.85), rim * 0.45 + fillFront * 0.15);
-        gl_FragColor = vec4(col, clamp(a, 0.0, 0.95));
+        float detFlash = smoothstep(0.85, 0.99, uProg) * (0.65 + 0.35 * sin(uTime * 46.0));
+        float a = (0.16 * edge + 0.44 * fillFront * pulse + rim * 0.80 + detFlash * 0.42 * edge) * uAlpha;
+        vec3 col = mix(uColor, vec3(1.0, 0.96, 0.86), clamp(rim * 0.45 + fillFront * 0.16 + detFlash * 0.72, 0.0, 1.0));
+        gl_FragColor = vec4(col, clamp(a, 0.0, 0.98));
       }
     `,
   });
@@ -642,6 +643,7 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
     if (isC) {
       const rW = Math.max(0.5, (Number(m.r) || 190) * S);
       slot.r = rW;
+      slot.baseColor = colHex;
       slot.group.position.set(sx * S, 0, sy * S);
       slot.cBorderMat.color.set(colHex);
       slot.cBaseMat.color.set(colHex);
@@ -659,6 +661,7 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
       const wW = Math.max(0.4, (Number(m.w) || 110) * S);
       slot.len = lenW;
       slot.w = wW;
+      slot.baseColor = colHex;
       slot.group.position.set(ox, 0, oz);
       slot.group.rotation.y = ang;
       slot.lBaseMat.color.set(colHex);
@@ -778,6 +781,17 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
     }
   }
 
+  function resolveStoryClock() {
+    if (typeof window === 'undefined' || !window.__three) return null;
+    const clk = window.__three.clock || (window.__three.renderer && window.__three.renderer.clock) || null;
+    return clk && typeof clk.triggerHitstop === 'function' ? clk : null;
+  }
+
+  function triggerStoryHitstop(ms) {
+    const clk = resolveStoryClock();
+    if (clk && ms > 0) clk.triggerHitstop(ms);
+  }
+
   // ---------------------------------------------------------------------------
   // 5. High-Level Effect Triggers (VfxPool + Local Pooled Fallbacks)
   // ---------------------------------------------------------------------------
@@ -870,8 +884,13 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
       sclMax: big ? 1.85 : 1.25,
     });
 
-    if (isBoss) shakeCamera(0.55);
-    else if (isNest) shakeCamera(0.38);
+    if (isBoss) {
+      shakeCamera(0.55);
+      triggerStoryHitstop(60);
+    } else if (isNest) {
+      shakeCamera(0.38);
+      triggerStoryHitstop(42);
+    }
 
     if (poolRef && typeof poolRef.spawnEffect === 'function') {
       try {
@@ -959,6 +978,7 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
     }
 
     shakeCamera(0.32);
+    triggerStoryHitstop(38);
 
     if (poolRef && typeof poolRef.spawnEffect === 'function') {
       try {
@@ -1040,6 +1060,7 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
       colorB: 0xffffff, spdMin: 3.0, spdMax: 7.4, upMin: 2.5, upMax: 6.8, lifeMin: 0.4, lifeMax: 0.85, sclMin: 1.0, sclMax: 1.8,
     });
     shakeCamera(0.38);
+    triggerStoryHitstop(48);
 
     if (poolRef && typeof poolRef.spawnEffect === 'function') {
       try {
@@ -1163,7 +1184,11 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
 
   function update(dtSec = 0.016, tSec = 0) {
     if (disposed) return;
-    const dt = Math.min(0.1, Math.max(0, dtSec || 0));
+    let dt = Math.min(0.1, Math.max(0, dtSec || 0));
+    const clk = resolveStoryClock();
+    if (clk && Number.isFinite(clk.vfxDt) && clk.vfxScale < 0.999) {
+      dt = Math.min(dt, Math.max(0, clk.vfxDt));
+    }
 
     // 1. Update local spark InstancedMesh
     let liveSparks = 0;
@@ -1225,20 +1250,29 @@ export function createStoryVfx({ scene, source, vfxPool = null, camera = null } 
       }
       const u = Math.min(1, s.age / s.dur);
       const pulse = 0.8 + 0.2 * Math.sin(tSec * 14);
+      const detFlash = u > 0.85 ? ((u - 0.85) / 0.15) * (0.62 + 0.38 * Math.sin(tSec * 46)) : 0;
       if (s.shape === 'circle') {
         s.cFill.scale.setScalar(Math.max(0.05, s.r * u));
-        s.cFillMat.opacity = (0.18 + 0.36 * u) * pulse;
-        s.cBorderMat.opacity = 0.65 + 0.35 * pulse;
+        s.cFillMat.opacity = Math.min(0.88, (0.20 + 0.38 * u) * pulse + detFlash * 0.32);
+        s.cBorderMat.opacity = Math.min(1.0, 0.70 + 0.30 * pulse + detFlash * 0.25);
+        if (s.baseColor != null) {
+          s.cBorderMat.color.set(s.baseColor).lerp(_col2.set(0xfff6d6), detFlash * 0.85);
+          s.cFillMat.color.set(s.baseColor).lerp(_col2.set(0xffffff), detFlash * 0.55);
+        }
       } else if (s.shape === 'line') {
         const curLen = Math.max(0.08, s.len * u);
         s.lFill.scale.set(s.w * 0.92, 1, curLen);
         s.lFill.position.set(0, 0.062, curLen * 0.5);
-        s.lFillMat.opacity = (0.22 + 0.38 * u) * pulse;
-        s.lRailMat.opacity = 0.6 + 0.35 * pulse;
+        s.lFillMat.opacity = Math.min(0.92, (0.24 + 0.40 * u) * pulse + detFlash * 0.34);
+        s.lRailMat.opacity = Math.min(1.0, 0.68 + 0.32 * pulse + detFlash * 0.28);
+        if (s.baseColor != null) {
+          s.lRailMat.color.set(s.baseColor).lerp(_col2.set(0xffffff), 0.35 + detFlash * 0.62);
+          s.lFillMat.color.set(s.baseColor).lerp(_col2.set(0xfff6d6), detFlash * 0.50);
+        }
       } else {
         s.dMat.uniforms.uProg.value = u;
         s.dMat.uniforms.uTime.value = tSec;
-        s.dMat.uniforms.uAlpha.value = 0.88;
+        s.dMat.uniforms.uAlpha.value = Math.min(1.0, 0.88 + detFlash * 0.12);
       }
     }
 
@@ -1362,7 +1396,14 @@ export function createBugs({ scene, source, vfx = null } = {}) {
 
   function sync(st, dt = 0.016, t = 0) {
     if (disposed || !st || !st.units) return;
-    dt = Math.min(Math.max(dt, 0), 0.1);
+    const rawDt = Math.min(Math.max(dt, 0), 0.1);
+    const clk = typeof window !== 'undefined' && window.__three
+      ? (window.__three.clock || (window.__three.renderer && window.__three.renderer.clock) || null)
+      : null;
+    const animDt = (clk && Number.isFinite(clk.vfxDt) && clk.vfxScale < 0.999)
+      ? Math.min(rawDt, Math.max(0, clk.vfxDt))
+      : rawDt;
+    dt = animDt;
     FX.uT.value = t;
     for (let i = 0; i < list.length; i++) list[i].begin();
     hp.begin();

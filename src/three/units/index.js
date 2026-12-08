@@ -134,6 +134,7 @@ export function createUnits({
   let localLastDead = false;
   let localLastKills = -1;
   let localLastSeq = -1;
+  let fxAnimT = 0;
 
   // All 36 procedural champions are ready immediately on frame 1; presentation poses attach when loaded.
   let models = initialModels || {
@@ -242,7 +243,10 @@ export function createUnits({
   }
 
   function resolveClockCtrl(ctx) {
-    const clk = (ctx && ctx.clock) || clock || (typeof window !== 'undefined' && window.__three && window.__three.clock) || null;
+    const clk = (ctx && ctx.clock)
+      || clock
+      || (typeof window !== 'undefined' && window.__three && (window.__three.clock || (window.__three.renderer && window.__three.renderer.clock)))
+      || null;
     if (clk && typeof clk.triggerHitstop === 'function') return clk;
     return null;
   }
@@ -390,8 +394,13 @@ export function createUnits({
 
   function sync(st, dt = 0.016, t = 0, pred = null, ctx = null) {
     if (disposed || !st) return;
-    dt = Math.min(Math.max(dt, 0), 0.1);
-    FX.uT.value = t;
+    const rawDt = Math.min(Math.max(dt, 0), 0.1);
+    const clk = resolveClockCtrl(ctx);
+    const animDt = (!curReducedMotion && clk && Number.isFinite(clk.vfxDt) && clk.vfxScale < 0.999)
+      ? Math.min(rawDt, Math.max(0, clk.vfxDt))
+      : rawDt;
+    if (animDt > 0) fxAnimT = animDt === rawDt && t > 0 ? t : (fxAnimT + animDt);
+    FX.uT.value = fxAnimT;
     for (let i = 0; i < batchList.length; i++) batchList[i].begin();
     hp.begin();
     icons.begin();
@@ -434,21 +443,21 @@ export function createUnits({
       // Optional local game-feel impulses on ultimate casts, kills, deaths, and heavy hits.
       if (id === myId) {
         if (localLastSeq >= 0 && c.action_seq !== localLastSeq && c.action === 'r' && !c.dead) {
-          triggerGameFeel(ctx, 0.26, 35);
+          triggerGameFeel(ctx, 0.26, 38);
         }
         localLastSeq = c.action_seq || 0;
 
         const kills = Number.isFinite(c.kills) ? c.kills : 0;
         if (localLastKills >= 0 && kills > localLastKills) {
-          triggerGameFeel(ctx, 0.36, 48);
+          triggerGameFeel(ctx, 0.38, 52);
         }
         localLastKills = kills;
 
         if (!localLastDead && c.dead) {
-          triggerGameFeel(ctx, 0.44, 52);
+          triggerGameFeel(ctx, 0.44, 58);
         } else if (!c.dead && localLastHp > 0 && Number.isFinite(c.hp) && c.hp < localLastHp) {
           const dropFrac = (localLastHp - c.hp) / Math.max(1, c.maxHp || 500);
-          if (dropFrac >= 0.16) triggerGameFeel(ctx, 0.22, 0);
+          if (dropFrac >= 0.18) triggerGameFeel(ctx, 0.22, 35);
         }
         localLastDead = !!c.dead;
         localLastHp = Number.isFinite(c.hp) ? c.hp : -1;
@@ -459,13 +468,16 @@ export function createUnits({
       const cwz = pc.y * S;
       const culled = hasCam && ((cwx - camX) * (cwx - camX) + (cwz - camZ) * (cwz - camZ) > champCullSq);
       v.setCulled(culled);
-      v.update(pc, dt, srvNow);
+      const silRel = id === myId ? 'local' : (c.team === team ? 'ally' : 'enemy');
+      const isTargeted = !!(me && me.targetId && me.targetId === id);
+      v.setSilhouetteRole(silRel, isTargeted);
+      v.update(pc, animDt, srvNow);
       const visible = !culled && !(isStealthed(c) && c.team !== team);
       v.root.visible = visible && !(hideLocal && id === myId) && !hideActor?.(id);
 
       if (!c.dead && visible) {
         const hpFrac = c.maxHp > 0 ? c.hp / c.maxHp : 0;
-        const lagFrac = stepHpLag(id, hpFrac, dt);
+        const lagFrac = stepHpLag(id, hpFrac, rawDt);
         if (!hideChampBars) {
           _hpOpts.shield = c.shield || 0;
           _hpOpts.maxHp = c.maxHp || 0;
@@ -505,25 +517,25 @@ export function createUnits({
       const dx = u.x - ms.x;
       const dy = u.y - ms.y;
       const d = Math.hypot(dx, dy);
-      ms.x += dx * Math.min(1, dt * 18);
-      ms.y += dy * Math.min(1, dt * 18);
+      ms.x += dx * Math.min(1, rawDt * 18);
+      ms.y += dy * Math.min(1, rawDt * 18);
       const isSiegeBot = u.kind === 'siege_bot';
       if (d > (isSiegeBot ? 0.35 : 0.6)) {
         const want = Math.atan2(dx, dy);
         let df = want - ms.yaw;
         df = Math.atan2(Math.sin(df), Math.cos(df));
-        ms.yaw += df * Math.min(1, dt * (isSiegeBot ? 14 : 10));
+        ms.yaw += df * Math.min(1, rawDt * (isSiegeBot ? 14 : 10));
       }
-      const moving = d / Math.max(dt, 1e-3) > 30;
-      ms.ph += dt * (moving ? 12 : 2);
+      const moving = d / Math.max(rawDt, 1e-3) > 30;
+      ms.ph += animDt * (moving ? 12 : 2);
       let lg = lunges.get(id) || 0;
       if (lg > 0) {
-        lg -= dt;
+        lg -= animDt;
         lunges.set(id, lg);
       }
       const bob = moving ? Math.abs(Math.sin(ms.ph)) * 0.06 : Math.sin(ms.ph) * 0.01;
       const f = Math.max(0, flashes.get(id) || 0);
-      if (f > 0) flashes.set(id, f - dt);
+      if (f > 0) flashes.set(id, f - animDt);
       const fl = f / 0.14;
       const lungeD = lg > 0 ? Math.sin((lg / 0.18) * Math.PI) * 0.2 : 0;
       const px = ms.x * S + Math.sin(ms.yaw) * lungeD;
@@ -605,7 +617,7 @@ export function createUnits({
         if (isBoss) {
           _hpOpts.shield = u.shield || 0;
           _hpOpts.maxHp = u.maxHp || 0;
-          _hpOpts.lag = stepHpLag(id, uFrac, dt);
+          _hpOpts.lag = stepHpLag(id, uFrac, rawDt);
         }
         const barH = isEpic ? 0.11 : (u.kind === 'siege_bot' || u.kind === 'super') ? 0.095 : 0.07;
         hp.add(
@@ -779,7 +791,7 @@ export function createUnits({
     const v = champs.get(entityId);
     if (v) v.triggerCastRecoil(slot, strength);
     if (source && entityId === source.localId && slot === 'r') {
-      triggerGameFeel(null, 0.24, 30);
+      triggerGameFeel(null, 0.26, 38);
     }
   }
 
@@ -787,7 +799,7 @@ export function createUnits({
     const v = champs.get(entityId);
     if (v) v.triggerCast(slot, kind, dur);
     if (source && entityId === source.localId && slot === 'r') {
-      triggerGameFeel(null, 0.24, 30);
+      triggerGameFeel(null, 0.26, 38);
     }
   }
 

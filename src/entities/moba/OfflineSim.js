@@ -1740,10 +1740,46 @@ export class OfflineSim {
     return done;
   }
   /** Follow a cached nav path to `goal` (re-path when the goal moved > 150 px, order changed, or stalled). */
+  _setNavAvoid(e, nx, ny, gx, gy, r, now, durMs, flip = false) {
+    const t1x = -ny, t1y = nx, t2x = ny, t2y = -nx, probe = 85;
+    const c1 = this.nav.segmentClear(e.x, e.y, e.x + t1x * probe, e.y + t1y * probe, r);
+    const c2 = this.nav.segmentClear(e.x, e.y, e.x + t2x * probe, e.y + t2y * probe, r);
+    let side = e._navAvoidSide || 0;
+    if (flip && side) side = -side;
+    if (c1 && !c2) side = 1;
+    else if (c2 && !c1) side = -1;
+    else if (!side) {
+      const dot1 = t1x * (gx - e.x) + t1y * (gy - e.y);
+      side = Math.abs(dot1) > 10 ? (dot1 >= 0 ? 1 : -1) : (((Math.round(gx) + Math.round(gy)) & 1) ? 1 : -1);
+    }
+    e._navAvoidSide = side;
+    e._navAvoidX = side > 0 ? t1x : t2x;
+    e._navAvoidY = side > 0 ? t1y : t2y;
+    e._navAvoidUntil = now + durMs;
+  }
+
   _moveAlong(e, goal, speed, dt, key) {
     const r = this._navR(e) || CHAMP_RADIUS;
     const now = this.t || 0;
     const gm = e._navGoal ? Math.hypot(goal.x - e._navGoal.x, goal.y - e._navGoal.y) : Infinity;
+    const continuous = e._navMovedAt != null && (now - e._navMovedAt) <= 200;
+    if (continuous && (e._navLastStep || 0) > 1) {
+      const px = e.x - (e._navLastX ?? e.x), py = e.y - (e._navLastY ?? e.y);
+      const pushD2 = px * px + py * py;
+      const pushDot = px * (e._navLastGoalUx || 0) + py * (e._navLastGoalUy || 0);
+      const avoiding = now < (e._navAvoidUntil || 0);
+      if (avoiding) {
+        if (pushD2 > 0.8 && pushDot < -0.5) {
+          const pl = Math.sqrt(pushD2);
+          this._setNavAvoid(e, px / pl, py / pl, goal.x, goal.y, r, now, 280, false);
+        } else if (pushD2 <= 0.8) {
+          e._navAvoidUntil = Math.min(e._navAvoidUntil, now + 110);
+        }
+      } else if (pushD2 > 4 && pushDot < -1.5) {
+        const pl = Math.sqrt(pushD2);
+        this._setNavAvoid(e, px / pl, py / pl, goal.x, goal.y, r, now, 420, false);
+      }
+    }
     let replanned = false;
     if (e._navKey !== key || !e._nav || gm > 150 || (!e._nav.length && dist(e, goal) > 6)) {
       e._nav = this.nav.findPath(e.x, e.y, goal.x, goal.y, r);
@@ -1753,19 +1789,27 @@ export class OfflineSim {
       replanned = true;
     }
     if (!replanned && e._nav && e._nav.length) {
-      if (e._navPAt == null || now - (e._navMovedAt ?? now) > 200) { e._navPx = e.x; e._navPy = e.y; e._navPAt = now; }
+      if (e._navPAt == null || !continuous) { e._navPx = e.x; e._navPy = e.y; e._navPAt = now; }
       e._navMovedAt = now;
       const moved2 = (e.x - e._navPx) ** 2 + (e.y - e._navPy) ** 2;
       if (moved2 > 100) {
         e._navPx = e.x; e._navPy = e.y; e._navPAt = now; e._navStalls = 0;
       } else if (now - e._navPAt > 600) {
         const stalls = (e._navStalls || 0) + 1;
+        let unstuck = false;
         if (stalls >= 3) {
           const p = this.nav.nearestFree(e.x, e.y, r + 6);
-          e.x = p.x; e.y = p.y;
+          if (Math.hypot(p.x - e.x, p.y - e.y) > 1) {
+            e.x = p.x; e.y = p.y;
+            unstuck = true;
+          }
           e._navStalls = 0;
         } else {
           e._navStalls = stalls;
+        }
+        if (!unstuck && e.champ) {
+          const gdx = goal.x - e.x, gdy = goal.y - e.y, gd = Math.hypot(gdx, gdy) || 1;
+          this._setNavAvoid(e, -gdx / gd, -gdy / gd, goal.x, goal.y, r, now, 500, true);
         }
         e._nav = this.nav.findPath(e.x, e.y, goal.x, goal.y, r);
         e._navGoal = { x: goal.x, y: goal.y };
@@ -1773,17 +1817,40 @@ export class OfflineSim {
       }
     }
     const wp = e._nav[0];
-    if (!wp) return true;
+    if (!wp) { e._navLastX = e.x; e._navLastY = e.y; e._navLastStep = 0; return true; }
+    const stepLen = speed * dt;
+    if (now < (e._navAvoidUntil || 0) && this.nav.moveSlide) {
+      const gdx = goal.x - e.x, gdy = goal.y - e.y, gd = Math.hypot(gdx, gdy);
+      if (gd > 12 && stepLen > 0) {
+        const lux = gdx / gd, luy = gdy / gd;
+        let sx = (e._navAvoidX || 0) * 0.88 + lux * 0.12;
+        let sy = (e._navAvoidY || 0) * 0.88 + luy * 0.12;
+        const sl = Math.hypot(sx, sy) || 1;
+        sx /= sl; sy /= sl;
+        const m = this.nav.moveSlide(e.x, e.y, e.x + sx * stepLen, e.y + sy * stepLen, r);
+        const moved = Math.hypot(m.x - e.x, m.y - e.y);
+        e.x = m.x; e.y = m.y;
+        if (e.champ) { e._mvx = sx; e._mvy = sy; }
+        if (m.hit && moved < stepLen * 0.4) {
+          this._setNavAvoid(e, -lux, -luy, goal.x, goal.y, r, now, 420, true);
+        }
+        e._navLastX = e.x; e._navLastY = e.y; e._navLastGoalUx = lux; e._navLastGoalUy = luy; e._navLastStep = stepLen;
+        return false;
+      }
+      e._navAvoidUntil = 0;
+    }
     let arrived = false;
+    let lastGoalUx = e._navLastGoalUx || 0, lastGoalUy = e._navLastGoalUy || 0;
     if (this.nav.moveSlide) {
       const dx = wp.x - e.x, dy = wp.y - e.y, d = Math.hypot(dx, dy);
       if (d < 1) {
         e._nav.shift(); arrived = !e._nav.length;
       } else {
-        const s = Math.min(d, speed * dt);
-        const m = this.nav.moveSlide(e.x, e.y, e.x + (dx / d) * s, e.y + (dy / d) * s, r);
+        lastGoalUx = dx / d; lastGoalUy = dy / d;
+        const s = Math.min(d, stepLen);
+        const m = this.nav.moveSlide(e.x, e.y, e.x + lastGoalUx * s, e.y + lastGoalUy * s, r);
         e.x = m.x; e.y = m.y;
-        if (e.champ) { e._mvx = dx / d; e._mvy = dy / d; }
+        if (e.champ) { e._mvx = lastGoalUx; e._mvy = lastGoalUy; }
         const rem = Math.hypot(e.x - wp.x, e.y - wp.y);
         if ((!m.hit && s >= d) || rem < 2) {
           e._nav.shift(); arrived = !e._nav.length;
@@ -1799,6 +1866,7 @@ export class OfflineSim {
       if (this._step(e, wp, speed, dt)) { e._nav.shift(); arrived = !e._nav.length; }
       const q = this.nav.pushOut(e.x, e.y, r); e.x = q.x; e.y = q.y;
     }
+    e._navLastX = e.x; e._navLastY = e.y; e._navLastGoalUx = lastGoalUx; e._navLastGoalUy = lastGoalUy; e._navLastStep = arrived ? 0 : stepLen;
     return arrived;
   }
 
@@ -2439,6 +2507,7 @@ export class OfflineSim {
   }
 
   _botThink(c) {
+    if (c._attach) { c._order = null; c.targetId = ''; return; }
     if (this.t < c._thinkAt) return;
     const cfg = this._botCfg;
     const [tMin, tMax] = cfg.think;

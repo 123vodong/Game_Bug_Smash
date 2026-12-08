@@ -485,7 +485,7 @@ function patchChampRim(mat, rimUniforms, isLite = false) {
 if (uRimIntensity > 0.001) {
   vec3 _rimN = normalize(normal + vec3(1e-5));
   vec3 _rimV = normalize(vViewPosition + vec3(1e-5));
-  float _rimF = pow(max(0.0001, 1.0 - abs(dot(_rimN, _rimV))), 2.6);
+  float _rimF = smoothstep(0.05, 0.96, pow(max(0.0001, 1.0 - abs(dot(_rimN, _rimV))), 2.35));
   totalEmissiveRadiance += uRimColor * (_rimF * uRimIntensity);
 }`
       );
@@ -562,9 +562,14 @@ export class ChampView {
     this.sockets = null;
 
     this._rimUniforms = {
-      uRimColor: { value: new THREE.Color(0xffffff) },
+      uRimColor: { value: new THREE.Color(0x45c8ff) },
       uRimIntensity: { value: 0.0 },
     };
+    this._baseRimCol = new THREE.Color(c.team === 'red' ? 0xff3b52 : (c.team === 'blue' ? 0x45c8ff : 0xffd23f));
+    this._baseRimInt = c.team === 'red' ? 0.22 : 0.16;
+    this._pulseRimCol = new THREE.Color(0xffffff);
+    this._relRole = c.team === 'red' ? 'enemy' : 'ally';
+    this._targeted = false;
     this.rimT = 0;
     this.rimDur = 0;
     this.rimPeak = 0;
@@ -723,6 +728,7 @@ export class ChampView {
     for (let i = 0; i < this.mats.length; i++) {
       patchChampRim(this.mats[i], this._rimUniforms, this._lite);
     }
+    this._syncRimUniforms();
     if (this._lite) {
       this._setShadowCasting(false);
     }
@@ -981,18 +987,70 @@ export class ChampView {
     }
   }
 
+  _computeBaseRim() {
+    if (this._hoverCol || this._targeted) {
+      const colHex = this._hoverCol || (this._relRole === 'enemy' ? 0xff4a4a : this._relRole === 'ally' ? 0x5fe36a : this._relRole === 'local' ? 0x39e8ff : 0xffd23f);
+      this._baseRimCol.setHex(colHex);
+      this._baseRimInt = 0.58;
+      return;
+    }
+    if (this._relRole === 'local') {
+      this._baseRimCol.setHex(0x39e8ff);
+      this._baseRimInt = 0.26;
+    } else if (this._relRole === 'enemy') {
+      this._baseRimCol.setHex(0xff3b52);
+      this._baseRimInt = 0.22;
+    } else if (this._relRole === 'ally') {
+      this._baseRimCol.setHex(0x45c8ff);
+      this._baseRimInt = 0.16;
+    } else {
+      this._baseRimCol.setHex(0xffd23f);
+      this._baseRimInt = 0.18;
+    }
+  }
+
+  _syncRimUniforms() {
+    if (!this._rimUniforms) return;
+    if (this.dead || this._lite) {
+      this._rimUniforms.uRimIntensity.value = 0;
+      return;
+    }
+    const baseInt = this._baseRimInt * this._alpha;
+    const pulseInt = (this.rimT > 0 && this.rimDur > 0)
+      ? this.rimPeak * (this.rimT / this.rimDur) * (this.rimT / this.rimDur)
+      : 0;
+    if (pulseInt > baseInt + 0.001) {
+      const blend = Math.min(1, (pulseInt - baseInt) / Math.max(0.15, pulseInt));
+      this._rimUniforms.uRimColor.value.copy(this._baseRimCol).lerp(this._pulseRimCol, blend);
+      this._rimUniforms.uRimIntensity.value = pulseInt;
+    } else {
+      this._rimUniforms.uRimColor.value.copy(this._baseRimCol);
+      this._rimUniforms.uRimIntensity.value = baseInt;
+    }
+  }
+
+  setSilhouetteRole(rel, targeted = false) {
+    const nextRel = rel || 'ally';
+    const nextTgt = !!targeted;
+    if (nextRel === this._relRole && nextTgt === this._targeted) return;
+    this._relRole = nextRel;
+    this._targeted = nextTgt;
+    this._computeBaseRim();
+    this._syncRimUniforms();
+  }
+
   pulseRim(colorHex, intensity = 1.4, durationSec = 0.35) {
     if (this.dead) return;
-    if (colorHex && colorHex.isColor) this._rimUniforms.uRimColor.value.copy(colorHex);
-    else if (typeof colorHex === 'string') this._rimUniforms.uRimColor.value.set(colorHex);
-    else if (Number.isFinite(colorHex)) this._rimUniforms.uRimColor.value.setHex(colorHex);
-    else this._rimUniforms.uRimColor.value.setHex(0xffffff);
+    if (colorHex && colorHex.isColor) this._pulseRimCol.copy(colorHex);
+    else if (typeof colorHex === 'string') this._pulseRimCol.set(colorHex);
+    else if (Number.isFinite(colorHex)) this._pulseRimCol.setHex(colorHex);
+    else this._pulseRimCol.setHex(0xffffff);
     const peak = Number.isFinite(intensity) ? Math.max(0, intensity) : 1.4;
     const dur = Number.isFinite(durationSec) ? Math.max(0.01, durationSec) : 0.35;
     this.rimPeak = peak;
     this.rimDur = dur;
     this.rimT = dur;
-    this._rimUniforms.uRimIntensity.value = peak;
+    this._syncRimUniforms();
   }
 
   triggerCastRecoil(slot, strength = 0.45) {
@@ -1103,6 +1161,8 @@ export class ChampView {
     const col = rel === 'enemy' ? 0xff4a4a : rel === 'ally' ? 0x5fe36a : rel === 'neutral' ? 0xffd23f : 0;
     if (col === this._hoverCol) return;
     this._hoverCol = col;
+    this._computeBaseRim();
+    this._syncRimUniforms();
     if (this.flashT <= 0) this._applyBaseEmissive();
   }
 
@@ -1345,17 +1405,15 @@ export class ChampView {
       }
     }
 
-    // Quadratic Fresnel rim decay across all 3 PBR materials.
+    // Quadratic Fresnel rim decay blended seamlessly back to persistent team/hover baseline.
     if (this.rimT > 0) {
       this.rimT = Math.max(0, this.rimT - dt);
-      const frac = this.rimDur > 0 ? this.rimT / this.rimDur : 0;
-      this._rimUniforms.uRimIntensity.value = this.dead ? 0 : this.rimPeak * frac * frac;
       if (this.rimT <= 0) {
         this.rimDur = 0;
         this.rimPeak = 0;
-        this._rimUniforms.uRimIntensity.value = 0;
       }
     }
+    this._syncRimUniforms();
   }
 
   dispose() {

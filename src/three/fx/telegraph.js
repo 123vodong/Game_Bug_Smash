@@ -108,9 +108,17 @@ void main() {
     hot = lead * 0.72;
   }
 
+  // Crisp imminent-detonation flash over final 15% of windup (modes 0/2/3; excludes persistent mode 1 traps).
+  float isTrap = step(0.5, uMode) * (1.0 - step(1.5, uMode));
+  float detZone = smoothstep(0.85, 0.99, prog) * (1.0 - isTrap);
+  float detWave = detZone * (0.64 + 0.36 * sin(uTime * 46.0));
+  float detMask = clamp(ring * 1.15 + fill * 1.65, 0.0, 1.0);
+  ring += detWave * 0.62 * detMask;
+  hot = max(hot, detWave * 0.92 * detMask);
+
   float alpha = clamp(fill + ring, 0.0, 1.0) * clamp(uAlpha, 0.0, 1.0);
-  float glow = clamp(fill * 1.80 + ring * 2.15, 0.0, 2.65);
-  vec3 col = uColor * glow + vec3(0.45) * clamp(hot, 0.0, 1.0);
+  float glow = clamp(fill * 1.80 + ring * 2.15 + detWave * 0.45, 0.0, 2.85);
+  vec3 col = uColor * glow + vec3(0.52) * clamp(hot, 0.0, 1.0);
   gl_FragColor = vec4(col, alpha);
 }`;
 

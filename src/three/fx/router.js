@@ -267,6 +267,18 @@ export function createFx({
     if (camApi && typeof camApi.addTrauma === 'function') camApi.addTrauma(amount);
     else shake = Math.min(0.24, shake + amount * 0.5);
   }
+  function resolveClock() {
+    if (typeof window === 'undefined' || !window.__three) return null;
+    const clk = window.__three.clock || (window.__three.renderer && window.__three.renderer.clock) || null;
+    return clk && typeof clk.triggerHitstop === 'function' ? clk : null;
+  }
+  let _lastUltHitstopMs = -1e9;
+  function triggerHitstop(ms, simX, simY, maxDist = 1500) {
+    if (reducedMotion || !(ms > 0)) return;
+    if (maxDist > 0 && distToLocalSim(simX, simY) > maxDist) return;
+    const clk = resolveClock();
+    if (clk) clk.triggerHitstop(ms);
+  }
 
   const lights = [];
   let activeLightCap = 0;
@@ -884,8 +896,16 @@ export function createFx({
       }
       case 'hit': {
         const p = pos(m.id); if (!p) return;
+        const hitEnt = m.id ? ent(m.id) : null;
         if (!isUpgraded) {
-          if (m.id && ent(m.id) && ent(m.id).champ) { impact(p.x, p.y, col, 0.8, false, fl); spr.hit(p.x, p.y, col, false); } else quietHit(p.x, p.y, col, 0.6);
+          if (hitEnt && hitEnt.champ) { impact(p.x, p.y, col, 0.8, false, fl); spr.hit(p.x, p.y, col, false); } else quietHit(p.x, p.y, col, 0.6);
+        }
+        if ((_fxScope.ult || m.slot === 'r') && m.sid === source.localId && hitEnt && (hitEnt.champ || hitEnt.kind === 'deadline' || hitEnt.kind === 'golden' || hitEnt.kind === 'herald')) {
+          const nowMs = performance.now();
+          if (nowMs - _lastUltHitstopMs >= 350) {
+            _lastUltHitstopMs = nowMs;
+            triggerHitstop(40, p.x, p.y, 1650);
+          }
         }
         for (let i = 0; i < bolts.length; i++) { const o = bolts[i]; if (!o.pierce && o.sid && o.tx === undefined && Math.hypot(o.x - p.x, o.y - p.y) < 90 && o.color === col) { o.onEnd = null; o.T = 0; break; } } break;
       }
@@ -1708,6 +1728,7 @@ export function createFx({
           parts.burst(wx, 1.4, wz, 0xff9e3d, 22, 4.2, 0.16, 0.65);
           light(wx, 2.2, wz, 0xff8c32, 18, 0.45);
           addLocalTrauma(0.18, simX, simY, 1400);
+          triggerHitstop(48, simX, simY, 1650);
         }
       },
     });
@@ -1715,6 +1736,7 @@ export function createFx({
       parts.burst(wx, 1.4, wz, 0xff9e3d, 22, 4.2, 0.16, 0.65);
       light(wx, 2.2, wz, 0xff8c32, 18, 0.45);
       addLocalTrauma(0.18, simX, simY, 1400);
+      triggerHitstop(48, simX, simY, 1650);
     }
   }
 
@@ -1891,6 +1913,7 @@ export function createFx({
           light(wx, 2.8, wz, 0xffd23f, 28, 0.60);
 
           if (!reducedMotion) {
+            triggerHitstop(65, simX, simY, 0);
             if (typeof bloomPulse === 'function') bloomPulse(0.60, 0.36);
             if (impactController && typeof impactController.trigger === 'function') {
               _coreWorldPos.set(wx, 2.0, wz);
@@ -3443,15 +3466,19 @@ export function createFx({
       vfxPool.setCamera(cameraRef);
       if (pausedForScreenshot) return;
       dtSec = Math.min(0.1, dtSec || 0);
+      const clk = resolveClock();
+      const vfxDt = (!reducedMotion && clk && Number.isFinite(clk.vfxDt) && clk.vfxScale < 0.999)
+        ? Math.min(dtSec, Math.max(0, clk.vfxDt))
+        : dtSec;
       const st = source && typeof source.state === 'function' ? source.state() : null;
       if (cameraRef) cameraRef.getWorldPosition(_camPos);
-      tg.update(dtSec); stepBolts(dtSec); stepAtkHits(dtSec); stepZones(dtSec); stepCC(dtSec); stepNums(dtSec); stepObjs(dtSec); stepRecalls(dtSec); stepPingBeacons(dtSec); stepMasteryEmotes(dtSec); stepReleaseSouls(dtSec); statusFx.update(dtSec, st); battlefield.update(dtSec, st, _camPos); objects.update(dtSec); pollHp(dtSec); stepStructures(); spr.update(dtSec); parts.step(dtSec); sh.update(dtSec);
-      vfxPool.update(dtSec, cameraRef);
-      turretBurst.update(dtSec);
-      presentation?.update(dtSec);
+      tg.update(vfxDt); stepBolts(vfxDt); stepAtkHits(vfxDt); stepZones(vfxDt); stepCC(vfxDt); stepNums(vfxDt); stepObjs(vfxDt); stepRecalls(vfxDt); stepPingBeacons(vfxDt); stepMasteryEmotes(vfxDt); stepReleaseSouls(vfxDt); statusFx.update(vfxDt, st); battlefield.update(vfxDt, st, _camPos); objects.update(vfxDt); pollHp(dtSec); stepStructures(); spr.update(vfxDt); parts.step(vfxDt); sh.update(vfxDt);
+      vfxPool.update(vfxDt, cameraRef);
+      turretBurst.update(vfxDt);
+      presentation?.update(vfxDt);
       for (let i = 0; i < activeLightCap; i++) {
         const l = lights[i]; const u = l.userData;
-        if (u.t < u.dur) { u.t += dtSec; l.intensity = u.peak * Math.max(0, 1 - u.t / u.dur) ** 2; }
+        if (u.t < u.dur) { u.t += vfxDt; l.intensity = u.peak * Math.max(0, 1 - u.t / u.dur) ** 2; }
         else if (l.intensity !== 0) l.intensity = 0;
       }
       shake *= Math.max(0, 1 - dtSec * 9);

@@ -14,7 +14,9 @@ import {
 } from '../../shared/moba/nav.js';
 import * as R from '../../shared/moba/rules.js';
 import { Mover } from '../game/moba/Mover.js';
+import { Attach } from '../game/moba/Attach.js';
 import { OfflineSim } from '../../src/entities/moba/OfflineSim.js';
+import { StorySim } from '../../src/story2/StorySim.js';
 import f1 from '../../src/story2/floors/f1.js';
 
 function ptSegDist2(px, py, x1, y1, x2, y2) {
@@ -337,4 +339,92 @@ for (const cid of corridorWalks) {
   assert.ok(Math.hypot(openEnd.x - server.x, openEnd.y - server.y) < 5, 'Reopened f1 door must restore route into Server Room');
 }
 
-console.log(`nav_passability_smoke: OK (minGap=${minGap.toFixed(1)}px, 50/50 gaps, ${aroundCornerChecks} around-corner checks, concaveSnags=${concaveSnags}/${concaveTotal}, Mover+OfflineSim+Story2 verified)`);
+// ── Test 7: Attach._place wall-clamp safety & order clearing ──
+{
+  const attach = new Attach({});
+  const aide = { id: 'aide', x: 1000, y: 1000, nav: { i: 0 }, order: { type: 'move', x: 1200, y: 1200 }, atkTarget: 'u1' };
+  // Host hugging map border wall
+  const borderHost = { id: 'host1', x: CHAMP_RADIUS + 2, y: CHAMP_RADIUS + 2, faceX: 1, faceY: 0 };
+  attach._place(aide, borderHost, { offset: 80 });
+  assert.equal(isBlocked(aide.x, aide.y, CHAMP_RADIUS), false, 'Attach._place must keep Aide out of map border wall');
+  // Host hugging interior polygon wall edge (w4)
+  const w4 = WALLS[4];
+  const p0 = w4.pts[0], p1 = w4.pts[1];
+  const mx = (p0[0] + p1[0]) * 0.5, my = (p0[1] + p1[1]) * 0.5;
+  const vx = p1[0] - p0[0], vy = p1[1] - p0[1], vl = Math.hypot(vx, vy) || 1;
+  let nx = -vy / vl, ny = vx / vl;
+  if (pointInPoly(mx + nx * 2, my + ny * 2, w4.pts)) { nx = -nx; ny = -ny; }
+  const wallHost = { id: 'host2', x: mx + nx * (CHAMP_RADIUS + 4), y: my + ny * (CHAMP_RADIUS + 4), faceX: nx, faceY: ny };
+  if (!isBlocked(wallHost.x, wallHost.y, CHAMP_RADIUS)) {
+    attach._place(aide, wallHost, { offset: 85 });
+    assert.equal(isBlocked(aide.x, aide.y, CHAMP_RADIUS), false, 'Attach._place must keep Aide out of interior polygon wall');
+  }
+}
+
+// ── Test 8: Dynamic solid barrier tangent-glide & zero-stall recovery (Mover + OfflineSim parity) ──
+{
+  // A 240px-wide barrier centered at (2850, 3150) perpendicular to the NE mid-lane vector (1, -1)/sqrt2
+  const bx1 = 2765, by1 = 3065, bx2 = 2935, by2 = 3235, bHalf = 22 + CHAMP_RADIUS * 0.8;
+  const pushBarrier = (ent) => {
+    const seg = ptSegDist2(ent.x, ent.y, bx1, by1, bx2, by2);
+    const d = Math.sqrt(seg.d2);
+    if (d < bHalf) {
+      let nx = ent.x - seg.qx, ny = ent.y - seg.qy;
+      const l = Math.hypot(nx, ny) || 1;
+      ent.x = seg.qx + (nx / l) * (bHalf + 1);
+      ent.y = seg.qy + (ny / l) * (bHalf + 1);
+    }
+  };
+  // 8a. Server Mover.move()
+  const mover = new Mover();
+  const se = { x: 2680, y: 3320, radius: CHAMP_RADIUS, etype: 'champ', nav: null, navPathAt: 0 };
+  let now = 10000, arrivedS = false, maxStallMsS = 0, anX = se.x, anY = se.y, anAt = now;
+  for (let tick = 0; tick < 120; tick++) {
+    now += 50;
+    mover.beginTick();
+    arrivedS = mover.move(se, 3050, 2950, 350, 50, now);
+    pushBarrier(se);
+    if (Math.hypot(se.x - anX, se.y - anY) > 20) { anX = se.x; anY = se.y; anAt = now; }
+    else maxStallMsS = Math.max(maxStallMsS, now - anAt);
+    if (arrivedS) break;
+  }
+  assert.equal(arrivedS, true, 'Mover must glide around a dynamic solid barrier and arrive at goal');
+  assert.equal(mover.stats.unstick, 0, 'Mover dynamic barrier glide must need 0 unstick hops');
+  assert.ok(maxStallMsS < 1500, `Mover stalled too long against dynamic barrier: ${maxStallMsS}ms`);
+
+  // 8b. OfflineSim._moveAlong()
+  const oe = { champ: 'wire', x: 2680, y: 3320, _nav: null, _navKey: null, _navGoal: null };
+  const goal = { x: 3050, y: 2950 };
+  sim.t = 20000;
+  let arrivedO = false, maxStallMsO = 0;
+  anX = oe.x; anY = oe.y; anAt = sim.t;
+  for (let tick = 0; tick < 120; tick++) {
+    sim.t += 50;
+    arrivedO = sim._moveAlong(oe, goal, 350, 0.05, 'barrier_test');
+    pushBarrier(oe);
+    if (Math.hypot(oe.x - anX, oe.y - anY) > 20) { anX = oe.x; anY = oe.y; anAt = sim.t; }
+    else maxStallMsO = Math.max(maxStallMsO, sim.t - anAt);
+    if (arrivedO) break;
+  }
+  assert.equal(arrivedO, true, 'OfflineSim._moveAlong must glide around a dynamic solid barrier and arrive at goal');
+  assert.ok(maxStallMsO < 1500, `OfflineSim stalled too long against dynamic barrier: ${maxStallMsO}ms`);
+}
+
+// ── Test 9: StorySim kit/trap/object/activeProj ticks & _clearFloor object cleanup ──
+{
+  const f1Nav = createNav({ walls: f1.walls, w: f1.w, h: f1.h });
+  const world = { w: f1.w, h: f1.h, nav: f1Nav, fountain: { blue: f1.spawn, red: f1.spawn }, bushAt: () => '', bushes: [] };
+  const story = new StorySim({ floor: f1, world, champ: 'ops', name: 'NavSmoke', emit: () => {} });
+  story.update(16, story.t + 100);
+  const me = story.state.champions.get(story.localId);
+  story._traps.push({ tid: 't_smoke', owner: me, team: 'blue', x: me.x + 300, y: me.y, r: 50, armedAt: story.t, until: story.t + 40, color: 0xff0000, onHit: () => {} });
+  story._activeProjs.push({ x: me.x, y: me.y, dx: 1, dy: 0, speed: 500, left: 10, endAt: story.t + 500 });
+  story._objs.push({ oid: 'o_smoke', kind: 'pin', owner: story.localId, team: 'blue', x: me.x + 120, y: me.y, r: 30, until: story.t + 50000 });
+  story.update(50, story.t + 100);
+  assert.equal(story._traps.length, 0, 'StorySim.update must tick and expire traps');
+  assert.equal(story._activeProjs.length, 0, 'StorySim.update must step and expire active projectiles');
+  story._clearFloor();
+  assert.equal(story._objs.length, 0, 'StorySim._clearFloor must remove all placed objects');
+}
+
+console.log(`nav_passability_smoke: OK (minGap=${minGap.toFixed(1)}px, 50/50 gaps, ${aroundCornerChecks} around-corner checks, concaveSnags=${concaveSnags}/${concaveTotal}, Mover+OfflineSim+Attach+Barrier+Story2 verified)`);

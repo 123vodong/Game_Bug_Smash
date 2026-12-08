@@ -61,6 +61,8 @@ export class Attach {
     if (now >= s.until) return this.end(ch, 'time', now);
     if (s.a.ejectOnHardCc && hardCc(host, now)) return this.end(ch, 'host_cc', now);
     if (hardCc(ch, now)) return this.end(ch, 'cc', now);
+    if (ch.order) ch.order = null;
+    if (ch.atkTarget) ch.atkTarget = '';
     this._place(ch, host, s.a);
     if (now < s.nextAt) return;
     s.nextAt += Math.max(s.a.tickMs, KIT_TUNING.ATTACH_TICK_MS);

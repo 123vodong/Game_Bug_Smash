@@ -108,6 +108,7 @@ const BOSS_META = {
 
 const CSS = `
 #bs3d-story{position:fixed;inset:0;z-index:30;pointer-events:none;font:13px Consolas,"Courier New",monospace;color:#eef3ff}
+#bs3d-story [hidden]{display:none!important}
 #bs3d-story .bsi{display:inline-flex;align-items:center;justify-content:center;line-height:0;flex-shrink:0}
 #bs3d-story .top{position:absolute;left:50%;top:46px;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:5px;max-width:min(54vw,600px);width:max-content}
 #bs3d-story .chips{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}

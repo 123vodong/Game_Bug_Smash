@@ -432,6 +432,15 @@ export class MobaBots {
     this._supportCasts(b, ch, ctx, now);
     this._spellUtility(b, ch, ctx, now);
 
+    // Attached support (Aide): ride the host, cast from host position, never issue walk/attack orders.
+    if (ch._attach) {
+      b.lastMode = 'attach';
+      const foe = ctx.enemyChamps[0]?.e || null;
+      if (foe && !this._spareHuman(ch, foe, now)) this._offensiveCasts(b, ch, foe, ctx, now);
+      if (ch.order) this._order(b, { type: 'stop' });
+      return;
+    }
+
     // Heal up in the fountain before heading out again.
     if (inBase && (ctx.hp < BASE_HEAL_TO || ctx.mana < 0.5) && !ctx.enemyChamps.some((e) => e.d < 1000)) {
       b.lastMode = 'base';
@@ -1334,6 +1343,7 @@ export class MobaBots {
   }
 
   _recall(b, ch, now) {
+    if (ch._attach) return false;
     if (this.room._doRecall(b.sid) && now >= b.recallChatAt && Math.random() < 0.12) {
       b.recallChatAt = now + 60000;
       this._say(b.sid, pick(BOT_TEAM_LINES.recall), 0.6);
@@ -2035,14 +2045,16 @@ export class MobaBots {
   _order(b, msg) { return this.room._doOrder(b.sid, msg); }
 
   _move(b, ch, x, y) {
+    if (ch._attach) return false;
     if (Date.now() < (b.dodgeUntil || 0)) return false;
     const o = ch.order;
     if (o && o.type === 'move' && Math.hypot((o.rx ?? o.x) - x, (o.ry ?? o.y) - y) < 25) return true;
-    if (!o && Math.hypot(ch.x - x, ch.y - y) < 30) return true; // already there (idle → auto-attacks)
+    if (!o && Math.hypot(ch.x - x, ch.y - y) < 30) return true; // already there (idle -> auto-attacks)
     return this._order(b, { type: 'move', x, y });
   }
 
   _attack(b, ch, id) {
+    if (ch._attach) return false;
     if (Date.now() < (b.dodgeUntil || 0)) {
       const t = this.room._ent(id);
       if (!t || dist(ch, t) > ch.range + (t.radius || 0)) return false;

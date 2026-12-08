@@ -89,7 +89,7 @@ function injectRimCore(shader, rimUniforms) {
 if (uRimIntensity > 0.001) {
   vec3 _rimN = normalize(normal + vec3(1e-5));
   vec3 _rimV = normalize(vViewPosition + vec3(1e-5));
-  float _rimF = pow(max(0.0001, 1.0 - abs(dot(_rimN, _rimV))), 2.6);
+  float _rimF = smoothstep(0.05, 0.96, pow(max(0.0001, 1.0 - abs(dot(_rimN, _rimV))), 2.35));
   totalEmissiveRadiance += uRimColor * (_rimF * uRimIntensity);
 }`
       );

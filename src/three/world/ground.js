@@ -1068,29 +1068,29 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
           sDeck = mix(texture2D(tDeck, gUv * 0.32).rgb, texture2D(tDeck, gUv * 0.082 + vec2(0.31, 0.19)).rgb, 0.38);
         }
 
-        // Biome linear albedo calibration (restrained luminance so units & VFX pop cleanly)
-        // 1. Dark Server-Room Jungle: charcoal anti-static raised floor tiles
-        vec3 cJungle = sTile * vec3(0.42, 0.48, 0.54) + vec3(0.022, 0.028, 0.036);
-        float aisleVar = 0.95 + 0.05 * sin(gUv.x * 0.42) * sin(gUv.y * 0.38);
+        // Biome linear albedo calibration (crisp lane-vs-jungle contrast so units & VFX pop cleanly)
+        // 1. Dark Server-Room Jungle: deep charcoal-slate anti-static raised floor tiles
+        vec3 cJungle = sTile * vec3(0.38, 0.44, 0.51) + vec3(0.018, 0.024, 0.032);
+        float aisleVar = 0.94 + 0.06 * sin(gUv.x * 0.42) * sin(gUv.y * 0.38);
         cJungle *= aisleVar;
 
-        // 2. Brushed Office Corridor Lanes: crisp contrast above jungle
-        vec3 laneTone = mix(vec3(0.62, 0.68, 0.76), vec3(0.70, 0.62, 0.65), gRedSide * 0.55);
-        vec3 cLane = sDeck * laneTone + vec3(0.055, 0.062, 0.072);
+        // 2. Brushed Office Corridor Lanes: crisp contrast above server-room jungle
+        vec3 laneTone = mix(vec3(0.65, 0.72, 0.80), vec3(0.74, 0.65, 0.68), gRedSide * 0.55);
+        vec3 cLane = sDeck * laneTone + vec3(0.058, 0.066, 0.076);
 
         // 3. Blue Startup Campus vs Red Legacy Wing Base Decks
-        vec3 baseTint = mix(vec3(0.48, 0.64, 0.82), vec3(0.76, 0.48, 0.52), gRedSide);
-        vec3 cBase = mix(sDeck, sTile, 0.35) * baseTint + vec3(0.032, 0.040, 0.050);
+        vec3 baseTint = mix(vec3(0.49, 0.66, 0.85), vec3(0.79, 0.49, 0.53), gRedSide);
+        vec3 cBase = mix(sDeck, sTile, 0.35) * baseTint + vec3(0.032, 0.040, 0.052);
 
         // 4. Sunken Cooling-Channel Basalt Bed
-        vec3 cRiverBed = sTile * vec3(0.18, 0.32, 0.40) + vec3(0.02, 0.055, 0.075);
+        vec3 cRiverBed = sTile * vec3(0.16, 0.31, 0.40) + vec3(0.018, 0.055, 0.078);
 
         vec3 albedo = cLane * gLane + cJungle * gJ + cBase * gBase + cRiverBed * gRiver;
 
         // Brushed-metal lane curbs with subtle dashed routing ticks
         float dashTick = smoothstep(0.35, 0.46, abs(fract((vWPos.x + vWPos.z) * 0.45) - 0.5));
-        vec3 curbCol = mix(vec3(0.24, 0.30, 0.37), vec3(0.34, 0.38, 0.44), dashTick);
-        albedo = mix(albedo, curbCol, gLaneEdge * 0.72);
+        vec3 curbCol = mix(vec3(0.26, 0.33, 0.41), vec3(0.39, 0.44, 0.52), dashTick);
+        albedo = mix(albedo, curbCol, gLaneEdge * 0.78);
 
         // Recessed glass floor-conduit cavity along lane centerlines & base spokes
         albedo = mix(albedo, albedo * 0.44 + vec3(0.02, 0.03, 0.04), gConduit * 0.85);
@@ -1156,21 +1156,21 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
           float dirSign = mix(1.0, -1.0, gRedSide);
           float pkt = fract(flowCoord * 0.58 - uTime * 0.44 * dirSign);
           float dash = smoothstep(0.0, 0.08, pkt) * (1.0 - smoothstep(0.16, 0.36, pkt));
-          vec3 conduitGlow = teamTint * gConduit * (0.12 + dash * 0.28);
+          vec3 conduitGlow = teamTint * gConduit * (0.14 + dash * 0.32);
 
           // Subtle server-deck circuit grid seams in Blue/Red bases
           vec2 gp = abs(fract(gUv * 0.5) - 0.5);
           float gridLine = 1.0 - smoothstep(0.0, 0.018, min(gp.x, gp.y));
-          vec3 baseGrid = teamTint * gridLine * gBase * 0.085;
+          vec3 baseGrid = teamTint * gridLine * gBase * 0.10;
 
           // Subtle submerged cooling-trough guide pulse visible under water
           float rAlong = (vWPos.x + vWPos.z) * 0.7071;
           float rAcross = (vWPos.z - vWPos.x) * 0.7071;
           float rf = fract(rAlong * 0.45 - uTime * 0.36 + abs(rAcross) * 0.22);
           float rPulse = smoothstep(0.0, 0.08, rf) * (1.0 - smoothstep(0.14, 0.32, rf));
-          vec3 riverBedGlow = vec3(0.06, 0.34, 0.48) * gRiver * (0.06 + rPulse * 0.16);
+          vec3 riverBedGlow = vec3(0.06, 0.36, 0.52) * gRiver * (0.07 + rPulse * 0.18);
 
-          vec3 floorEmit = min(conduitGlow + baseGrid + riverBedGlow, vec3(0.42));
+          vec3 floorEmit = min(conduitGlow + baseGrid + riverBedGlow, vec3(0.45));
           totalEmissiveRadiance += floorEmit * (1.0 - gEdgeBlend) * mix(0.24, 1.0, gFow);
         }
       `);
@@ -1217,12 +1217,12 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
 
         vec3 sTile = texture2D(tTile, vec2(vWPos.x, -vWPos.z) * 0.34).rgb;
 
-        vec3 cJungle = sTile * vec3(0.42, 0.48, 0.54) + vec3(0.022, 0.028, 0.036);
-        vec3 laneTone = mix(vec3(0.64, 0.70, 0.78), vec3(0.72, 0.64, 0.67), gRedSide * 0.55);
-        vec3 cLane = sTile * laneTone + vec3(0.060, 0.068, 0.078);
-        vec3 baseTint = mix(vec3(0.48, 0.66, 0.84), vec3(0.78, 0.48, 0.52), gRedSide);
+        vec3 cJungle = sTile * vec3(0.38, 0.44, 0.51) + vec3(0.018, 0.024, 0.032);
+        vec3 laneTone = mix(vec3(0.67, 0.74, 0.82), vec3(0.75, 0.66, 0.69), gRedSide * 0.55);
+        vec3 cLane = sTile * laneTone + vec3(0.062, 0.070, 0.080);
+        vec3 baseTint = mix(vec3(0.49, 0.67, 0.86), vec3(0.80, 0.49, 0.53), gRedSide);
         vec3 cBase = sTile * baseTint + vec3(0.034, 0.042, 0.052);
-        vec3 cRiverBed = sTile * vec3(0.18, 0.32, 0.40) + vec3(0.02, 0.055, 0.075);
+        vec3 cRiverBed = sTile * vec3(0.16, 0.31, 0.40) + vec3(0.018, 0.055, 0.078);
 
         vec3 albedo = cLane * gLane + cJungle * gJ + cBase * gBase + cRiverBed * gRiver;
         albedo = mix(albedo, vec3(0.28, 0.34, 0.41), gLaneEdge * 0.65);

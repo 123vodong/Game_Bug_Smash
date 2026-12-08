@@ -72,6 +72,7 @@ export class Mover {
 
   /** (Re)build e.nav for goal (gx, gy). force = skip the straight-line shortcut. */
   _plan(e, gx, gy, now, force, stalls = 0) {
+    const prev = e.nav;
     const r = e.radius || 0;
     let pts = null;
     if (force || !segmentClear(e.x, e.y, gx, gy, r)) {
@@ -85,8 +86,43 @@ export class Mover {
         this.stats.deferred++;
       }
     }
-    e.nav = { gx, gy, pts, i: 0, px: e.x, py: e.y, pAt: now, planAt: now, stalls, retry: !pts && e.etype === 'champ' && !segmentClear(e.x, e.y, gx, gy, r) };
+    const keepAvoid = prev && (force || (prev.avoidUntil || 0) > now);
+    e.nav = {
+      gx, gy, pts, i: 0, px: e.x, py: e.y, pAt: now, planAt: now, stalls,
+      retry: !pts && e.etype === 'champ' && !segmentClear(e.x, e.y, gx, gy, r),
+      lastX: prev ? prev.lastX : e.x,
+      lastY: prev ? prev.lastY : e.y,
+      lastGoalUx: prev ? prev.lastGoalUx : 0,
+      lastGoalUy: prev ? prev.lastGoalUy : 0,
+      lastStep: prev ? prev.lastStep : 0,
+      avoidSide: keepAvoid ? (prev.avoidSide || 0) : 0,
+      avoidX: keepAvoid ? (prev.avoidX || 0) : 0,
+      avoidY: keepAvoid ? (prev.avoidY || 0) : 0,
+      avoidUntil: keepAvoid ? (prev.avoidUntil || 0) : 0,
+    };
     return e.nav;
+  }
+
+  /** Pick a wall-clear tangent direction around a dynamic solid obstacle (barrier, barricade, arena). */
+  _setAvoid(nav, e, nx, ny, gx, gy, r, now, durMs, flip = false) {
+    const t1x = -ny, t1y = nx;
+    const t2x = ny, t2y = -nx;
+    const probe = 85;
+    const c1 = segmentClear(e.x, e.y, e.x + t1x * probe, e.y + t1y * probe, r);
+    const c2 = segmentClear(e.x, e.y, e.x + t2x * probe, e.y + t2y * probe, r);
+    let side = nav.avoidSide || 0;
+    if (flip && side) side = -side;
+    if (c1 && !c2) side = 1;
+    else if (c2 && !c1) side = -1;
+    else if (!side) {
+      const dot1 = t1x * (gx - e.x) + t1y * (gy - e.y);
+      if (Math.abs(dot1) > 10) side = dot1 >= 0 ? 1 : -1;
+      else side = (((Math.round(gx) + Math.round(gy)) & 1) ? 1 : -1);
+    }
+    nav.avoidSide = side;
+    nav.avoidX = side > 0 ? t1x : t2x;
+    nav.avoidY = side > 0 ? t1y : t2y;
+    nav.avoidUntil = now + durMs;
   }
 
   /**
@@ -98,27 +134,94 @@ export class Mover {
     if (!nav || ((nav.gx - gx) * (nav.gx - gx) + (nav.gy - gy) * (nav.gy - gy) > REPATH_DIST * REPATH_DIST)
       || (nav.retry && now >= (e.navPathAt || 0))) nav = this._plan(e, gx, gy, now, false);
 
-    // Stall detection: no progress for a while → force a fresh grid route;
-    // repeated stalls → hop to the nearest free spot (last resort). Time spent
-    // NOT moving (attacking, stunned, …) doesn't count as a stall.
-    if (now - (nav.movedAt || now) > 200) { nav.px = e.x; nav.py = e.y; nav.pAt = now; }
-    nav.movedAt = now;
-    if ((e.x - nav.px) * (e.x - nav.px) + (e.y - nav.py) * (e.y - nav.py) > STALL_PX * STALL_PX) { nav.px = e.x; nav.py = e.y; nav.pAt = now; }
-    else if (now - nav.pAt > STALL_MS && !nearWall(e.x, e.y)) {
-      nav.pAt = now; // crowded in open floor (separation) — walls aren't the problem
-    } else if (now - nav.pAt > STALL_MS) {
-      const stalls = nav.stalls + 1;
-      if (stalls >= 3) {
-        const p = nearestFree(e.x, e.y, (e.radius || 0) + 6);
-        e.x = p.x; e.y = p.y;
-        this.stats.unstick++;
+    const r = e.radius || 0;
+    const continuous = nav.movedAt != null && (now - nav.movedAt) <= 200;
+
+    // Dynamic obstacle detection (barrier / barricade / arena push-back since our previous step).
+    if (continuous && nav.lastStep > 1) {
+      const px = e.x - nav.lastX;
+      const py = e.y - nav.lastY;
+      const pushD2 = px * px + py * py;
+      const pushDot = px * nav.lastGoalUx + py * nav.lastGoalUy;
+      const avoiding = now < (nav.avoidUntil || 0);
+      if (avoiding) {
+        if (pushD2 > 0.8 && pushDot < -0.5) {
+          const pl = Math.sqrt(pushD2);
+          this._setAvoid(nav, e, px / pl, py / pl, gx, gy, r, now, 280, false);
+        } else if (pushD2 <= 0.8) {
+          nav.avoidUntil = Math.min(nav.avoidUntil, now + 110);
+        }
+      } else if (pushD2 > 4 && pushDot < -1.5) {
+        const pl = Math.sqrt(pushD2);
+        this._setAvoid(nav, e, px / pl, py / pl, gx, gy, r, now, 420, false);
       }
-      nav = this._plan(e, gx, gy, now, true, stalls >= 3 ? 0 : stalls);
+    }
+
+    // Stall detection: no progress for a while -> tangent sidestep around dynamic obstacles or fresh grid route;
+    // repeated wall stalls -> hop to the nearest free spot (last resort). Time spent
+    // NOT moving (attacking, stunned, ...) doesn't count as a stall.
+    if (!continuous) { nav.px = e.x; nav.py = e.y; nav.pAt = now; }
+    nav.movedAt = now;
+    if ((e.x - nav.px) * (e.x - nav.px) + (e.y - nav.py) * (e.y - nav.py) > STALL_PX * STALL_PX) {
+      nav.px = e.x; nav.py = e.y; nav.pAt = now; nav.stalls = 0;
+    } else if (now - nav.pAt > STALL_MS) {
+      const nearW = nearWall(e.x, e.y);
+      const gdx = gx - e.x, gdy = gy - e.y, gd = Math.hypot(gdx, gdy) || 1;
+      if (!nearW) {
+        if (e.etype === 'champ') {
+          this._setAvoid(nav, e, -gdx / gd, -gdy / gd, gx, gy, r, now, 500, true);
+        }
+        nav.px = e.x; nav.py = e.y; nav.pAt = now;
+      } else {
+        const stalls = nav.stalls + 1;
+        let unstuck = false;
+        if (stalls >= 3) {
+          const p = nearestFree(e.x, e.y, r + 6);
+          if (Math.hypot(p.x - e.x, p.y - e.y) > 1) {
+            e.x = p.x; e.y = p.y;
+            this.stats.unstick++;
+            unstuck = true;
+          }
+        }
+        if (!unstuck && e.etype === 'champ' && (stalls >= 2 || now < (nav.avoidUntil || 0))) {
+          this._setAvoid(nav, e, -gdx / gd, -gdy / gd, gx, gy, r, now, 500, true);
+        }
+        nav = this._plan(e, gx, gy, now, true, stalls >= 3 ? 0 : stalls);
+      }
     }
 
     let step = speed * dt / 1000;
-    if (!(step > 0)) return false;
-    const r = e.radius || 0;
+    if (!(step > 0)) {
+      nav.lastX = e.x; nav.lastY = e.y; nav.lastStep = 0;
+      return false;
+    }
+    const origStep = step;
+    let lastGoalUx = nav.lastGoalUx, lastGoalUy = nav.lastGoalUy;
+
+    // Active dynamic-obstacle tangent glide (steers smoothly along barrier/barricade until clear).
+    if (now < (nav.avoidUntil || 0)) {
+      const gdx = gx - e.x, gdy = gy - e.y, gd = Math.hypot(gdx, gdy);
+      if (gd > 12) {
+        lastGoalUx = gdx / gd; lastGoalUy = gdy / gd;
+        let sx = nav.avoidX * 0.88 + lastGoalUx * 0.12;
+        let sy = nav.avoidY * 0.88 + lastGoalUy * 0.12;
+        const sl = Math.hypot(sx, sy) || 1;
+        sx /= sl; sy /= sl;
+        e.faceX = sx; e.faceY = sy;
+        const tx = e.x + sx * step, ty = e.y + sy * step;
+        const m = moveSlide(e.x, e.y, tx, ty, r);
+        const moved = Math.hypot(m.x - e.x, m.y - e.y);
+        e.x = m.x; e.y = m.y;
+        resolveWalls(e);
+        if (m.hit && moved < step * 0.4) {
+          this._setAvoid(nav, e, -lastGoalUx, -lastGoalUy, gx, gy, r, now, 420, true);
+        }
+        nav.lastX = e.x; nav.lastY = e.y; nav.lastGoalUx = lastGoalUx; nav.lastGoalUy = lastGoalUy; nav.lastStep = origStep;
+        return false;
+      }
+      nav.avoidUntil = 0;
+    }
+
     for (let guard = 0; guard < 8 && step > 0; guard++) {
       const pts = nav.pts;
       const last = !pts || nav.i >= pts.length - 1;
@@ -135,14 +238,16 @@ export class Mover {
       if (d < 0.5) {
         if (last) {
           if (!(nearWall(tx, ty) && isBlocked(tx, ty, r))) { e.x = tx; e.y = ty; }
+          nav.lastX = e.x; nav.lastY = e.y; nav.lastStep = 0;
           return true;
         }
         nav.i++;
         continue;
       }
       const ux = dx / d, uy = dy / d;
+      lastGoalUx = ux; lastGoalUy = uy;
       e.faceX = ux; e.faceY = uy;
-      // Straight-line legs near furniture: probe a short way ahead; blocked → route.
+      // Straight-line legs near furniture: probe a short way ahead; blocked -> route.
       if (last && now - nav.planAt > 150 && nearWall(e.x, e.y)) {
         const probe = Math.min(d, LOOKAHEAD);
         if (!segmentClear(e.x, e.y, e.x + ux * probe, e.y + uy * probe, r)) {
@@ -161,13 +266,14 @@ export class Mover {
         step -= d;
         if (last) {
           resolveWalls(e);
+          nav.lastX = e.x; nav.lastY = e.y; nav.lastGoalUx = lastGoalUx; nav.lastGoalUy = lastGoalUy; nav.lastStep = origStep;
           const rx = e.x - tx, ry = e.y - ty;
           const rem2 = rx * rx + ry * ry;
           if (hit && goalBlocked && rem2 < 16) return true;
           return rem2 < 1;
         }
         nav.i++;
-        // Shortcut: the goal is in plain sight now → drop the rest of the route.
+        // Shortcut: the goal is in plain sight now -> drop the rest of the route.
         const gsx = goalFree ? goalFree.x : gx;
         const gsy = goalFree ? goalFree.y : gy;
         if (nav.i < pts.length - 1 && segmentClear(e.x, e.y, gsx, gsy, r)) { nav.pts = null; nav.i = 0; }
@@ -186,11 +292,13 @@ export class Mover {
         const rx = e.x - tx, ry = e.y - ty;
         if (rx * rx + ry * ry < 16) {
           resolveWalls(e);
+          nav.lastX = e.x; nav.lastY = e.y; nav.lastGoalUx = lastGoalUx; nav.lastGoalUy = lastGoalUy; nav.lastStep = origStep;
           return true;
         }
       }
     }
     resolveWalls(e);
+    nav.lastX = e.x; nav.lastY = e.y; nav.lastGoalUx = lastGoalUx; nav.lastGoalUy = lastGoalUy; nav.lastStep = origStep;
     return false;
   }
 }

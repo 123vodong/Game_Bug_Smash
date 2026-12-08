@@ -485,6 +485,7 @@ export class SkillEngine {
         for (const h of along) hits.push(h.e);
       }
     }
+    if (isBlocked(end.x, end.y, CHAMP_RADIUS)) end = nearestFree(end.x, end.y, CHAMP_RADIUS);
     this.room._teleport(ch, end.x, end.y);
     ch.faceX = dx; ch.faceY = dy;
     if (spec.invisMs > 0) ch._stealthUntil = now + spec.invisMs;
