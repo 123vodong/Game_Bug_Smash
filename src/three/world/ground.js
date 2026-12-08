@@ -687,12 +687,25 @@ function makeRiverWater(world, uniforms, tFlowNoise, lite) {
         vec3 deepCol = vec3(0.035, 0.19, 0.29);
         vec3 col = mix(shallowCol, deepCol, smoothstep(0.08, 0.85, depth));
 
-        // Subsurface directional data-packet current shimmer (strictly < 0.72 linear)
+        // Subsurface directional data-packet current shimmer + refractive caustic pulses (lite-gated, 0 extra calls)
         float across = abs(vUv.y - 0.5) * 2.0;
         float packetPhase = fract(vUv.x * 16.0 - uTime * 0.48 + across * 0.35 + (wave - 0.5) * 0.22);
         float packet = smoothstep(0.0, 0.06, packetPhase) * (1.0 - smoothstep(0.09, 0.24, packetPhase));
         float centerLane = 1.0 - smoothstep(0.20, 0.75, across);
         col += vec3(0.11, 0.46, 0.56) * (packet * 0.42 * centerLane + ripple * 0.08);
+        if (uLow < 0.5) {
+          // Twin flanking fiber-optic coolant bus streams carrying crisp telemetry packet dashes
+          float sideLane = exp(-pow(max(0.0001, (across - 0.38) * 5.2), 2.0));
+          float sidePhase = fract(vUv.x * 24.0 - uTime * 0.76 + (vUv.y > 0.5 ? 0.5 : 0.0) + (ripple - 0.5) * 0.14);
+          float sidePacket = smoothstep(0.0, 0.05, sidePhase) * (1.0 - smoothstep(0.07, 0.20, sidePhase));
+          // Counter-drifting refractive underwater caustic lattice across the submerged channel bed
+          vec2 cUv = vec2(vUv.x * 14.0, vUv.y * 4.2);
+          float ca = sin(cUv.x * 3.1 - uTime * 1.35 + wave * 3.8) * cos(cUv.y * 4.4 + uTime * 0.92 - ripple * 3.2);
+          float cb = sin((cUv.x - cUv.y * 1.15) * 2.6 - uTime * 1.05 + ripple * 3.4);
+          float causticWeb = pow(max(0.0001, 0.5 + 0.5 * (ca * 0.58 + cb * 0.42)), 3.2);
+          float causticDepth = smoothstep(0.14, 0.78, depth) * (1.0 - smoothstep(0.70, 0.98, across));
+          col += vec3(0.14, 0.56, 0.68) * (causticWeb * 0.34 * causticDepth + sidePacket * 0.36 * sideLane);
+        }
 
         // Crisp animated shoreline foam hugging concrete banks & Mid bridge abutments + coolant wake foam
         float shoreZone = (1.0 - smoothstep(0.06, 0.36, depth)) * smoothstep(0.01, 0.07, depth);

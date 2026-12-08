@@ -239,6 +239,7 @@ const ANN_PRIORITY = {
   crunch: 7,
   inhib_down: 7,
   shutdown: 6,
+  streak: 5,
   herald: 5,
   double: 4,
   golden: 3,
@@ -308,27 +309,28 @@ function playAnnouncerCue(cue, opts = {}) {
       return true;
 
     case 'penta': {
-      S.duckMusic(0.38, 1400);
-      // 5-step triumphant power arpeggio + wide octave brass chord + 1.4s shimmer tail
-      S.digital({ notes: [523.3, 659.3, 784, 1046.5, 1568], stepMs: 68, durMs: 220, type: 'triangle', gain: 0.072, bus: B });
+      S.duckMusic(0.38, 1450);
+      // 5-step triumphant power arpeggio + wide octave brass chord + radiant high overtone shimmer
+      S.digital({ notes: [523.3, 659.3, 784, 1046.5, 1568], stepMs: 64, durMs: 220, type: 'triangle', gain: 0.068, bus: B });
       const chord = [261.6, 523.3, 784.0, 1046.5, 1568.0];
       for (let i = 0; i < chord.length; i++) {
         filteredTone({
           freq: chord[i],
-          durMs: 820,
+          durMs: 840,
           type: i < 3 ? 'sawtooth' : 'triangle',
-          gain: i === 0 ? 0.068 : 0.048,
-          cutoff: 3000,
-          cutoffEnd: 1100,
+          gain: i === 0 ? 0.062 : 0.044,
+          cutoff: 3100,
+          cutoffEnd: 1150,
           attackMs: 18,
-          delayMs: 320,
+          delayMs: 310,
           bus: B,
         });
       }
-      S.sweep(90, 44, 480, 'sine', 0.09, null, 310, 12, B);
+      S.shimmerChord({ notes: [1046.5, 1318.5, 1568.0, 2093.0], durMs: 680, gain: 0.036, delayMs: 360, bus: B });
+      S.sweep(92, 44, 480, 'sine', 0.084, null, 310, 12, B);
       S.noiseBurst({
-        durMs: 1400,
-        gain: 0.044,
+        durMs: 1350,
+        gain: 0.04,
         filterType: 'bandpass',
         f0: 3600,
         f1: 1800,
@@ -341,29 +343,64 @@ function playAnnouncerCue(cue, opts = {}) {
       return true;
     }
 
-    case 'shutdown':
-      S.duckMusic(0.60, 650);
-      // Metallic power-down pitch drop (980 -> 210 Hz) + bright 2-note gold bounty chime
-      S.sweep(980, 210, 220, 'sawtooth', 0.056, null, 0, 4, B);
-      S.noiseBurst({ durMs: 95, gain: 0.04, filterType: 'bandpass', f0: 2600, f1: 760, q: 6.0, pink: false, attackMs: 2, bus: B });
-      S.tone(1318.5, 165, 'sine', 0.068, 3, null, 195, B);
-      S.tone(1760.0, 260, 'triangle', 0.072, 3, null, 285, B);
+    case 'streak': {
+      S.duckMusic(0.62, 680);
+      // Escalating kill-streak cyber fanfare pitched smoothly by opts.streak (3..10+)
+      const st = Math.max(3, Math.min(12, Number(opts.streak) || 3));
+      const lift = 1 + (st - 3) * 0.042;
+      S.whoosh({ f0: 520 * lift, f1: 2600 * lift, q: 2.5, durMs: 165, gain: 0.038, pink: true, bus: B });
+      S.digital({
+        notes: [440 * lift, 554.4 * lift, 659.3 * lift, 880 * lift],
+        stepMs: 62,
+        durMs: 185,
+        type: 'triangle',
+        gain: 0.062,
+        bus: B,
+      });
+      filteredTone({
+        freq: 880 * lift,
+        durMs: 310,
+        type: 'sawtooth',
+        gain: 0.052,
+        cutoff: 2400 * Math.min(1.25, lift),
+        cutoffEnd: 1050,
+        attackMs: 10,
+        delayMs: 195,
+        bus: B,
+      });
       return true;
+    }
+
+    case 'shutdown': {
+      S.duckMusic(0.58, 700);
+      // Metallic power-down pitch drop + bounty-scaled gold chime (extra sparkle for >=450g shutdowns)
+      const bounty = Math.max(0, Math.min(1000, Number(opts.bounty) || 0));
+      const lift = 1 + (bounty / 1000) * 0.14;
+      S.sweep(980, 210, 220, 'sawtooth', 0.054, null, 0, 4, B);
+      S.noiseBurst({ durMs: 95, gain: 0.038, filterType: 'bandpass', f0: 2600, f1: 760, q: 6.0, pink: false, attackMs: 2, bus: B });
+      S.tone(1318.5 * lift, 165, 'sine', 0.064, 3, null, 195, B);
+      S.tone(1760.0 * lift, 260, 'triangle', 0.068, 3, null, 280, B);
+      if (bounty >= 450) {
+        S.tone(2093.0 * lift, 280, 'sine', 0.048, 4, null, 355, B);
+      }
+      return true;
+    }
 
     case 'ace': {
-      S.duckMusic(0.45, 1050);
-      // Dual-tone office PA resonance -> allied major victory chord OR enemy low warning horn
-      S.tone(784.0, 220, 'sine', 0.062, 5, null, 0, B);
-      S.tone(1174.7, 220, 'sine', 0.052, 5, null, 0, B);
+      S.duckMusic(0.42, 1120);
+      // Dual-tone office PA resonance -> allied triumphant fanfare OR enemy low warning horn
+      S.tone(784.0, 210, 'sine', 0.058, 5, null, 0, B);
+      S.tone(1174.7, 210, 'sine', 0.048, 5, null, 0, B);
       const isEnemy = opts.enemy === true || opts.ours === false || opts.ally === false;
       if (isEnemy) {
-        filteredTone({ freq: 164.8, freqEnd: 123.5, durMs: 620, type: 'sawtooth', gain: 0.082, cutoff: 1200, cutoffEnd: 520, attackMs: 16, delayMs: 200, bus: B });
-        S.sweep(123.5, 82.4, 520, 'triangle', 0.068, null, 260, 14, B);
+        filteredTone({ freq: 164.8, freqEnd: 123.5, durMs: 640, type: 'sawtooth', gain: 0.076, cutoff: 1200, cutoffEnd: 500, attackMs: 16, delayMs: 195, bus: B });
+        S.sweep(123.5, 82.4, 520, 'triangle', 0.064, null, 260, 14, B);
       } else {
         const winChord = [523.3, 659.3, 784.0, 1046.5];
         for (let i = 0; i < winChord.length; i++) {
-          filteredTone({ freq: winChord[i], durMs: 560, type: 'triangle', gain: 0.056, cutoff: 3200, attackMs: 12, delayMs: 195 + i * 24, bus: B });
+          filteredTone({ freq: winChord[i], durMs: 560, type: 'triangle', gain: 0.052, cutoff: 3200, attackMs: 12, delayMs: 190 + i * 24, bus: B });
         }
+        S.shimmerChord({ notes: [1046.5, 1318.5, 1568.0], durMs: 520, gain: 0.036, delayMs: 280, bus: B });
       }
       return true;
     }

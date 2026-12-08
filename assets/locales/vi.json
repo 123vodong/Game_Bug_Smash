@@ -761,5 +761,12 @@
   "mh.healShield": "H\u1ed2I M\u00c1U & GI\u00c1P",
   "arena.breakRoom": "PH\u00d2NG NGH\u1ec8",
   "arena.clockOut": "TAN CA",
-  "arena.keepSmashing": "TI\u1ebeP T\u1ee4C \u0110\u1eacP BUG"
+  "arena.keepSmashing": "TI\u1ebeP T\u1ee4C \u0110\u1eacP BUG",
+  "ann.firstBlood": "CHI\u1ebeN C\u00d4NG \u0110\u1ea6U",
+  "ann.double": "H\u1ea0 G\u1ee4C \u0110\u00d4I",
+  "ann.triple": "H\u1ea0 G\u1ee4C BA",
+  "ann.quadra": "H\u1ea0 G\u1ee4C T\u1ee8",
+  "ann.penta": "QU\u00c9T S\u1ea0CH NG\u0168 S\u00c1T",
+  "ann.shutdown": "CH\u1ea4M D\u1ee8T CHU\u1ed6I",
+  "ann.ace": "QU\u00c9T S\u1ea0CH \u0110\u1ed8I"
 }

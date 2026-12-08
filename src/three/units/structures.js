@@ -19,7 +19,14 @@ const _vB = new THREE.Vector3();
 const _vDir = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
 const _plateHpOpts = { plates: 0, maxHp: 0 };
+const _bCol = new THREE.Color();
+const _bMat4 = new THREE.Matrix4();
+const _bPos = new THREE.Vector3();
+const _bQuat = new THREE.Quaternion();
+const _bScale = new THREE.Vector3();
+const _bEuler = new THREE.Euler();
 
+const MAX_BEACONS = 32;
 const RANGE_WARN_PAD = 320;
 const OVERLAY_CULL_DIST = 26;
 const OVERLAY_CULL_DIST_SQ = OVERLAY_CULL_DIST * OVERLAY_CULL_DIST;
@@ -145,6 +152,91 @@ void main() {
   gl_FragColor = vec4(col, alpha);
 }`;
 
+const BEACON_VERT = `
+attribute vec4 aBeacon;
+attribute vec3 aBeaconCol;
+varying vec2 vUv;
+varying vec4 vBeacon;
+varying vec3 vCol;
+void main() {
+  vUv = uv * 2.0 - 1.0;
+  vBeacon = aBeacon;
+  vCol = aBeaconCol;
+  vec4 mv = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * mv;
+}`;
+
+const BEACON_FRAG = `
+precision highp float;
+uniform float uTime;
+uniform float uLite;
+varying vec2 vUv;
+varying vec4 vBeacon;
+varying vec3 vCol;
+void main() {
+  float r = length(vUv);
+  if (r > 1.0) discard;
+
+  float state = vBeacon.x;
+  float ratio = clamp(vBeacon.y, 0.0, 1.0);
+  float phase = vBeacon.z;
+  float inten = clamp(vBeacon.w, 0.0, 1.0);
+
+  float ang = atan(vUv.y, vUv.x);
+  float normAng = fract(ang / 6.2831853 + 0.25);
+
+  float outerRing = smoothstep(0.79, 0.84, r) * (1.0 - smoothstep(0.91, 0.96, r));
+  float innerRing = smoothstep(0.46, 0.50, r) * (1.0 - smoothstep(0.55, 0.59, r));
+  float centerPip = 1.0 - smoothstep(0.11, 0.17, r);
+  float brackets = smoothstep(0.52, 0.72, cos(ang * 4.0));
+  float ticks = uLite > 0.5 ? 0.0 : smoothstep(0.62, 0.88, cos(ang * 16.0))
+    * smoothstep(0.64, 0.68, r) * (1.0 - smoothstep(0.74, 0.78, r));
+
+  vec3 col = vCol;
+  float alpha = 0.0;
+
+  if (state < 0.5) {
+    // Nominal 200 OK cyan telemetry halo
+    float breathe = 0.80 + 0.20 * sin(uTime * 2.4 + phase);
+    float sweep = 0.65 + 0.35 * cos(ang * 2.0 - uTime * 1.6 + phase);
+    alpha = (outerRing * (0.48 + 0.36 * brackets) * sweep + innerRing * 0.42 + ticks * 0.34 + centerPip * 0.26) * breathe;
+    col *= (0.78 + 0.20 * sweep);
+  } else if (state < 1.5) {
+    // Warning (<50% HP) amber load-stress ring with live HP arc
+    float warnPulse = 0.74 + 0.26 * sin(uTime * 5.2 + phase);
+    float seg = smoothstep(0.05, 0.32, cos(ang * 6.0 + uTime * 2.8 + phase));
+    float hpArc = step(normAng, ratio);
+    alpha = (outerRing * (0.28 + 0.58 * seg) + innerRing * (0.18 + 0.64 * hpArc) + ticks * 0.30) * warnPulse;
+    col = mix(vCol * 0.72, vec3(1.0, 0.84, 0.36), hpArc * innerRing * 0.45);
+  } else if (state < 2.5) {
+    // Critical (<25% HP) pulsing crimson 500-ERR alarm beacon
+    float strobe = 0.58 + 0.42 * sin(uTime * 11.5 + phase);
+    float alarmBrk = smoothstep(0.28, 0.62, cos(ang * 4.0 - uTime * 4.6 + phase));
+    float pulseWave = smoothstep(0.32, 0.42, r) * (1.0 - smoothstep(0.68, 0.82, r)) * strobe * 0.28;
+    alpha = (outerRing * (0.42 + 0.54 * alarmBrk) + innerRing * 0.68 + centerPip * 0.52 + pulseWave) * (0.72 + 0.28 * strobe);
+    col = mix(vCol, vec3(1.0, 0.45, 0.42), strobe * 0.35);
+  } else if (state < 3.5) {
+    // Rebooting Deploy Gate Inhibitor hologram ring with live radial respawn arc
+    float arcMask = step(normAng, ratio);
+    float headDist = abs(normAng - ratio);
+    float headGlow = exp(-pow(max(0.0001, headDist * 22.0), 2.0)) * step(0.01, ratio);
+    float bootPulse = 0.76 + 0.24 * sin(uTime * (3.2 + ratio * 5.0) + phase);
+    float innerSpin = smoothstep(0.42, 0.78, cos(ang * 6.0 + uTime * 3.8 + phase));
+    alpha = outerRing * (0.22 + 0.62 * arcMask * bootPulse + 0.34 * headGlow)
+      + innerRing * (0.26 + 0.40 * innerSpin)
+      + ticks * (0.22 + 0.34 * arcMask);
+    col = mix(vCol * 0.42, mix(vCol, vec3(1.0, 0.90, 0.45), headGlow * 0.65), max(arcMask, headGlow));
+  } else {
+    // Invulnerable firewall-locked steady ring
+    alpha = outerRing * (0.34 + 0.22 * brackets) + innerRing * 0.20;
+    col *= 0.68;
+  }
+
+  alpha = clamp(alpha * inten, 0.0, 0.86);
+  if (alpha < 0.01) discard;
+  gl_FragColor = vec4(min(col, vec3(0.86)), alpha);
+}`;
+
 function resolveOverlayRoot(b, overrideRoot) {
   if (overrideRoot) return overrideRoot;
   const host = b && b.tBody && b.tBody.inst && b.tBody.inst.parent;
@@ -164,6 +256,38 @@ function getOverlayPool(overlayRoot) {
     const group = new THREE.Group();
     group.name = 'structure-overlays';
     overlayRoot.add(group);
+
+    // 1 pooled InstancedMesh for all Tower & Deploy Gate Inhibitor floating holographic status beacons
+    const beaconGeo = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
+    const beaconStateData = new Float32Array(MAX_BEACONS * 4);
+    const beaconColData = new Float32Array(MAX_BEACONS * 3);
+    const beaconStateAttr = new THREE.InstancedBufferAttribute(beaconStateData, 4);
+    beaconStateAttr.setUsage(THREE.DynamicDrawUsage);
+    const beaconColAttr = new THREE.InstancedBufferAttribute(beaconColData, 3);
+    beaconColAttr.setUsage(THREE.DynamicDrawUsage);
+    beaconGeo.setAttribute('aBeacon', beaconStateAttr);
+    beaconGeo.setAttribute('aBeaconCol', beaconColAttr);
+
+    const beaconMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uLite: { value: 0 },
+      },
+      vertexShader: BEACON_VERT,
+      fragmentShader: BEACON_FRAG,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: true,
+    });
+    const beaconMesh = new THREE.InstancedMesh(beaconGeo, beaconMat, MAX_BEACONS);
+    beaconMesh.name = 'structure-beacons';
+    beaconMesh.count = 0;
+    beaconMesh.visible = false;
+    beaconMesh.renderOrder = 12;
+    beaconMesh.frustumCulled = false;
+    group.add(beaconMesh);
+
     p = {
       group,
       ringGeo: new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2),
@@ -171,6 +295,14 @@ function getOverlayPool(overlayRoot) {
       beamGeo: new THREE.CylinderGeometry(0.048, 0.048, 1, 8, 1, true),
       domeGeo: new THREE.SphereGeometry(1, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.60),
       domeLiteGeo: new THREE.SphereGeometry(1, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.60),
+      beaconGeo,
+      beaconMat,
+      beaconMesh,
+      beaconStateData,
+      beaconColData,
+      beaconStateAttr,
+      beaconColAttr,
+      beaconCount: 0,
       rings: [],
       beams: [],
       domes: [],
@@ -183,7 +315,27 @@ function getOverlayPool(overlayRoot) {
     scenePools.set(overlayRoot, p);
   }
   p.ri = p.bi = p.di = 0;
+  p.beaconCount = 0;
   return p;
+}
+
+function pushBeacon(p, x, y, z, yaw, radius, state, ratio, phase, intensity, hex) {
+  if (!p || !p.beaconMesh || p.beaconCount >= MAX_BEACONS) return;
+  const idx = p.beaconCount++;
+  _bEuler.set(0, yaw, 0);
+  _bQuat.setFromEuler(_bEuler);
+  _bMat4.compose(_bPos.set(x, y, z), _bQuat, _bScale.set(radius, 1, radius));
+  p.beaconMesh.setMatrixAt(idx, _bMat4);
+  const sOff = idx * 4;
+  p.beaconStateData[sOff] = state;
+  p.beaconStateData[sOff + 1] = ratio;
+  p.beaconStateData[sOff + 2] = phase;
+  p.beaconStateData[sOff + 3] = intensity;
+  _bCol.setHex(hex);
+  const cOff = idx * 3;
+  p.beaconColData[cOff] = _bCol.r;
+  p.beaconColData[cOff + 1] = _bCol.g;
+  p.beaconColData[cOff + 2] = _bCol.b;
 }
 
 export function disposeStructures(overlayRoot) {
@@ -201,6 +353,13 @@ export function disposeStructures(overlayRoot) {
   disposeMeshList(p.rings);
   disposeMeshList(p.beams);
   disposeMeshList(p.domes);
+  if (p.beaconMesh) {
+    if (p.beaconMesh.parent) p.beaconMesh.parent.remove(p.beaconMesh);
+    if (typeof p.beaconMesh.dispose === 'function') p.beaconMesh.dispose();
+    p.beaconMesh = null;
+  }
+  if (p.beaconGeo) { p.beaconGeo.dispose(); p.beaconGeo = null; }
+  if (p.beaconMat) { p.beaconMat.dispose(); p.beaconMat = null; }
   p.ringGeo.dispose();
   p.ringLiteGeo.dispose();
   p.beamGeo.dispose();
@@ -561,18 +720,34 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
         emitSmokePlume(b, x, 0.24, z, t, isCore ? 1.45 : isInhib ? 0.78 : 0.92, seed, isInhib ? 2 : 3, true);
         emitRuinedArcSpark(b, x, z, t, seed, isCore);
       }
-      if (isInhib && b.iRings && nearCam) {
+      if (isInhib && nearCam) {
         const respawnAt = inhibRespawns[id] || 0;
         const remMs = respawnAt - srvNow;
         if (remMs > 0) {
           const totalMs = INHIBITOR.respawnMs || 300000;
           const prog = Math.max(0.05, Math.min(1, 1 - remMs / totalMs));
           const imminent = remMs <= (INHIBITOR.warnBeforeMs || 15000);
-          const ringScale = 0.50 + prog * 0.62;
-          const ringY = 0.28 + prog * 1.25;
-          const spin = imminent ? (t * 2.8 + seed) : (t * 1.15 + seed);
-          _c.setHex(imminent ? 0xffcf40 : col).multiplyScalar(imminent ? (1.05 + 0.35 * pulse) : (0.55 + 0.30 * prog));
-          b.iRings.add(x, ringY, z, spin, ringScale, ringScale, ringScale, _c, 0, 0.14, 0);
+          if (b.iRings) {
+            const ringScale = 0.50 + prog * 0.62;
+            const ringY = 0.28 + prog * 1.25;
+            const spin = imminent ? (t * 2.8 + seed) : (t * 1.15 + seed);
+            _c.setHex(imminent ? 0xffcf40 : col).multiplyScalar(imminent ? (1.05 + 0.35 * pulse) : (0.55 + 0.30 * prog));
+            b.iRings.add(x, ringY, z, spin, ringScale, ringScale, ringScale, _c, 0, 0.14, 0);
+          }
+          // Spinning rebooting holographic beacon ring above respawning Deploy Gate Inhibitor
+          pushBeacon(
+            pool,
+            x,
+            1.95 + 0.07 * Math.sin(t * 3.0 + seed),
+            z,
+            t * (imminent ? 2.4 : 1.15) + seed,
+            1.12,
+            3,
+            prog,
+            seed,
+            0.96,
+            imminent ? 0xffd23f : 0x39e2ff,
+          );
         }
       }
     } else if (isInhib) {
@@ -587,6 +762,24 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
         const ringMult = s.invulnerable ? 0.32 : (0.92 + 0.20 * pulse);
         _c.set(ringHex).multiplyScalar(ringMult);
         b.iRings.add(x, ringY, z, -t * 1.05 + seed, 1.0, 1.0, 1.0, _c, 0, 0.28, 0.08);
+      }
+      if (pool && nearCam) {
+        const bState = s.invulnerable ? 4 : hpRatio > 0.50 ? 0 : hpRatio > 0.25 ? 1 : 2;
+        const bHex = bState === 4 ? 0x4ca8e8 : bState === 0 ? 0x2ce6ff : bState === 1 ? 0xffb833 : 0xff2d44;
+        const bRad = bState === 2 ? (0.98 + 0.06 * (0.5 + 0.5 * Math.sin(t * 11.5 + seed))) : 0.96;
+        pushBeacon(
+          pool,
+          x,
+          2.42 + bobY,
+          z,
+          -t * (bState === 2 ? 1.8 : 0.65) + seed,
+          bRad,
+          bState,
+          hpRatio,
+          seed,
+          bState === 4 ? 0.55 : 0.88,
+          bHex,
+        );
       }
       if (!isLite && nearCam && hpRatio < 0.45) {
         emitSmokePlume(b, x + 0.42, 0.92, z, t, 0.68, seed + 1.5, 2, false);
@@ -687,6 +880,28 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
         _c.lerp(_plateGoldCol, pf * 0.90).multiplyScalar(1 + 0.55 * pf);
       }
       b.tRing.add(x, 0, z, t * 1.65 + seed, 1.0, 1.0, 1.0, _c, 0, tiltPitch, tiltRoll);
+
+      // Floating holographic status beacon above Server-Rack Tower (200 OK cyan -> <50% amber -> <25% crimson)
+      if (pool && nearCam) {
+        const bState = s.invulnerable ? 4 : hpRatio > 0.50 ? 0 : hpRatio > 0.25 ? 1 : 2;
+        const bHex = pf > 0.15
+          ? 0xffd23f
+          : bState === 4 ? 0x4ca8e8 : bState === 0 ? 0x2ce6ff : bState === 1 ? 0xffb833 : 0xff2d44;
+        const bRad = bState === 2 ? (1.06 + 0.08 * (0.5 + 0.5 * Math.sin(t * 11.5 + seed))) : 1.04;
+        pushBeacon(
+          pool,
+          x,
+          3.88 + 0.08 * Math.sin(t * 2.4 + seed),
+          z,
+          t * (bState === 2 ? 1.85 : 0.55) + seed,
+          bRad,
+          bState,
+          hpRatio,
+          seed,
+          bState === 4 ? 0.52 : 0.86,
+          bHex,
+        );
+      }
 
       // Progressive exhaust smoke & chassis sparks at 50% and 25% HP thresholds (skipped on lite or off-screen)
       if (!isLite && nearCam && hpRatio < 0.50) {
@@ -835,5 +1050,16 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
     for (let i = pool.ri; i < pool.rings.length; i++) pool.rings[i].visible = false;
     for (let i = pool.bi; i < pool.beams.length; i++) pool.beams[i].visible = false;
     for (let i = pool.di; i < pool.domes.length; i++) pool.domes[i].visible = false;
+    if (pool.beaconMesh && pool.beaconMat) {
+      pool.beaconMat.uniforms.uTime.value = t;
+      pool.beaconMat.uniforms.uLite.value = isLite ? 1.0 : 0.0;
+      pool.beaconMesh.count = pool.beaconCount;
+      pool.beaconMesh.visible = pool.beaconCount > 0;
+      if (pool.beaconCount > 0) {
+        pool.beaconMesh.instanceMatrix.needsUpdate = true;
+        pool.beaconStateAttr.needsUpdate = true;
+        pool.beaconColAttr.needsUpdate = true;
+      }
+    }
   }
 }

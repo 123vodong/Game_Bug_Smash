@@ -3125,6 +3125,7 @@ export class OfflineSim {
       }
       const vStreak = target._streak || 0;
       const shutdownGold = killer ? R.shutdownBountyGold(vStreak) : 0;
+      let aceMultiCount = 0;
       if (killer) {
         const bounty = shutdownGold;
         const kAugs = killer.augments || [];
@@ -3164,31 +3165,69 @@ export class OfflineSim {
           }
         }
         const killerCol = R.TEAM_INFO[killer.team]?.css || (killer.team === 'blue' ? '#39c2ff' : '#ff5e5e');
+        if ((killer._multiUntil || 0) >= this.t) killer._multiCount = Math.min(5, (killer._multiCount || 1) + 1);
+        else killer._multiCount = 1;
+        const multiCount = killer._multiCount;
+        aceMultiCount = multiCount;
+        killer._multiUntil = multiCount === 4 ? this.t + 30000 : (multiCount >= 5 ? 0 : this.t + 10000);
+        const annMeta = {
+          killerId: killer.id,
+          killerName: killer.name,
+          killerChamp: killer.champ || '',
+          victimName: target.name,
+          victimChamp: target.champ || '',
+          multiCount,
+          streak: killer._streak,
+          bounty: 0,
+        };
         if (!this._firstBlood) {
           this._firstBlood = true;
-          this.emit('announce', { cue: 'first_blood', title: 'FIRST BLOOD', sub: `${killer.name} drew first blood`, color: '#ff5e5e', team: killer.team, big: true });
-        }
-        if (bounty > 0) {
           this.emit('announce', {
-            cue: 'shutdown',
-            title: `SHUTDOWN +${bounty}g`,
-            sub: `${killer.name} ended ${target.name}'s ${vStreak}-kill streak`,
-            color: '#ffd23f',
+            ...annMeta,
+            cue: 'first_blood',
+            title: 'FIRST BLOOD',
+            sub: `${killer.name} found the first bug in ${target.name}`,
+            color: killerCol,
+            team: killer.team,
+            big: true,
+            bounty: R.FIRST_BLOOD_BONUS,
+          });
+        }
+        const multi = MULTI_KILL_META[multiCount];
+        if (multi) {
+          const ev = {
+            ...annMeta,
+            cue: multi.cue,
+            title: multi.title,
+            sub: `${killer.name} - ${multi.tag}`,
+            color: killerCol,
+            team: killer.team,
+          };
+          if (multi.big) ev.big = true;
+          this.emit('announce', ev);
+          if (multiCount >= 5) { killer._multiCount = 0; killer._multiUntil = 0; }
+        }
+        if (STREAK_LABELS[killer._streak]) {
+          this.emit('announce', {
+            ...annMeta,
+            cue: 'streak',
+            title: `${killer.name} ${STREAK_LABELS[killer._streak]}`,
+            sub: `${killer._streak} kills without dying`,
+            color: killerCol,
             team: killer.team,
           });
         }
-        if (STREAK_LABELS[killer._streak]) {
-          this.emit('announce', { cue: 'streak', title: `${killer.name} ${STREAK_LABELS[killer._streak]}`, sub: `${killer._streak} kills without dying`, color: killerCol, team: killer.team });
-        }
-        if ((killer._multiUntil || 0) >= this.t) killer._multiCount = (killer._multiCount || 0) + 1;
-        else killer._multiCount = 1;
-        killer._multiUntil = this.t + (killer._multiCount === 4 ? 30000 : 10000);
-        const multi = MULTI_KILL_META[killer._multiCount];
-        if (multi) {
-          const ev = { cue: multi.cue, title: multi.title, sub: `${killer.name} — ${multi.tag}`, color: killerCol, team: killer.team };
-          if (multi.big) ev.big = true;
-          this.emit('announce', ev);
-          if (killer._multiCount >= 5) { killer._multiCount = 0; killer._multiUntil = 0; }
+        if (bounty > 0) {
+          this.emit('announce', {
+            ...annMeta,
+            cue: 'shutdown',
+            title: `SHUTDOWN +${bounty}g`,
+            sub: `${killer.name} ended ${target.name}'s ${vStreak}-kill streak`,
+            color: killerCol,
+            team: killer.team,
+            streak: vStreak,
+            bounty,
+          });
         }
       }
       target._streak = 0;
@@ -3213,10 +3252,18 @@ export class OfflineSim {
         this.emit('announce', {
           cue: 'ace',
           title: 'ACE',
-          sub: `${otherName} cleared the whole team — push now!`,
+          sub: `${otherName} cleared the whole team - push now!`,
           color: otherCol,
           team: other,
           big: true,
+          killerId: killer ? killer.id : '',
+          killerName: killer ? killer.name : otherName,
+          killerChamp: killer ? (killer.champ || '') : '',
+          victimName: target.name,
+          victimChamp: target.champ || '',
+          multiCount: aceMultiCount,
+          streak: killer ? (killer._streak || 0) : 0,
+          bounty: 0,
         });
       }
       return;

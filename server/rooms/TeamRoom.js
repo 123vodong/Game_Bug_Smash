@@ -4844,7 +4844,7 @@ export class TeamRoom extends Room {
       if (ch.isBot) this._autoSpendSkills(ch);
       this._recalc(ch, now);
       if (before < ULT_UNLOCK_LEVEL && lv >= ULT_UNLOCK_LEVEL && !ch.isBot) {
-        this._sendTo(ch.id, 'announce', { title: '⭐ ULTIMATE UNLOCKED', sub: `${ch.def.skills.r.name} is ready (R)`, color: '#ffd23f' });
+        this._sendTo(ch.id, 'announce', { title: 'ULTIMATE UNLOCKED', sub: `${ch.def.skills.r.name} is ready (R)`, color: '#ffd23f' });
       }
       this._checkAugmentOffer(ch);
       this.bots.onLevelUp(ch, lv);
@@ -5066,10 +5066,37 @@ export class TeamRoom extends Room {
       let gold = KILL_GOLD + bountyBonus(vStreak);
       const bounty = bountyBonus(vStreak);
       const color = TEAM_INFO[killer.team].css;
+      // Multi-kill tracking: 10 s window for kills 2/3/4; 30 s window for 4->5 Penta.
+      if ((killer._multiUntil || 0) > now) {
+        killer._multiCount = Math.min(5, (killer._multiCount || 1) + 1);
+      } else {
+        killer._multiCount = 1;
+      }
+      const multiCount = killer._multiCount;
+      killer._multiUntil = multiCount === 4 ? now + 30000 : (multiCount >= 5 ? 0 : now + 10000);
+      const annMeta = {
+        killerId: killer.id,
+        killerName: killer.name,
+        killerChamp: killer.champ || '',
+        victimName: v.name,
+        victimChamp: v.champ || '',
+        multiCount,
+        streak: killer.streak,
+        bounty: 0,
+      };
       if (!this._firstBlood) {
         this._firstBlood = true;
         gold += FIRST_BLOOD_BONUS;
-        this._announce({ cue: 'first_blood', team: killer.team, title: 'FIRST BLOOD', sub: `${killer.name} found the first bug in ${v.name}`, color, big: true });
+        this._announce({
+          ...annMeta,
+          cue: 'first_blood',
+          team: killer.team,
+          title: 'FIRST BLOOD',
+          sub: `${killer.name} found the first bug in ${v.name}`,
+          color,
+          big: true,
+          bounty: FIRST_BLOOD_BONUS,
+        });
       }
       this._giveGold(killer, gold, v.x, v.y, 'champ');
       const killLine = fill(pick(KILL_LINES), { a: killer.name, b: v.name });
@@ -5081,31 +5108,36 @@ export class TeamRoom extends Room {
       };
       if (bounty > 0) feedEntry.bounty = bounty;
       this._feed(feedEntry);
-      // Multi-kill tracking: 10 s window for kills 2/3/4; 30 s window for 4->5 Penta.
-      if ((killer._multiUntil || 0) > now) {
-        killer._multiCount = Math.min(5, (killer._multiCount || 1) + 1);
-      } else {
-        killer._multiCount = 1;
-      }
-      killer._multiUntil = killer._multiCount === 4 ? now + 30000 : (killer._multiCount >= 5 ? 0 : now + 10000);
-      if (killer._multiCount === 2) {
-        this._announce({ cue: 'double', title: 'DOUBLE KILL', sub: `${killer.name} — 2x Hotfix`, color, team: killer.team });
-      } else if (killer._multiCount === 3) {
-        this._announce({ cue: 'triple', title: 'TRIPLE KILL', sub: `${killer.name} — Sprint Hat-Trick`, color, team: killer.team });
-      } else if (killer._multiCount === 4) {
-        this._announce({ cue: 'quadra', title: 'QUADRA KILL', sub: `${killer.name} — 4x Production Deploy`, color, team: killer.team, big: true });
-      } else if (killer._multiCount >= 5) {
-        this._announce({ cue: 'penta', title: 'PENTA KILL', sub: `${killer.name} — FULL REPO WIPE`, color, team: killer.team, big: true });
+      if (multiCount === 2) {
+        this._announce({ ...annMeta, cue: 'double', title: 'DOUBLE KILL', sub: `${killer.name} - 2x Hotfix`, color, team: killer.team });
+      } else if (multiCount === 3) {
+        this._announce({ ...annMeta, cue: 'triple', title: 'TRIPLE KILL', sub: `${killer.name} - Sprint Hat-Trick`, color, team: killer.team });
+      } else if (multiCount === 4) {
+        this._announce({ ...annMeta, cue: 'quadra', title: 'QUADRA KILL', sub: `${killer.name} - 4x Production Deploy`, color, team: killer.team, big: true });
+      } else if (multiCount >= 5) {
+        this._announce({ ...annMeta, cue: 'penta', title: 'PENTA KILL', sub: `${killer.name} - FULL REPO WIPE`, color, team: killer.team, big: true });
       }
       const tier = STREAKS[killer.streak];
-      if (tier) this._announce({ cue: 'streak', team: killer.team, title: tier.icon ? `${tier.icon} ${killer.name} ${tier.label}` : `${killer.name} ${tier.label}`, sub: `${killer.streak} kills without dying`, color });
+      if (tier) {
+        this._announce({
+          ...annMeta,
+          cue: 'streak',
+          team: killer.team,
+          title: `${killer.name} ${tier.label}`,
+          sub: `${killer.streak} kills without dying`,
+          color,
+        });
+      }
       if (bounty > 0) {
         this._announce({
+          ...annMeta,
           cue: 'shutdown',
           team: killer.team,
           title: `SHUTDOWN +${bounty}g`,
           sub: `${killer.name} ended ${v.name}'s ${vStreak}-kill streak`,
           color,
+          streak: vStreak,
+          bounty,
         });
       }
       this._syncObjectives();
@@ -5148,10 +5180,18 @@ export class TeamRoom extends Room {
       this._announce({
         cue: 'ace',
         title: 'ACE',
-        sub: `${otherName} cleared the whole team — push now!`,
+        sub: `${otherName} cleared the whole team - push now!`,
         color: TEAM_INFO[other]?.css || '#ffd23f',
         team: other,
         big: true,
+        killerId: killer ? killer.id : '',
+        killerName: killer ? killer.name : otherName,
+        killerChamp: killer ? (killer.champ || '') : '',
+        victimName: v.name,
+        victimChamp: v.champ || '',
+        multiCount: killer ? (killer._multiCount || 0) : 0,
+        streak: killer ? (killer.streak || 0) : 0,
+        bounty: 0,
       });
     }
     this.b2.onTakedown(v, killer, assisters, now); // batch 2: a Recruiter among them drops CVs at the death point

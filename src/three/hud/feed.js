@@ -4,6 +4,8 @@
 // Author: Duke Nguyen <duc.nguyen@onethesis.com>
 import { ROLLBACK_FROM_MS } from '../../../shared/moba/rules.js';
 import { EPIC_SPOTS } from '../../../shared/moba/map.js';
+import { t as tr } from '../../core/I18n.js';
+import { champCrestSvg } from './select-icons.js';
 import { HUD_ICONS, hudIconHtml } from './shop.js';
 import { esc } from './tooltip.js';
 
@@ -76,6 +78,44 @@ const BANNER_CUE_ICON = {
   rollback: 'flag',
   match_end: 'trophy',
 };
+
+const BANNER_CUE_I18N = {
+  first_blood: 'ann.firstBlood',
+  double: 'ann.double',
+  triple: 'ann.triple',
+  quadra: 'ann.quadra',
+  penta: 'ann.penta',
+  shutdown: 'ann.shutdown',
+  ace: 'ann.ace',
+};
+
+function resolveBannerTitle(cue, fallbackTitle) {
+  const key = BANNER_CUE_I18N[cue];
+  if (key) {
+    const loc = tr(key);
+    if (loc && loc !== key) {
+      const clean = stripAllEmojis(loc);
+      if (clean) return clean;
+    }
+  }
+  return fallbackTitle;
+}
+
+function resolveBannerTier(cue, b) {
+  const mc = Number(b && b.multiCount) || 0;
+  if (cue === 'penta' || mc >= 5) return 't5';
+  if (cue === 'ace') return 'ace';
+  if (cue === 'quadra' || mc === 4) return 't4';
+  if (cue === 'triple' || mc === 3) return 't3';
+  if (cue === 'double' || mc === 2) return 't2';
+  if (cue === 'first_blood') return 'fb';
+  if (cue === 'shutdown') return 'sd';
+  if (cue === 'streak') {
+    const st = Number(b && b.streak) || 0;
+    return st >= 7 ? 't4' : st >= 5 ? 't3' : 't2';
+  }
+  return '';
+}
 
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -254,36 +294,100 @@ export function createFeed({ source, root, left, onBannerShow = null, now: clock
   const bannerEl = el('div', 'bsh-banner bsh-stroke'); bannerEl.hidden = true; root.appendChild(bannerEl);
   const bq = []; let bcur = false;
   function banner(b) {
-    if (!b || !b.title) return;
+    if (!b || (!b.title && !BANNER_CUE_I18N[b.cue])) return;
     bq.push(b);
     while (bq.length > 4) { const i = bq.findIndex((x) => !x.big); bq.splice(i >= 0 ? i : 0, 1); }
     if (!bcur) nextBanner();
   }
   function nextBanner() {
     const b = bq.shift();
-    if (!b || dead) { bcur = false; bannerEl.hidden = true; delete bannerEl.dataset.cue; return; }
-    bcur = true; bannerEl.hidden = false;
+    if (!b || dead) {
+      bcur = false;
+      bannerEl.hidden = true;
+      delete bannerEl.dataset.cue;
+      delete bannerEl.dataset.tier;
+      return;
+    }
+    bcur = true;
+    bannerEl.hidden = false;
     const cue = inferBannerCue(b);
-    const col = b.color || '#ffd23f';
-    const cleanTitle = stripLeadingEmojis(b.title) || stripAllEmojis(b.title) || String(b.title);
-    bannerEl.className = `bsh-banner bsh-stroke show${b.big ? ' big' : ''}`;
+    const tier = resolveBannerTier(cue, b);
+    const col = b.color || (tier === 't5' || tier === 'ace' || tier === 'sd' ? '#f0d58a' : '#ffd23f');
+    const teamCol = b.team === 'blue' ? '#39c2ff' : b.team === 'red' ? '#ff5e5e' : col;
+    const fallbackTitle = stripLeadingEmojis(b.title) || stripAllEmojis(b.title) || String(b.title || '');
+    const displayTitle = resolveBannerTitle(cue, fallbackTitle) || fallbackTitle;
+    const isBig = !!(b.big || tier === 't4' || tier === 't5' || tier === 'ace' || tier === 'fb');
+
+    // Resolve champion crests from structured metadata (with live state lookup fallback by killerId)
+    let killerChamp = typeof b.killerChamp === 'string' && b.killerChamp ? b.killerChamp : '';
+    if (!killerChamp && b.killerId && source && typeof source.state === 'function') {
+      const st = source.state();
+      const ch = st && st.champions && st.champions.get && st.champions.get(b.killerId);
+      if (ch && ch.champ) killerChamp = ch.champ;
+    }
+    const victimChamp = typeof b.victimChamp === 'string' && b.victimChamp ? b.victimChamp : '';
+    const isDuel = (cue === 'first_blood' || cue === 'shutdown') && !!killerChamp && !!victimChamp;
+    const hasCrests = !!killerChamp;
+
+    bannerEl.className = `bsh-banner bsh-stroke show${isBig ? ' big' : ''}${tier ? ' hype' : ''}${hasCrests ? ' has-crest' : ''}`;
     if (cue) bannerEl.dataset.cue = cue; else delete bannerEl.dataset.cue;
-    bannerEl.replaceChildren();
-    const t = el('div', 'bt');
-    t.style.color = col;
+    if (tier) bannerEl.dataset.tier = tier; else delete bannerEl.dataset.tier;
+    bannerEl.style.setProperty('--bn-col', col);
+    bannerEl.style.setProperty('--bn-team', teamCol);
+
     const rawIconKey = BANNER_CUE_ICON[cue] || '';
     const iconKey = rawIconKey ? (HUD_ICONS[rawIconKey] ? rawIconKey : 'tower') : '';
-    const iconSize = b.big ? 26 : 20;
-    t.innerHTML = iconKey
-      ? `<span class="bt-badge">${hudIconHtml(iconKey, iconSize, col)}</span><span>${esc(cleanTitle)}</span>`
-      : `<span>${esc(cleanTitle)}</span>`;
-    bannerEl.appendChild(t);
-    if (b.sub) {
-      const cleanSub = stripAllEmojis(b.sub);
-      if (cleanSub) bannerEl.appendChild(el('div', 'bs bsh-mono', cleanSub));
+    const iconSize = isBig ? 22 : 18;
+    const crestSize = (tier === 't5' || tier === 'ace' || isBig) ? 42 : 34;
+
+    let crestsHtml = '';
+    if (isDuel) {
+      const vsIcon = hudIconHtml(cue === 'shutdown' ? 'target' : 'skull', 15, col);
+      crestsHtml = `<div class="bn-crests duel">`
+        + `<span class="bn-crest killer">${champCrestSvg(killerChamp, crestSize)}</span>`
+        + `<span class="bn-vs">${vsIcon}</span>`
+        + `<span class="bn-crest victim">${champCrestSvg(victimChamp, Math.max(26, crestSize - 6))}</span>`
+        + `</div>`;
+    } else if (killerChamp) {
+      crestsHtml = `<div class="bn-crests single"><span class="bn-crest killer">${champCrestSvg(killerChamp, crestSize)}</span></div>`;
     }
-    try { if (typeof onBannerShow === 'function') onBannerShow({ ...b, cue, title: cleanTitle }); } catch (_) { /* ignore */ }
-    later(() => { bannerEl.classList.remove('show'); bannerEl.classList.add('out'); later(nextBanner, 280); }, b.big ? 2800 : 2000);
+
+    const chips = [];
+    const bountyAmt = Number(b.bounty) > 0 ? Math.floor(Number(b.bounty)) : 0;
+    const multiCount = Number(b.multiCount) >= 2 ? Math.floor(Number(b.multiCount)) : 0;
+    const streakCount = Number(b.streak) >= 3 ? Math.floor(Number(b.streak)) : 0;
+    if (bountyAmt > 0) {
+      chips.push(`<span class="bn-chip bounty">${hudIconHtml('gold', 11, '#ffd23f')}+${bountyAmt}g</span>`);
+    }
+    if (multiCount >= 2) {
+      chips.push(`<span class="bn-chip multi">x${multiCount}</span>`);
+    } else if (cue === 'streak' && streakCount >= 3) {
+      chips.push(`<span class="bn-chip streak">${streakCount}x</span>`);
+    }
+    const chipsHtml = chips.length ? `<span class="bn-chips">${chips.join('')}</span>` : '';
+
+    let cleanSub = b.sub ? stripAllEmojis(b.sub) : '';
+    if (!cleanSub && b.killerName) {
+      const kn = stripAllEmojis(b.killerName);
+      const vn = b.victimName ? stripAllEmojis(b.victimName) : '';
+      cleanSub = vn ? `${kn} -> ${vn}` : kn;
+    }
+
+    const titleBadgeHtml = iconKey
+      ? `<span class="bt-badge">${hudIconHtml(iconKey, iconSize, col)}</span>`
+      : '';
+    const subHtml = cleanSub ? `<div class="bs bsh-mono">${esc(cleanSub)}</div>` : '';
+
+    bannerEl.innerHTML = `<div class="bn-plate">`
+      + crestsHtml
+      + `<div class="bn-body">`
+      + `<div class="bt" style="color:${esc(col)}">${titleBadgeHtml}<span>${esc(displayTitle)}</span>${chipsHtml}</div>`
+      + subHtml
+      + `</div></div>`;
+
+    try { if (typeof onBannerShow === 'function') onBannerShow({ ...b, cue, tier, title: displayTitle }); } catch (_) { /* ignore */ }
+    const holdMs = (tier === 't5' || tier === 'ace') ? 3200 : isBig ? 2800 : 2100;
+    later(() => { bannerEl.classList.remove('show'); bannerEl.classList.add('out'); later(nextBanner, 280); }, holdMs);
   }
 
   // ---- toasts (max 2 visible, queue 4, dupes dropped) ----
@@ -419,6 +523,14 @@ export function createFeed({ source, root, left, onBannerShow = null, now: clock
     big: !!(m && m.big),
     cue: m && m.cue,
     team: m && m.team,
+    killerId: m && m.killerId,
+    killerName: m && m.killerName,
+    killerChamp: m && m.killerChamp,
+    victimName: m && m.victimName,
+    victimChamp: m && m.victimChamp,
+    multiCount: m && m.multiCount,
+    streak: m && m.streak,
+    bounty: m && m.bounty,
   }));
   sub('chat', (m) => addChat(m, !!source.localId && m && m.sid === source.localId));
   sub('chatHistory', (m) => { if (Array.isArray(m)) for (const c of m.slice(-5)) addChat(c); });
