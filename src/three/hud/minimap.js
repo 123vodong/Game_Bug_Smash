@@ -6,7 +6,46 @@
 // Author: Duke Nguyen <duc.nguyen@onethesis.com>
 import { TEAM_INFO, EPICS, INHIBITOR, parseObjectivesState, parseInhibitorRespawns } from '../../../shared/moba/rules.js';
 import { LANES, LANE_WIDTH, RIVER, RIVER_PATH, CAMPS, EPIC_SPOTS, BASE_RADIUS } from '../../../shared/moba/map.js';
+import { CHAMPIONS } from '../../../shared/moba/champions.js';
 import { IS_MOBILE } from '../core/Quality.js';
+import { AudioManager } from '../../core/AudioManager.js';
+import { t, onLangChange } from '../../core/I18n.js';
+import { hudIconHtml } from './shop.js';
+
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const tr = (key, fallback, vars = null) => {
+  const out = t(key, vars);
+  if (out && out !== key) return out;
+  if (!vars) return fallback;
+  return String(fallback).replace(/\{(\w+)\}/g, (_, k) => (vars[k] == null ? '' : String(vars[k])));
+};
+function fmtCountdown(ms) {
+  const sec = Math.max(1, Math.ceil((Number(ms) || 0) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+function drawCountdownPill(g, x, y, text, borderCol, textCol, mapSize) {
+  g.save();
+  g.font = '800 7.5px Consolas, monospace';
+  const tw = Math.max(20, Math.ceil(g.measureText(text).width) + 6);
+  const th = 10;
+  const cx = Math.max(tw * 0.5 + 2, Math.min(mapSize - tw * 0.5 - 2, x));
+  const cy = Math.max(th * 0.5 + 2, Math.min(mapSize - th * 0.5 - 2, y));
+  const rx = cx - tw * 0.5;
+  const ry = cy - th * 0.5;
+  g.fillStyle = 'rgba(6, 11, 18, 0.92)';
+  g.fillRect(rx, ry, tw, th);
+  g.strokeStyle = borderCol;
+  g.lineWidth = 1;
+  g.strokeRect(rx + 0.5, ry + 0.5, tw - 1, th - 1);
+  g.fillStyle = textCol;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(text, cx, cy + 0.4);
+  g.restore();
+}
 
 const hex = (n) => '#' + ((n >>> 0) & 0xffffff).toString(16).padStart(6, '0');
 const teamCol = (t) => (t === 'blue' ? '#39c2ff' : t === 'red' ? '#ff5e5e' : (TEAM_INFO[t] ? hex(TEAM_INFO[t].color) : '#e6b33c'));
@@ -130,7 +169,8 @@ function drawOctagon(g, x, y, r) {
   g.closePath();
 }
 
-export function createMinimap({ source, project, parent, hooks = null, getVisionCanvas = null, camera = null }) {
+export function createMinimap({ source, project, parent, hooks = null, getVisionCanvas = null, camera = null, mode = 'team' }) {
+  const isStory = mode === 'story';
   const root = document.createElement('div');
   root.className = 'bsh-mm bsh-pop';
   const bg = document.createElement('canvas');
@@ -139,19 +179,132 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
   parent.appendChild(root);
 
   const world = source.world || {};
+  const is5v5World = !world.id || world.id === '5v5';
+  const objBar = document.createElement('div');
+  objBar.className = 'bsh-mm-objs bsh-pop bsh-mono';
+  objBar.hidden = isStory || !is5v5World;
+  parent.appendChild(objBar);
+
+  const mmTip = document.createElement('div');
+  mmTip.className = 'bsh-mm-tip bsh-mono';
+  mmTip.hidden = true;
+  parent.appendChild(mmTip);
+
   const WW = world.w || 6000, WH = world.h || 6000;
   let size = 0, dpr = 1, k = 1, aim = null, lastSend = 0, drag = false, specEndTimer = 0;
   let lowFx = IS_MOBILE, lastDraw = 0, needLayout = true;
+  let objSig = '', tipHtml = '', objPanning = false, lastState = null, lastSrvNow = 0;
+  let objEntries = [];
   const gpings = [];
   const ripples = [];
   const siegeBotTrack = new Map();
   const siegeBotSeen = new Set();
   const siegeBots = [];
   const isSpectator = () => !!(source && source.isSpectator);
-  const markLayout = () => { needLayout = true; };
+  const markLayout = () => { needLayout = true; objSig = ''; };
   addEventListener('resize', markLayout);
   const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(markLayout) : null;
   if (ro) ro.observe(root);
+  const offLang = typeof onLangChange === 'function' ? onLangChange(() => { objSig = ''; }) : null;
+
+  function setTip(html) {
+    if (!html || isStory) {
+      if (!mmTip.hidden) mmTip.hidden = true;
+      tipHtml = '';
+      return;
+    }
+    if (tipHtml !== html) {
+      tipHtml = html;
+      mmTip.innerHTML = html;
+    }
+    if (mmTip.hidden) mmTip.hidden = false;
+  }
+
+  function objSpot(id) {
+    return id === 'golden' ? EPIC_SPOTS.golden : EPIC_SPOTS.deadline;
+  }
+
+  function objLabel(id) {
+    if (id === 'golden') return tr('mm.bossDragon', 'Golden Bug');
+    if (id === 'herald') return tr('mm.bossRift', 'CI Runner');
+    return tr('mm.bossBaron', 'THE DEADLINE');
+  }
+
+  function formatObjTip(ent) {
+    if (!ent) return '';
+    const upLbl = tr('mm.epicUp', 'UP');
+    const stTxt = ent.live ? upLbl : fmtCountdown(ent.remMs);
+    const hint = tr('mm.clickPan', 'Click to pan · Alt+Click to ping');
+    return `<div class="mmt-hd"><span class="mmt-dot" style="background:${ent.col}"></span><b>${esc(objLabel(ent.id))}</b><span class="mmt-st" style="color:${ent.live ? '#52e07a' : ent.col}">${esc(stTxt)}</span></div>`
+      + `<div class="mmt-sub">${esc(hint)}</div>`;
+  }
+
+  function pingPit(id, live) {
+    if (isSpectator()) return;
+    const spot = objSpot(id);
+    if (!spot) return;
+    const kind = live ? 'assist' : 'default';
+    try { source.send('ping', { kind, x: spot.x, y: spot.y }); } catch (_) { /* closed */ }
+    addRipple(spot.x, spot.y, kind, PING_RIPPLE_MS, '');
+    AudioManager.uiClick?.();
+  }
+
+  function panPit(id, phase) {
+    const spot = objSpot(id);
+    if (phase === 'up') {
+      if (camera && typeof camera.endPeek === 'function') camera.endPeek();
+      else if (hooks && hooks.onView) hooks.onView(0, 0, 'up');
+      return;
+    }
+    if (!spot) return;
+    if (camera && typeof camera.panTo === 'function') camera.panTo(spot.x, spot.y);
+    else if (hooks && hooks.onView) hooks.onView(spot.x, spot.y, 'down');
+  }
+
+  const onObjDown = (e) => {
+    const btn = e.target.closest('[data-mm-obj]');
+    if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const id = btn.dataset.mmObj;
+    const ent = objEntries.find((o) => o.id === id);
+    if (e.altKey || e.shiftKey || e.button === 2) {
+      pingPit(id, !!(ent && ent.live));
+      return;
+    }
+    objPanning = true;
+    panPit(id, 'down');
+    AudioManager.uiClick?.();
+  };
+  const onObjUp = () => {
+    if (!objPanning) return;
+    objPanning = false;
+    panPit('', 'up');
+  };
+  const onObjMove = (e) => {
+    if (e.pointerType === 'touch') return;
+    const btn = e.target.closest('[data-mm-obj]');
+    if (!btn) { setTip(''); return; }
+    const ent = objEntries.find((o) => o.id === btn.dataset.mmObj);
+    setTip(formatObjTip(ent));
+  };
+  const onObjLeave = () => {
+    setTip('');
+    onObjUp();
+  };
+  const onObjCtx = (e) => {
+    e.preventDefault();
+    const btn = e.target.closest('[data-mm-obj]');
+    if (!btn) return;
+    const ent = objEntries.find((o) => o.id === btn.dataset.mmObj);
+    pingPit(btn.dataset.mmObj, !!(ent && ent.live));
+  };
+  objBar.addEventListener('pointerdown', onObjDown);
+  objBar.addEventListener('pointerup', onObjUp);
+  objBar.addEventListener('pointercancel', onObjUp);
+  objBar.addEventListener('pointermove', onObjMove);
+  objBar.addEventListener('pointerleave', onObjLeave);
+  objBar.addEventListener('contextmenu', onObjCtx);
 
   function addGping(m) {
     if (!m || ![m.x0, m.y0, m.x1, m.y1].every(Number.isFinite)) return;
@@ -451,8 +604,83 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
     hooks.onView(0, 0, 'up');
   };
   const noCtx = (e) => e.preventDefault();
+  const onCanvasHover = (e) => {
+    if (isStory || e.pointerType === 'touch' || pd || drag || !lastState) return;
+    const w = screenToWorld(e.clientX, e.clientY);
+    if (!w) { setTip(''); return; }
+    const hitR = Math.max(340, 14 / Math.max(k, 0.01));
+    const hitR2 = hitR * hitR;
+
+    // 1. Epic objective pits
+    for (let i = 0; i < objEntries.length; i++) {
+      const ent = objEntries[i];
+      const spot = objSpot(ent.id);
+      if (!spot) continue;
+      const dx = w.x - spot.x, dy = w.y - spot.y;
+      if (dx * dx + dy * dy <= hitR2) {
+        setTip(formatObjTip(ent));
+        return;
+      }
+    }
+
+    // 2. Structures (Inhibitors with >60s respawn timers, Towers, Core)
+    let bestD2 = hitR2;
+    let bestHtml = '';
+    const inhibRespawns = parseInhibitorRespawns(lastState.objectivesJson);
+    if (lastState.structures && lastState.structures.forEach) {
+      lastState.structures.forEach((s, key) => {
+        const dx = w.x - s.x, dy = w.y - s.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= bestD2) return;
+        const col = teamCol(s.team);
+        const side = s.team === 'red' ? 'RED' : 'BLUE';
+        if (s.kind === 'inhibitor') {
+          const sid = s.id || key;
+          const remMs = s.alive === false && inhibRespawns[sid] > lastSrvNow ? (inhibRespawns[sid] - lastSrvNow) : 0;
+          if (s.alive === false && remMs > 0) {
+            bestD2 = d2;
+            const timeTxt = fmtCountdown(remMs);
+            bestHtml = `<div class="mmt-hd"><span class="mmt-dot" style="background:${col}"></span><b>${side} INHIB</b><span class="mmt-st" style="color:#ffcf40">${esc(timeTxt)}</span></div>`
+              + `<div class="mmt-sub">${esc(tr('mm.inhibRespawn', 'Inhibitor respawns in {time}', { time: timeTxt }))}</div>`;
+            return;
+          }
+          if (s.alive !== false) {
+            const pct = s.maxHp > 0 ? Math.round((Math.max(0, s.hp || 0) / s.maxHp) * 100) : 100;
+            bestD2 = d2;
+            bestHtml = `<div class="mmt-hd"><span class="mmt-dot" style="background:${col}"></span><b>${side} INHIB</b><span class="mmt-st">${pct}% HP</span></div>`;
+          }
+          return;
+        }
+        if (s.alive === false) return;
+        const pct = s.maxHp > 0 ? Math.round((Math.max(0, s.hp || 0) / s.maxHp) * 100) : 100;
+        const label = s.kind === 'core' ? `${side} CORE` : `${side} TOWER`;
+        bestD2 = d2;
+        bestHtml = `<div class="mmt-hd"><span class="mmt-dot" style="background:${col}"></span><b>${label}</b><span class="mmt-st">${pct}% HP</span></div>`;
+      });
+    }
+
+    // 3. Alive Champions
+    if (lastState.champions && lastState.champions.forEach) {
+      lastState.champions.forEach((c) => {
+        if (c.dead) return;
+        const dx = w.x - c.x, dy = w.y - c.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= bestD2) return;
+        bestD2 = d2;
+        const col = teamCol(c.team);
+        const def = CHAMPIONS[c.champ];
+        const nm = (def && def.name) || c.name || c.champ || 'Dev';
+        const pct = c.maxHp > 0 ? Math.round((Math.max(0, c.hp || 0) / c.maxHp) * 100) : 100;
+        bestHtml = `<div class="mmt-hd"><span class="mmt-dot" style="background:${col}"></span><b>${esc(nm)}</b><span class="mmt-st">Lv${c.level || 1} · ${pct}%</span></div>`;
+      });
+    }
+    setTip(bestHtml);
+  };
+  const onCanvasLeave = () => { setTip(''); };
   dyn.addEventListener('pointerdown', down);
   dyn.addEventListener('pointermove', move);
+  dyn.addEventListener('pointermove', onCanvasHover);
+  dyn.addEventListener('pointerleave', onCanvasLeave);
   dyn.addEventListener('pointerup', up);
   dyn.addEventListener('pointercancel', up);
   dyn.addEventListener('contextmenu', noCtx);
@@ -520,6 +748,8 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
           g.textAlign = 'center';
           g.textBaseline = 'middle';
           g.fillText(String(Math.ceil(remMs / 1000)), x, y + 0.3);
+        } else {
+          drawCountdownPill(g, x, y, fmtCountdown(remMs), col, '#e9f1f5', size);
         }
       }
       g.restore();
@@ -643,6 +873,22 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
       g.textBaseline = 'middle';
       g.fillText(String(Math.ceil(remMs / 1000)), x, y + 0.4);
       g.restore();
+    } else if (remMs > 60000) {
+      // > 60s dimmed pit ring + M:SS countdown pill
+      const total = (EPICS && EPICS[kind] && (EPICS[kind].respawnMs || EPICS[kind].firstAtMs)) || 180000;
+      const frac = Math.max(0.04, Math.min(1, 1 - remMs / total));
+      g.save();
+      g.strokeStyle = 'rgba(72, 114, 132, 0.32)';
+      g.lineWidth = 1.3;
+      g.beginPath(); g.arc(x, y, 7.2, 0, Math.PI * 2); g.stroke();
+      g.strokeStyle = col;
+      g.globalAlpha = 0.72;
+      g.lineWidth = 1.5;
+      g.beginPath();
+      g.arc(x, y, 7.2, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+      g.stroke();
+      g.restore();
+      drawCountdownPill(g, x, y, fmtCountdown(remMs), col, col, size);
     }
   }
 
@@ -706,6 +952,8 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
     if (!st) { g.restore(); return; }
 
     const srvNow = source.srvNow ? source.srvNow() : Date.now();
+    lastState = st;
+    lastSrvNow = srvNow;
     const myChamp = st.champions && st.champions.get ? st.champions.get(myId) : null;
     const myTeam = isSpectator() ? 'all' : (myChamp ? myChamp.team : 'blue');
 
@@ -826,19 +1074,53 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
       }
     }
 
-    // 4. Epic live fog-indicator & respawn countdown rings (<60s remaining)
-    if (!goldenAlive && EPIC_SPOTS.golden && st.epicGoldenAt > srvNow) {
-      drawEpicMarker(g, 'golden', EPIC_SPOTS.golden.x * k, EPIC_SPOTS.golden.y * k, false, st.epicGoldenAt - srvNow, now);
+    // 4. Epic live fog-indicator & respawn countdown rings / M:SS pills
+    const goldenRem = !goldenAlive && st.epicGoldenAt > srvNow ? (st.epicGoldenAt - srvNow) : 0;
+    if (!goldenAlive && EPIC_SPOTS.golden && goldenRem > 0) {
+      drawEpicMarker(g, 'golden', EPIC_SPOTS.golden.x * k, EPIC_SPOTS.golden.y * k, false, goldenRem, now);
     }
     if (!heraldAlive && !deadlineAlive && obj.heraldUp && EPIC_SPOTS.deadline) {
       heraldAlive = true;
       drawEpicMarker(g, 'herald', EPIC_SPOTS.deadline.x * k, EPIC_SPOTS.deadline.y * k, true, 0, now);
     }
     const inHeraldWindow = !obj.heraldDone && !deadlineAlive && matchMs < heraldDespawnMs;
-    if (!heraldAlive && inHeraldWindow && EPIC_SPOTS.deadline && obj.heraldAt > srvNow) {
-      drawEpicMarker(g, 'herald', EPIC_SPOTS.deadline.x * k, EPIC_SPOTS.deadline.y * k, false, obj.heraldAt - srvNow, now);
-    } else if (!heraldAlive && !deadlineAlive && EPIC_SPOTS.deadline && st.epicDeadlineAt > srvNow && (obj.heraldDone || matchMs >= heraldDespawnMs || !obj.heraldAt)) {
-      drawEpicMarker(g, 'deadline', EPIC_SPOTS.deadline.x * k, EPIC_SPOTS.deadline.y * k, false, st.epicDeadlineAt - srvNow, now);
+    const heraldRem = !heraldAlive && inHeraldWindow && obj.heraldAt > srvNow ? (obj.heraldAt - srvNow) : 0;
+    const deadlineRem = !deadlineAlive && st.epicDeadlineAt > srvNow ? (st.epicDeadlineAt - srvNow) : 0;
+    if (!heraldAlive && inHeraldWindow && EPIC_SPOTS.deadline && heraldRem > 0) {
+      drawEpicMarker(g, 'herald', EPIC_SPOTS.deadline.x * k, EPIC_SPOTS.deadline.y * k, false, heraldRem, now);
+    } else if (!heraldAlive && !deadlineAlive && EPIC_SPOTS.deadline && deadlineRem > 0 && (obj.heraldDone || matchMs >= heraldDespawnMs || !obj.heraldAt)) {
+      drawEpicMarker(g, 'deadline', EPIC_SPOTS.deadline.x * k, EPIC_SPOTS.deadline.y * k, false, deadlineRem, now);
+    }
+
+    // 4a. Sync compact .bsh-mm-objs objective timer strip (hidden in Story Mode / non-5v5)
+    if (!isStory && is5v5World && st.phase === 'playing') {
+      const compactBar = size > 0 && size < 136;
+      const showHerald = inHeraldWindow && (heraldAlive || heraldRem > 0);
+      const nextEntries = [
+        { id: 'golden', icon: 'goldenBug', col: '#f0d58a', live: goldenAlive || goldenRem <= 0, remMs: goldenRem },
+      ];
+      if (showHerald) {
+        nextEntries.push({ id: 'herald', icon: 'bot', col: '#ff9800', live: heraldAlive, remMs: heraldRem });
+      }
+      if (!compactBar || !showHerald) {
+        nextEntries.push({ id: 'deadline', icon: 'deadlineClock', col: '#ff5e5e', live: deadlineAlive || (!showHerald && deadlineRem <= 0), remMs: deadlineRem });
+      }
+      objEntries = nextEntries;
+      const upLbl = tr('mm.epicUp', 'UP');
+      const nextSig = `${compactBar ? 1 : 0}|${upLbl}|`
+        + nextEntries.map((o) => `${o.id}:${o.live ? 1 : Math.ceil(o.remMs / 1000)}`).join(',');
+      if (objBar.hidden) objBar.hidden = false;
+      if (nextSig !== objSig) {
+        objSig = nextSig;
+        objBar.innerHTML = nextEntries.map((o) => {
+          const val = o.live ? upLbl : fmtCountdown(o.remMs);
+          return `<button type="button" class="bsh-mm-obj${o.live ? ' is-up' : ''}" data-mm-obj="${o.id}" style="--oc:${o.col}" title="${esc(objLabel(o.id))} (${esc(val)})">`
+            + `${hudIconHtml(o.icon, compactBar ? 10 : 11, o.col)}<span>${esc(val)}</span></button>`;
+        }).join('');
+      }
+    } else {
+      objEntries = [];
+      if (!objBar.hidden) objBar.hidden = true;
     }
 
     // 4b. High-visibility CI Siege Bot arrow-ram glyphs marching in lane (drawn above minion dots)
@@ -1007,6 +1289,7 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
       specEndTimer = 0;
       if (typeof offFx === 'function') offFx();
       if (typeof offPing === 'function') offPing();
+      if (typeof offLang === 'function') offLang();
       removeEventListener('resize', markLayout);
       if (ro) ro.disconnect();
       gpings.length = 0;
@@ -1014,8 +1297,20 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
       siegeBots.length = 0;
       siegeBotTrack.clear();
       siegeBotSeen.clear();
+      objEntries = [];
+      lastState = null;
+      objBar.removeEventListener('pointerdown', onObjDown);
+      objBar.removeEventListener('pointerup', onObjUp);
+      objBar.removeEventListener('pointercancel', onObjUp);
+      objBar.removeEventListener('pointermove', onObjMove);
+      objBar.removeEventListener('pointerleave', onObjLeave);
+      objBar.removeEventListener('contextmenu', onObjCtx);
+      objBar.remove();
+      mmTip.remove();
       dyn.removeEventListener('pointerdown', down);
       dyn.removeEventListener('pointermove', move);
+      dyn.removeEventListener('pointermove', onCanvasHover);
+      dyn.removeEventListener('pointerleave', onCanvasLeave);
       dyn.removeEventListener('pointerup', up);
       dyn.removeEventListener('pointercancel', up);
       dyn.removeEventListener('contextmenu', noCtx);

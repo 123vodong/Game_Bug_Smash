@@ -20,20 +20,28 @@ const FALLBACK_REASONS = new Set([
   'fallback_crashed',
 ]);
 
-function defaultLocalStorage() {
+function safeStorage(kind) {
   try {
-    return typeof globalThis !== 'undefined' && globalThis.localStorage ? globalThis.localStorage : null;
+    if (typeof window !== 'undefined') {
+      const s = window[kind];
+      return s && typeof s.getItem === 'function' ? s : null;
+    }
+    if (typeof globalThis === 'undefined') return null;
+    const desc = Object.getOwnPropertyDescriptor(globalThis, kind);
+    if (!desc || !Object.prototype.hasOwnProperty.call(desc, 'value')) return null;
+    const s = desc.value;
+    return s && typeof s.getItem === 'function' ? s : null;
   } catch {
     return null;
   }
 }
 
+function defaultLocalStorage() {
+  return safeStorage('localStorage');
+}
+
 function defaultSessionStorage() {
-  try {
-    return typeof globalThis !== 'undefined' && globalThis.sessionStorage ? globalThis.sessionStorage : null;
-  } catch {
-    return null;
-  }
+  return safeStorage('sessionStorage');
 }
 
 function defaultLocation() {

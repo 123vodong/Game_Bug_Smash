@@ -787,5 +787,19 @@
   "ctrl.economy": "C\u1eecA H\u00c0NG & TRANG B\u1eca",
   "ctrl.tactical": "CHI\u1ebeN THU\u1eacT & GIAO TI\u1ebeP",
   "ctrl.camera": "CAMERA & C\u1ed0T TRUY\u1ec6N",
-  "ctrl.close": "\u0110\u00d3NG [ESC]"
+  "ctrl.close": "\u0110\u00d3NG [ESC]",
+  "recap.ccSuffered": "{sec}s kh\u1ed1ng ch\u1ebf ({count})",
+  "recap.killerBuild": "Trang b\u1ecb k\u1ebb h\u1ea1 g\u1ee5c",
+  "recap.counterHint": "G\u1ee3i \u00fd kh\u1eafc ch\u1ebf",
+  "recap.openShop": "M\u1ede C\u1eecA H\u00c0NG",
+  "recap.reason.phys": "S\u00e1t th\u01b0\u01a1ng v\u1eadt l\u00fd cao - n\u00ean l\u00ean Gi\u00e1p",
+  "recap.reason.magic": "S\u00e1t th\u01b0\u01a1ng ph\u00e9p cao - n\u00ean l\u00ean Kh\u00e1ng Ph\u00e9p",
+  "recap.reason.cc": "Ch\u1ecbu nhi\u1ec1u kh\u1ed1ng ch\u1ebf - n\u00ean l\u00ean Gi\u1ea3i Kh\u1ed1ng Ch\u1ebf",
+  "recap.reason.burst": "S\u00e1t th\u01b0\u01a1ng s\u1ed1c cao - n\u00ean l\u00ean \u0111\u1ed3 ch\u1ed1ng ch\u1ecbu",
+  "mm.epicUp": "S\u1eb4N S\u00c0NG",
+  "mm.inhibRespawn": "C\u1ed5ng Tri\u1ec3n Khai h\u1ed3i sau {time}",
+  "mm.clickPan": "Nh\u1ea5p \u0111\u1ec3 xem - Alt+Nh\u1ea5p \u0111\u1ec3 ping",
+  "mm.bossDragon": "B\u1ecd V\u00e0ng CEO",
+  "mm.bossBaron": "Tr\u00f9m Deadline",
+  "mm.bossRift": "Bot CI Runner"
 }

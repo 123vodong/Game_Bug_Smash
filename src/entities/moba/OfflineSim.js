@@ -24,7 +24,7 @@
 // entity are not emitted; bots + towers can't see / target hidden enemies; orders, target
 // skills and ignite / smite at a hidden id are rejected (skillshots + AoE still hit).
 import * as R from '../../../shared/moba/rules.js';
-import { recordDamageLedger, buildDeathRecap } from '../../../shared/moba/recap.js';
+import { recordDamageLedger, recordCcLedger, buildDeathRecap } from '../../../shared/moba/recap.js';
 import {
   CHAMPIONS, ROLE_ORDER, ROLE_PICKS, championPassive, skillDamageType, KIT_TUNING as K, resolveSkill, defaultStance, nextStance,
   CC_TUNING as CCT, CC_TYPES, CC_PRIORITY,
@@ -641,6 +641,7 @@ export class OfflineSim {
     me._dispUntil = 0; me._stealthUntil = 0; me._spellShieldUntil = 0;
     me._order = null; me._nav = null; me.targetId = ''; me.attackMove = null;
     if (me._dmgLedger) me._dmgLedger.length = 0;
+    if (me._ccLedger) me._ccLedger.length = 0;
     me._buffs = {}; me.shield = 0; me._shieldUntil = 0;
     me._ext = {}; me._droneId = null;
     this._kitInit(me);
@@ -731,6 +732,7 @@ export class OfflineSim {
       augments: [], augmentOffer: null, _augNextIdx: 0, _augCd: {}, _lastQAt: 0, _cleaveReady: false, _lastStandUntil: 0, _wasInBush: false,
       _bush: '', inBush: '',
       _dmgLedger: [],
+      _ccLedger: [],
       _damagers: new Map(),
       _stats: { dmgChamps: 0, dmgStructs: 0, dmgTaken: 0, healShield: 0, wardsPlaced: 0, ccMs: 0 },
       _multiCount: 0, _multiUntil: 0,
@@ -1620,9 +1622,12 @@ export class OfflineSim {
     return val;
   }
 
-  _recordCcStat(src, target, ms) {
+  _recordCcStat(src, target, ms, kind = 'cc') {
     if (!(ms > 0) || !target?.champ) return;
     const owner = this._resolveOwner(src);
+    if (!owner || owner.team !== target.team) {
+      recordCcLedger(target._ccLedger || (target._ccLedger = []), target.id, kind, ms, this.t);
+    }
     if (owner && owner.champ && owner.team !== target.team && owner._stats) {
       owner._stats.ccMs += Math.round(ms);
     }
@@ -3317,7 +3322,12 @@ export class OfflineSim {
       this._kitDown(target);
       if (target.id === this.localId) {
         const killerInfo = killer || this._killerDescriptor(src, target._dmgLedger);
-        this.emit('deathRecap', buildDeathRecap(target._dmgLedger || [], killerInfo, this.t));
+        this.emit('deathRecap', buildDeathRecap(target._dmgLedger || [], killerInfo, this.t, {
+          ccLedger: target._ccLedger,
+          victimId: target.id,
+          killerItems: killer?.items || [],
+          victimItems: target.items || [],
+        }));
       }
       const assisters = [];
       if (target._damagers) {
@@ -3820,6 +3830,7 @@ export class OfflineSim {
     c._nav = null; c._order = null; c.attackMove = null; c.targetId = '';
     c._pingGoal = null; c._pingDanger = null; c._multiCount = 0; c._multiUntil = 0;
     if (c._dmgLedger) c._dmgLedger.length = 0;
+    if (c._ccLedger) c._ccLedger.length = 0;
     this._kitInit(c); // stance back to default, resources to start, history cleared
     this._spawnPet(c);
   }
@@ -3948,7 +3959,10 @@ export class OfflineSim {
       e._dispUntil = this.t + R.KNOCKBACK_MS; e._nav = null; // like the server: the move order survives this._cancelRecall(e);
       if (wall && wallStunMs) {
         const ws = e.champ ? R.applyHardCcDuration(e, wallStunMs, this.t) : wallStunMs;
-        if (ws > 0) e.stunnedUntil = Math.max(e.stunnedUntil, this.t + R.KNOCKBACK_MS + ws);
+        if (ws > 0) {
+          e.stunnedUntil = Math.max(e.stunnedUntil, this.t + R.KNOCKBACK_MS + ws);
+          if (e.champ) recordCcLedger(e._ccLedger || (e._ccLedger = []), e.id, 'stun', ws, this.t);
+        }
       }
     }
     this.emit('fx', { k: 'knock', id: e.id, x0: Math.round(x0), y0: Math.round(y0), x1: Math.round(e.x), y1: Math.round(e.y), ms: R.KNOCKBACK_MS, wall });
@@ -4048,7 +4062,7 @@ export class OfflineSim {
     if (e.champ) {
       if (ty.hard) this._ccInterrupt(e, key);
       if (key !== 'taunt' && ty.hard) { e._order = null; e._nav = null; e.attackMove = null; e.targetId = ''; }
-      this._recordCcStat(src, e, ms);
+      this._recordCcStat(src, e, ms, key);
     }
     this.emit('fx', { k: 'cc', id: e.id, type: key, ms, sid: src ? src.id : '', x, y });
     return ms;
@@ -4782,9 +4796,9 @@ export class OfflineSim {
       e._marks[sk.mark.tag] = { n: Math.min(sk.mark.max || 1, n0 + 1), until: t + (sk.mark.ms || 5000) };
     }
     if (sk.bleed && this._alive(e)) B1.bleedApply(this, c, e, sk.bleed.stacks); // Lex Exhibit A
-    if (sk.slow) { e.slowUntil = Math.max(e.slowUntil || 0, t + sk.slow.ms); e.slowPct = Math.max(e.slowPct || 0, Math.round(sk.slow.pct * 100)); this._recordCcStat(c, e, sk.slow.ms); }
-    if (sk.root) { const ms = e.champ ? R.applyHardCcDuration(e, sk.root.ms, t) : sk.root.ms; if (ms > 0) { e.rootedUntil = Math.max(e.rootedUntil || 0, t + ms); this._recordCcStat(c, e, ms); } }
-    if (sk.stun) { const ms = e.champ ? R.applyHardCcDuration(e, sk.stun.ms, t) : sk.stun.ms; if (ms > 0) { e.stunnedUntil = Math.max(e.stunnedUntil || 0, t + ms); this._recordCcStat(c, e, ms); } }
+    if (sk.slow) { e.slowUntil = Math.max(e.slowUntil || 0, t + sk.slow.ms); e.slowPct = Math.max(e.slowPct || 0, Math.round(sk.slow.pct * 100)); this._recordCcStat(c, e, sk.slow.ms, 'slow'); }
+    if (sk.root) { const ms = e.champ ? R.applyHardCcDuration(e, sk.root.ms, t) : sk.root.ms; if (ms > 0) { e.rootedUntil = Math.max(e.rootedUntil || 0, t + ms); this._recordCcStat(c, e, ms, 'root'); } }
+    if (sk.stun) { const ms = e.champ ? R.applyHardCcDuration(e, sk.stun.ms, t) : sk.stun.ms; if (ms > 0) { e.stunnedUntil = Math.max(e.stunnedUntil || 0, t + ms); this._recordCcStat(c, e, ms, 'stun'); } }
     if (this._alive(e)) this._ccApplyAll(c, sk, e); // v6.1: disarm (Lint W pin), airborne / charm ... from placed objects
     this.emit('fx', { k: 'hit', id: e.id, color: sk.color });
   }
@@ -4834,7 +4848,7 @@ export class OfflineSim {
       const dmg = R.scaledAmount(ex.dmg, owner.level, owner.ad, owner.ap, owner.maxHp) * mul;
       for (const e of this._foesOf(o.team, (e) => dist(e, o) <= ex.radius + this._radius(e))) {
         this._damage(e, dmg, owner, false, false, 'magic', { slot: o.slot || 'w', kind: 'skill', label: o.sk?.name || '' });
-        if (ex.stun && e.champ && this._alive(e)) { const ms = R.applyHardCcDuration(e, ex.stun.ms, this.t); if (ms > 0) { e.stunnedUntil = Math.max(e.stunnedUntil || 0, this.t + ms); this._recordCcStat(owner, e, ms); } }
+        if (ex.stun && e.champ && this._alive(e)) { const ms = R.applyHardCcDuration(e, ex.stun.ms, this.t); if (ms > 0) { e.stunnedUntil = Math.max(e.stunnedUntil || 0, this.t + ms); this._recordCcStat(owner, e, ms, 'stun'); } }
       }
     }
     this._objRemove(o, true);
@@ -5301,11 +5315,11 @@ export class OfflineSim {
         const cur = e._marks[sk.mark.tag], n0 = cur && cur.until > t ? cur.n : 0;
         e._marks[sk.mark.tag] = { n: Math.min(sk.mark.max || 1, n0 + 1), until: t + (sk.mark.ms || 5000) };
       }
-      if (sk.silence) { const sms0 = sk.silence.ms || 0; e.silencedUntil = Math.max(e.silencedUntil || 0, t + sms0); this._recordCcStat(c, e, sms0); }
+      if (sk.silence) { const sms0 = sk.silence.ms || 0; e.silencedUntil = Math.max(e.silencedUntil || 0, t + sms0); this._recordCcStat(c, e, sms0, 'silence'); }
       // CC Diminishing Returns: 1.0x -> 0.50x -> 0.25x within 4s window + 2.0s chain immunity
-      if (sk.slow) { e.slowUntil = t + sk.slow.ms; e.slowPct = Math.round(sk.slow.pct * 100); this._recordCcStat(c, e, sk.slow.ms); }
+      if (sk.slow) { e.slowUntil = t + sk.slow.ms; e.slowPct = Math.round(sk.slow.pct * 100); this._recordCcStat(c, e, sk.slow.ms, 'slow'); }
       if (srcP.has('frost')) {
-        e.slowUntil = Math.max(e.slowUntil || 0, t + 1500); e.slowPct = Math.max(e.slowPct || 0, 25); this._recordCcStat(c, e, 1500);
+        e.slowUntil = Math.max(e.slowUntil || 0, t + 1500); e.slowPct = Math.max(e.slowPct || 0, 25); this._recordCcStat(c, e, 1500, 'slow');
         if ((e._frostFxAt || 0) <= t) {
           e._frostFxAt = t + 400;
           fx({ k: 'itemProc', proc: 'frost', sid: c.id, id: e.id, x: Math.round(e.x), y: Math.round(e.y), ms: 1500 });
@@ -5314,11 +5328,11 @@ export class OfflineSim {
       if (roleP === 'strict_audit') e._auditUntil = t + 2000;
       if (sk.root && !B2.b2Block(this, e, 'root')) {
         const rms = e.champ ? R.applyHardCcDuration(e, sk.root.ms, t) : sk.root.ms;
-        if (rms > 0) { e.rootedUntil = Math.max(e.rootedUntil || 0, t + rms); this._recordCcStat(c, e, rms); }
+        if (rms > 0) { e.rootedUntil = Math.max(e.rootedUntil || 0, t + rms); this._recordCcStat(c, e, rms, 'root'); }
       }
       if (sk.stun && !B2.b2Block(this, e, 'stun')) {
         const sms = e.champ ? R.applyHardCcDuration(e, sk.stun.ms, t) : sk.stun.ms;
-        if (sms > 0) { e.stunnedUntil = Math.max(e.stunnedUntil || 0, t + sms); this._recordCcStat(c, e, sms); }
+        if (sms > 0) { e.stunnedUntil = Math.max(e.stunnedUntil || 0, t + sms); this._recordCcStat(c, e, sms, 'stun'); }
       }
       if (!strikePhase && this._alive(e)) this._ccApplyAll(c, sk, e); // v6.1: airborne charm fear taunt blind disarm (+ suppress without strikeAtEnd)
       if (roleP === 'syntax_surge') c.mana = Math.min(c.maxMana, c.mana + c.maxMana * 0.04);
@@ -5344,7 +5358,7 @@ export class OfflineSim {
       }
       if (slot === 'r' && augs.includes('evo_stack_lock')) this._grantShield(c, 140, t + 3500, c, 'add');
       if (slot === 'r' && augs.includes('evo_tester_barrage')) { c.cdR = Math.max(t, t + Math.round(Math.max(0, (c.cdR || 0) - t) * 0.65)); }
-      if (slot === 'r' && augs.includes('evo_model_nova')) { e.slowUntil = Math.max(e.slowUntil || 0, t + 2500); e.slowPct = Math.max(e.slowPct || 0, 30); e._auditUntil = t + 2500; this._recordCcStat(c, e, 2500); }
+      if (slot === 'r' && augs.includes('evo_model_nova')) { e.slowUntil = Math.max(e.slowUntil || 0, t + 2500); e.slowPct = Math.max(e.slowPct || 0, 30); e._auditUntil = t + 2500; this._recordCcStat(c, e, 2500, 'slow'); }
     };
     const hit = (e, extra = 0, from = null, mul = 1, inChain = false, isReturn = false) => {
       if (!this._alive(e)) return;
@@ -5616,7 +5630,7 @@ export class OfflineSim {
               if (this.state.phase !== 'playing') return;
               for (const e of enemies((e) => dist(e, tp) <= tr.radius + this._radius(e))) {
                 if (tr.dmg) this._damage(e, amt(tr.dmg), c, false, false, 'magic', { slot, kind: 'skill', label: sk?.name || '' });
-                if (tr.slow && e.champ) { const sms1 = tr.slow.ms || 0; e.slowUntil = Math.max(e.slowUntil || 0, this.t + sms1); e.slowPct = Math.max(e.slowPct || 0, Math.round(tr.slow.pct * 100)); this._recordCcStat(c, e, sms1); }
+                if (tr.slow && e.champ) { const sms1 = tr.slow.ms || 0; e.slowUntil = Math.max(e.slowUntil || 0, this.t + sms1); e.slowPct = Math.max(e.slowPct || 0, Math.round(tr.slow.pct * 100)); this._recordCcStat(c, e, sms1, 'slow'); }
               }
             }]);
           }

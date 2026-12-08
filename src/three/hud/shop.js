@@ -1297,7 +1297,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
 
   function updateQuickBar() {
     const isSpec = !!(source && source.isSpectator);
-    if (open || !meRef || isSpec) {
+    if (open || !meRef || meRef.dead || isSpec) {
       if (!qbar.hidden) {
         qbar.hidden = true;
         qbar.innerHTML = '';
@@ -1923,7 +1923,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     updateQuickBar();
   }
 
-  function openIt() {
+  function openIt(focusItemId = '') {
     open = true;
     panel.hidden = false;
     qbar.hidden = true;
@@ -1933,9 +1933,28 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     lastQbarGold = -1;
     sig = '';
     selSlot = -1;
+    const focusId = typeof focusItemId === 'string' && focusItemId && ITEMS[focusItemId] ? focusItemId : '';
+    if (focusId) {
+      selItem = focusId;
+      searchInput.value = '';
+      searchQuery = '';
+      searchClr.hidden = true;
+      activeFilter = 'all';
+      const rec = recommended(meRef);
+      const def = meRef && CHAMPIONS[meRef.champ];
+      const counters = (situationalCountersFor(def) || []).filter((id) => ITEMS[id]);
+      const inRec = rec.includes(focusId) || counters.includes(focusId) || focusId === 'coffee' || focusId === 'sneakers';
+      activeTab = inRec ? 'rec' : 'all';
+    }
     syncStaticLabels();
     syncNavButtons();
     render();
+    if (focusId) {
+      const card = left.querySelector(`[data-pick="${focusId}"]`);
+      if (card && typeof card.scrollIntoView === 'function') {
+        try { card.scrollIntoView({ block: 'nearest', behavior: 'auto' }); } catch (_) { /* ignore */ }
+      }
+    }
   }
 
   return {

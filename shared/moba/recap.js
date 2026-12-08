@@ -3,6 +3,7 @@
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 
 import { CHAMPIONS } from './champions.js';
+import { ITEMS } from './items.js';
 import {
   DEATH_RECAP_WINDOW_MS,
   DEATH_RECAP_MAX_ENTRIES,
@@ -11,6 +12,29 @@ import {
 } from './rules.js';
 
 const VALID_ENTITY_KINDS = new Set(['champ', 'tower', 'minion', 'epic', 'neutral']);
+const HEAL_THREAT_ITEMS = new Set(['gauntlet', 'letter_opener', 'midnight_oil', 'red_pen']);
+const COUNTER_POOLS = {
+  cc: ['git_revert', 'guardian_backup', 'vpn_hoodie', 'server_rack', 'standing_desk'],
+  phys: ['thornmail_rack', 'server_rack', 'standing_desk', 'guardian_backup', 'grievous_linter', 'freeze_frame'],
+  physHeal: ['grievous_linter', 'thornmail_rack', 'server_rack', 'standing_desk', 'guardian_backup', 'freeze_frame'],
+  magic: ['vpn_hoodie', 'guardian_backup', 'server_rack', 'firewall', 'standing_desk'],
+  burst: ['guardian_backup', 'server_rack', 'vpn_hoodie', 'standing_desk', 'freeze_frame', 'thornmail_rack', 'grievous_linter'],
+  fallback: ['guardian_backup', 'server_rack', 'vpn_hoodie', 'thornmail_rack', 'standing_desk', 'grievous_linter', 'firewall', 'freeze_frame', 'git_revert'],
+};
+
+function sanitizeItemIds(rawItems) {
+  if (!rawItems) return [];
+  const out = [];
+  try {
+    for (const id of rawItems) {
+      if (typeof id === 'string' && id && Object.hasOwn(ITEMS, id) && !ITEMS[id].consumable) {
+        out.push(id);
+        if (out.length >= 6) break;
+      }
+    }
+  } catch { /* ignore non-iterable */ }
+  return out;
+}
 
 function normalizeEntityKind(entityKind, champ = '') {
   if (VALID_ENTITY_KINDS.has(entityKind)) return entityKind;
@@ -103,10 +127,116 @@ export function recordDamageLedger(ledger, entry, maxEntries = DEATH_RECAP_MAX_E
 }
 
 /**
- * Build a deterministic Death Recap payload from a champion's damage ledger.
+ * Push a sanitized crowd-control entry into a champion's circular CC ledger (Array or Map<victimId, Array>).
+ * Ignores durations < 1 ms and trims oldest entries past maxEntries.
  */
-export function buildDeathRecap(ledger, killer = null, now = Date.now()) {
+export function recordCcLedger(ledger, victimId, kind, durMs, now = Date.now(), maxEntries = DEATH_RECAP_MAX_ENTRIES) {
+  if (!ledger) return null;
+  const rawDur = Number(durMs);
+  if (!(rawDur >= 1)) return null;
+  const vid = String(victimId || '');
+  let targetArr = null;
+  if (Array.isArray(ledger)) {
+    targetArr = ledger;
+  } else if (ledger instanceof Map) {
+    if (!vid) return null;
+    targetArr = ledger.get(vid);
+    if (!targetArr) {
+      targetArr = [];
+      ledger.set(vid, targetArr);
+    }
+  } else {
+    return null;
+  }
+  const cleanKind = String(kind || 'cc').trim().toLowerCase().slice(0, 24) || 'cc';
+  const rec = {
+    ts: Number.isFinite(Number(now)) ? Number(now) : Date.now(),
+    victimId: vid,
+    kind: cleanKind,
+    durMs: Math.round(rawDur),
+  };
+  const cap = Math.max(1, Math.floor(Number(maxEntries) || DEATH_RECAP_MAX_ENTRIES));
+  targetArr.push(rec);
+  while (targetArr.length > cap) targetArr.shift();
+  return rec;
+}
+
+/**
+ * Recommend the highest-value defensive counter-item for a Death Recap payload,
+ * skipping any item the victim already owns (or unique group like active items).
+ * Returns `{ itemId, reasonKey }` or `null`.
+ */
+export function suggestCounterItem(recap, victimItems = []) {
+  if (!recap || typeof recap !== 'object') return null;
+  const totals = recap.totals || {};
+  const phys = Math.max(0, Number(totals.phys) || 0);
+  const magic = Math.max(0, Number(totals.magic) || 0);
+  const trueDmg = Math.max(0, Number(totals.trueDmg) || 0);
+  const sumDmg = phys + magic + trueDmg;
+  const totalDmg = Math.max(sumDmg, Math.max(0, Number(recap.totalDmg) || 0));
+  const ccMs = Math.max(0, Number(recap.ccMs) || 0);
+  const ccCount = Math.max(0, Number(recap.ccCount) || 0);
+  if (!(totalDmg > 0) && !(ccMs > 0)) return null;
+
+  const ownedIds = sanitizeItemIds(victimItems);
+  const ownedSet = new Set(ownedIds);
+  const ownedGroups = new Set();
+  for (const id of ownedIds) {
+    const grp = ITEMS[id]?.group;
+    if (grp) ownedGroups.add(grp);
+  }
+
+  const pickFrom = (pool) => {
+    for (let i = 0; i < pool.length; i++) {
+      const id = pool[i];
+      const def = ITEMS[id];
+      if (!def || def.consumable) continue;
+      if (ownedSet.has(id)) continue;
+      if (def.group && ownedGroups.has(def.group)) continue;
+      return id;
+    }
+    return '';
+  };
+
+  const denom = Math.max(1, sumDmg || totalDmg);
+  const physPct = phys / denom;
+  const magicPct = magic / denom;
+  const truePct = trueDmg / denom;
+
+  const killerItems = sanitizeItemIds(recap.killerItems);
+  let healItemCount = 0;
+  for (let i = 0; i < killerItems.length; i++) {
+    if (HEAL_THREAT_ITEMS.has(killerItems[i])) healItemCount++;
+  }
+
+  let reasonKey = 'recap.reason.burst';
+  let pool = COUNTER_POOLS.burst;
+
+  if (ccMs >= 1500 || ccCount >= 2) {
+    reasonKey = 'recap.reason.cc';
+    pool = COUNTER_POOLS.cc;
+  } else if (truePct >= 0.35) {
+    reasonKey = 'recap.reason.burst';
+    pool = COUNTER_POOLS.burst;
+  } else if (physPct >= 0.60) {
+    reasonKey = 'recap.reason.phys';
+    pool = healItemCount >= 2 ? COUNTER_POOLS.physHeal : COUNTER_POOLS.phys;
+  } else if (magicPct >= 0.60) {
+    reasonKey = 'recap.reason.magic';
+    pool = COUNTER_POOLS.magic;
+  }
+
+  const chosen = pickFrom(pool) || pickFrom(COUNTER_POOLS.fallback);
+  if (!chosen) return null;
+  return { itemId: chosen, reasonKey };
+}
+
+/**
+ * Build a deterministic Death Recap payload from a champion's damage ledger and optional CC/item context.
+ */
+export function buildDeathRecap(ledger, killer = null, now = Date.now(), opts = {}) {
   const tsNow = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+  const options = (opts && typeof opts === 'object') ? opts : {};
   const entries = [];
   if (Array.isArray(ledger)) {
     for (let i = 0; i < ledger.length; i++) {
@@ -252,7 +382,32 @@ export function buildDeathRecap(ledger, killer = null, now = Date.now()) {
   const windowMs = entries.length ? Math.max(100, Math.round(tsNow - minTs)) : 0;
   const totalDmg = totals.phys + totals.magic + totals.trueDmg;
 
-  return {
+  const victimId = options.victimId != null ? String(options.victimId) : '';
+  let ccList = null;
+  if (Array.isArray(options.ccLedger)) {
+    ccList = options.ccLedger;
+  } else if (options.ccLedger instanceof Map && victimId) {
+    ccList = options.ccLedger.get(victimId) || null;
+  }
+  let ccMs = 0;
+  let ccCount = 0;
+  if (Array.isArray(ccList)) {
+    for (let i = 0; i < ccList.length; i++) {
+      const ce = ccList[i];
+      if (!ce || typeof ce !== 'object') continue;
+      const dur = Math.round(Number(ce.durMs) || 0);
+      if (dur < 1) continue;
+      if (victimId && ce.victimId && String(ce.victimId) !== victimId) continue;
+      const cts = Number.isFinite(Number(ce.ts)) ? Number(ce.ts) : tsNow;
+      if (tsNow - cts <= DEATH_RECAP_WINDOW_MS) {
+        ccMs += dur;
+        ccCount++;
+      }
+    }
+  }
+
+  const killerItems = sanitizeItemIds(options.killerItems !== undefined ? options.killerItems : killer?.items);
+  const recap = {
     ts: tsNow,
     windowMs,
     killerId,
@@ -261,5 +416,11 @@ export function buildDeathRecap(ledger, killer = null, now = Date.now()) {
     totalDmg,
     totals,
     sources,
+    ccMs,
+    ccCount,
+    killerItems,
+    counter: null,
   };
+  recap.counter = suggestCounterItem(recap, options.victimItems);
+  return recap;
 }

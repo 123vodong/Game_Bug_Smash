@@ -554,6 +554,20 @@ const EN = {
   'ctrl.tactical': 'TACTICAL & SOCIAL',
   'ctrl.camera': 'CAMERA & STORY',
   'ctrl.close': 'CLOSE [ESC]',
+  'recap.ccSuffered': '{sec}s CC ({count})',
+  'recap.killerBuild': 'Killer Build',
+  'recap.counterHint': 'Suggested Counter',
+  'recap.openShop': 'OPEN IN SHOP',
+  'recap.reason.phys': 'Heavy physical damage taken - stack Armor',
+  'recap.reason.magic': 'Heavy magic damage taken - stack Magic Resist',
+  'recap.reason.cc': 'Heavy crowd control suffered - equip Cleanse / Tenacity',
+  'recap.reason.burst': 'High burst damage - build defensive sustain',
+  'mm.epicUp': 'UP',
+  'mm.inhibRespawn': 'Deploy Gate respawns in {time}',
+  'mm.clickPan': 'Click to pan - Alt+Click to ping',
+  'mm.bossDragon': 'Golden Bug',
+  'mm.bossBaron': 'THE DEADLINE',
+  'mm.bossRift': 'CI Runner',
 };
 
 const DICTS = { en: EN, vi: { ...EN } };
@@ -561,7 +575,7 @@ let current = 'en';
 let viLoaded = false;
 
 try {
-  const saved = window.localStorage?.getItem(LANG_KEY);
+  const saved = typeof window !== 'undefined' ? window.localStorage?.getItem(LANG_KEY) : null;
   if (saved === 'en' || saved === 'vi') current = saved;
 } catch (_) { /* default en */ }
 
@@ -589,7 +603,9 @@ export function getLang() { return current; }
 export function setLang(code) {
   const next = code === 'vi' ? 'vi' : 'en';
   current = next;
-  try { window.localStorage?.setItem(LANG_KEY, next); } catch (_) { /* ignore */ }
+  try {
+    if (typeof window !== 'undefined') window.localStorage?.setItem(LANG_KEY, next);
+  } catch (_) { /* ignore */ }
   if (next === 'vi') loadExternalLocale('vi');
   notify();
   return current;

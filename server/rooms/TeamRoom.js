@@ -58,7 +58,7 @@ import {
   DRAFT_HIGH_THREAT_BANS, EMOTE_KINDS, EMOTE_COOLDOWN_MS,
   isDraftMode, normalizeDraftMode, normalizeRoleTag, roleTagToLane, laneToRoleTag,
 } from '../../shared/moba/rules.js';
-import { recordDamageLedger, buildDeathRecap } from '../../shared/moba/recap.js';
+import { recordDamageLedger, recordCcLedger, buildDeathRecap } from '../../shared/moba/recap.js';
 import { clipMove } from '../../shared/moba/nav.js';
 import {
   FOUNTAIN, STRUCTURES, STRUCTURE_RADIUS, unlockedBy, CAMPS as CAMP_SPOTS, EPIC_SPOTS,
@@ -154,9 +154,12 @@ const VIEW_TEAMS = ['blue', 'red'];
  * (or the object owner), possibly null. Hard CC durations go through applyHardCcDuration for champions
  * (tenacity / chain-CC diminishing). v6.1 types are one-line wrappers around Cc.apply (pipeline in Cc.js).
  */
-function creditCc(room, t, ms, src) {
-  if (!t || t.etype !== 'champ' || !(ms > 0) || !src) return;
-  const attacker = src.ownerId ? room?.champs?.get(src.ownerId) : src;
+function creditCc(room, t, ms, src, now = Date.now(), kind = 'cc') {
+  if (!t || t.etype !== 'champ' || !(ms > 0)) return;
+  const attacker = src?.ownerId ? room?.champs?.get(src.ownerId) : src;
+  if (!attacker || attacker.team !== t.team) {
+    recordCcLedger(t._ccLedger || (t._ccLedger = []), t.id, kind, ms, now);
+  }
   if (attacker && attacker.etype === 'champ' && attacker.team !== t.team && attacker._stats) {
     attacker._stats.ccMs += Math.round(ms);
   }
@@ -239,14 +242,14 @@ const CC_HANDLERS = {
     if (!(now < t.slowUntil) || s.pct >= t.slowPct) {
       t.slowPct = Math.min(0.9, s.pct);
       t.slowUntil = Math.max(now < t.slowUntil ? t.slowUntil : 0, now + (s.ms || 0));
-      if (s.ms > 0) creditCc(room, t, s.ms, src);
+      if (s.ms > 0) creditCc(room, t, s.ms, src, now, 'slow');
     }
   },
   root(room, t, s, now, src) {
     const ms = hardMs(t, s.ms, now);
     if (ms > 0) {
       t.rootedUntil = Math.max(t.rootedUntil || 0, now + ms);
-      creditCc(room, t, ms, src);
+      creditCc(room, t, ms, src, now, 'root');
     }
   },
   stun(room, t, s, now, src) {
@@ -254,13 +257,13 @@ const CC_HANDLERS = {
     if (ms > 0) {
       t.stunnedUntil = Math.max(t.stunnedUntil || 0, now + ms);
       if (t.etype === 'champ') room._cancelRecall(t);
-      creditCc(room, t, ms, src);
+      creditCc(room, t, ms, src, now, 'stun');
     }
   },
   silence(room, t, s, now, src) {
     if (t.etype === 'champ' && s.ms > 0) {
       t.silencedUntil = Math.max(t.silencedUntil || 0, now + s.ms);
-      creditCc(room, t, s.ms, src);
+      creditCc(room, t, s.ms, src, now, 'silence');
     }
   },
   airborne: (room, t, s, now, src) => room.cc.apply(t, 'airborne', s, now, src),
@@ -1174,7 +1177,7 @@ export class TeamRoom extends Room {
       shields: [], buffs: [], regens: [],
       recallUntil: 0, order: null, attackMove: null, atkTarget: '', atkReadyAt: 0,
       lastDamagedAt: 0, damagers: new Map(), aggroAt: 0, aggroVictim: '',
-      _dmgLedger: [], _stats: this._emptyStats(), _multiCount: 0, _multiUntil: 0,
+      _dmgLedger: [], _ccLedger: [], _stats: this._emptyStats(), _multiCount: 0, _multiUntil: 0,
       lastOrderAt: 0, lastCastAt: 0, _lastQAt: 0, lastBuyAt: 0, lastRecallAt: 0, fountainFxAt: 0,
       action: 'idle', actionSeq: 0,
       // v2
@@ -1334,7 +1337,7 @@ export class TeamRoom extends Room {
     ch.shields.length = 0; ch.buffs.length = 0; ch.regens.length = 0;
     ch.recallUntil = 0; ch.order = null; ch.attackMove = null; ch.atkTarget = ''; ch.atkReadyAt = 0;
     ch.damagers.clear(); ch.lastDamagedAt = 0;
-    ch._dmgLedger = []; ch._stats = this._emptyStats(); ch._multiCount = 0; ch._multiUntil = 0;
+    ch._dmgLedger = []; ch._ccLedger = []; ch._stats = this._emptyStats(); ch._multiCount = 0; ch._multiUntil = 0;
     ch.nav = null; ch.knock = null; ch.lastChampHitId = ''; ch.lastChampHitAt = 0;
     ch.maxHp = 0; ch.maxMana = 0;
     this._recalc(ch, now);
@@ -3223,6 +3226,7 @@ export class TeamRoom extends Room {
     ch.order = null; ch.attackMove = null; ch.atkTarget = ''; ch.atkReadyAt = 0;
     ch.nav = null; ch.knock = null; ch.burns = [];
     if (ch._dmgLedger) ch._dmgLedger.length = 0;
+    if (ch._ccLedger) ch._ccLedger.length = 0;
     ch.action = 'idle';
     ch.actionSeq++;
     this.kits.reset(ch); // v6: stance back to default, resources refilled (also on respawn)
@@ -4196,7 +4200,10 @@ export class TeamRoom extends Room {
     if (t.etype === 'champ') this._cancelRecall(t);
     if (wall && stunMs > 0) {
       const ws = t.etype === 'champ' ? applyHardCcDuration(t, stunMs, now) : stunMs;
-      if (ws > 0) t.stunnedUntil = Math.max(t.stunnedUntil || 0, now + KNOCKBACK_MS + ws);
+      if (ws > 0) {
+        t.stunnedUntil = Math.max(t.stunnedUntil || 0, now + KNOCKBACK_MS + ws);
+        if (t.etype === 'champ') recordCcLedger(t._ccLedger || (t._ccLedger = []), t.id, 'stun', ws, now);
+      }
     }
     this._fx({ k: 'knock', id: t.id, x0: Math.round(t.x), y0: Math.round(t.y), x1: Math.round(c.x), y1: Math.round(c.y), ms: KNOCKBACK_MS, wall });
     return true;
@@ -4789,8 +4796,8 @@ export class TeamRoom extends Room {
     if (granted > 0 && credit?._stats) credit._stats.healShield += granted;
   }
 
-  _creditCc(t, ms, src) {
-    creditCc(this, t, ms, src);
+  _creditCc(t, ms, src, now = Date.now(), kind = 'cc') {
+    creditCc(this, t, ms, src, now, kind);
   }
 
   /** Timed stat buff (tag = skill slot / 'ghost'). Re-casting refreshes it. `hidden` = not in the synced tags. */
@@ -5045,7 +5052,12 @@ export class TeamRoom extends Room {
     const killer = this._resolveKiller(v, src, now);
     if (!v.isBot) {
       const recapKiller = killer || this._recapKillerFromSrc(src);
-      this._sendTo(v.id, 'deathRecap', buildDeathRecap(v._dmgLedger, recapKiller, now));
+      this._sendTo(v.id, 'deathRecap', buildDeathRecap(v._dmgLedger, recapKiller, now, {
+        ccLedger: v._ccLedger,
+        victimId: v.id,
+        killerItems: killer?.items || [],
+        victimItems: v.items || [],
+      }));
     }
     if (killer) this.chain.onKill(killer, v, now); // batch 1: Closer R refunds Q on a kill
     const assisters = [];

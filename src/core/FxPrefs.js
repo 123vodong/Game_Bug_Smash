@@ -10,12 +10,31 @@ const KEY = 'bugSmashHunter.save.v1';
 let cache = null;
 let cacheAt = 0;
 
+function safeLocalStorage() {
+  try {
+    if (typeof window !== 'undefined') {
+      const s = window.localStorage;
+      return s && typeof s.getItem === 'function' ? s : null;
+    }
+    if (typeof globalThis === 'undefined') return null;
+    const desc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    if (!desc || !Object.prototype.hasOwnProperty.call(desc, 'value')) return null;
+    const s = desc.value;
+    return s && typeof s.getItem === 'function' ? s : null;
+  } catch {
+    return null;
+  }
+}
+
 function prefs() {
   // Shakes can fire every frame in a big fight — re-read localStorage at most twice a second.
   const now = Date.now();
   if (cache && now - cacheAt < 500) return cache;
   let s = {};
-  try { s = (JSON.parse(localStorage.getItem(KEY)) || {}).settings || {}; } catch { s = {}; }
+  try {
+    const ls = safeLocalStorage();
+    s = ls ? ((JSON.parse(ls.getItem(KEY)) || {}).settings || {}) : {};
+  } catch { s = {}; }
   cache = { shake: s.shake !== false, flashes: s.flashes !== false };
   cacheAt = now;
   return cache;

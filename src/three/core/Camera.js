@@ -216,7 +216,8 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
       if (followId != null) { followId = null; hasLastFollow = false; }
       peek = true; panVelX = 0; panVelZ = 0; free.set(clampW(x * S), 0, clampW(y * S));
     },
-    endPeek() { peek = false; panVelX = 0; panVelZ = 0; if (!locked) free.copy(target); },
+    /** Preserve panned free-cam destination when unlocked; locked cam snaps back via update(). */
+    endPeek() { peek = false; panVelX = 0; panVelZ = 0; },
     focusEvent,
     clearFocusEvent,
     setFollowId,

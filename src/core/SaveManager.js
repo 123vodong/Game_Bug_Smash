@@ -95,9 +95,27 @@ function clampNum(v, min, max, fallback) {
   return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
 }
 
+function safeLocalStorage() {
+  try {
+    if (typeof window !== 'undefined') {
+      const s = window.localStorage;
+      return s && typeof s.getItem === 'function' ? s : null;
+    }
+    if (typeof globalThis === 'undefined') return null;
+    const desc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    if (!desc || !Object.prototype.hasOwnProperty.call(desc, 'value')) return null;
+    const s = desc.value;
+    return s && typeof s.getItem === 'function' ? s : null;
+  } catch {
+    return null;
+  }
+}
+
 function readLegacyCamLock() {
   try {
-    const v = localStorage.getItem(CAM_LOCK_LEGACY_KEY);
+    const ls = safeLocalStorage();
+    if (!ls) return SETTINGS_DEFAULTS.camLock;
+    const v = ls.getItem(CAM_LOCK_LEGACY_KEY);
     if (v === '0') return false;
     if (v === '1') return true;
   } catch { /* ignore */ }
@@ -164,15 +182,20 @@ function notifySettingsListeners(settings) {
 // In-memory fallback when localStorage writes fail (Safari private mode, blocked storage,
 // quota): the session keeps working (welcome card / coach don't repeat on every menu visit).
 let memSave = null;
+let memTeamFx = 'auto';
 function read() {
   if (memSave) return JSON.parse(JSON.stringify(memSave));
   try {
-    const d = JSON.parse(localStorage.getItem(KEY));
+    const ls = safeLocalStorage();
+    if (!ls) return {};
+    const d = JSON.parse(ls.getItem(KEY));
     return (d && typeof d === 'object') ? d : {};
   } catch { return {}; }
 }
 function write(data) {
-  try { localStorage.setItem(KEY, JSON.stringify(data)); memSave = null; }
+  const ls = safeLocalStorage();
+  if (!ls) { memSave = JSON.parse(JSON.stringify(data)); return; }
+  try { ls.setItem(KEY, JSON.stringify(data)); memSave = null; }
   catch { memSave = JSON.parse(JSON.stringify(data)); }
 }
 
@@ -330,7 +353,10 @@ export const SaveManager = {
     d.settings = normalized;
     write(d);
     if (Object.prototype.hasOwnProperty.call(p, 'camLock')) {
-      try { localStorage.setItem(CAM_LOCK_LEGACY_KEY, normalized.camLock ? '1' : '0'); } catch { /* ignore */ }
+      try {
+        const ls = safeLocalStorage();
+        if (ls) ls.setItem(CAM_LOCK_LEGACY_KEY, normalized.camLock ? '1' : '0');
+      } catch { /* ignore */ }
     }
     notifySettingsListeners(normalized);
     return normalized;
@@ -352,12 +378,20 @@ export const SaveManager = {
   },
   /** Team FX quality lives in its own key (TeamModeScene reads it): 'auto' | 'high' | 'low'. */
   getTeamFx() {
-    try { const v = localStorage.getItem(TEAM_FX_KEY); return (v === 'high' || v === 'low') ? v : 'auto'; }
-    catch { return 'auto'; }
+    try {
+      const ls = safeLocalStorage();
+      if (!ls) return memTeamFx;
+      const v = ls.getItem(TEAM_FX_KEY);
+      return (v === 'high' || v === 'low') ? v : 'auto';
+    } catch { return memTeamFx; }
   },
   setTeamFx(v) {
     const val = (v === 'high' || v === 'low') ? v : 'auto';
-    try { localStorage.setItem(TEAM_FX_KEY, val); } catch {}
+    memTeamFx = val;
+    try {
+      const ls = safeLocalStorage();
+      if (ls) ls.setItem(TEAM_FX_KEY, val);
+    } catch {}
     return val;
   },
 
@@ -649,7 +683,11 @@ export const SaveManager = {
   // -------- Reset (debug) --------
   reset() {
     memSave = null;
-    try { localStorage.removeItem(KEY); } catch {}
+    memTeamFx = 'auto';
+    try {
+      const ls = safeLocalStorage();
+      if (ls) ls.removeItem(KEY);
+    } catch {}
   },
 };
 

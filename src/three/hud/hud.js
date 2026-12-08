@@ -204,6 +204,7 @@ export function createHud({ source, project, mode, opts = {} }) {
     source,
     project,
     parent: mmBox,
+    mode,
     camera: opts.camera || null,
     getVisionCanvas: opts.getVisionCanvas || null,
     hooks: opts.input ? { onTap: (x, y) => opts.input.minimapTap(x, y), onView: (x, y, ph) => opts.input.minimapView(x, y, ph) } : null,
@@ -241,6 +242,36 @@ export function createHud({ source, project, mode, opts = {} }) {
     return hudIconHtml('bug', 22, '#f5b841');
   }
 
+  const trRecap = (key, fallback, vars = null) => {
+    const out = t(key, vars);
+    if (out && out !== key) return out;
+    if (!vars) return fallback;
+    return String(fallback).replace(/\{(\w+)\}/g, (_, k) => (vars[k] == null ? '' : String(vars[k])));
+  };
+
+  function formatCcSuffered(ccMs, ccCount) {
+    const sec = (Math.max(0, Number(ccMs) || 0) / 1000).toFixed(1);
+    const count = Math.max(1, Math.round(Number(ccCount) || 0));
+    const raw = t('recap.ccSuffered', { sec, count });
+    if (raw && raw !== 'recap.ccSuffered') {
+      if (raw.includes(sec)) return raw;
+      return `${raw}: ${sec}s (${count})`;
+    }
+    return `${sec}s CC (${count})`;
+  }
+
+  function resolveCounterReason(reasonKey) {
+    const raw = String(reasonKey || '').trim();
+    const fullKey = raw.startsWith('recap.reason.') ? raw : (raw ? `recap.reason.${raw}` : 'recap.reason.burst');
+    const fb = {
+      'recap.reason.phys': 'Heavy physical damage taken - stack Armor',
+      'recap.reason.magic': 'Heavy magic damage taken - stack Magic Resist',
+      'recap.reason.cc': 'Heavy crowd control suffered - equip Cleanse / Tenacity',
+      'recap.reason.burst': 'High burst damage - build defensive sustain',
+    };
+    return trRecap(fullKey, fb[fullKey] || fb['recap.reason.burst']);
+  }
+
   function renderRecap() {
     if (!cachedRecap || !(Number(cachedRecap.totalDmg) > 0)) {
       recapEl.hidden = true;
@@ -266,6 +297,12 @@ export function createHud({ source, project, mode, opts = {} }) {
     const pW = ((phys / sumT) * 100).toFixed(1);
     const mW = ((magic / sumT) * 100).toFixed(1);
     const tW = ((trueDmg / sumT) * 100).toFixed(1);
+
+    const ccMs = Math.max(0, Number(cachedRecap.ccMs) || 0);
+    const ccCount = Math.max(0, Math.round(Number(cachedRecap.ccCount) || 0));
+    const ccPillHtml = (ccMs > 0 || ccCount > 0)
+      ? `<span class="rcp-cc-pill bsh-mono">${hudIconHtml('stun', 12, '#c084fc')}<span>${esc(formatCcSuffered(ccMs, ccCount))}</span></span>`
+      : '';
 
     const sources = Array.isArray(cachedRecap.sources) ? cachedRecap.sources.slice(0, 3) : [];
     const framesHtml = sources.map((src) => {
@@ -293,9 +330,37 @@ export function createHud({ source, project, mode, opts = {} }) {
         + `</div>`;
     }).join('');
 
+    const killerItems = (Array.isArray(cachedRecap.killerItems) ? cachedRecap.killerItems : [])
+      .filter((id) => typeof id === 'string' && ITEMS[id])
+      .slice(0, 6);
+    const killerBuildHtml = killerItems.length
+      ? `<div class="rcp-kbuild">`
+        + `<span class="rcp-kb-lbl bsh-mono">${hudIconHtml('shop', 12, '#ff8a8a')}<span>${esc(trRecap('recap.killerBuild', 'Killer Build'))}</span></span>`
+        + `<div class="rcp-kb-row">${killerItems.map((id) => `<span class="rcp-kb-it" title="${esc(ITEMS[id].name)}">${itemIconHtml(id, 24)}</span>`).join('')}</div>`
+        + `</div>`
+      : '';
+
+    const ctr = cachedRecap.counter && typeof cachedRecap.counter === 'object' ? cachedRecap.counter : null;
+    const ctrItem = ctr && typeof ctr.itemId === 'string' && ITEMS[ctr.itemId] ? ITEMS[ctr.itemId] : null;
+    const counterHtml = ctrItem
+      ? `<div class="rcp-counter">`
+        + `<div class="rcp-ctr-ico">${itemIconHtml(ctrItem.id, 34)}</div>`
+        + `<div class="rcp-ctr-info">`
+        + `<div class="rcp-ctr-hd"><span class="rcp-ctr-tag bsh-mono">${esc(trRecap('recap.counterHint', 'Suggested Counter'))}</span><b class="rcp-ctr-nm">${esc(ctrItem.name)}</b><span class="rcp-ctr-cost bsh-mono">${ctrItem.cost | 0}g</span></div>`
+        + `<div class="rcp-ctr-why">${esc(resolveCounterReason(ctr.reasonKey))}</div>`
+        + `</div>`
+        + `<button type="button" class="bsh-btn rcp-shop-btn bsh-mono" data-rcp-shop="${esc(ctrItem.id)}">${hudIconHtml('shop', 13, '#f0d58a')}<span>${esc(trRecap('recap.openShop', 'OPEN IN SHOP'))}</span></button>`
+        + `</div>`
+      : '';
+
+    const footerHtml = (killerBuildHtml || counterHtml)
+      ? `<div class="rcp-extra">${killerBuildHtml}${counterHtml}</div>`
+      : '';
+
     recapEl.innerHTML = `<div class="bsh-recap-hd" data-rcp="toggle">`
       + `<div class="rcp-hd-l">${hudIconHtml('stackTrace', 15, '#ff5e5e')}<span class="rcp-title bsh-mono">FATAL EXCEPTION // STACK TRACE</span></div>`
       + `<div class="rcp-hd-r">`
+      + ccPillHtml
       + `<span class="rcp-burst bsh-mono">${totalDmg} DMG in ${windowSec}s</span>`
       + `<button type="button" class="bsh-btn rcp-toggle bsh-mono" data-rcp="toggle" aria-expanded="${!recapCollapsed}">${recapCollapsed ? '[ + ]' : '[ - ]'}</button>`
       + `</div></div>`
@@ -308,10 +373,20 @@ export function createHud({ source, project, mode, opts = {} }) {
       + `<span class="leg true"><i></i>TRUE ${tPct}%</span>`
       + `</div></div>`
       + `<div class="rcp-frames">${framesHtml}</div>`
+      + footerHtml
       + `</div>`;
   }
 
   recapEl.addEventListener('click', (e) => {
+    const shopBtn = e.target.closest('[data-rcp-shop]');
+    if (shopBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const itemId = shopBtn.dataset.rcpShop || '';
+      AudioManager.uiClick?.();
+      shop.open(itemId);
+      return;
+    }
     const tgl = e.target.closest('[data-rcp="toggle"]');
     if (!tgl) return;
     e.preventDefault();
@@ -828,7 +903,7 @@ export function createHud({ source, project, mode, opts = {} }) {
   const goldPool = []; let goldI = 0;
   for (let i = 0; i < 8; i++) goldPool.push(el(root, 'div', 'bsh-gold bsh-stroke bsh-mono'));
   const offs = [
-    onLangChange(() => { lobbySig = ''; tooltip.hide(); if (helpOpen) renderHelpModal(); }),
+    onLangChange(() => { lobbySig = ''; tooltip.hide(); if (helpOpen) renderHelpModal(); if (cachedRecap) renderRecap(); }),
     SaveManager.onSettingsChange(syncColorblind),
   ];
   const sub = (type, fn) => { const o = source.on(type, (m) => { if (disposed) return; fn(m); }); if (typeof o === 'function') offs.push(o); };
@@ -1242,6 +1317,7 @@ export function createHud({ source, project, mode, opts = {} }) {
     prevMeDead = isDead;
 
     const dead = isDead && ctx.phase === 'playing';
+    root.classList.toggle('bsx-dead', dead);
     setHidden(death, !dead);
     if (dead) {
       const l = Math.max(0, (me.respawnAt || 0) - srvNow);
@@ -1363,6 +1439,7 @@ export function createHud({ source, project, mode, opts = {} }) {
       setHidden(top, isStory || phase === 'playing' || phase === 'ended');
       setHidden(panel, true);
       setHidden(recallBox, true);
+      root.classList.remove('bsx-dead');
       setHidden(death, true);
       setHidden(hidePill, true);
       setHidden(kit, true);
@@ -1391,6 +1468,7 @@ export function createHud({ source, project, mode, opts = {} }) {
         }
       } else {
         setHidden(recallBox, true);
+        root.classList.remove('bsx-dead');
         setHidden(death, true);
         setHidden(hidePill, true);
         if (wasVisible) tooltip.hide();
