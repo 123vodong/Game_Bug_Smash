@@ -27,6 +27,23 @@ import { ITEM_ICONS_A } from './item-icons-a.js';
 import { ITEM_ICONS_B, ITEM_FALLBACK_SVG } from './item-icons-b.js';
 
 const _svgCache = new Map();
+const _itemIconUriCache = new Map();
+const _itemIconHtmlCache = new Map();
+const _shopCardHtmlCache = new Map();
+const _allBuildsIntoCache = new Map();
+
+function itemIconDataUri(key) {
+  let uri = _itemIconUriCache.get(key);
+  if (uri === undefined) {
+    const raw = ITEM_SVG[key] || ITEM_FALLBACK_SVG;
+    const withNs = /\bxmlns=/i.test(raw)
+      ? raw
+      : raw.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+    uri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(withNs)}`;
+    _itemIconUriCache.set(key, uri);
+  }
+  return uri;
+}
 
 function resizeSvgCached(group, key, rawSvg, size) {
   const s = Math.max(10, Math.round(Number(size) || 16));
@@ -187,9 +204,14 @@ export function hudIconHtml(key, size = 15, colorOrCls = '', colorArg = '') {
 export function itemIconHtml(itemId, size = 24) {
   const s = Math.max(10, Math.round(Number(size) || 24));
   const key = itemId || 'none';
-  const raw = ITEM_SVG[key] || ITEM_FALLBACK_SVG;
-  const svg = resizeSvgCached('it', key, raw, s);
-  return `<span class="bsi bsi-item" style="width:${s}px;height:${s}px">${svg}</span>`;
+  const ck = `${key}:${s}`;
+  let out = _itemIconHtmlCache.get(ck);
+  if (out === undefined) {
+    const uri = itemIconDataUri(key);
+    out = `<span class="bsi bsi-item" style="width:${s}px;height:${s}px"><img src="${uri}" width="${s}" height="${s}" alt="" draggable="false"></span>`;
+    _itemIconHtmlCache.set(ck, out);
+  }
+  return out;
 }
 
 export function teamIconHtml(team, size = 16) {
@@ -328,6 +350,10 @@ export function shopItemCardHtml(id, items, gold) {
   if (!it) return '';
   const plan = recipePlan(items, id);
   const cost = it.consumable ? it.cost : plan.cost;
+  const shortHint = Number.isFinite(gold) && gold > 0 && gold < cost ? ` (-${cost - gold}g)` : '';
+  const ck = `${getLang()}|${id}|${Array.isArray(items) ? items.join(',') : ''}|${shortHint}`;
+  let cached = _shopCardHtmlCache.get(ck);
+  if (cached !== undefined) return cached;
   const stats = it.stats ? Object.entries(it.stats).map(([k, v]) => fmtShopStat(k, v)).join('') : '';
   const eff = it.effect
     ? `<div class="ic-pas">${hudIconHtml('active', 13, '#52e07a')}<span>${esc(t('shop.useEffect', { heal: it.effect.heal || 0, mana: it.effect.mana || 0, sec: (it.effect.ms || 0) / 1000 }))}</span></div>`
@@ -348,11 +374,13 @@ export function shopItemCardHtml(id, items, gold) {
       ? t('shop.tab.basic')
       : t('shop.tab.core') + (grpLabel ? ' / ' + grpLabel : '');
   const desc = tText(`item.${id}`, it.desc || '');
-  const shortHint = Number.isFinite(gold) && gold > 0 && gold < cost ? ` (-${cost - gold}g)` : '';
-  return `<div class="ic-h"><span class="e">${itemIconHtml(id, 36)}</span><div><div class="ic-n">${esc(it.name)}</div><div class="ic-t" style="color:${TIER_CSS[it.tier] || '#fff'}">${esc(tier)}</div></div><div class="ic-c" title="${esc(shortHint)}">${statIconHtml('gold', 14, '#f0d58a')}<span>${cost}</span>${plan.discount ? ` <s>${it.cost}</s>` : ''}</div></div>`
+  cached = `<div class="ic-h"><span class="e">${itemIconHtml(id, 36)}</span><div><div class="ic-n">${esc(it.name)}</div><div class="ic-t" style="color:${TIER_CSS[it.tier] || '#fff'}">${esc(tier)}</div></div><div class="ic-c" title="${esc(shortHint)}">${statIconHtml('gold', 14, '#f0d58a')}<span>${cost}</span>${plan.discount ? ` <s>${it.cost}</s>` : ''}</div></div>`
     + (stats ? `<div class="ic-st">${stats}</div>` : '')
     + eff + pas + shopRecipeHtml(it, items) + intoHtml
     + `<div class="ic-d">${esc(desc)}</div>`;
+  if (_shopCardHtmlCache.size >= 96) _shopCardHtmlCache.clear();
+  _shopCardHtmlCache.set(ck, cached);
+  return cached;
 }
 
 // -- Shop Controller --
@@ -364,7 +392,14 @@ const el = (parent, tag, cls, html) => {
   return e;
 };
 const toArr = (a) => (!a ? [] : Array.isArray(a) ? a : Array.from(a));
-const allBuildsInto = (id) => SHOP_ORDER.filter((o) => ITEMS[o] && ITEMS[o].recipe && ITEMS[o].recipe.includes(id));
+const allBuildsInto = (id) => {
+  let out = _allBuildsIntoCache.get(id);
+  if (out === undefined) {
+    out = SHOP_ORDER.filter((o) => ITEMS[o] && ITEMS[o].recipe && ITEMS[o].recipe.includes(id));
+    _allBuildsIntoCache.set(id, out);
+  }
+  return out;
+};
 
 const PRIMARY_TABS = [
   ['rec', 'shop.tab.rec'],
@@ -462,12 +497,18 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
   const qbar = el(root, 'div', 'bsx-qbar bsh-pop');
   qbar.hidden = true;
 
-  let open = false, meRef = null, ctxRef = {}, selItem = '', selSlot = -1;
+  let open = false, meRef = null, ctxRef = {}, selItem = '', selSlot = -1, treeRootId = '';
   let activeTab = 'rec', activeFilter = 'all', searchQuery = '', pinnedItem = '';
   let editBuildMode = false;
-  let sig = '', serverUndoCount = 0, disposed = false;
+  let sig = '', leftSig = '', inspectorSig = '', actSig = '', invDockSig = '';
+  let serverUndoCount = 0, disposed = false;
   let prevChamp = '', lastPointerType = 'mouse', qbarSig = '', lastQbarGold = -1;
-  let lastTitleHtml = '', lastUndoHtml = '', lastBrowseKey = '';
+  let lastTitleBaseSig = '', lastTitleGold = -1, titleGoldEl = null;
+  let lastUndoHtml = '', lastBrowseKey = '';
+  let lastPanelHoverEl = null, lastPanelHoverKey = '';
+  let lastQbarHoverEl = null, lastQbarHoverKey = '';
+  let lastClickKind = '', lastClickId = '', lastClickRole = '', lastClickParent = '', lastClickAt = 0, lastClickX = 0, lastClickY = 0, lastDblBuyAt = 0;
+  let cachedCustomChamp = '', cachedCustomSet = null, customSetDirty = true;
   let searchCacheLang = '', searchIndex = new Map();
   const cleanup = [];
   const on = (tEl, ev, fn) => { tEl.addEventListener(ev, fn); cleanup.push(() => tEl.removeEventListener(ev, fn)); };
@@ -507,6 +548,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
   if (SaveManager && typeof SaveManager.onItemSetChange === 'function') {
     const offItemSet = SaveManager.onItemSetChange(() => {
       if (disposed) return;
+      customSetDirty = true;
       sig = '';
       qbarSig = '';
       if (open) render();
@@ -516,7 +558,14 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
   }
 
   function customSetOf(me) {
-    return me && me.champ && SaveManager.getItemSet ? SaveManager.getItemSet(me.champ) : null;
+    const ch = me && me.champ ? me.champ : '';
+    if (!ch || !SaveManager.getItemSet) return null;
+    if (customSetDirty || ch !== cachedCustomChamp) {
+      cachedCustomChamp = ch;
+      cachedCustomSet = SaveManager.getItemSet(ch);
+      customSetDirty = false;
+    }
+    return cachedCustomSet;
   }
 
   function recommended(me) {
@@ -527,6 +576,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
   function saveCustomDraft(nextIds) {
     if (!meRef || !meRef.champ) return null;
     const saved = SaveManager.setItemSet(meRef.champ, nextIds);
+    customSetDirty = true;
     sig = '';
     qbarSig = '';
     return saved;
@@ -588,6 +638,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     cur.splice(index, 1);
     if (!cur.length) {
       SaveManager.resetItemSet(meRef.champ);
+      customSetDirty = true;
       toast({ icon: 'undo', text: tr('shop.customRestored', 'Custom build empty - restored default') }, '#f0d58a');
     } else {
       saveCustomDraft(cur);
@@ -615,6 +666,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     if (!meRef || !meRef.champ) return;
     const def = CHAMPIONS[meRef.champ];
     SaveManager.resetItemSet(meRef.champ);
+    customSetDirty = true;
     AudioManager.uiClick?.();
     toast({ icon: 'undo', text: tr('shop.customResetToast', 'Restored default build for {champ}', { champ: def ? def.name : meRef.champ }) }, '#f0d58a');
     sig = '';
@@ -995,8 +1047,30 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
   cleanup.push(() => window.removeEventListener('keydown', onShopKey, true));
 
   // Panel pointer/click/double-click/right-click handlers
-  on(panel, 'pointerdown', (e) => { lastPointerType = e.pointerType || 'mouse'; });
+  on(panel, 'pointerdown', (e) => {
+    e.stopPropagation();
+    lastPointerType = e.pointerType || 'mouse';
+  });
   on(panel, 'click', (e) => {
+    // Catch rapid second click at the same coordinates even if Click #1 shifted Builds-Into / Build-Tree layout.
+    if (lastClickAt && (lastClickKind === 'pick' || lastClickKind === 'tree')) {
+      const now = performance.now();
+      const pt = e.pointerType || lastPointerType;
+      const touch = pt === 'touch' || pt === 'pen';
+      if (!touch && (now - lastClickAt) <= 420 && Math.hypot((e.clientX || 0) - lastClickX, (e.clientY || 0) - lastClickY) <= 22) {
+        if (!e.target.closest('[data-act="smartbuy"], [data-act="pin"], [data-act="unpin"], [data-tab], [data-flt]')) {
+          const buyKind = lastClickKind, buyId = lastClickId, buyRole = lastClickRole, buyParent = lastClickParent;
+          lastClickKind = ''; lastClickId = ''; lastClickRole = ''; lastClickParent = ''; lastClickAt = 0;
+          lastDblBuyAt = now;
+          if (buyId && ITEMS[buyId]) {
+            if (buyKind === 'tree' && buyRole === 'child') buyTreeComponent(buyId, buyParent);
+            else { selItem = buyId; selSlot = -1; treeRootId = ''; smartBuy(buyId); }
+            render();
+            return;
+          }
+        }
+      }
+    }
     const tabEl = e.target.closest('[data-tab]');
     if (tabEl) {
       const nextTab = tabEl.dataset.tab;
@@ -1099,15 +1173,27 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
       if (tid && ITEMS[tid]) {
         const pt = e.pointerType || lastPointerType;
         const touch = pt === 'touch' || pt === 'pen';
+        const now = performance.now();
+        const role = treeNode.dataset.treeRole || '';
+        const parentId = treeNode.dataset.treeParent || '';
         const already = selItem === tid && selSlot < 0;
         if (touch && already) {
-          if (treeNode.dataset.treeRole === 'child') buyTreeComponent(tid, treeNode.dataset.treeParent || '');
+          lastClickKind = ''; lastClickId = ''; lastClickRole = ''; lastClickParent = ''; lastClickAt = 0;
+          lastDblBuyAt = now;
+          if (role === 'child') buyTreeComponent(tid, parentId);
           else smartBuy(tid);
         } else {
+          lastClickKind = 'tree';
+          lastClickId = tid;
+          lastClickRole = role;
+          lastClickParent = parentId;
+          lastClickAt = now;
+          lastClickX = e.clientX || 0;
+          lastClickY = e.clientY || 0;
+          treeRootId = role === 'child' ? (parentId || treeRootId) : '';
           selItem = tid;
           selSlot = -1;
           AudioManager.uiClick?.();
-          sig = '';
         }
         render();
       }
@@ -1117,10 +1203,27 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     if (pickNode) {
       const pid = pickNode.dataset.pick;
       if (pid && ITEMS[pid]) {
-        AudioManager.uiClick?.();
+        const pt = e.pointerType || lastPointerType;
+        const touch = pt === 'touch' || pt === 'pen';
+        const now = performance.now();
+        const already = selItem === pid && selSlot < 0;
         selItem = pid;
         selSlot = -1;
-        sig = '';
+        treeRootId = '';
+        if (touch && already) {
+          lastClickKind = ''; lastClickId = ''; lastClickRole = ''; lastClickParent = ''; lastClickAt = 0;
+          lastDblBuyAt = now;
+          smartBuy(pid);
+        } else {
+          lastClickKind = 'pick';
+          lastClickId = pid;
+          lastClickRole = '';
+          lastClickParent = '';
+          lastClickAt = now;
+          lastClickX = e.clientX || 0;
+          lastClickY = e.clientY || 0;
+          AudioManager.uiClick?.();
+        }
         render();
       }
       return;
@@ -1132,21 +1235,32 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     const touch = pt === 'touch' || pt === 'pen';
     if (act === 'close') { AudioManager.uiClick?.(); close(); return; }
     if (act === 'item') {
+      const now = performance.now();
       const already = selItem === v && selSlot < 0;
+      const rapidDbl = !touch && lastClickKind === 'item' && lastClickId === v && (now - lastClickAt) <= 420;
       selItem = v;
       selSlot = -1;
-      if (touch && already) {
+      treeRootId = '';
+      if ((touch && already) || rapidDbl) {
+        lastClickKind = ''; lastClickId = ''; lastClickRole = ''; lastClickParent = ''; lastClickAt = 0;
+        lastDblBuyAt = now;
         smartBuy(v);
       } else {
+        lastClickKind = 'item';
+        lastClickId = v;
+        lastClickRole = '';
+        lastClickParent = '';
+        lastClickAt = now;
+        lastClickX = e.clientX || 0;
+        lastClickY = e.clientY || 0;
         AudioManager.uiClick?.();
-        sig = '';
       }
       render();
     } else if (act === 'slot') {
       AudioManager.uiClick?.();
       const idx = Number(v);
       selSlot = selSlot === idx ? -1 : idx;
-      sig = '';
+      treeRootId = '';
       render();
     } else if (act === 'sell') {
       sell(Number(v));
@@ -1165,7 +1279,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
         e.preventDefault();
         const v = card.dataset.v;
         if (selItem === v && selSlot < 0) smartBuy(v);
-        else { selItem = v; selSlot = -1; AudioManager.uiClick?.(); sig = ''; }
+        else { selItem = v; selSlot = -1; AudioManager.uiClick?.(); }
         render();
       }
     }
@@ -1173,11 +1287,16 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
 
   on(panel, 'dblclick', (e) => {
     if (lastPointerType === 'touch' || lastPointerType === 'pen') return;
+    if (performance.now() - lastDblBuyAt < 450) return;
     if (e.target.closest('[data-act="smartbuy"], [data-act="pin"], [data-act="unpin"]')) return;
     const tgt = e.target.closest('[data-act="item"], [data-tree], [data-pick]');
     if (!tgt) return;
     const id = tgt.dataset.tree || tgt.dataset.pick || tgt.dataset.v;
     if (!id || !ITEMS[id]) return;
+    lastDblBuyAt = performance.now();
+    lastClickKind = '';
+    lastClickId = '';
+    lastClickAt = 0;
     if (tgt.dataset.treeRole === 'child') {
       buyTreeComponent(id, tgt.dataset.treeParent || '');
     } else {
@@ -1189,16 +1308,16 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
   });
 
   on(panel, 'contextmenu', (e) => {
+    if (e.target === searchInput) return;
+    e.preventDefault();
     const slotEl = e.target.closest('[data-act="slot"]');
     if (slotEl) {
-      e.preventDefault();
       sell(Number(slotEl.dataset.v));
       render();
       return;
     }
     const itemEl = e.target.closest('[data-act="item"], [data-tree], [data-pick]');
     if (itemEl) {
-      e.preventDefault();
       const id = itemEl.dataset.tree || itemEl.dataset.pick || itemEl.dataset.v;
       if (id && ITEMS[id]) {
         if (itemEl.dataset.treeRole === 'child') {
@@ -1216,12 +1335,33 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
   on(panel, 'pointerover', (e) => {
     if (!tooltip || e.pointerType !== 'mouse') return;
     const tgt = e.target.closest('[data-act="item"], [data-tree], [data-pick], [data-act="slot"]');
-    if (!tgt) { tooltip.hide(); return; }
-    const id = tgt.dataset.tree || tgt.dataset.pick || (tgt.dataset.act === 'slot' ? inv()[Number(tgt.dataset.v)] : tgt.dataset.v);
-    if (id && ITEMS[id]) tooltip.show(shopItemCardHtml(id, inv(), meRef ? meRef.gold | 0 : 0), tgt);
-    else tooltip.hide();
+    if (!tgt) {
+      if (lastPanelHoverEl) { lastPanelHoverEl = null; lastPanelHoverKey = ''; tooltip.hide(); }
+      return;
+    }
+    const items = inv();
+    const id = tgt.dataset.tree || tgt.dataset.pick || (tgt.dataset.act === 'slot' ? items[Number(tgt.dataset.v)] : tgt.dataset.v);
+    if (id && ITEMS[id]) {
+      const gold = meRef ? meRef.gold | 0 : 0;
+      const it = ITEMS[id];
+      const cost = it.consumable ? it.cost : recipePlan(items, id).cost;
+      const shortG = gold > 0 && gold < cost ? (cost - gold) : 0;
+      const hKey = `${id}|${items.join(',')}|${shortG}`;
+      if (tgt === lastPanelHoverEl && hKey === lastPanelHoverKey) return;
+      lastPanelHoverEl = tgt;
+      lastPanelHoverKey = hKey;
+      tooltip.show(shopItemCardHtml(id, items, gold), tgt);
+    } else if (lastPanelHoverEl) {
+      lastPanelHoverEl = null;
+      lastPanelHoverKey = '';
+      tooltip.hide();
+    }
   });
-  on(panel, 'pointerleave', () => tooltip && tooltip.hide());
+  on(panel, 'pointerleave', () => {
+    lastPanelHoverEl = null;
+    lastPanelHoverKey = '';
+    if (tooltip) tooltip.hide();
+  });
 
   // LoL Item Queue progress ring + In-Base AoV Quick-Buy Bar events
   on(qbar, 'pointerdown', (e) => e.stopPropagation());
@@ -1267,21 +1407,51 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     const lolq = e.target.closest('[data-qact="lolq"]');
     if (lolq) {
       const qid = lolq.dataset.qitem || pinnedItem;
-      if (qid && ITEMS[qid]) tooltip.show(shopItemCardHtml(qid, inv(), meRef ? meRef.gold | 0 : 0), lolq, { above: true });
+      if (qid && ITEMS[qid]) {
+        const items = inv();
+        const gold = meRef ? meRef.gold | 0 : 0;
+        const cost = ITEMS[qid].consumable ? ITEMS[qid].cost : recipePlan(items, qid).cost;
+        const shortG = gold > 0 && gold < cost ? (cost - gold) : 0;
+        const hKey = `q|${qid}|${items.join(',')}|${shortG}`;
+        if (lolq === lastQbarHoverEl && hKey === lastQbarHoverKey) return;
+        lastQbarHoverEl = lolq;
+        lastQbarHoverKey = hKey;
+        tooltip.show(shopItemCardHtml(qid, items, gold), lolq, { above: true });
+      }
       return;
     }
     const card = e.target.closest('[data-qbuy]');
-    if (!card) { tooltip.hide(); return; }
+    if (!card) {
+      if (lastQbarHoverEl) { lastQbarHoverEl = null; lastQbarHoverKey = ''; tooltip.hide(); }
+      return;
+    }
     const id = card.dataset.qtip || card.dataset.qbuy;
-    if (id && ITEMS[id]) tooltip.show(shopItemCardHtml(id, inv(), meRef ? meRef.gold | 0 : 0), card, { above: true });
+    if (id && ITEMS[id]) {
+      const items = inv();
+      const gold = meRef ? meRef.gold | 0 : 0;
+      const cost = ITEMS[id].consumable ? ITEMS[id].cost : recipePlan(items, id).cost;
+      const shortG = gold > 0 && gold < cost ? (cost - gold) : 0;
+      const hKey = `c|${id}|${items.join(',')}|${shortG}`;
+      if (card === lastQbarHoverEl && hKey === lastQbarHoverKey) return;
+      lastQbarHoverEl = card;
+      lastQbarHoverKey = hKey;
+      tooltip.show(shopItemCardHtml(id, items, gold), card, { above: true });
+    }
   });
-  on(qbar, 'pointerleave', () => tooltip && tooltip.hide());
+  on(qbar, 'pointerleave', () => {
+    lastQbarHoverEl = null;
+    lastQbarHoverKey = '';
+    if (tooltip) tooltip.hide();
+  });
 
   cleanup.push(onLangChange(() => {
     searchCacheLang = '';
+    _shopCardHtmlCache.clear();
     sig = '';
     qbarSig = '';
-    lastTitleHtml = '';
+    lastTitleBaseSig = '';
+    lastTitleGold = -1;
+    titleGoldEl = null;
     lastUndoHtml = '';
     syncStaticLabels();
     if (open) render();
@@ -1359,6 +1529,8 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
         qbar.classList.remove('lolq-only');
         qbarSig = '';
         lastQbarGold = -1;
+        lastQbarHoverEl = null;
+        lastQbarHoverKey = '';
       }
       return;
     }
@@ -1376,6 +1548,8 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
         qbar.classList.remove('lolq-only');
         qbarSig = '';
         lastQbarGold = -1;
+        lastQbarHoverEl = null;
+        lastQbarHoverKey = '';
       }
       return;
     }
@@ -1453,6 +1627,8 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
       }
 
       qbar.innerHTML = html;
+      lastQbarHoverEl = null;
+      lastQbarHoverKey = '';
     } else if (hasQueue && gold !== lastQbarGold) {
       lastQbarGold = gold;
       const arcEl = qbar.querySelector('.bsx-lolq-arc');
@@ -1585,6 +1761,17 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
       ? `<span class="bsx-tbadge-l">${ownedParts}/${totalParts}</span>`
       : '';
 
+    let qadd = '';
+    if (canFull || canPart) {
+      const partCount = Array.isArray(sbp.buyIds) ? sbp.buyIds.length : 1;
+      const qTitle = canFull
+        ? `${t('shop.buy')} ${it.name} (-${sbp.cost}g)`
+        : partCount > 1
+          ? `${t('shop.buyParts', { n: partCount })} (-${sbp.cost}g)`
+          : `${t('shop.buyPart', { item: ITEMS[sbp.buyId]?.name || sbp.buyId })} (-${sbp.cost}g)`;
+      qadd = `<button type="button" class="bsx-qadd compact-qadd${canPart ? ' part' : ''}" data-act="smartbuy" data-v="${id}" title="${esc(qTitle)}">${hudIconHtml('plus', 10)}</button>`;
+    }
+
     const tierCls = it.active ? 'active' : it.tier;
     const costCol = isPoor ? '#ff8a8a' : (plan.discount > 0 ? '#5eead4' : '#f0d58a');
     return `<div class="bsx-it compact ${stateCls}${isSel ? ' sel' : ''}${isRec ? ' rec' : ''}${it.active ? ' actv' : ''}${isPinned ? ' pinned' : ''}" role="button" tabindex="0" aria-label="${esc(it.name)} (${cost}g)" data-act="item" data-v="${id}">`
@@ -1592,6 +1779,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
       + `<span class="c${isPoor ? ' poor' : ''}${plan.discount > 0 ? ' disc' : ''}">${statIconHtml('gold', 10, costCol)}<span>${cost}</span></span>`
       + cornerL
       + cornerR
+      + qadd
       + `</div>`;
   }
 
@@ -1667,25 +1855,33 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
       + (desc ? `<div class="bsx-hero-desc">${esc(desc)}</div>` : '')
       + `</div>`;
 
-    // 3. Interactive Visual Recipe Tree (when item has recipe)
-    if (it.recipe && it.recipe.length) {
-      const mc = missingComponents(items, showId);
-      const compCostSum = it.recipe.reduce((acc, cid) => acc + (ITEMS[cid]?.cost || 0), 0);
-      const combineFee = Math.max(0, it.cost - compCostSum);
-      const rootReady = canShop && sbp.mode === 'full';
+    // 3. Interactive Visual Recipe Tree (stays anchored on Core parent when inspecting a child component, like LoL)
+    const treeId = (it.recipe && it.recipe.length)
+      ? showId
+      : (treeRootId && ITEMS[treeRootId]?.recipe?.includes(showId) ? treeRootId : '');
+    const treeIt = treeId ? ITEMS[treeId] : null;
+    if (treeIt && treeIt.recipe && treeIt.recipe.length) {
+      const treeSbp = treeId === showId ? sbp : smartBuyPlan(items, gold, treeId);
+      const treePlan = treeSbp.plan || recipePlan(items, treeId);
+      const treeCost = treeIt.consumable ? treeIt.cost : treePlan.cost;
+      const mc = missingComponents(items, treeId);
+      const compCostSum = treeIt.recipe.reduce((acc, cid) => acc + (ITEMS[cid]?.cost || 0), 0);
+      const combineFee = Math.max(0, treeIt.cost - compCostSum);
+      const rootReady = canShop && treeSbp.mode === 'full';
       const rootTag = rootReady
-        ? t('shop.combineCost', { cost: sbp.cost })
-        : plan.discount > 0
-          ? t('shop.goldLeft', { cost })
+        ? t('shop.combineCost', { cost: treeSbp.cost })
+        : treePlan.discount > 0
+          ? t('shop.goldLeft', { cost: treeCost })
           : t('shop.combineFee', { cost: combineFee });
 
-      const kidsHtml = it.recipe.map((cid, idx) => {
+      const kidsHtml = treeIt.recipe.map((cid, idx) => {
         const ci = ITEMS[cid];
         if (!ci) return '';
         const owned = !!(mc && mc.ownedFlags && mc.ownedFlags[idx]);
         const compBlocked = !owned && !!buyBlocker(items, cid);
         const compReady = !owned && canShop && !compBlocked && gold >= ci.cost;
         const compPoor = !owned && !compReady && gold < ci.cost;
+        const isSelChild = cid === showId && treeId !== showId;
         const nCls = owned ? 'owned' : compReady ? 'ready' : compPoor ? 'poor' : 'idle';
         const stLabel = owned
           ? `${hudIconHtml('check', 11, '#52e07a')}<span>${esc(t('shop.owned'))}</span>`
@@ -1693,7 +1889,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
             ? `<span>${esc(t('shop.buy'))} ${ci.cost}g</span>`
             : `<span>${ci.cost}g</span>`;
         return `<div class="bsx-tree-branch${owned ? ' owned' : ''}">`
-          + `<button type="button" class="bsx-tree-node ${nCls}" data-tree="${cid}" data-tree-role="child" data-tree-parent="${showId}" title="${esc(ci.name)} (${ci.cost}g) - ${esc(t('shop.treeHint'))}">`
+          + `<button type="button" class="bsx-tree-node ${nCls}${isSelChild ? ' sel' : ''}" data-tree="${cid}" data-tree-role="child" data-tree-parent="${treeId}" title="${esc(ci.name)} (${ci.cost}g) - ${esc(t('shop.treeHint'))}">`
           + `<span class="bsx-tn-ico">${itemIconHtml(cid, 34)}</span>`
           + `<span class="bsx-tn-name">${esc(ci.name)}</span>`
           + `<span class="bsx-tn-st">${stLabel}</span>`
@@ -1703,9 +1899,9 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
       heroHtml += `<div class="bsx-tree">`
         + `<div class="bsx-tree-hd"><span>${esc(t('shop.buildTree'))}</span><small>${esc(t('shop.treeHint'))}</small></div>`
         + `<div class="bsx-tree-top">`
-        + `<button type="button" class="bsx-tree-root${rootReady ? ' ready' : ''}" data-tree="${showId}" data-tree-role="root" title="${esc(t('shop.smartHint'))}">`
-        + `<span class="bsx-tr-ico">${itemIconHtml(showId, 36)}</span>`
-        + `<span class="bsx-tr-meta"><b>${esc(it.name)}</b><small>${esc(rootTag)}</small></span>`
+        + `<button type="button" class="bsx-tree-root${rootReady ? ' ready' : ''}${treeId === showId ? ' sel' : ''}" data-tree="${treeId}" data-tree-role="root" title="${esc(t('shop.smartHint'))}">`
+        + `<span class="bsx-tr-ico">${itemIconHtml(treeId, 36)}</span>`
+        + `<span class="bsx-tr-meta"><b>${esc(treeIt.name)}</b><small>${esc(rootTag)}</small></span>`
         + `</button></div>`
         + `<div class="bsx-tree-kids">${kidsHtml}</div>`
         + `</div>`;
@@ -1827,25 +2023,48 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     invWrap.innerHTML = ih + '</div>';
   }
 
+  function cardAffordToken(id, items, gold, canShop) {
+    const it = ITEMS[id];
+    if (!it) return '';
+    const sbp = smartBuyPlan(items, gold, id);
+    const plan = sbp.plan || recipePlan(items, id);
+    const cost = it.consumable ? it.cost : plan.cost;
+    const canFull = canShop && sbp.mode === 'full';
+    const canPart = canShop && sbp.mode === 'component';
+    const isPoor = !canFull && !canPart && gold < cost;
+    const partN = canPart && Array.isArray(sbp.buyIds) ? sbp.buyIds.length : 0;
+    return `${sbp.mode[0]}${isPoor ? 1 : 0}${partN}:${sbp.cost || 0}:${cost}`;
+  }
+
   function render() {
     if (!open) return;
     const me = meRef, items = inv(), gold = me ? me.gold | 0 : 0, canShop = !!ctxRef.canShop;
     const canUndo = serverUndoCount > 0 && canShop;
+    const lang = getLang();
 
     const def = me && CHAMPIONS[me.champ];
-    const hasCustom = !!(customSetOf(me) && customSetOf(me).length);
+    const customSet = customSetOf(me);
+    const hasCustom = !!(customSet && customSet.length);
     const rec = recommended(me);
     const recSet = new Set(rec);
     const nextRec = rec.find((id) => !owns(id) && !buyBlocker(items, id)) || '';
     if (!selItem && selSlot < 0) selItem = pinnedItem || nextRec || 'mouse';
 
     // Update header title / gold / status independently of search input focus
-    const titleHtml = `${hudIconHtml('shop', 16, '#f0d58a')}<span>${esc(t('shop.title'))}</span>`
-      + `<span class="bsx-gold-pill">${statIconHtml('gold', 14, '#f0d58a')}<b>${gold}</b></span>`
-      + (canShop
-        ? `<span class="bsx-base-tag">${esc(t('shop.baseTag'))}</span>`
-        : `<span class="bsx-away-tag" title="${esc(t('shop.outBase'))}">${esc(t('shop.awayTag'))}</span>`);
-    if (titleHtml !== lastTitleHtml) { lastTitleHtml = titleHtml; title.innerHTML = titleHtml; }
+    const titleBaseSig = `${lang}|${canShop ? 1 : 0}`;
+    if (titleBaseSig !== lastTitleBaseSig || !titleGoldEl) {
+      lastTitleBaseSig = titleBaseSig;
+      lastTitleGold = gold;
+      title.innerHTML = `${hudIconHtml('shop', 16, '#f0d58a')}<span>${esc(t('shop.title'))}</span>`
+        + `<span class="bsx-gold-pill">${statIconHtml('gold', 14, '#f0d58a')}<b>${gold}</b></span>`
+        + (canShop
+          ? `<span class="bsx-base-tag">${esc(t('shop.baseTag'))}</span>`
+          : `<span class="bsx-away-tag" title="${esc(t('shop.outBase'))}">${esc(t('shop.awayTag'))}</span>`);
+      titleGoldEl = title.querySelector('.bsx-gold-pill b');
+    } else if (gold !== lastTitleGold) {
+      lastTitleGold = gold;
+      titleGoldEl.textContent = String(gold);
+    }
 
     if (undoBtn.hidden === canUndo) undoBtn.hidden = !canUndo;
     undoBtn.disabled = !canUndo;
@@ -1855,36 +2074,28 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
       if (uh !== lastUndoHtml) { lastUndoHtml = uh; undoBtn.innerHTML = uh; }
     }
 
-    const s = [
-      getLang(), activeTab, activeFilter, searchQuery, pinnedItem, items.join(','), gold,
+    const invKey = items.join(',');
+    const recKey = rec.join(',');
+    const fullSig = [
+      lang, activeTab, activeFilter, searchQuery, pinnedItem, invKey, gold,
       canShop ? 1 : 0, selItem, selSlot, serverUndoCount, me && me.champ,
-      editBuildMode ? 1 : 0, hasCustom ? 1 : 0, rec.join(','),
+      editBuildMode ? 1 : 0, hasCustom ? 1 : 0, recKey,
     ].join('|');
-    if (s === sig) return;
-    sig = s;
+    if (sig === '') {
+      leftSig = '';
+      inspectorSig = '';
+      actSig = '';
+      invDockSig = '';
+    } else if (fullSig === sig) {
+      return;
+    }
+    sig = fullSig;
 
-    const browseKey = `${activeTab}|${activeFilter}|${searchQuery}`;
-    const preserveScroll = browseKey === lastBrowseKey;
-    const prevScrollTop = preserveScroll ? left.scrollTop : 0;
-    lastBrowseKey = browseKey;
-
-    let h = '';
-    if (activeTab === 'rec' && !searchQuery && activeFilter === 'all') {
-      const crest = me && me.champ ? champCrestSvg(me.champ, 22) : '';
-      const customBadge = hasCustom
-        ? `<span class="bsx-cset-tag">${esc(tr('shop.customTag', 'CUSTOM'))}</span>`
-        : '';
-      h += `<div class="bsx-rec-banner">`
-        + `<span class="bsx-rb-ch">${crest}<b>${esc(def ? def.name : t('shop.tab.rec'))}</b>${def && def.role ? `<small>${esc(def.role.toUpperCase())}</small>` : ''}${customBadge}</span>`
-        + `<span class="bsx-rec-acts">`
-        + `<button type="button" class="bsh-btn bsx-cset-btn${editBuildMode ? ' on' : ''}" data-act="toggleBuildEdit">${hudIconHtml('sliders', 12)}<span>${esc(editBuildMode ? tr('shop.customDone', 'DONE') : tr('shop.customBuild', 'CUSTOM BUILD'))}</span></button>`
-        + (hasCustom ? `<button type="button" class="bsh-btn bsx-cset-rst" data-act="resetItemSet">${hudIconHtml('undo', 11)}<span>${esc(tr('shop.resetDefault', 'RESET DEFAULT'))}</span></button>` : '')
-        + `</span>`
-        + `</div>`;
-      h += renderCustomBuildEditorHtml(rec, hasCustom);
-
-      // 1. STARTER & BOOTS
-      const starterList = ['coffee'];
+    // 1. Left item catalog — rebuild ONLY when layout/selection/affordability bucket changes (NOT every gold tick)
+    const isRecView = activeTab === 'rec' && !searchQuery && activeFilter === 'all';
+    let starterList = null, coreList = null, counters = null, matched = null, visibleIds = null;
+    if (isRecView) {
+      starterList = ['coffee'];
       let hasBoots = false;
       for (const id of rec) {
         const it = ITEMS[id];
@@ -1895,31 +2106,11 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
         }
       }
       if (!hasBoots && ITEMS.sneakers && !starterList.includes('sneakers')) starterList.push('sneakers');
-
-      h += `<div class="bsx-sec sec-starter"><span>${esc(t('shop.sec.starter'))}</span></div><div class="bsx-grid">`;
-      for (const id of starterList) h += renderCardHtml(id, items, gold, canShop, recSet, null);
-      h += '</div>';
-
-      // 2. CORE BUILD
-      const coreList = rec.filter((id) => !starterList.includes(id));
-      if (coreList.length) {
-        h += `<div class="bsx-sec sec-core"><span>${esc(t('shop.sec.core'))}</span><small>${esc(t('shop.coreSub'))}</small></div><div class="bsx-grid">`;
-        for (const id of coreList) h += renderCardHtml(id, items, gold, canShop, recSet, null);
-        h += '</div>';
-      }
-
-      // 3. SITUATIONAL COUNTERS
-      const counters = (situationalCountersFor(def) || []).filter((id) => ITEMS[id]);
-      if (counters.length) {
-        h += `<div class="bsx-sec sec-counter"><span>${esc(t('shop.sec.counters'))}</span><small>${esc(t('shop.counterSub'))}</small></div><div class="bsx-grid">`;
-        for (const id of counters) {
-          h += renderCardHtml(id, items, gold, canShop, recSet, COUNTER_TAG[id] || ['shop.ctag.counter', '#38bdf8']);
-        }
-        h += '</div>';
-      }
+      coreList = rec.filter((id) => !starterList.includes(id));
+      counters = (situationalCountersFor(def) || []).filter((id) => ITEMS[id]);
+      visibleIds = [...starterList, ...coreList, ...counters];
     } else {
-      if (editBuildMode) h += renderCustomBuildEditorHtml(rec, hasCustom);
-      const matched = SHOP_ORDER.filter((id) => {
+      matched = SHOP_ORDER.filter((id) => {
         const it = ITEMS[id];
         if (!it) return false;
         if (!searchQuery && activeTab !== 'all' && activeTab !== 'rec' && it.tier !== activeTab) return false;
@@ -1927,42 +2118,155 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
         if (searchQuery && !matchesSearch(id, searchQuery)) return false;
         return true;
       });
+      visibleIds = matched;
+    }
 
-      if (!matched.length) {
-        h = `<div class="bsx-empty">`
-          + `${hudIconHtml('search', 28, '#487284')}`
-          + `<b>${esc(t('shop.noMatches'))}</b>`
-          + `<small>${esc(t('shop.noMatchesSub'))}</small>`
-          + `<button type="button" class="bsh-btn" data-act="resetFilter">${esc(t('shop.resetFilters'))}</button>`
+    const affordSig = visibleIds.map((id) => cardAffordToken(id, items, gold, canShop)).join(',');
+    // Selection state (.sel) is synced in-place below so clicking a card never destroys its DOM mid-dblclick.
+    const nextLeftSig = [
+      lang, activeTab, activeFilter, searchQuery, pinnedItem, invKey,
+      canShop ? 1 : 0, me && me.champ,
+      editBuildMode ? 1 : 0, hasCustom ? 1 : 0, recKey, affordSig,
+    ].join('|');
+
+    if (nextLeftSig !== leftSig) {
+      leftSig = nextLeftSig;
+      lastPanelHoverEl = null;
+      lastPanelHoverKey = '';
+      const browseKey = `${activeTab}|${activeFilter}|${searchQuery}`;
+      const preserveScroll = browseKey === lastBrowseKey;
+      const prevScrollTop = preserveScroll ? left.scrollTop : 0;
+      lastBrowseKey = browseKey;
+
+      let h = '';
+      if (isRecView) {
+        const crest = me && me.champ ? champCrestSvg(me.champ, 22) : '';
+        const customBadge = hasCustom
+          ? `<span class="bsx-cset-tag">${esc(tr('shop.customTag', 'CUSTOM'))}</span>`
+          : '';
+        h += `<div class="bsx-rec-banner">`
+          + `<span class="bsx-rb-ch">${crest}<b>${esc(def ? def.name : t('shop.tab.rec'))}</b>${def && def.role ? `<small>${esc(def.role.toUpperCase())}</small>` : ''}${customBadge}</span>`
+          + `<span class="bsx-rec-acts">`
+          + `<button type="button" class="bsh-btn bsx-cset-btn${editBuildMode ? ' on' : ''}" data-act="toggleBuildEdit">${hudIconHtml('sliders', 12)}<span>${esc(editBuildMode ? tr('shop.customDone', 'DONE') : tr('shop.customBuild', 'CUSTOM BUILD'))}</span></button>`
+          + (hasCustom ? `<button type="button" class="bsh-btn bsx-cset-rst" data-act="resetItemSet">${hudIconHtml('undo', 11)}<span>${esc(tr('shop.resetDefault', 'RESET DEFAULT'))}</span></button>` : '')
+          + `</span>`
           + `</div>`;
-      } else {
-        const groups = [
-          [t('shop.sec.snacks'), 'sec-cons', matched.filter((id) => ITEMS[id].tier === 'consumable')],
-          [t('shop.sec.basic'), 'sec-basic', matched.filter((id) => ITEMS[id].tier === 'basic' && ITEMS[id].group !== 'boots')],
-          [t('shop.sec.bootsActive'), 'sec-actv', matched.filter((id) => ITEMS[id].group === 'boots' || ITEMS[id].group === 'active')],
-          [t('shop.sec.coreGear'), 'sec-core', matched.filter((id) => ITEMS[id].tier === 'core' && ITEMS[id].group !== 'boots' && ITEMS[id].group !== 'active')],
-        ];
-        for (const [label, cls, ids] of groups) {
-          if (!ids.length) continue;
-          h += `<div class="bsx-sec ${cls}"><span>${esc(label)}</span><small>${ids.length}</small></div><div class="bsx-grid lol-compact">`;
-          for (const id of ids) h += renderCompactTileHtml(id, items, gold, canShop, recSet);
+        h += renderCustomBuildEditorHtml(rec, hasCustom);
+
+        // 1. STARTER & BOOTS
+        h += `<div class="bsx-sec sec-starter"><span>${esc(t('shop.sec.starter'))}</span></div><div class="bsx-grid">`;
+        for (const id of starterList) h += renderCardHtml(id, items, gold, canShop, recSet, null);
+        h += '</div>';
+
+        // 2. CORE BUILD
+        if (coreList.length) {
+          h += `<div class="bsx-sec sec-core"><span>${esc(t('shop.sec.core'))}</span><small>${esc(t('shop.coreSub'))}</small></div><div class="bsx-grid">`;
+          for (const id of coreList) h += renderCardHtml(id, items, gold, canShop, recSet, null);
           h += '</div>';
         }
+
+        // 3. SITUATIONAL COUNTERS
+        if (counters.length) {
+          h += `<div class="bsx-sec sec-counter"><span>${esc(t('shop.sec.counters'))}</span><small>${esc(t('shop.counterSub'))}</small></div><div class="bsx-grid">`;
+          for (const id of counters) {
+            h += renderCardHtml(id, items, gold, canShop, recSet, COUNTER_TAG[id] || ['shop.ctag.counter', '#38bdf8']);
+          }
+          h += '</div>';
+        }
+      } else {
+        if (editBuildMode) h += renderCustomBuildEditorHtml(rec, hasCustom);
+        if (!matched.length) {
+          h = `<div class="bsx-empty">`
+            + `${hudIconHtml('search', 28, '#487284')}`
+            + `<b>${esc(t('shop.noMatches'))}</b>`
+            + `<small>${esc(t('shop.noMatchesSub'))}</small>`
+            + `<button type="button" class="bsh-btn" data-act="resetFilter">${esc(t('shop.resetFilters'))}</button>`
+            + `</div>`;
+        } else {
+          const groups = [
+            [t('shop.sec.snacks'), 'sec-cons', matched.filter((id) => ITEMS[id].tier === 'consumable')],
+            [t('shop.sec.basic'), 'sec-basic', matched.filter((id) => ITEMS[id].tier === 'basic' && ITEMS[id].group !== 'boots')],
+            [t('shop.sec.bootsActive'), 'sec-actv', matched.filter((id) => ITEMS[id].group === 'boots' || ITEMS[id].group === 'active')],
+            [t('shop.sec.coreGear'), 'sec-core', matched.filter((id) => ITEMS[id].tier === 'core' && ITEMS[id].group !== 'boots' && ITEMS[id].group !== 'active')],
+          ];
+          for (const [label, cls, ids] of groups) {
+            if (!ids.length) continue;
+            h += `<div class="bsx-sec ${cls}"><span>${esc(label)}</span><small>${ids.length}</small></div><div class="bsx-grid lol-compact">`;
+            for (const id of ids) h += renderCompactTileHtml(id, items, gold, canShop, recSet);
+            h += '</div>';
+          }
+        }
       }
+      left.innerHTML = h;
+      left.scrollTop = prevScrollTop;
     }
-    left.innerHTML = h;
-    left.scrollTop = prevScrollTop;
+
+    // Sync active selection highlight in-place (preserves DOM nodes for native double-click)
+    const wantSelId = selSlot < 0 ? selItem : '';
+    left.querySelectorAll('.bsx-it.sel').forEach((node) => {
+      if (node.dataset.v !== wantSelId) node.classList.remove('sel');
+    });
+    if (wantSelId) {
+      left.querySelectorAll(`.bsx-it[data-v="${wantSelId}"]`).forEach((node) => node.classList.add('sel'));
+    }
 
     const showId = selSlot >= 0 ? items[selSlot] : selItem;
-    renderInspector(showId, items, gold, canShop);
-    renderActionRow(showId, items, gold, canShop);
-    renderInventoryDock(items);
+    const showIt = showId && ITEMS[showId] ? ITEMS[showId] : null;
+    const showSbp = showIt ? smartBuyPlan(items, gold, showId) : null;
+
+    // 2. Right inspector — rebuild ONLY when selected item or its buildsInto/tree affordability flips
+    let inspAfford = '';
+    if (showIt) {
+      const intoIds = !showIt.consumable && showIt.tier !== 'core' ? allBuildsInto(showId) : [];
+      const intoTok = intoIds.map((oid) => smartBuyPlan(items, gold, oid).mode[0]).join('');
+      const activeTree = (showIt.recipe && showIt.recipe.length)
+        ? showIt
+        : (treeRootId && ITEMS[treeRootId]?.recipe?.includes(showId) ? ITEMS[treeRootId] : null);
+      const recTok = activeTree && activeTree.recipe
+        ? activeTree.recipe.map((cid) => (gold >= (ITEMS[cid]?.cost || 0) ? '1' : '0')).join('')
+        : '';
+      inspAfford = `${showSbp.mode}|${intoTok}|${recTok}`;
+    }
+    const nextInspectorSig = [
+      lang, showId || '', treeRootId, invKey, canShop ? 1 : 0, pinnedItem,
+      editBuildMode ? 1 : 0, recKey, inspAfford,
+    ].join('|');
+    if (nextInspectorSig !== inspectorSig) {
+      inspectorSig = nextInspectorSig;
+      renderInspector(showId, items, gold, canShop);
+    }
+
+    // 3. Action row (1 button) — rebuild only when mode/cost/shortfall changes
+    const needPartShort = showSbp && showSbp.nextComponentId && showSbp.nextComponentCost > gold
+      ? (showSbp.nextComponentCost - gold)
+      : 0;
+    const nextActSig = [
+      lang, showId || '', selSlot, canShop ? 1 : 0, pinnedItem, invKey,
+      showSbp ? `${showSbp.mode}:${showSbp.cost}:${showSbp.goldShort}:${needPartShort}:${(showSbp.buyIds || []).join(',')}` : '',
+    ].join('|');
+    if (nextActSig !== actSig) {
+      actSig = nextActSig;
+      renderActionRow(showId, items, gold, canShop);
+    }
+
+    // 4. Inventory dock — never depends on raw gold
+    const nextInvDockSig = `${lang}|${invKey}|${selSlot}|${pinnedItem}`;
+    if (nextInvDockSig !== invDockSig) {
+      invDockSig = nextInvDockSig;
+      renderInventoryDock(items);
+    }
   }
 
   function close() {
     if (!open) return;
     open = false;
     editBuildMode = false;
+    treeRootId = '';
+    lastClickKind = '';
+    lastClickId = '';
+    lastClickAt = 0;
+    lastPanelHoverEl = null;
+    lastPanelHoverKey = '';
     panel.hidden = true;
     searchInput.value = '';
     searchQuery = '';
@@ -1974,6 +2278,10 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     actRow.innerHTML = '';
     invWrap.innerHTML = '';
     sig = '';
+    leftSig = '';
+    inspectorSig = '';
+    actSig = '';
+    invDockSig = '';
     if (tooltip) tooltip.hide();
     updateQuickBar();
   }
@@ -1986,6 +2294,10 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     qbar.classList.remove('lolq-only');
     qbarSig = '';
     lastQbarGold = -1;
+    lastQbarHoverEl = null;
+    lastQbarHoverKey = '';
+    lastPanelHoverEl = null;
+    lastPanelHoverKey = '';
     sig = '';
     selSlot = -1;
     const focusId = typeof focusItemId === 'string' && focusItemId && ITEMS[focusItemId] ? focusItemId : '';

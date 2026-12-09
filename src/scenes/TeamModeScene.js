@@ -43,6 +43,7 @@ import * as R from '../../shared/moba/rules.js';
 import { computeMatchGrade, masteryLevelForPoints, laneToRoleTag } from '../../shared/moba/progression.js';
 import { CHAMP_RADIUS, MINION_RADIUS, distToSeg } from '../../shared/moba/map.js';
 import { SPELLS, DEFAULT_SPELLS, validSpellPair } from '../../shared/moba/spells.js';
+import { installWebShortcutGuard } from '../core/WebShortcutGuard.js';
 import { WORLD_5V5 } from '../entities/moba/world.js';
 import { AudioManager } from '../core/AudioManager.js';
 import { SaveManager } from '../core/SaveManager.js';
@@ -322,13 +323,9 @@ export default class TeamModeScene extends Phaser.Scene {
     // Review fix 3: a phone resuming from sleep must not look like a dead link to the watchdog.
     this._onVis = () => { if (document.visibilityState === 'visible') { this._lastRxAt = Date.now(); this._stallAt = 0; } };
     document.addEventListener('visibilitychange', this._onVis);
-    this._onBeforeUnload = (e) => {
-      if (this._phase === 'playing' && !this._ended && !this._shuttingDown) {
-        e.preventDefault();
-        e.returnValue = '';
-      }
-    };
-    window.addEventListener('beforeunload', this._onBeforeUnload);
+    this._webGuard = installWebShortcutGuard({
+      isMatchActive: () => this._phase === 'playing' && !this._ended && !this._shuttingDown,
+    });
     this.cameras.main.centerOn(this.world.fountain.blue.x, this.world.fountain.blue.y);
 
     // Only data decides (main.js reads the deep link once) — a later PLAY AGAIN in
@@ -4177,7 +4174,7 @@ export default class TeamModeScene extends Phaser.Scene {
         this._applyHoverCursor('');
         try { this._reconn?.loop?.cancel(); } catch (_) { /* ignore */ }
         this._reconn = null; this._vote = null;
-        if (this._onBeforeUnload) { window.removeEventListener('beforeunload', this._onBeforeUnload); this._onBeforeUnload = null; }
+        if (this._webGuard) { this._webGuard.dispose(); this._webGuard = null; }
         document.removeEventListener('visibilitychange', this._onVis);
         this.events.off(Phaser.Scenes.Events.ADDED_TO_SCENE, this._onAdded);
         this.events.off(Phaser.Scenes.Events.PRE_RENDER, this._classifyCams, this);

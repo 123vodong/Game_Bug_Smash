@@ -24,6 +24,7 @@ import { SPELLS } from '../../../shared/moba/spells.js';
 import { t } from '../../core/I18n.js';
 import { AudioManager } from '../../core/AudioManager.js';
 import { SaveManager, DEFAULT_KEYBINDS } from '../../core/SaveManager.js';
+import { installWebShortcutGuard } from '../../core/WebShortcutGuard.js';
 import { createAim } from './aim.js';
 import * as THREE from 'three';
 
@@ -544,9 +545,15 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     send('ward', { x: Math.round(c.x), y: Math.round(c.y) });
     return true;
   }
+  let cachedCanvasRect = null;
+  const getCanvasRect = () => {
+    if (!cachedCanvasRect) cachedCanvasRect = canvas.getBoundingClientRect();
+    return cachedCanvasRect;
+  };
+  const onWinResize = () => { cachedCanvasRect = null; };
   function getCameraFocusWorld() {
     if (!pick || !canvas) return null;
-    const r = canvas.getBoundingClientRect();
+    const r = getCanvasRect();
     if (!(r.width > 0 && r.height > 0)) return null;
     const h = pick(r.width * 0.5, r.height * 0.5);
     if (h && h.ground && Number.isFinite(h.ground.x) && Number.isFinite(h.ground.y)) {
@@ -871,7 +878,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
   }
 
   // ---- touch drag-from-button aiming (HUD): isolated from desktop cast modes / attack-move / targetChamps ----
-  function groundAt(cx, cy) { const r = canvas.getBoundingClientRect(); const h = pick ? pick(cx - r.left, cy - r.top) : null; return h && h.ground ? { x: h.ground.x, y: h.ground.y } : null; }
+  function groundAt(cx, cy) { const r = getCanvasRect(); const h = pick ? pick(cx - r.left, cy - r.top) : null; return h && h.ground ? { x: h.ground.x, y: h.ground.y } : null; }
   function beginAim(slot, ev) {
     if (!canAct() || !'qwerdf'.includes(slot)) return false;
     aimSess = { slot, sx: ev.clientX, sy: ev.clientY, cx: ev.clientX, cy: ev.clientY, moved: false, world: null };
@@ -917,7 +924,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
         return { wx: mmPos.x, wy: mmPos.y, targetId: null, targetIsEnemyThreat: false, fromMinimap: true };
       }
     }
-    const r = canvas.getBoundingClientRect();
+    const r = getCanvasRect();
     const sx = clientX - r.left;
     const sy = clientY - r.top;
     const hit = pick && sx >= 0 && sy >= 0 && sx <= r.width && sy <= r.height ? pick(sx, sy) : null;
@@ -1044,7 +1051,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
   function setPtr(ev) {
     rawClientX = ev.clientX;
     rawClientY = ev.clientY;
-    const r = canvas.getBoundingClientRect();
+    const r = getCanvasRect();
     ptrX = ev.clientX - r.left; ptrY = ev.clientY - r.top;
     ptrType = ev.pointerType || 'mouse';
     if (Math.abs(ptrX - lastPtrX) + Math.abs(ptrY - lastPtrY) > 3) { mouseMovedAt = now(); lastPtrX = ptrX; lastPtrY = ptrY; }
@@ -1193,6 +1200,10 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     if (pingSess) {
       const pw = hooks.pingWheel;
       if (pw && typeof pw.update === 'function') pw.update(ev.clientX, ev.clientY);
+      return;
+    }
+    if (input.isHoverBlocked && input.isHoverBlocked()) {
+      clearHover();
       return;
     }
     refreshMouse();
@@ -1534,7 +1545,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     } else {
       input.pred = null;
     }
-    refreshMouse();
+    if (!(input.isHoverBlocked && input.isHoverBlocked())) refreshMouse();
     if (!m || m.dead || blocked() || isSpectator()) {
       if (armed) clearArmed();
       if (attackMoveArmed) setAttackMoveArmed(false);
@@ -1602,10 +1613,18 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
   addEventListener('keydown', onKeyDown);
   addEventListener('keyup', onKeyUp);
   addEventListener('blur', onBlur);
+  addEventListener('resize', onWinResize);
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisChange);
+  const webGuard = installWebShortcutGuard({
+    isMatchActive: () => {
+      const st = state();
+      return !!(st && st.phase === 'playing');
+    },
+  });
 
   input.dispose = function dispose() {
     if (disposed) return; disposed = true;
+    try { webGuard.dispose(); } catch (_) { /* ignore */ }
     cancelEmoteWheel();
     cancelPingWheel();
     clearArmed();
@@ -1626,6 +1645,7 @@ export function createInput({ canvas, source, pick, project, camera, mode = 'tea
     removeEventListener('keydown', onKeyDown);
     removeEventListener('keyup', onKeyUp);
     removeEventListener('blur', onBlur);
+    removeEventListener('resize', onWinResize);
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisChange);
     if (typeof offSettings === 'function') { try { offSettings(); } catch (_) { /* ignore */ } }
     if (aim) { try { aim.dispose(); } catch (_) { /* ignore */ } aim = null; }

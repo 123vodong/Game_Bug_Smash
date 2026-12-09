@@ -215,10 +215,24 @@ function ensureBoardCss() {
   document.head.appendChild(st);
 }
 
+const _sbCrestImgCache = new Map();
+function sbCrestImg(champId, size = 22) {
+  const ck = `${champId}:${size}`;
+  let out = _sbCrestImgCache.get(ck);
+  if (out === undefined) {
+    const raw = champCrestSvg(champId, size);
+    const withNs = /\bxmlns=/i.test(raw) ? raw : raw.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+    const uri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(withNs)}`;
+    out = `<img src="${uri}" width="${size}" height="${size}" alt="" draggable="false" style="display:block;width:${size}px;height:${size}px">`;
+    _sbCrestImgCache.set(ck, out);
+  }
+  return out;
+}
+
 export function createScoreboard({ root, source }) {
   ensureBoardCss();
   const box = document.createElement('div'); box.className = 'bsx-board'; box.hidden = true; root.appendChild(box);
-  let open = false, nextAt = 0, cacheAt = 0, lastReqAt = 0, disposed = false;
+  let open = false, nextAt = 0, cacheAt = 0, lastReqAt = 0, disposed = false, lastBoxHtml = '';
   const goldSeen = new Map();
   const statsById = new Map();
   const tcss = (t0) => (TEAM_INFO[t0] && TEAM_INFO[t0].css) || (t0 === 'blue' ? '#39c2ff' : '#ff5e5e');
@@ -325,7 +339,7 @@ export function createScoreboard({ root, source }) {
             ? `<i title="${esc(ITEMS[x].name)}">${itemIconHtml(x, 18)}</i>`
             : '<i class="e"></i>';
         }
-        const avatarHtml = d ? champCrestSvg(c.champ, 22) : hudIconHtml('bug', 20, '#8ea3b0');
+        const avatarHtml = d ? sbCrestImg(c.champ, 22) : hudIconHtml('bug', 20, '#8ea3b0');
         const kitBounty = (!hiddenRow && c.buffs) ? (Number(parseKitTags(c.buffs).bounty) || 0) : 0;
         const bounty = bounties[id] || kitBounty || 0;
         const bountyHtml = bounty > 0
@@ -353,7 +367,7 @@ export function createScoreboard({ root, source }) {
         + `</div>`;
     }
 
-    box.innerHTML = `<div class="sbhead"><span class="sbl">SCOREBOARD</span>`
+    const nextHtml = `<div class="sbhead"><span class="sbl">SCOREBOARD</span>`
       + `<div class="sbscore"><b style="color:${tcss('blue')}">${teamIconHtml('blue', 16)}<span>${esc(blueInfo.name.toUpperCase())}</span></b>`
       + `<strong>${bk}</strong><i>${statIconHtml('ad', 16, '#f0d58a')}</i><strong>${rk}</strong>`
       + `<b style="color:${tcss('red')}"><span>${esc(redInfo.name.toUpperCase())}</span>${teamIconHtml('red', 16)}</b></div>`
@@ -361,6 +375,10 @@ export function createScoreboard({ root, source }) {
       + `<button type="button" class="sb-close" aria-label="Close scoreboard">CLOSE</button></div>`
       + `<div class="sbcols">${colsHtml}</div>`
       + `<div class="sbfoot">${hudIconHtml('bot', 12, '#8ea3b0')}<span>AI coworker</span> · ${hudIconHtml('skull', 12, '#ff5e5e')}<span>respawning</span> · <span>K / D / A = kills / deaths / assists</span> · <span>CS = bugs last-hit</span> · <span>DMG = champion damage</span></div>`;
+    if (nextHtml !== lastBoxHtml) {
+      lastBoxHtml = nextHtml;
+      box.innerHTML = nextHtml;
+    }
   }
 
   const onBoxClick = (e) => {
@@ -377,7 +395,7 @@ export function createScoreboard({ root, source }) {
       if (on) {
         requestStatsIfStale();
         paint();
-        nextAt = Date.now() + 250;
+        nextAt = Date.now() + 500;
       }
     },
     isOpen: () => open,
@@ -388,7 +406,7 @@ export function createScoreboard({ root, source }) {
         return;
       }
       if (now < nextAt) return;
-      nextAt = now + 250;
+      nextAt = now + 500;
       paint();
     },
     dispose() {

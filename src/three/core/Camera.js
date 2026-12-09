@@ -48,6 +48,7 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
   let followId = null, hasLastFollow = false;
   let focusActive = false, focusLeft = 0;
   let w = 1280, h = 720, px = -1, py = -1, pin = false, ptype = 'mouse', midDrag = null, disposed = false;
+  let cachedCanvasRect = null;
   let shakeT = 0, trauma = 0, traumaDirX = 0, traumaDirZ = 0;
   let fovOffset = 0, fovVel = 0, fovOmega = 16;
   let reducedMotion = false;
@@ -231,7 +232,11 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
   };
   camera.userData.cam = api;
 
-  const rel = (ev) => { const r = canvas.getBoundingClientRect(); px = ev.clientX - r.left; py = ev.clientY - r.top; pin = px >= 0 && py >= 0 && px <= r.width && py <= r.height; ptype = ev.pointerType || 'mouse'; };
+  const rel = (ev) => {
+    if (!cachedCanvasRect) cachedCanvasRect = canvas.getBoundingClientRect();
+    const r = cachedCanvasRect;
+    px = ev.clientX - r.left; py = ev.clientY - r.top; pin = px >= 0 && py >= 0 && px <= r.width && py <= r.height; ptype = ev.pointerType || 'mouse';
+  };
   const onMove = (ev) => {
     rel(ev);
     if (focusActive) { midDrag = null; return; }
@@ -434,6 +439,7 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
     camera.updateMatrixWorld();
   }
   function resize(nw, nh) {
+    cachedCanvasRect = null;
     w = Math.max(1, nw); h = Math.max(1, nh);
     camera.aspect = w / h; camera.updateProjectionMatrix();
   }

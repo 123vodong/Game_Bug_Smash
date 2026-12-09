@@ -239,6 +239,8 @@
   padding: 0 54px;
   font-size: 32px;
   border-radius: 18px;
+  box-shadow: 0 0 22px var(--c), 0 6px 0 rgba(0, 0, 0, .5), inset 0 1px 0 rgba(255, 255, 255, .12);
+  will-change: transform;
   animation: bsm-breathe 2.4s ease-in-out infinite
 }
 
@@ -256,7 +258,6 @@
 @keyframes bsm-breathe {
   50% {
     transform: scale(1.035);
-    box-shadow: 0 0 30px var(--c), 0 6px 0 rgba(0, 0, 0, .5)
   }
 }
 
@@ -2376,20 +2377,10 @@ button.bsm-card:focus-visible {
   text-transform: uppercase;
 }
 
-@keyframes bsmDailyDonePulse {
-  0%, 100% {
-    box-shadow: 0 0 14px rgba(57, 255, 20, 0.28), 0 0 26px rgba(255, 210, 63, 0.16), inset 0 0 12px rgba(57, 255, 20, 0.1);
-  }
-  50% {
-    box-shadow: 0 0 20px rgba(57, 255, 20, 0.44), 0 0 34px rgba(255, 210, 63, 0.28), inset 0 0 16px rgba(255, 210, 63, 0.14);
-  }
-}
-
 .bsm-card.bsm-daily-done {
   border-color: #7ed957;
   background: linear-gradient(160deg, rgba(10, 30, 22, 0.94), rgba(14, 24, 14, 0.94));
-  box-shadow: 0 0 16px rgba(57, 255, 20, 0.3), 0 0 28px rgba(255, 210, 63, 0.18);
-  animation: bsmDailyDonePulse 2.8s ease-in-out infinite;
+  box-shadow: 0 0 16px rgba(57, 255, 20, 0.34), 0 0 26px rgba(255, 210, 63, 0.2), inset 0 0 12px rgba(57, 255, 20, 0.12);
 }
 
 .bsm-card.bsm-daily-done::after {

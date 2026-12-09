@@ -201,7 +201,20 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
   const siegeBotSeen = new Set();
   const siegeBots = [];
   const isSpectator = () => !!(source && source.isSpectator);
-  const markLayout = () => { needLayout = true; objSig = ''; };
+  let cachedDynRect = null;
+  let lastInhibJson = undefined, cachedInhibRespawns = {};
+  const getInhibRespawns = (json) => {
+    if (json !== lastInhibJson) {
+      lastInhibJson = json;
+      cachedInhibRespawns = parseInhibitorRespawns(json);
+    }
+    return cachedInhibRespawns;
+  };
+  const getDynRect = () => {
+    if (!cachedDynRect) cachedDynRect = dyn.getBoundingClientRect();
+    return cachedDynRect;
+  };
+  const markLayout = () => { needLayout = true; objSig = ''; cachedDynRect = null; };
   addEventListener('resize', markLayout);
   const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(markLayout) : null;
   if (ro) ro.observe(root);
@@ -512,7 +525,7 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
 
   function screenToWorld(clientX, clientY) {
     if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
-    const r = dyn.getBoundingClientRect();
+    const r = getDynRect();
     if (!(r.width > 0 && r.height > 0)) return null;
     if (clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom) return null;
     return {
@@ -521,7 +534,7 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
     };
   }
   const toWorld = (e) => {
-    const r = dyn.getBoundingClientRect();
+    const r = getDynRect();
     return {
       x: Math.max(0, Math.min(WW, ((e.clientX - r.left) / r.width) * WW)),
       y: Math.max(0, Math.min(WH, ((e.clientY - r.top) / r.height) * WH)),
@@ -626,7 +639,7 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
     // 2. Structures (Inhibitors with >60s respawn timers, Towers, Core)
     let bestD2 = hitR2;
     let bestHtml = '';
-    const inhibRespawns = parseInhibitorRespawns(lastState.objectivesJson);
+    const inhibRespawns = getInhibRespawns(lastState.objectivesJson);
     if (lastState.structures && lastState.structures.forEach) {
       lastState.structures.forEach((s, key) => {
         const dx = w.x - s.x, dy = w.y - s.y;
@@ -991,7 +1004,7 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
     }
 
     // 2. Structures (Server Rack towers, Deploy Gate Inhibitors & Production Core)
-    const inhibRespawns = parseInhibitorRespawns(st.objectivesJson);
+    const inhibRespawns = getInhibRespawns(st.objectivesJson);
     if (st.structures) {
       st.structures.forEach((t, key) => {
         const hpFrac = t.maxHp > 0 ? Math.max(0, Math.min(1, (t.hp || 0) / t.maxHp)) : 1;

@@ -973,6 +973,35 @@ function showSelect(deps, preset = {}) {
     return tags;
   };
 
+  const buildSkillDetailHtml = (sk) => {
+    const cur = sk[activeSkill];
+    if (!cur) return '';
+    const desc = tText(`skill.${champ}.${activeSkill}`, cur.desc || '');
+    const cdTag = cur.cd > 0 ? `${cur.cd}s CD` : 'INSTANT';
+    const mpTag = cur.mana > 0 ? `${cur.mana} MANA` : 'NO COST';
+    const extraTagsHtml = buildSkillTags(cur)
+      .map((tg) => `<span class="sk-tag ${tg.cls}">${esc(tg.text)}</span>`)
+      .join('');
+    return `
+      <div class="sk-det-head">
+        <span class="sk-det-title">[${activeSkill.toUpperCase()}] ${esc(cur.name || '')}</span>
+        <span class="sk-tag">${esc(cdTag)}</span>
+        <span class="sk-tag mana">${esc(mpTag)}</span>
+        ${extraTagsHtml}
+      </div>
+      <p class="sk-det-desc">${esc(desc)}</p>`;
+  };
+
+  const syncSkillSelection = () => {
+    const d = CHAMPIONS[champ];
+    const sk = d?.skills || {};
+    skillDock.querySelectorAll('.sk-btn').forEach((btn) => {
+      btn.classList.toggle('on', btn.dataset.slot === activeSkill);
+    });
+    const det = skillDock.querySelector('.sk-detail');
+    if (det) det.innerHTML = buildSkillDetailHtml(sk);
+  };
+
   const renderSkills = () => {
     const d = CHAMPIONS[champ];
     const sk = d?.skills || {};
@@ -994,37 +1023,21 @@ function showSelect(deps, preset = {}) {
     }).join('');
 
     const cur = sk[activeSkill];
-    const desc = cur ? tText(`skill.${champ}.${activeSkill}`, cur.desc || '') : '';
-    const cdTag = cur && cur.cd > 0 ? `${cur.cd}s CD` : 'INSTANT';
-    const mpTag = cur && cur.mana > 0 ? `${cur.mana} MANA` : 'NO COST';
-    const extraTagsHtml = buildSkillTags(cur)
-      .map((tg) => `<span class="sk-tag ${tg.cls}">${esc(tg.text)}</span>`)
-      .join('');
-
     skillDock.innerHTML = `
       <div class="skill-keys">${keysHtml}</div>
-      ${cur ? `
-        <div class="sk-detail">
-          <div class="sk-det-head">
-            <span class="sk-det-title">[${activeSkill.toUpperCase()}] ${esc(cur.name || '')}</span>
-            <span class="sk-tag">${esc(cdTag)}</span>
-            <span class="sk-tag mana">${esc(mpTag)}</span>
-            ${extraTagsHtml}
-          </div>
-          <p class="sk-det-desc">${esc(desc)}</p>
-        </div>` : ''}`;
+      <div class="sk-detail">${cur ? buildSkillDetailHtml(sk) : ''}</div>`;
 
     skillDock.querySelectorAll('.sk-btn').forEach((btn) => {
       const slot = btn.dataset.slot;
       btn.onclick = () => {
         activeSkill = slot;
-        renderSkills();
+        syncSkillSelection();
         stage.triggerPose(slot);
       };
       btn.onmouseenter = () => {
         if (activeSkill === slot) return;
         activeSkill = slot;
-        renderSkills();
+        syncSkillSelection();
         const now = performance.now();
         if (now - lastHoverPoseMs >= 240) {
           lastHoverPoseMs = now;
