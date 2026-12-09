@@ -59,6 +59,30 @@ const ROLE_COLORS = {
   sup: '#f472b6',
 };
 
+const FRONTLINE_ROLES = new Set(['Tank', 'Vanguard', 'Warden', 'Juggernaut', 'Fighter']);
+const CHAMP_COMP_META = Object.fromEntries(
+  CHAMPION_IDS.map((id) => {
+    const c = CHAMPIONS[id];
+    let adScale = 0;
+    let apScale = 0;
+    for (const sk of Object.values(c.skills || {})) {
+      if (sk?.dmg?.ad) adScale += Number(sk.dmg.ad) || 0;
+      if (sk?.dmg?.ap) apScale += Number(sk.dmg.ap) || 0;
+      if (sk?.stances) {
+        for (const stSk of Object.values(sk.stances)) {
+          if (stSk?.dmg?.ad) adScale += Number(stSk.dmg.ad) || 0;
+          if (stSk?.dmg?.ap) apScale += Number(stSk.dmg.ap) || 0;
+        }
+      }
+    }
+    const dmgKind = apScale > adScale
+      ? 'magic'
+      : (adScale > 0 ? 'physical' : ((c.role === 'Support' || c.role === 'Enchanter' || c.role === 'Mage') ? 'magic' : 'physical'));
+    const isFrontline = FRONTLINE_ROLES.has(c.role) || (!c.ranged && (c.base?.hp || 0) >= 600);
+    return [id, { ranged: !!c.ranged, dmgKind, isFrontline, lane: normalizeRole(c.lane) || '' }];
+  }),
+);
+
 const BAN_SLASH_FALLBACK = '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7.2" stroke="currentColor" stroke-width="1.9"/><line x1="4.8" y1="4.8" x2="15.2" y2="15.2" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>';
 
 function roleIconHtml(role, size = 14) {
@@ -823,6 +847,30 @@ const CSS = `
   padding:22px 12px;text-align:center;color:#7d9ab0;font-size:12px;
 }
 
+/* Team Composition Warning Pills */
+.bscs-comp-warns{
+  display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap;
+  padding-top:4px;
+}
+.bscs-comp-pill{
+  display:inline-flex;align-items:center;gap:4px;
+  padding:2px 8px;border-radius:3px;
+  background:rgba(66,42,10,0.8);
+  border:1px solid rgba(245,158,11,0.58);
+  color:#fde68a;font-size:10px;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;
+  white-space:nowrap;
+}
+.bscs-comp-pill.is-skew{
+  background:rgba(56,28,74,0.78);
+  border-color:rgba(192,132,252,0.58);
+  color:#e9d5ff;
+}
+.bscs-comp-pill.is-dup{
+  background:rgba(76,20,28,0.82);
+  border-color:rgba(255,94,94,0.62);
+  color:#fecaca;
+}
+
 /* Bottom Action Shelf (Spells + Lock In) */
 .bscs-shelf{
   position:relative;display:flex;align-items:center;justify-content:space-between;
@@ -1166,6 +1214,8 @@ const CSS = `
   .bscs-cd{font-size:20px;min-width:56px}
   .bscs-leave{height:32px;padding:0 10px;font-size:11px}
   .bscs-ready-pill,.bscs-msg,.bscs-stage-hint,.bscs-hero-blurb,.bscs-stats,.bscs-role-bar,.bscs-lock-kbd{display:none}
+  .bscs-comp-warns{gap:4px;padding-top:2px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+  .bscs-comp-pill{font-size:9px;padding:1px 6px}
   .bscs-ban-bar{padding:3px 8px;gap:6px}
   .bscs-ban-side-lbl{display:none}
   .bscs-ban-slot{width:24px;height:24px}
@@ -1267,9 +1317,11 @@ export function createChampSelect({
   let prevGridStateKey = '';
   let prevBanBarKey = '';
   let prevRoleBarKey = '';
+  let prevCompWarnKey = '';
   let prevHeroKey = '';
   let prevSkillChamp = '';
   let prevSkillKey = '';
+  let lastTickSec = -1;
   let banTotalMs = BAN_MS;
   let selectTotalMs = SELECT_MS;
   let loadingTotalMs = LOADING_MS;
@@ -1435,6 +1487,8 @@ export function createChampSelect({
               <span class="bscs-role-hint" data-el="role-hint">Auto lane</span>
             </div>
 
+            <div class="bscs-comp-warns" data-el="comp-warns" aria-live="polite" hidden></div>
+
             <div class="bscs-shelf">
               <div class="bscs-spells">
                 <button type="button" class="bscs-sp-btn" data-a="spell-open" data-slot="0" data-el="sp-d" aria-haspopup="dialog" aria-expanded="false">
@@ -1583,6 +1637,7 @@ export function createChampSelect({
     roleBar: q('role-bar'),
     rolePills: q('role-pills'),
     roleHint: q('role-hint'),
+    compWarns: q('comp-warns'),
     spD: q('sp-d'),
     spDIc: q('sp-d-ic'),
     spDNm: q('sp-d-nm'),
@@ -1756,10 +1811,16 @@ export function createChampSelect({
     return normalizeRole(me?.role || '') || '';
   };
 
+  const playUiError = () => {
+    if (AudioManager.uiError) AudioManager.uiError();
+    else AudioManager.uiClick?.();
+  };
+
   const say = (m, isErr = false) => {
     flash = m;
     flashErr = isErr;
     flashAt = Date.now();
+    if (isErr) playUiError();
     renderStatus();
   };
 
@@ -2235,6 +2296,94 @@ export function createChampSelect({
     setText(els.roleHint, cur ? `Preferred: ${cur.toUpperCase()}` : 'Auto lane');
   }
 
+  // ---- Team composition warning pills ----
+  function renderCompWarnings(s, curChamp) {
+    if (!s || s.phase !== 'select' || !meRow(s)) {
+      if (prevCompWarnKey !== '') {
+        prevCompWarnKey = '';
+        setHtml(els.compWarns, '');
+      }
+      setHidden(els.compWarns, true);
+      return;
+    }
+    const team = myTeam(s);
+    const draft = getDraft(s);
+    const allies = s.rows.filter((r) => r.team === team);
+    const picks = [];
+    const roleCounts = new Map();
+    for (const r of allies) {
+      const isMe = r.id === myId;
+      const cid = isMe ? curChamp : r.champ;
+      const meta = isChampionId(cid) ? CHAMP_COMP_META[cid] : null;
+      if (meta) picks.push(meta);
+      const explicitRole = isMe ? mySelectedRole(s) : (draft?.roles?.[r.id] || normalizeRole(r.role) || '');
+      const effRole = explicitRole || (meta ? meta.lane : '');
+      if (effRole) roleCounts.set(effRole, (roleCounts.get(effRole) || 0) + 1);
+    }
+
+    const warns = [];
+    for (const [role, count] of roleCounts.entries()) {
+      if (count >= 2) {
+        warns.push({
+          cls: 'is-dup',
+          label: `DUPLICATE ROLE: ${role.toUpperCase()}`,
+          tip: `${count} teammates overlap on ${role.toUpperCase()}`,
+        });
+        break;
+      }
+    }
+    if (picks.length >= 3) {
+      let rangedCount = 0;
+      let frontlineCount = 0;
+      let physCount = 0;
+      let magicCount = 0;
+      for (const m of picks) {
+        if (m.ranged) rangedCount += 1;
+        if (m.isFrontline) frontlineCount += 1;
+        if (m.dmgKind === 'magic') magicCount += 1;
+        else physCount += 1;
+      }
+      if (rangedCount === 0) {
+        warns.push({
+          cls: '',
+          label: 'ALL MELEE',
+          tip: 'No ranged champions on team - siege and waveclear may struggle',
+        });
+      }
+      if (frontlineCount === 0) {
+        warns.push({
+          cls: '',
+          label: 'NO FRONTLINE',
+          tip: 'No Tank, Warden, Vanguard, or Fighter to absorb engage',
+        });
+      }
+      if (physCount >= 4 || (picks.length >= 3 && physCount === picks.length)) {
+        warns.push({
+          cls: 'is-skew',
+          label: 'HEAVY PHYSICAL',
+          tip: 'Mostly physical damage - enemy Armor will counter your team',
+        });
+      } else if (magicCount >= 4 || (picks.length >= 3 && magicCount === picks.length)) {
+        warns.push({
+          cls: 'is-skew',
+          label: 'HEAVY MAGIC',
+          tip: 'Mostly magic damage - enemy Magic Resist will counter your team',
+        });
+      }
+    }
+
+    const shown = warns.slice(0, 3);
+    const key = shown.map((w) => `${w.cls}:${w.label}`).join('|');
+    if (key !== prevCompWarnKey) {
+      prevCompWarnKey = key;
+      const html = shown.map((w) => (
+        `<span class="bscs-comp-pill${w.cls ? ` ${w.cls}` : ''}" title="${esc(w.tip)}">${resizeSvg(UI_ICONS.warn, 11)}<span>${esc(w.label)}</span></span>`
+      )).join('');
+      setHtml(els.compWarns, html);
+    }
+    setHidden(els.compWarns, shown.length === 0);
+  }
+
   // ---- Team columns (dirty-checked per slot) ----
   function renderSlot(el, cache, idx, r, isAlly, isMe, champOverride, revealAll = false, draft = null, phase = 'select') {
     const banning = phase === 'ban';
@@ -2561,6 +2710,8 @@ export function createChampSelect({
       wantBan = null;
       prevGridStateKey = '';
       prevBanBarKey = '';
+      prevCompWarnKey = '';
+      lastTickSec = -1;
       if (banning) {
         const initBanRem = Math.max(1000, (draft.banEndsAt || 0) - s.now);
         banTotalMs = Math.min(BAN_MS, Math.max(5000, initBanRem));
@@ -2594,10 +2745,12 @@ export function createChampSelect({
     }
     if (picking && locked && !prevLocked) {
       stage.triggerLock();
-      AudioManager.combo?.(1);
+      if (AudioManager.pickLock) AudioManager.pickLock();
+      else AudioManager.combo?.(1);
     }
     if (banning && banLocked && !prevBanLocked) {
-      AudioManager.combo?.(1);
+      if (AudioManager.banLock) AudioManager.banLock();
+      else AudioManager.uiClick?.();
     }
     prevLocked = picking && locked;
     prevBanLocked = banning && banLocked;
@@ -2637,6 +2790,17 @@ export function createChampSelect({
       els.cdFill.style.width = `${pct.toFixed(1)}%`;
       els.cdFill.classList.toggle('is-ban', true);
       els.cdFill.classList.toggle('urgent', urgent);
+      const sec = left > 0 ? Math.ceil(left / 1000) : 0;
+      const tickActive = !isSpec && !!banInfo && !banLocked;
+      if (tickActive && sec >= 1 && sec <= 10) {
+        if (sec !== lastTickSec) {
+          lastTickSec = sec;
+          if (sec <= 5) AudioManager.timerWarning?.();
+          else AudioManager.timerTick?.();
+        }
+      } else {
+        lastTickSec = -1;
+      }
     } else if (picking) {
       const left = Math.max(0, Math.min(selectTotalMs, (s.selectEndsAt || 0) - s.now));
       const urgent = left > 0 && left <= 10000;
@@ -2647,7 +2811,19 @@ export function createChampSelect({
       els.cdFill.style.width = `${pct.toFixed(1)}%`;
       els.cdFill.classList.toggle('is-ban', false);
       els.cdFill.classList.toggle('urgent', urgent);
+      const sec = left > 0 ? Math.ceil(left / 1000) : 0;
+      const tickActive = !isSpec && !locked;
+      if (tickActive && sec >= 1 && sec <= 10) {
+        if (sec !== lastTickSec) {
+          lastTickSec = sec;
+          if (sec <= 5) AudioManager.timerWarning?.();
+          else AudioManager.timerTick?.();
+        }
+      } else {
+        lastTickSec = -1;
+      }
     } else {
+      lastTickSec = -1;
       setHidden(els.cd, true);
       els.cd.classList.remove('urgent');
       els.cdFill.style.width = '100%';
@@ -2673,8 +2849,9 @@ export function createChampSelect({
     renderTeamColumns(s);
     renderHeroOverlay(isSpec ? '' : champ);
     renderSkillStrip(isSpec ? '' : champ);
-    if (isSpec) return;
+    if (isSpec) { renderCompWarnings(s, ''); return; }
     renderRoleBar(s);
+    renderCompWarnings(s, champ);
     renderGridFilters();
     renderGridStates(s, champ, locked);
 
@@ -2806,6 +2983,44 @@ export function createChampSelect({
   // Paint initial spell buttons immediately.
   updateSpellButtons();
 
+  const showError = (msg) => {
+    if (!dead && msg) say(String(msg), true);
+  };
+
+  const onBanDeny = (m) => {
+    if (dead) return;
+    localBan = null;
+    wantBan = null;
+    const cName = m?.champ && CHAMPIONS[m.champ] ? CHAMPIONS[m.champ].name : '';
+    let msg = m?.message ? String(m.message) : '';
+    if (!msg) {
+      if (m?.reason === 'team_duplicate') msg = cName ? `${cName} is already banned by a teammate` : 'Already banned by a teammate';
+      else if (m?.reason === 'locked') msg = 'Your ban is already locked';
+      else if (m?.reason === 'rate_limit') msg = 'Slow down - ban action throttled';
+      else msg = cName ? `Cannot ban ${cName}` : 'Ban denied';
+    }
+    showError(msg);
+    if (view) render();
+  };
+
+  const onPickDeny = (m) => {
+    if (dead) return;
+    local = null;
+    want = null;
+    const cName = m?.champ && CHAMPIONS[m.champ] ? CHAMPIONS[m.champ].name : '';
+    let msg = m?.message ? String(m.message) : '';
+    if (!msg) {
+      if (m?.reason === 'banned') msg = cName ? `${cName} was banned` : 'That champion was banned';
+      else if (m?.reason === 'enemy_locked') msg = cName ? `${cName} is locked by the enemy team (Draft mode)` : 'Locked by enemy team (Draft mode)';
+      else if (m?.reason === 'taken' || m?.reason === 'team_duplicate') msg = cName ? `A teammate already picked ${cName}` : 'A teammate already has that champion';
+      else if (m?.reason === 'locked') msg = 'Your champion is already locked in';
+      else if (m?.reason === 'rate_limit') msg = 'Slow down - pick action throttled';
+      else msg = cName ? `${cName} is unavailable` : 'Champion unavailable';
+    }
+    showError(msg);
+    if (view) render();
+  };
+
   return {
     update() {
       if (dead) return;
@@ -2832,6 +3047,9 @@ export function createChampSelect({
     flash(msg, isErr = false) {
       if (!dead && msg) say(String(msg), !!isErr);
     },
+    showError,
+    onBanDeny,
+    onPickDeny,
     destroy() {
       if (dead) return;
       dead = true;

@@ -608,7 +608,7 @@ const CLEANER_PROFILE = {
   archetype: 'A8_MOBILITY_RIDER',
   locomotionMode: 'biped',
   scale: [1.06, 0.92],
-  attackFamily: 'RANGED_WAND_CAST',
+  attackFamily: 'HYBRID_MOP_BUCKET',
   fidget: 'stylus',
   castMap: {
     Q: 'cast_sweep',

@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MAP_W, LANES, LANE_WIDTH, BASE_RADIUS, CAMPS, EPIC_SPOTS, RIVER, RIVER_PATH, FOUNTAIN, distToSeg } from '../../../shared/moba/map.js';
 import { IS_MOBILE } from '../core/Quality.js';
+import { injectWorldFogOfWar } from './vision.js';
 
 export const S = 0.01; // mirrors Renderer.js scale
 export const TEAM_COL = { blue: 0x39a8ff, red: 0xff4d5e, neutral: 0xffd23f };
@@ -289,7 +290,7 @@ function bakeDeckTile(size, aniso, needNormal) {
       }
 
       const slabTint = ((row + Math.floor(uOff * 2)) & 1) ? 0.028 : -0.02;
-      const shade = clamp01(0.62 + slabTint + macro + brush + micro + lip * 0.09 - joint * 0.28 + rib * 0.05);
+      const shade = clamp01(0.60 + slabTint + macro + brush + micro + lip * 0.10 - joint * 0.32 + rib * 0.05);
 
       const idx = (y * size + x) * 4;
       diff[idx] = Math.round(shade * 238);
@@ -604,6 +605,11 @@ function makeRiverWater(world, uniforms, tFlowNoise, lite) {
         float bridgeMask = smoothstep(1.15, 2.65, distMid);
         float depth = clamp(vDepth, 0.0, 1.0);
 
+        // Pillar 1: Fog of War coherence across cooling-channel river (also gates wakes so fogged enemies never leak ripples)
+        vec2 suv = clamp(vWPos.xz / max(uWorld, vec2(0.0001)), vec2(0.0), vec2(1.0));
+        float vRaw = mix(1.0, clamp(texture2D(tVision, suv).r, 0.0, 1.0), clamp(uVisionOn, 0.0, 1.0));
+        float fow = smoothstep(0.06, 0.92, vRaw);
+
         vec2 rUv = vec2(vUv.x * 6.5, vUv.y * 1.65);
         float wave = 0.5;
         float ripple = 0.5;
@@ -632,45 +638,48 @@ function makeRiverWater(world, uniforms, tFlowNoise, lite) {
           vec4 r1 = texture2D(tFlowNoise, dirUv1 + flow * phase1 * 0.65 + vec2(0.23, 0.61));
           ripple = mix(r0.a, r1.a, blend);
 
-          // Pillar 2: Interactive concentric footstep ripples & Kelvin V-wake chevrons
+          // Pillar 2: Interactive concentric footstep ripples & Kelvin V-wake chevrons (gated by FoW visibility)
           vec2 wakeSlope = vec2(0.0);
-          for (int i = 0; i < 8; i++) {
-            vec4 rw = uR[i];
-            if (rw.z + rw.w < 0.01) continue;
-            vec2 dVec = vWPos.xz - rw.xy;
-            float d2 = dot(dVec, dVec);
-            if (d2 > 6.25) continue;
-            float d = sqrt(max(1e-5, d2));
-            vec2 radDir = dVec / d;
+          if (fow > 0.02) {
+            for (int i = 0; i < 8; i++) {
+              vec4 rw = uR[i];
+              if (rw.z + rw.w < 0.01) continue;
+              vec2 dVec = vWPos.xz - rw.xy;
+              float d2 = dot(dVec, dVec);
+              if (d2 > 6.25) continue;
+              float d = sqrt(max(1e-5, d2));
+              vec2 radDir = dVec / d;
 
-            // 1. Concentric footstep & entry splash rings
-            float ringPhase = d * 13.5 - uTime * 7.2;
-            float ringEnv = exp(-d * 1.45) * smoothstep(0.08, 0.32, d);
-            float ringAmp = max(rw.z * 0.48, rw.w * 0.92);
-            float ringCrest = (0.5 + 0.5 * sin(ringPhase)) * ringEnv * ringAmp;
-            wakeSlope += radDir * (cos(ringPhase) * ringEnv * ringAmp * 0.95);
-            wakeFoam += ringCrest * 0.42;
+              // 1. Concentric footstep & entry splash rings
+              float ringPhase = d * 13.5 - uTime * 7.2;
+              float ringEnv = exp(-d * 1.45) * smoothstep(0.08, 0.32, d);
+              float ringAmp = max(rw.z * 0.48, rw.w * 0.92);
+              float ringCrest = (0.5 + 0.5 * sin(ringPhase)) * ringEnv * ringAmp;
+              wakeSlope += radDir * (cos(ringPhase) * ringEnv * ringAmp * 0.95);
+              wakeFoam += ringCrest * 0.42;
 
-            // 2. Trailing Kelvin V-wake chevrons when moving
-            vec2 fwd = uRV[i];
-            float fwdLen = length(fwd);
-            if (rw.z > 0.18 && fwdLen > 0.5) {
-              vec2 dir = fwd / max(1e-5, fwdLen);
-              float back = dot(-dVec, dir);
-              if (back > 0.04 && back < 2.25) {
-                float lat = abs(dVec.x * (-dir.y) + dVec.y * dir.x);
-                float wakeEdge = 0.20 + back * 0.40;
-                float bandW = 0.13 + back * 0.08;
-                float diff = (lat - wakeEdge) / max(0.05, bandW);
-                float vArm = exp(-diff * diff);
-                float axialEnv = smoothstep(0.04, 0.30, back) * (1.0 - smoothstep(1.25, 2.25, back));
-                float vStrength = vArm * axialEnv * rw.z * (0.55 + 0.45 * ripple);
-                wakeFoam += vStrength * 0.85;
-                wakeSlope += radDir * (vStrength * 0.55);
+              // 2. Trailing Kelvin V-wake chevrons when moving
+              vec2 fwd = uRV[i];
+              float fwdLen = length(fwd);
+              if (rw.z > 0.18 && fwdLen > 0.5) {
+                vec2 dir = fwd / max(1e-5, fwdLen);
+                float back = dot(-dVec, dir);
+                if (back > 0.04 && back < 2.25) {
+                  float lat = abs(dVec.x * (-dir.y) + dVec.y * dir.x);
+                  float wakeEdge = 0.20 + back * 0.40;
+                  float bandW = 0.13 + back * 0.08;
+                  float diff = (lat - wakeEdge) / max(0.05, bandW);
+                  float vArm = exp(-diff * diff);
+                  float axialEnv = smoothstep(0.04, 0.30, back) * (1.0 - smoothstep(1.25, 2.25, back));
+                  float vStrength = vArm * axialEnv * rw.z * (0.55 + 0.45 * ripple);
+                  wakeFoam += vStrength * 0.85;
+                  wakeSlope += radDir * (vStrength * 0.55);
+                }
               }
             }
+            wakeFoam = clamp(wakeFoam, 0.0, 1.0) * fow;
+            wakeSlope *= fow;
           }
-          wakeFoam = clamp(wakeFoam, 0.0, 1.0);
 
           // Procedural normal perturbation from dual-scrolling ripple gradients + wakeSlope (NaN-safe)
           float hX = texture2D(tFlowNoise, dirUv0 + vec2(0.03, 0.0) - flow * phase0).r;
@@ -718,17 +727,14 @@ function makeRiverWater(world, uniforms, tFlowNoise, lite) {
         // Controlled specular glint + strict HDR ceiling (< 0.82 so bloom never washes river)
         col += vec3(0.42, 0.68, 0.76) * spec * (0.4 + 0.6 * depth);
         col = min(col, vec3(0.82));
-
-        // Pillar 1: Fog of War coherence across cooling-channel river
-        vec2 suv = clamp(vWPos.xz / max(uWorld, vec2(0.0001)), vec2(0.0), vec2(1.0));
-        float vRaw = mix(1.0, clamp(texture2D(tVision, suv).r, 0.0, 1.0), clamp(uVisionOn, 0.0, 1.0));
-        float fow = smoothstep(0.06, 0.92, vRaw);
         col *= mix(min(0.42, uVisionDark), 1.0, fow);
 
         float baseAlpha = mix(0.48, 0.86, smoothstep(0.08, 0.85, depth));
         float alpha = bankMask * endMask * bridgeMask * clamp(baseAlpha + foam * 0.22 + wakeFoam * 0.14, 0.0, 0.92);
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(col, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }`,
   });
 
@@ -904,7 +910,7 @@ function makeRiverWater(world, uniforms, tFlowNoise, lite) {
 
 // ── Beveled Mid Crosswalk Cable Trays & Submerged River Conduits (1 Draw Call, High Only) ──
 
-function makeRiverArchitecture(world) {
+function makeRiverArchitecture(world, visionUniforms = null) {
   const W = ((world && world.w) || MAP_W) * S;
   const H = ((world && world.h) || MAP_W) * S;
   const cx = W * 0.5, cz = H * 0.5;
@@ -972,6 +978,7 @@ function makeRiverArchitecture(world) {
     metalness: 0.42,
     flatShading: true,
   });
+  injectWorldFogOfWar(mat, visionUniforms);
   const mesh = mergeIntoMesh(parts, mat, 'river-architecture');
   if (mesh) {
     mesh.receiveShadow = true;
@@ -1040,7 +1047,7 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
 
   const stdMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, metalness: 0.04 });
   stdMat.userData.uniforms = uniforms;
-  stdMat.customProgramCacheKey = () => 'ground-std-v3';
+  stdMat.customProgramCacheKey = () => 'ground-std-v4';
 
   stdMat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, uniforms);
@@ -1081,29 +1088,29 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
           sDeck = mix(texture2D(tDeck, gUv * 0.32).rgb, texture2D(tDeck, gUv * 0.082 + vec2(0.31, 0.19)).rgb, 0.38);
         }
 
-        // Biome linear albedo calibration (crisp lane-vs-jungle contrast so units & VFX pop cleanly)
+        // Biome linear albedo calibration (grounded slate-cool contrast so abilities, telegraphs & silhouettes pop)
         // 1. Dark Server-Room Jungle: deep charcoal-slate anti-static raised floor tiles
-        vec3 cJungle = sTile * vec3(0.38, 0.44, 0.51) + vec3(0.018, 0.024, 0.032);
+        vec3 cJungle = sTile * vec3(0.35, 0.41, 0.48) + vec3(0.015, 0.021, 0.029);
         float aisleVar = 0.94 + 0.06 * sin(gUv.x * 0.42) * sin(gUv.y * 0.38);
         cJungle *= aisleVar;
 
-        // 2. Brushed Office Corridor Lanes: crisp contrast above server-room jungle
-        vec3 laneTone = mix(vec3(0.65, 0.72, 0.80), vec3(0.74, 0.65, 0.68), gRedSide * 0.55);
-        vec3 cLane = sDeck * laneTone + vec3(0.058, 0.066, 0.076);
+        // 2. Brushed Office Corridor Lanes: grounded slate-cool office tiles (~15% deeper vs VFX)
+        vec3 laneTone = mix(vec3(0.55, 0.62, 0.70), vec3(0.63, 0.55, 0.59), gRedSide * 0.55);
+        vec3 cLane = sDeck * laneTone + vec3(0.040, 0.048, 0.058);
 
         // 3. Blue Startup Campus vs Red Legacy Wing Base Decks
-        vec3 baseTint = mix(vec3(0.49, 0.66, 0.85), vec3(0.79, 0.49, 0.53), gRedSide);
-        vec3 cBase = mix(sDeck, sTile, 0.35) * baseTint + vec3(0.032, 0.040, 0.052);
+        vec3 baseTint = mix(vec3(0.43, 0.58, 0.75), vec3(0.69, 0.43, 0.47), gRedSide);
+        vec3 cBase = mix(sDeck, sTile, 0.35) * baseTint + vec3(0.024, 0.031, 0.042);
 
         // 4. Sunken Cooling-Channel Basalt Bed
-        vec3 cRiverBed = sTile * vec3(0.16, 0.31, 0.40) + vec3(0.018, 0.055, 0.078);
+        vec3 cRiverBed = sTile * vec3(0.15, 0.29, 0.38) + vec3(0.016, 0.050, 0.072);
 
         vec3 albedo = cLane * gLane + cJungle * gJ + cBase * gBase + cRiverBed * gRiver;
 
         // Brushed-metal lane curbs with subtle dashed routing ticks
         float dashTick = smoothstep(0.35, 0.46, abs(fract((vWPos.x + vWPos.z) * 0.45) - 0.5));
-        vec3 curbCol = mix(vec3(0.26, 0.33, 0.41), vec3(0.39, 0.44, 0.52), dashTick);
-        albedo = mix(albedo, curbCol, gLaneEdge * 0.78);
+        vec3 curbCol = mix(vec3(0.24, 0.31, 0.39), vec3(0.37, 0.43, 0.51), dashTick);
+        albedo = mix(albedo, curbCol, gLaneEdge * 0.80);
 
         // Recessed glass floor-conduit cavity along lane centerlines & base spokes
         albedo = mix(albedo, albedo * 0.44 + vec3(0.02, 0.03, 0.04), gConduit * 0.85);
@@ -1215,7 +1222,7 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
   };
   const liteMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
   liteMat.userData.uniforms = liteUniforms;
-  liteMat.customProgramCacheKey = () => 'ground-lite-v3';
+  liteMat.customProgramCacheKey = () => 'ground-lite-v4';
 
   liteMat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, liteUniforms);
@@ -1243,15 +1250,15 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
 
         vec3 sTile = texture2D(tTile, vec2(vWPos.x, -vWPos.z) * 0.34).rgb;
 
-        vec3 cJungle = sTile * vec3(0.38, 0.44, 0.51) + vec3(0.018, 0.024, 0.032);
-        vec3 laneTone = mix(vec3(0.67, 0.74, 0.82), vec3(0.75, 0.66, 0.69), gRedSide * 0.55);
-        vec3 cLane = sTile * laneTone + vec3(0.062, 0.070, 0.080);
-        vec3 baseTint = mix(vec3(0.49, 0.67, 0.86), vec3(0.80, 0.49, 0.53), gRedSide);
-        vec3 cBase = sTile * baseTint + vec3(0.034, 0.042, 0.052);
-        vec3 cRiverBed = sTile * vec3(0.16, 0.31, 0.40) + vec3(0.018, 0.055, 0.078);
+        vec3 cJungle = sTile * vec3(0.35, 0.41, 0.48) + vec3(0.015, 0.021, 0.029);
+        vec3 laneTone = mix(vec3(0.56, 0.63, 0.71), vec3(0.64, 0.56, 0.60), gRedSide * 0.55);
+        vec3 cLane = sTile * laneTone + vec3(0.044, 0.051, 0.060);
+        vec3 baseTint = mix(vec3(0.43, 0.59, 0.76), vec3(0.70, 0.43, 0.47), gRedSide);
+        vec3 cBase = sTile * baseTint + vec3(0.026, 0.033, 0.042);
+        vec3 cRiverBed = sTile * vec3(0.15, 0.29, 0.38) + vec3(0.016, 0.050, 0.072);
 
         vec3 albedo = cLane * gLane + cJungle * gJ + cBase * gBase + cRiverBed * gRiver;
-        albedo = mix(albedo, vec3(0.28, 0.34, 0.41), gLaneEdge * 0.65);
+        albedo = mix(albedo, vec3(0.25, 0.32, 0.39), gLaneEdge * 0.68);
         vec3 conduitTint = mix(vec3(0.16, 0.54, 0.84), vec3(0.84, 0.28, 0.34), gRedSide);
         albedo = mix(albedo, conduitTint * 0.55, gConduit * 0.65);
 
@@ -1299,7 +1306,7 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
     m.userData.water = water;
     waterFx = water.userData.fx || NOOP_WATER_FX;
     if (!lite) {
-      arch = makeRiverArchitecture(world);
+      arch = makeRiverArchitecture(world, vUni);
       if (arch) m.add(arch);
     }
   }
@@ -1313,7 +1320,7 @@ export function makeGround(world, aniso = 8, lite = false, highDetail = !lite &&
     if (flag && waterFx && waterFx.reset) waterFx.reset();
     if (is5v5(world)) {
       if (!flag && !arch) {
-        arch = makeRiverArchitecture(world);
+        arch = makeRiverArchitecture(world, vUni);
         if (arch) m.add(arch);
       }
       if (arch) arch.visible = !flag;
@@ -1375,8 +1382,21 @@ function appendOctagonPad(solid, glow, x, z, r, y, rimCol, emitCol, innerEmitCol
   }
 }
 
+function conformPartsToTerrain(parts, startIdx, world) {
+  for (let i = startIdx; i < parts.length; i++) {
+    const pos = parts[i].attributes.position;
+    for (let v = 0; v < pos.count; v++) {
+      const wx = pos.getX(v);
+      const wz = pos.getZ(v);
+      pos.setY(v, pos.getY(v) + terrainHeight(wx, wz, world));
+    }
+    pos.needsUpdate = true;
+    parts[i].computeVertexNormals();
+  }
+}
+
 /** Merged architectural floor inlays: fountains, jungle camp grates, and epic pit bezels (2 draw calls). */
-export function makePads(world, lite = false) {
+export function makePads(world, lite = false, visionUniforms = null) {
   const g = new THREE.Group();
   g.name = 'floor-pads';
   const solid = [];
@@ -1393,8 +1413,11 @@ export function makePads(world, lite = false) {
       const rimCol = isDeadline ? 0x583b46 : 0x5e5339;
       const emitOuter = isDeadline ? 0xb84672 : 0xc49a38;
       const emitInner = isDeadline ? 0x99384a : 0x9e7d34;
-      const bedY = Math.max(-0.24, terrainHeight(e.x * S, e.y * S, world)) + 0.025;
-      appendOctagonPad(solid, glow, e.x * S, e.y * S, 2.10, bedY, rimCol, emitOuter, emitInner);
+      const sStart = solid.length;
+      const gStart = glow.length;
+      appendOctagonPad(solid, glow, e.x * S, e.y * S, 2.10, 0.014, rimCol, emitOuter, emitInner);
+      conformPartsToTerrain(solid, sStart, world);
+      conformPartsToTerrain(glow, gStart, world);
     }
     appendFountain(solid, glow, FOUNTAIN.blue.x * S, FOUNTAIN.blue.y * S, 'blue');
     appendFountain(solid, glow, FOUNTAIN.red.x * S, FOUNTAIN.red.y * S, 'red');
@@ -1422,6 +1445,9 @@ export function makePads(world, lite = false) {
     depthWrite: false,
     toneMapped: true,
   });
+  injectWorldFogOfWar(solidStdMat, visionUniforms);
+  injectWorldFogOfWar(solidLiteMat, visionUniforms);
+  injectWorldFogOfWar(glowMat, visionUniforms, { mode: 'emissive', dimMin: 0.24, alphaMin: 0.45 });
 
   const solidMesh = mergeIntoMesh(solid, lite ? solidLiteMat : solidStdMat, 'pads-solid');
   const glowMesh = mergeIntoMesh(glow, glowMat, 'pads-inlay');

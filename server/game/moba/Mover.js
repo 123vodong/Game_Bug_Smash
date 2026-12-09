@@ -16,7 +16,8 @@ import { isBlocked, pushOut, segmentClear, moveSlide, findPath, nearestFree, NAV
 import { MAP_W, MAP_H, CHAMP_RADIUS, clampToMap } from '../../../shared/moba/map.js';
 
 export const REPATH_DIST = 150;   // goal moved this far → new route
-const STALL_MS = 600;             // no STALL_PX progress for this long → re-route
+const STALL_MS = 350;             // no STALL_PX progress for this long → re-route (2 x 350ms -> unstick)
+const STALL_UNSTICK_COUNT = 2;
 const STALL_PX = 10;
 const LOOKAHEAD = 140;            // short clear-ahead probe while walking straight near walls
 const UNIT_REPATH_MS = 400;       // per-unit A* cooldown (champions are exempt)
@@ -175,7 +176,7 @@ export class Mover {
       } else {
         const stalls = nav.stalls + 1;
         let unstuck = false;
-        if (stalls >= 3) {
+        if (stalls >= STALL_UNSTICK_COUNT) {
           const p = nearestFree(e.x, e.y, r + 6);
           if (Math.hypot(p.x - e.x, p.y - e.y) > 1) {
             e.x = p.x; e.y = p.y;
@@ -183,10 +184,10 @@ export class Mover {
             unstuck = true;
           }
         }
-        if (!unstuck && e.etype === 'champ' && (stalls >= 2 || now < (nav.avoidUntil || 0))) {
-          this._setAvoid(nav, e, -gdx / gd, -gdy / gd, gx, gy, r, now, 500, true);
+        if (!unstuck && e.etype === 'champ' && (stalls >= 1 || now < (nav.avoidUntil || 0))) {
+          this._setAvoid(nav, e, -gdx / gd, -gdy / gd, gx, gy, r, now, 420, true);
         }
-        nav = this._plan(e, gx, gy, now, true, stalls >= 3 ? 0 : stalls);
+        nav = this._plan(e, gx, gy, now, true, stalls >= STALL_UNSTICK_COUNT ? 0 : stalls);
       }
     }
 

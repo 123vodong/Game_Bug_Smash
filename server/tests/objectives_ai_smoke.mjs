@@ -118,19 +118,19 @@ try {
     assert.equal(s0.hasSoul, false);
 
     const s1 = sprintBonusesFor(1);
-    assert.equal(s1.asPct, 0.04);
-    assert.equal(s1.hastePct, 0.04);
+    assert.equal(s1.asPct, 0.06);
+    assert.equal(s1.hastePct, 0.06);
     assert.equal(s1.adPct, 0);
     assert.equal(s1.hasSoul, false);
 
     const s2 = sprintBonusesFor(2);
-    assert.equal(s2.adPct, 0.05);
-    assert.equal(s2.apPct, 0.05);
+    assert.equal(s2.adPct, 0.08);
+    assert.equal(s2.apPct, 0.08);
     assert.equal(s2.armorPct, 0);
 
     const s3 = sprintBonusesFor(3);
-    assert.equal(s3.armorPct, 0.06);
-    assert.equal(s3.mrPct, 0.06);
+    assert.equal(s3.armorPct, 0.10);
+    assert.equal(s3.mrPct, 0.10);
     assert.equal(s3.oocHpRegenPerSec, 0);
     assert.equal(s3.hasSoul, false);
 
@@ -682,9 +682,9 @@ try {
     assert.ok(golden, 'Golden Bug spawned for contest test');
     golden.hp = Math.round(golden.maxHp * 0.65);
     redChamp.x = golden.x + 180; redChamp.y = golden.y;
-    // Place 2 blue allies within contest rally reach so team has vision and numbers
-    blueJg.x = golden.x - 240; blueJg.y = golden.y; blueJg.hp = blueJg.maxHp;
-    nearDef.x = golden.x - 500; nearDef.y = golden.y; nearDef.hp = nearDef.maxHp;
+    // Place 2 blue allies at the open NE pit mouth / river so team has clear wall-LoS vision and numbers
+    blueJg.x = golden.x + 120; blueJg.y = golden.y - 200; blueJg.hp = blueJg.maxHp;
+    nearDef.x = golden.x + 260; nearDef.y = golden.y - 380; nearDef.hp = nearDef.maxHp;
     rMac.bots.plans.blue.epic = null;
     rMac.bots.plans.blue.epicCooldownUntil = fakeNow + 20000;
     rMac._updateBushes();

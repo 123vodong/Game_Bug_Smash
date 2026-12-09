@@ -6,6 +6,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { S } from './ground.js';
+import { makeWorldGlowMaterial } from './util.js';
+import { injectWorldFogOfWar } from './vision.js';
 import {
   LANES, LANE_WIDTH, RIVER, RIVER_PATH, CAMPS, EPIC_SPOTS, STRUCTURES, FOUNTAIN, BASE_RADIUS, distToSeg,
 } from '../../../shared/moba/map.js';
@@ -221,21 +223,8 @@ function buildHazardConeGeo() {
 }
 
 /** Shared PBR material with sub-threshold vertex-driven emissive glow (< 0.85 luminance). */
-function makePropMaterial(roughness, metalness) {
-  const mat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness,
-    metalness,
-  });
-  mat.onBeforeCompile = (sh) => {
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aGlow;\nvarying float vGlow;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;');
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vGlow;')
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += min(vColor.rgb * vGlow, vec3(0.82));');
-  };
-  return mat;
+function makePropMaterial(roughness, metalness, visionUniforms) {
+  return makeWorldGlowMaterial(roughness, metalness, visionUniforms);
 }
 
 function mulberry(seed) {
@@ -264,7 +253,7 @@ function distToRiver(x, y) {
   return best;
 }
 
-export function makeProps(world, lite = false) {
+export function makeProps(world, lite = false, visionUniforms = null) {
   const walls = (world && world.walls) || [];
   const bushes = (world && world.bushes) || [];
   const doors = (world && world.doors) || [];
@@ -440,6 +429,7 @@ export function makeProps(world, lite = false) {
   const _c = new THREE.Color();
 
   const sharedLiteMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  injectWorldFogOfWar(sharedLiteMat, visionUniforms);
 
   const buildBatch = (name, geo, stdMat, list, castShadow) => {
     if (!list.length) { geo.dispose(); stdMat.dispose(); return null; }
@@ -449,7 +439,7 @@ export function makeProps(world, lite = false) {
     im.receiveShadow = !lite;
     im.frustumCulled = false;
     im.userData._stdMat = stdMat;
-    im.userData._altMat = lite ? stdMat : sharedLiteMat;
+    im.userData._altMaterials = [stdMat, sharedLiteMat];
     for (let i = 0; i < list.length; i++) {
       const [x, z, yaw, sc, tint] = list[i];
       _m.compose(_p.set(x, 0.002, z), _q.setFromAxisAngle(_up, yaw), _s.set(sc, sc, sc));
@@ -464,10 +454,10 @@ export function makeProps(world, lite = false) {
     return im;
   };
 
-  const wsMesh = buildBatch('props-workstations', buildWorkstationGeo(), makePropMaterial(0.56, 0.22), buckets.ws, !lite);
-  const rkMesh = buildBatch('props-server-racks', buildServerRackGeo(), makePropMaterial(0.46, 0.40), buckets.rk, !lite);
-  const dmMesh = buildBatch('props-ducks-mugs', buildDuckMugGeo(), makePropMaterial(0.38, 0.14), buckets.dm, false);
-  const hzMesh = buildBatch('props-hazards', buildHazardConeGeo(), makePropMaterial(0.58, 0.18), buckets.hz, false);
+  const wsMesh = buildBatch('props-workstations', buildWorkstationGeo(), makePropMaterial(0.56, 0.22, visionUniforms), buckets.ws, !lite);
+  const rkMesh = buildBatch('props-server-racks', buildServerRackGeo(), makePropMaterial(0.46, 0.40, visionUniforms), buckets.rk, !lite);
+  const dmMesh = buildBatch('props-ducks-mugs', buildDuckMugGeo(), makePropMaterial(0.38, 0.14, visionUniforms), buckets.dm, false);
+  const hzMesh = buildBatch('props-hazards', buildHazardConeGeo(), makePropMaterial(0.58, 0.18, visionUniforms), buckets.hz, false);
 
   const wsFull = buckets.ws.length;
   const rkFull = buckets.rk.length;
@@ -481,7 +471,6 @@ export function makeProps(world, lite = false) {
     if (!im) return;
     const stdMat = im.userData._stdMat;
     im.material = isLite ? sharedLiteMat : stdMat;
-    im.userData._altMat = isLite ? stdMat : sharedLiteMat;
   };
 
   const setLite = (lt) => {

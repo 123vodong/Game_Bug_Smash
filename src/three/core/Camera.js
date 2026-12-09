@@ -4,7 +4,7 @@
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 //
 // createCamera({THREE, canvas, source, mode}) -> { camera, update(dtSec, shake), resize(w,h), dispose,
-//   locked, setLock(b), setLocked(b), toggleLock(), panTo(x,y), endPeek(), zoom,
+//   locked, setLock(b), setLocked(b), toggleLock(), panTo(x,y), endPeek(), zoom, target, getTarget(),
 //   focusEvent(simX, simY, opts), clearFocusEvent(), setFollowId(id), getFollowId(),
 //   setEdgeSpeedMul(v), setShake(enabled), addTrauma(amount, dirX, dirZ),
 //   pulseFov(deltaDeg, dur), punchFov(deltaDeg, dur), setReducedMotion(flag),
@@ -13,6 +13,8 @@
 // (set by Input.js each frame, sim px: the predicted own position) and falls back to the server position of
 // source.localId. The api is also reachable as camera.userData.cam (Input.js uses it for Y / minimap peek).
 // `shake`: legacy amplitude in scene units (0 = none), clamped to safe bounds and evaluated deterministically.
+import { SaveManager, DEFAULT_KEYBINDS } from '../../core/SaveManager.js';
+
 const S = 0.01;
 const WORLD_MAX = 60;           // 6000 sim px * S. MIRRORS server WORLD_W/H.
 const FOV = 32;
@@ -42,7 +44,7 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
   const free = new THREE.Vector3(30, 0, 30);      // free-camera desired look-at
   const focusTarget = new THREE.Vector3(30, 0, 30);
   const lastFollowPos = new THREE.Vector3(30, 0, 30);
-  let locked = true, peek = false, centerHeld = false;
+  let locked = true, peek = false, centerHeld = false, activeCenterCode = null;
   let zoom = ZOOM_DEFAULT, zoomGoal = ZOOM_DEFAULT, zoomVel = 0, inited = false;
   let panVelX = 0, panVelZ = 0, edgeSpeedMul = 1.0, shakeEnabled = true;
   let followId = null, hasLastFollow = false;
@@ -52,6 +54,44 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
   let shakeT = 0, trauma = 0, traumaDirX = 0, traumaDirZ = 0;
   let fovOffset = 0, fovVel = 0, fovOmega = 16;
   let reducedMotion = false;
+  let centerCodes = new Set(['Space', 'KeyZ']);
+  let camLockCode = DEFAULT_KEYBINDS.camLock || 'KeyY';
+
+  function refreshKeybinds(settingsObj) {
+    let kb;
+    try {
+      kb = (settingsObj && settingsObj.keybinds)
+        ? { ...DEFAULT_KEYBINDS, ...settingsObj.keybinds }
+        : (SaveManager && typeof SaveManager.getKeybinds === 'function' ? SaveManager.getKeybinds() : { ...DEFAULT_KEYBINDS });
+    } catch (_) {
+      kb = { ...DEFAULT_KEYBINDS };
+    }
+    camLockCode = kb.camLock || DEFAULT_KEYBINDS.camLock || 'KeyY';
+    const next = new Set();
+    if (typeof kb.camCenter === 'string' && kb.camCenter) next.add(kb.camCenter);
+    if (typeof kb.centerCam === 'string' && kb.centerCam) next.add(kb.centerCam);
+    const boundElsewhere = new Set();
+    for (const [act, code] of Object.entries(kb)) {
+      if (!code || act === 'camCenter' || act === 'centerCam') continue;
+      // Default Space is shared with attackNearest; only drop Space if rebound to another action.
+      if (act === 'attackNearest' && code === 'Space') continue;
+      boundElsewhere.add(code);
+    }
+    if (next.size === 0) {
+      if (!boundElsewhere.has('Space')) next.add('Space');
+      if (!boundElsewhere.has('KeyZ')) next.add('KeyZ');
+    }
+    next.delete(camLockCode);
+    centerCodes = next;
+    if (centerHeld && activeCenterCode && !centerCodes.has(activeCenterCode)) {
+      centerHeld = false;
+      activeCenterCode = null;
+    }
+  }
+  refreshKeybinds();
+  const offSettings = SaveManager && typeof SaveManager.onSettingsChange === 'function'
+    ? SaveManager.onSettingsChange((s) => { if (!disposed) refreshKeybinds(s); })
+    : null;
   try { locked = window.localStorage.getItem(LOCK_KEY) !== '0'; } catch (_) { /* session only */ }
   try {
     if (typeof window !== 'undefined' && window.matchMedia) {
@@ -87,12 +127,15 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
   const unitsPerPx = () => (2 * zoom * Math.tan(FOV * Math.PI / 360)) / Math.max(1, h); // ground units per screen px (horizontal)
 
   function addTrauma(amount = 0.25, dirX = 0, dirZ = 0) {
-    if (reducedMotion || !shakeEnabled) return;
-    const a = Number(amount);
-    if (!Number.isFinite(a) || a <= 0) return;
+    if (disposed || reducedMotion || !shakeEnabled) return;
+    const raw = Number(amount);
+    if (!Number.isFinite(raw) || raw <= 0) return;
+    const a = Math.min(1, raw);
     trauma = Math.min(1, trauma + a);
-    const dx = Number(dirX) || 0;
-    const dz = Number(dirZ) || 0;
+    const rawDx = Number(dirX);
+    const rawDz = Number(dirZ);
+    const dx = Number.isFinite(rawDx) ? rawDx : 0;
+    const dz = Number.isFinite(rawDz) ? rawDz : 0;
     const len = Math.hypot(dx, dz);
     if (len > 1e-4) {
       const nx = dx / len;
@@ -109,10 +152,13 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
   }
 
   function pulseFov(deltaDeg = 1.6, dur = 0.24) {
-    if (reducedMotion) return;
-    const d = Math.max(0, Math.min(FOV_MAX_OFFSET, Number(deltaDeg) || 0));
+    if (disposed || reducedMotion) return;
+    const rawD = Number(deltaDeg);
+    if (!Number.isFinite(rawD)) return;
+    const d = Math.max(0, Math.min(FOV_MAX_OFFSET, rawD));
     if (d <= 0.001) return;
-    const durSec = Math.max(0.08, Math.min(1.0, Number(dur) || 0.24));
+    const rawDur = Number(dur);
+    const durSec = Math.max(0.08, Math.min(1.0, Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 0.24));
     fovOmega = 3.84 / durSec; // dur = 0.24s -> omega = 16 rad/s
     const targetVel = d * fovOmega * Math.E;
     const maxVel = FOV_MAX_OFFSET * fovOmega * Math.E;
@@ -203,11 +249,13 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
   const api = {
     get locked() { return locked; },
     get zoom() { return zoomGoal; },
+    get target() { return target; },
     get reducedMotion() { return reducedMotion; },
     get trauma() { return trauma; },
     get fovOffset() { return fovOffset; },
     get edgeSpeedMul() { return edgeSpeedMul; },
     get shakeEnabled() { return shakeEnabled; },
+    getTarget() { return target; },
     setLock,
     setLocked: setLock,
     toggleLock() { setLock(!locked); },
@@ -229,6 +277,7 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
     pulseFov,
     punchFov: pulseFov,
     setReducedMotion,
+    applySettings: refreshKeybinds,
   };
   camera.userData.cam = api;
 
@@ -267,11 +316,23 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
     zoomGoal = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoomGoal * Math.exp(ev.deltaY * 0.0012)));
   };
   const typing = (ev) => { const t = ev.target; return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable); };
-  const onKeyDown = (ev) => { if (!typing(ev) && (ev.code === 'Space' || ev.code === 'KeyZ')) centerHeld = true; };
-  const onKeyUp = (ev) => {
-    if ((ev.code === 'Space' || ev.code === 'KeyZ') && centerHeld) { centerHeld = false; free.copy(target); } // a free camera stays on your champion
+  const onKeyDown = (ev) => {
+    if (disposed || typing(ev) || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (source && source.isSpectator) return;
+    if (centerCodes.has(ev.code)) {
+      centerHeld = true;
+      activeCenterCode = ev.code;
+      if (followId != null) { followId = null; hasLastFollow = false; }
+    }
   };
-  const onBlur = () => { centerHeld = false; midDrag = null; panVelX = 0; panVelZ = 0; };
+  const onKeyUp = (ev) => {
+    if (centerHeld && (ev.code === activeCenterCode || centerCodes.has(ev.code))) {
+      centerHeld = false;
+      activeCenterCode = null;
+      free.copy(target); // a free camera stays on your champion
+    }
+  };
+  const onBlur = () => { centerHeld = false; activeCenterCode = null; midDrag = null; panVelX = 0; panVelZ = 0; };
 
   canvas.addEventListener('pointerdown', onDown);
   addEventListener('pointermove', onMove);
@@ -340,7 +401,12 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
         if (follow) {
           panVelX = 0;
           panVelZ = 0;
-          target.lerp(want, approach(dt, centerHeld ? 14 : 7));
+          if (reducedMotion && target.distanceToSquared(want) > 400) {
+            target.copy(want);
+          } else {
+            const followGain = centerHeld ? 15 : (followId != null ? 14 : 11.5);
+            target.lerp(want, approach(dt, followGain));
+          }
           free.copy(target);
         } else {
           // Smooth proportional edge pan with 110ms exponential inertia decay (free camera, mouse only)
@@ -387,7 +453,11 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
         fovOffset = 0;
         if (fovVel < 0) fovVel = 0;
       }
-      if (Math.abs(fovOffset) <= 0.005 && fovVel <= 0.02) {
+      if (!Number.isFinite(fovOffset) || !Number.isFinite(fovVel)) {
+        fovOffset = 0;
+        fovVel = 0;
+      }
+      if (Math.abs(fovOffset) <= 0.005 && Math.abs(fovVel) <= 0.02) {
         fovOffset = 0;
         fovVel = 0;
       }
@@ -412,7 +482,8 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
       }
     }
 
-    const legacyAmp = noShake ? 0 : Math.min(MAX_TRAUMA_POS, Math.max(0, Number(shake) || 0));
+    const rawShake = Number(shake);
+    const legacyAmp = noShake || !Number.isFinite(rawShake) ? 0 : Math.min(MAX_TRAUMA_POS, Math.max(0, rawShake));
     const traumaSq = noShake ? 0 : trauma * trauma;
     const traumaAmp = traumaSq * MAX_TRAUMA_POS;
     const amp = Math.min(MAX_TRAUMA_POS, Math.max(traumaAmp, legacyAmp));
@@ -420,6 +491,7 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
     let ox = 0, oy = 0, oz = 0, roll = 0;
     if (amp > 0.0004) {
       shakeT += dt;
+      if (shakeT > 1e5) shakeT -= 1e5;
       const hx = Math.sin(shakeT * 31.7) * 0.62 + Math.cos(shakeT * 53.3 + 1.1) * 0.38;
       const hy = Math.cos(shakeT * 41.9 + 0.4) * 0.64 + Math.sin(shakeT * 67.1 + 2.3) * 0.36;
       const hz = Math.sin(shakeT * 27.3 + 2.1) * 0.62 + Math.cos(shakeT * 47.9 + 0.7) * 0.38;
@@ -456,6 +528,7 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
     removeEventListener('keydown', onKeyDown);
     removeEventListener('keyup', onKeyUp);
     removeEventListener('blur', onBlur);
+    if (typeof offSettings === 'function') { try { offSettings(); } catch (_) { /* ignore */ } }
   }
 
   resize(w, h);
@@ -472,6 +545,8 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
     panTo: api.panTo,
     endPeek: api.endPeek,
     get zoom() { return zoomGoal; },
+    get target() { return target; },
+    getTarget: api.getTarget,
     focusEvent: api.focusEvent,
     clearFocusEvent: api.clearFocusEvent,
     setFollowId: api.setFollowId,
@@ -484,6 +559,7 @@ export function createCamera({ THREE, canvas, source, mode = 'team' }) {
     pulseFov: api.pulseFov,
     punchFov: api.punchFov,
     setReducedMotion: api.setReducedMotion,
+    applySettings: api.applySettings,
     get reducedMotion() { return reducedMotion; },
     get trauma() { return trauma; },
     get fovOffset() { return fovOffset; },

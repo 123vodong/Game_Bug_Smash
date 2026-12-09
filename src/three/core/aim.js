@@ -12,11 +12,13 @@
 //   aim.end()                                hide what this frame did not use
 //   aim.dispose()
 // Pools are fixed (no per-frame allocation): 10 rings, 6 discs, 14 rects (+outline), 2 sectors, 1 reticle.
+import * as R from '../../../shared/moba/rules.js';
 import { CHAMP_RADIUS } from '../../../shared/moba/map.js';
 
 const S = 0.01;          // sim px -> world units (mirrors Renderer.js S)
 const Y = 0.07;          // just above the floor
 const SEG = 40;          // sector arc segments
+const TARGET_CAST_SLACK = R.TARGET_CAST_SLACK ?? 30; // mirrors server TARGET_CAST_SLACK
 
 export function createAim({ THREE, scene }) {
   const root = new THREE.Group(); root.name = 'aimPreview'; root.renderOrder = 40; scene.add(root);
@@ -127,7 +129,7 @@ export function createAim({ THREE, scene }) {
       ring(pos.x, pos.y, r, col, 0.85 * a);
       ring(pos.x, pos.y, Math.max(12, r - 18), 0xe8ffff, 0.22 * a);
       if (cursor && Number.isFinite(cursor.x) && Number.isFinite(cursor.y)) {
-        const inR = Math.hypot(cursor.x - pos.x, cursor.y - pos.y) <= r + 32;
+        const inR = Math.hypot(cursor.x - pos.x, cursor.y - pos.y) <= r + CHAMP_RADIUS + (R.RANGE_SLACK ?? 12);
         drawReticleAt(cursor.x, cursor.y, inR, col, a);
       }
     },
@@ -161,7 +163,9 @@ export function createAim({ THREE, scene }) {
       if (!target) return;
       const dx = target.x - pos.x, dy = target.y - pos.y, d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d;
       if (range > 0 && !sk.global) {
-        drawReticleAt(target.x, target.y, d <= range + 35, 0x0ac8b9, a);
+        const ref = (sk.type === 'target' && o.targetPos) ? o.targetPos : target;
+        const refD = ref === target ? d : Math.hypot(ref.x - pos.x, ref.y - pos.y);
+        drawReticleAt(target.x, target.y, refD <= range + TARGET_CAST_SLACK, 0x0ac8b9, a);
       }
       if (o.targetPos) { ring(o.targetPos.x, o.targetPos.y, 46, 0xffd23f, 0.9 * a); }
       if (sk.global) {
@@ -178,7 +182,7 @@ export function createAim({ THREE, scene }) {
         if (gr.mode === 'champ') {
           const tp = o.targetPos;
           if (tp) {
-            const inR = Math.hypot(tp.x - pos.x, tp.y - pos.y) <= range + 70;
+            const inR = Math.hypot(tp.x - pos.x, tp.y - pos.y) <= range + TARGET_CAST_SLACK;
             const tc = inR ? col : 0xff4a4a;
             rect(pos.x, pos.y, tp.x, tp.y, 26, tc, 0.18 * a, 0.8 * a);
             disc(tp.x, tp.y, hitR, tc, 0.16 * a);
@@ -207,7 +211,7 @@ export function createAim({ THREE, scene }) {
         const tp = o.targetPos;
         const cx = tp ? tp.x : (pos.x + ux * Math.min(d, range));
         const cy = tp ? tp.y : (pos.y + uy * Math.min(d, range));
-        const inR = Math.hypot(cx - pos.x, cy - pos.y) <= range + 70;
+        const inR = Math.hypot(cx - pos.x, cy - pos.y) <= range + TARGET_CAST_SLACK;
         const tc = inR ? col : 0xff4a4a;
         disc(cx, cy, arR, tc, 0.13 * a);
         ring(cx, cy, arR, tc, 0.92 * a);
@@ -234,7 +238,7 @@ export function createAim({ THREE, scene }) {
       } else if (sk.type === 'attach') {
         const tp = o.targetPos;
         if (tp) {
-          const inR = Math.hypot(tp.x - pos.x, tp.y - pos.y) <= range + 70;
+          const inR = Math.hypot(tp.x - pos.x, tp.y - pos.y) <= range + TARGET_CAST_SLACK;
           const tc = inR ? col : 0xff4a4a;
           rect(pos.x, pos.y, tp.x, tp.y, 16, tc, 0.14 * a, 0.7 * a);
           disc(tp.x, tp.y, 58, tc, 0.16 * a);
@@ -280,7 +284,7 @@ export function createAim({ THREE, scene }) {
         rect(pos.x, pos.y, land.x, land.y, 24, col, 0.15 * a, 0.6 * a); ring(land.x, land.y, 28, col, 0.9 * a); disc(land.x, land.y, 28, col, 0.25 * a);
       } else if (sk.type === 'target') {
         const tp = o.targetPos;
-        if (tp) { const inR = Math.hypot(tp.x - pos.x, tp.y - pos.y) <= range + 90, tc = inR ? col : 0xff4a4a; rect(pos.x, pos.y, tp.x, tp.y, 14, tc, 0.12 * a, 0.6 * a); ring(tp.x, tp.y, 44, tc, 0.85 * a); }
+        if (tp) { const inR = Math.hypot(tp.x - pos.x, tp.y - pos.y) <= range + TARGET_CAST_SLACK, tc = inR ? col : 0xff4a4a; rect(pos.x, pos.y, tp.x, tp.y, 14, tc, 0.12 * a, 0.6 * a); ring(tp.x, tp.y, 44, tc, 0.85 * a); }
       } else if (radius && range) {
         disc(target.x, target.y, radius, col, 0.15 * a); ring(target.x, target.y, radius, col, 0.8 * a);
       }

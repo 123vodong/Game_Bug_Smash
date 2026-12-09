@@ -73,10 +73,12 @@ export function createStatusFx({
     root.add(statusGroup);
   }
 
-  // Scratch vectors (zero per-frame heap allocations)
+  // Scratch vectors & 2D sim positions (zero per-frame heap allocations)
   const _vA = THREE ? new THREE.Vector3() : { x: 0, y: 0, z: 0, set(x, y, z) { this.x = x; this.y = y; this.z = z; return this; } };
   const _vB = THREE ? new THREE.Vector3() : { x: 0, y: 0, z: 0, set(x, y, z) { this.x = x; this.y = y; this.z = z; return this; } };
   const _vC = THREE ? new THREE.Vector3() : { x: 0, y: 0, z: 0, set(x, y, z) { this.x = x; this.y = y; this.z = z; return this; } };
+  const _posA = { x: 0, y: 0 };
+  const _posB = { x: 0, y: 0 };
 
   const seg = (x0, y0, x1, y1, color, w = 16, dur = 0.25, alpha = 0.85) => {
     const dx = x1 - x0;
@@ -101,10 +103,14 @@ export function createStatusFx({
     if (typeof kit.shake === 'function') kit.shake(amt);
   };
 
-  function resolvePos(id, fallbackX, fallbackY) {
-    const p = id != null ? pos(id) : null;
+  function resolvePos(id, fallbackX, fallbackY, out = _posA) {
+    const p = id != null ? pos(id, out) : null;
     if (p && fin2(p.x, p.y)) return p;
-    if (fin2(fallbackX, fallbackY)) return { x: fallbackX, y: fallbackY };
+    if (fin2(fallbackX, fallbackY)) {
+      out.x = fallbackX;
+      out.y = fallbackY;
+      return out;
+    }
     return null;
   }
 
@@ -962,12 +968,13 @@ export function createStatusFx({
       }
 
       case 'execute': {
-        const sp = m.sid != null ? pos(m.sid) : null;
+        const sp = m.sid != null ? pos(m.sid, _posB) : null;
         const yaw = sp ? Math.atan2(p.x - sp.x, p.y - sp.y) : rnd(6.283);
         if (useRichPool()) {
           const shards = tierCount(8, 5, 0);
           vfx.spawnEffect({
             dur: 0.32,
+            priority: 3,
             onInit(ctx) {
               const rib = ctx.mesh('ribbon', 'arcRibbon', {
                 outer: '#3a040c',
@@ -1836,7 +1843,7 @@ export function createStatusFx({
 
     // 1. Lex / crimson redline bleed stacks
     bleed(m) {
-      const p = pos(m.id);
+      const p = pos(m.id, _posA);
       if (!p || !(m.n > 0)) return;
       const stacks = Math.min(5, m.n);
       kit.drops(p.x, p.y, 44, 0xd92638, 2 + stacks);
@@ -1863,7 +1870,7 @@ export function createStatusFx({
 
     // 3. Closer escalating multi-step teal-gold dash chain
     dashChain(m) {
-      const p = pos(m.sid);
+      const p = pos(m.sid, _posA);
       if (!p) return;
       const step = Math.max(1, Math.min(4, m.step || 1));
       const r = 68 + 22 * step;
@@ -1889,7 +1896,7 @@ export function createStatusFx({
 
     // 4. Growth ascending KPI metric chevrons
     growth(m) {
-      const p = pos(m.sid);
+      const p = pos(m.sid, _posA);
       if (!p) return;
       kit.chev(p.x, p.y, -1.5708, 0x5fd35f, 3, 36, 40, 0.58);
       kit.ring(p.x, p.y, 66, 0x39ff9a, 0.40, 0, 0.78);
@@ -1898,7 +1905,7 @@ export function createStatusFx({
 
     // 5. Growth target lock acquisition ping
     track(m) {
-      const p = pos(m.id);
+      const p = pos(m.id, _posA);
       if (!p) return;
       kit.pin(p.x, p.y, 0xff8a1f, 58);
       kit.pings(p.x, p.y, 76, 0xffb74d, 2, 0.10);
@@ -1928,7 +1935,7 @@ export function createStatusFx({
         const ge = groundMap.get(m.id);
         if (ge) ge.denyFlash = 0.25;
       }
-      const p = pos(m.id) || (fin2(m.x, m.y) ? { x: m.x, y: m.y } : null);
+      const p = resolvePos(m.id, m.x, m.y, _posA);
       if (!p) return;
       kit.cross(p.x, p.y, 58, 0xc8d3e0, 0.42);
       kit.ring(p.x, p.y, 68, 0xff5a5a, 0.34, 0, 0.76);
@@ -1936,7 +1943,7 @@ export function createStatusFx({
 
     // 9. Ledger gold coin-hex vault break vs emerald audit-balanced restore
     budget(m) {
-      const p = pos(m.id) || (fin2(m.x, m.y) ? { x: m.x, y: m.y } : null);
+      const p = resolvePos(m.id, m.x, m.y, _posA);
       if (!p) return;
       if (m.ev === 'break') {
         kit.hex(p.x, p.y, 132, 0xf4e04d, 0.58, 0, 0.95);
@@ -2035,7 +2042,7 @@ export function createStatusFx({
 
     // 14. Viral ricochet activation halo
     ricochet(m) {
-      const p = pos(m.sid);
+      const p = pos(m.sid, _posA);
       if (!p) return;
       const col = Number.isFinite(m.color) ? m.color : 0xff4f8b;
       kit.pings(p.x, p.y, 98, col, 2, 0.09);
@@ -2097,7 +2104,7 @@ export function createStatusFx({
 
     // 17. EM R rhythmic duel pulse ripples
     arenaPulse(m) {
-      const p = pos(m.tid);
+      const p = pos(m.tid, _posA);
       if (!p) return;
       kit.pings(p.x, p.y, 72, 0x4a7bd0, 2, 0.10);
       kit.ring(p.x, p.y, 44, 0x9be7ff, 0.34, 0.04, 0.82);
@@ -2108,7 +2115,7 @@ export function createStatusFx({
     arenaEnd(m) {
       const cached = m.oid !== undefined ? arenas.get(m.oid) : null;
       if (m.oid !== undefined) arenas.delete(m.oid);
-      const p = pos(m.oid) || (cached ? { x: cached.x, y: cached.y } : null);
+      const p = resolvePos(m.oid, cached ? cached.x : NaN, cached ? cached.y : NaN, _posA);
       if (!p) return;
       const col = (cached && cached.col) || 0x4a7bd0;
       const r = (cached && cached.r) || 140;
@@ -2166,25 +2173,25 @@ export function createStatusFx({
         kit.flash(m.x1, m.y1, 64, 0xfff3a8, 0.28);
         kit.ring(m.x1, m.y1, 78, 0x4fc3f7, 0.40, 0, 0.88);
       } else if (m.stage === 'wind') {
-        const p = pos(m.id) || (fin2(m.x0, m.y0) ? { x: m.x0, y: m.y0 } : null);
+        const p = resolvePos(m.id, m.x0, m.y0, _posA);
         if (!p) return;
         const dur = Math.max(0.3, (m.ms || 700) / 1000);
         kit.ring(p.x, p.y, 78, 0xffd23f, dur, 0, 0.92);
         kit.pings(p.x, p.y, 58, 0x4fc3f7, 2, 0.12);
       } else if (m.stage === 'closed') {
-        const p = (fin2(m.x0, m.y0) ? { x: m.x0, y: m.y0 } : null) || pos(m.id);
+        const p = fin2(m.x0, m.y0) ? (_posA.x = m.x0, _posA.y = m.y0, _posA) : pos(m.id, _posA);
         if (!p) return;
         kit.ring(p.x, p.y, 88, 0x39e6a8, 0.38, 0, 0.90);
         kit.hex(p.x, p.y, 58, 0x55efc4, 0.34, 0.03, 0.82);
         shape(SH.PLUS, p.x, p.y, 46, 0xeafff6, { dur: 0.34, z: 0.45, alpha: 0.92, prio: 1 });
         kit.sparks(p.x, p.y, 0x55efc4, tierCount(6, 4, 2), 2.8);
       } else if (m.stage === 'cancel') {
-        const p = pos(m.id) || (fin2(m.x0, m.y0) ? { x: m.x0, y: m.y0 } : null);
+        const p = resolvePos(m.id, m.x0, m.y0, _posA);
         if (!p) return;
         kit.cross(p.x, p.y, 54, 0xff7675, 0.32);
         kit.ring(p.x, p.y, 64, 0x94a3b8, 0.28, 0, 0.72);
       } else {
-        const p = pos(m.id) || (fin2(m.x0, m.y0) ? { x: m.x0, y: m.y0 } : null);
+        const p = resolvePos(m.id, m.x0, m.y0, _posA);
         if (p) kit.ring(p.x, p.y, 52, 0xb2ebf2, 0.28, 0, 0.65);
       }
     },
@@ -2208,26 +2215,40 @@ export function createStatusFx({
 
     // 22. Aide graceful lavender orbit link pulse
     attach(m) {
-      const p = pos(m.id);
+      const p = pos(m.id, _posA);
       if (!p) return;
       const col = Number.isFinite(m.color) ? m.color : 0xb39ddb;
       kit.ring(p.x, p.y, 88, col, 0.62, 0, 0.90);
       kit.ring(p.x, p.y, 62, 0xe1bee7, 0.52, 0.08, 0.82);
       kit.spiral(p.x, p.y, 68, 0xe1bee7, 8, true, 0.56);
       pulseRim(m.id, col, 1.0, 0.35);
-      const sp = m.sid ? pos(m.sid) : null;
+      const sp = m.sid ? pos(m.sid, _posB) : null;
       if (sp) seg(sp.x, sp.y, p.x, p.y, 0xe1bee7, 10, 0.36, 0.72);
     },
 
     // 23. Aide graceful sparkle detach
     attachEnd(m) {
-      const p = pos(m.id);
+      const p = pos(m.id, _posA);
       if (!p) return;
       kit.sparks(p.x, p.y, 0xd1c4e9, 8, 3.0);
       kit.ring(p.x, p.y, 74, 0xb39ddb, 0.42, 0, 0.80);
       shape(SH.PLUS, p.x, p.y, 44, 0xf3e5f5, { rot: 0.785, dur: 0.36, z: 0.45, alpha: 0.85 });
     },
   };
+
+  function warmup(gl, cam, sc) {
+    if (disposed || !THREE || !statusGroup || !gl || typeof gl.compile !== 'function' || !cam) return;
+    const gSlot = borrowGrievousSprite();
+    const aSlot = borrowAirShadow();
+    const pSlot = borrowPolyWire();
+    if (gSlot) gSlot.sp.position.set(0, -1000, 0);
+    if (aSlot) aSlot.mesh.position.set(0, -1000, 0);
+    if (pSlot) pSlot.lines.position.set(0, -1000, 0);
+    try { gl.compile(statusGroup, cam, sc || root); } catch (_) { /* ignore */ }
+    if (gSlot) { gSlot.sp.position.set(0, 0, 0); releaseGrievousSprite(gSlot); }
+    if (aSlot) { aSlot.mesh.position.set(0, 0, 0); releaseAirShadow(aSlot); }
+    if (pSlot) { pSlot.lines.position.set(0, 0, 0); releasePolyWire(pSlot); }
+  }
 
   function setQuality(settings) {
     if (!settings || typeof settings !== 'object') return;
@@ -2294,6 +2315,7 @@ export function createStatusFx({
     onCc,
     onCcBreak,
     update: stepPersistentOverlays,
+    warmup,
     setQuality,
     setReducedMotion,
     clear: clearAllOverlays,

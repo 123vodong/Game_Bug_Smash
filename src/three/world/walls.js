@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { EPIC_SPOTS, FOUNTAIN, MAP_W, MAP_H } from '../../../shared/moba/map.js';
 import { S } from './ground.js';
+import { injectWorldFogOfWar } from './vision.js';
 
 const WALL_STYLE = {
   partition: { h: 0.90, storyH: 0.66, col: 0x354352, hi: 0x4c5d70, metal: 0x7c8e9e, led: 0x4ea6c9 },
@@ -520,7 +521,7 @@ function buildTechPolyWall(w, st, lite, bodyArrs, metalArrs, aoArrs, metalGeoLis
 }
 
 /** Build 5v5 Open Office tech-campus architectural walls (<= 4 draw calls total). */
-function make5v5Walls(world, aniso, lite) {
+function make5v5Walls(world, aniso, lite, visionUniforms = null) {
   const group = new THREE.Group();
   group.name = 'walls-5v5';
   const W = ((world && world.w) || MAP_W) * S;
@@ -671,8 +672,10 @@ function make5v5Walls(world, aniso, lite) {
   }
   const bodyStdMat = new THREE.MeshStandardMaterial(bodyStdOpts);
   const bodyLiteMat = new THREE.MeshLambertMaterial({ map: diffTex, vertexColors: true });
+  injectWorldFogOfWar(bodyStdMat, visionUniforms);
+  injectWorldFogOfWar(bodyLiteMat, visionUniforms);
   const bodyMesh = bake(bodyGeos, lite ? bodyLiteMat : bodyStdMat, !lite, !lite, 'wall-body');
-  if (bodyMesh) bodyMesh.userData._altMat = lite ? bodyStdMat : bodyLiteMat;
+  if (bodyMesh) bodyMesh.userData._altMaterials = [bodyStdMat, bodyLiteMat];
   else { bodyStdMat.dispose(); bodyLiteMat.dispose(); }
 
   // Draw Call 2 (desktop): Brushed metallic top coping strips, stanchions & bollards
@@ -687,8 +690,11 @@ function make5v5Walls(world, aniso, lite) {
       metalness: 0.72,
     });
     metalLiteMat = new THREE.MeshLambertMaterial({ map: diffTex, vertexColors: true });
+    injectWorldFogOfWar(metalStdMat, visionUniforms);
+    injectWorldFogOfWar(metalLiteMat, visionUniforms);
     metalMesh = bake(metalGeos, metalStdMat, true, true, 'wall-metal');
-    if (metalMesh) metalMesh.userData._altMat = metalLiteMat;
+    if (metalMesh) metalMesh.userData._altMaterials = [metalStdMat, metalLiteMat];
+    else { metalStdMat.dispose(); metalLiteMat.dispose(); }
   }
 
   // Draw Call 3: Grounded floor AO contact skirts
@@ -722,6 +728,7 @@ function make5v5Walls(world, aniso, lite) {
       vertexColors: true,
       toneMapped: true,
     });
+    injectWorldFogOfWar(ledMat, visionUniforms, { mode: 'emissive', dimMin: 0.24 });
     ledMesh = bake(ledGeos, ledMat, false, false, 'wall-trim-led');
   }
 
@@ -731,13 +738,11 @@ function make5v5Walls(world, aniso, lite) {
     const sh = !isLite && curHasShadow;
     if (bodyMesh) {
       bodyMesh.material = isLite ? bodyLiteMat : bodyStdMat;
-      bodyMesh.userData._altMat = isLite ? bodyStdMat : bodyLiteMat;
       bodyMesh.castShadow = sh;
       bodyMesh.receiveShadow = sh;
     }
     if (metalMesh) {
       metalMesh.material = isLite ? metalLiteMat : metalStdMat;
-      metalMesh.userData._altMat = isLite ? metalStdMat : metalLiteMat;
       metalMesh.castShadow = sh;
       metalMesh.receiveShadow = sh;
     }
@@ -756,8 +761,8 @@ function make5v5Walls(world, aniso, lite) {
   return { group, setDoor() {}, update() {}, setLite, setQuality };
 }
 
-export function makeWalls(world, aniso = 8, lite = false) {
-  if (!world || world.id === '5v5') return make5v5Walls(world, aniso, lite);
+export function makeWalls(world, aniso = 8, lite = false, visionUniforms = null) {
+  if (!world || world.id === '5v5') return make5v5Walls(world, aniso, lite, visionUniforms);
 
   const group = new THREE.Group();
   group.name = 'walls-story';
@@ -841,8 +846,10 @@ export function makeWalls(world, aniso = 8, lite = false) {
   }
   const solidStdMat = new THREE.MeshStandardMaterial(solidStdOpts);
   const solidLiteMat = new THREE.MeshLambertMaterial({ map: diffTex, vertexColors: true });
+  injectWorldFogOfWar(solidStdMat, visionUniforms);
+  injectWorldFogOfWar(solidLiteMat, visionUniforms);
   const solidMesh = mk(solid, lite ? solidLiteMat : solidStdMat, !lite, !lite, 'story-wall-body');
-  if (solidMesh) solidMesh.userData._altMat = lite ? solidStdMat : solidLiteMat;
+  if (solidMesh) solidMesh.userData._altMaterials = [solidStdMat, solidLiteMat];
   else { solidStdMat.dispose(); solidLiteMat.dispose(); }
 
   let metalMesh = null;
@@ -856,8 +863,11 @@ export function makeWalls(world, aniso = 8, lite = false) {
       metalness: 0.72,
     });
     metalLiteMat = new THREE.MeshLambertMaterial({ map: diffTex, vertexColors: true });
+    injectWorldFogOfWar(metalStdMat, visionUniforms);
+    injectWorldFogOfWar(metalLiteMat, visionUniforms);
     metalMesh = mk(metal, metalStdMat, true, true, 'story-wall-metal');
-    if (metalMesh) metalMesh.userData._altMat = metalLiteMat;
+    if (metalMesh) metalMesh.userData._altMaterials = [metalStdMat, metalLiteMat];
+    else { metalStdMat.dispose(); metalLiteMat.dispose(); }
   }
 
   let glassMesh = null;
@@ -878,11 +888,17 @@ export function makeWalls(world, aniso = 8, lite = false) {
       opacity: 0.34,
       depthWrite: false,
     });
+    injectWorldFogOfWar(glassStdMat, visionUniforms);
+    injectWorldFogOfWar(glassLiteMat, visionUniforms);
     glassMesh = mk(glass, lite ? glassLiteMat : glassStdMat, false, !lite, 'story-wall-glass');
-    if (glassMesh) glassMesh.userData._altMat = lite ? glassStdMat : glassLiteMat;
+    if (glassMesh) glassMesh.userData._altMaterials = [glassStdMat, glassLiteMat];
+    else { glassStdMat.dispose(); glassLiteMat.dispose(); }
   }
 
-  const trimMesh = mk(trim, new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: true }), false, false, 'story-wall-trim');
+  const trimMat = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: true });
+  injectWorldFogOfWar(trimMat, visionUniforms, { mode: 'emissive', dimMin: 0.24 });
+  const trimMesh = mk(trim, trimMat, false, false, 'story-wall-trim');
+  if (!trimMesh) trimMat.dispose();
 
   let aoMesh = null;
   const aoGeo = packBuffers(aoArrs.pos, aoArrs.norm, aoArrs.uv, null);
@@ -916,11 +932,15 @@ export function makeWalls(world, aniso = 8, lite = false) {
     const slabGeo = new THREE.BoxGeometry(1, 1, 1).translate(0.5, 0.5, 0);
     slabStdMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.38, metalness: 0.52 });
     slabLiteMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    injectWorldFogOfWar(slabStdMat, visionUniforms);
+    injectWorldFogOfWar(slabLiteMat, visionUniforms);
     slabs = new THREE.InstancedMesh(slabGeo, lite ? slabLiteMat : slabStdMat, dl.length);
-    slabs.userData._altMat = lite ? slabStdMat : slabLiteMat;
+    slabs.userData._altMaterials = [slabStdMat, slabLiteMat];
+    const lampMat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: true });
+    injectWorldFogOfWar(lampMat, visionUniforms, { mode: 'emissive', dimMin: 0.28 });
     lamps = new THREE.InstancedMesh(
       new THREE.BoxGeometry(0.22, 0.10, 0.22),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: true }),
+      lampMat,
       dl.length,
     );
     slabs.name = 'story-door-slabs';
@@ -969,19 +989,16 @@ export function makeWalls(world, aniso = 8, lite = false) {
     const sh = !isLite && curHasShadow;
     if (solidMesh) {
       solidMesh.material = isLite ? solidLiteMat : solidStdMat;
-      solidMesh.userData._altMat = isLite ? solidStdMat : solidLiteMat;
       solidMesh.castShadow = sh;
       solidMesh.receiveShadow = sh;
     }
     if (metalMesh) {
       metalMesh.material = isLite ? metalLiteMat : metalStdMat;
-      metalMesh.userData._altMat = isLite ? metalStdMat : metalLiteMat;
       metalMesh.castShadow = sh;
       metalMesh.receiveShadow = sh;
     }
     if (glassMesh) {
       glassMesh.material = isLite ? glassLiteMat : glassStdMat;
-      glassMesh.userData._altMat = isLite ? glassStdMat : glassLiteMat;
       glassMesh.castShadow = false;
       glassMesh.receiveShadow = sh;
     }
@@ -989,7 +1006,6 @@ export function makeWalls(world, aniso = 8, lite = false) {
     if (aoMesh) aoMesh.visible = !isLite;
     if (slabs) {
       slabs.material = isLite ? slabLiteMat : slabStdMat;
-      slabs.userData._altMat = isLite ? slabStdMat : slabLiteMat;
       slabs.castShadow = sh;
       slabs.receiveShadow = sh;
     }

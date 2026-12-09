@@ -6,7 +6,7 @@ import { createTelegraphs } from './telegraph.js';
 import { createObjects } from './objects.js'; // persistent kit objects + signature cast impact
 import { createSprites } from './sprites.js'; // per-skill 2D-parity flipbook sprites (gated off for upgraded skills)
 import { createKit, resolveSkill, resolveSpell, preloadSkills } from './skills/index.js'; // per-skill themed VFX
-import { CHAMPIONS, parseKitTags } from '../../../shared/moba/champions.js'; // read-only: skill.pierce / champ colour / stance tags
+import { CHAMPIONS, parseKitTags, resolveSkill as resolveChampSkill, skillDamageType } from '../../../shared/moba/champions.js'; // read-only: skill.pierce / champ colour / stance tags / damage type
 import { EMOTE_KINDS, EMOTE_META } from '../../../shared/moba/rules.js';
 import { getSkillIdentity } from './identity.js';
 import { createTurretBurst } from './turret-burst.js';
@@ -149,6 +149,61 @@ const PING_META = {
   missing: { color: 0xf5b841, hex: '#f5b841', shape: SH.RAYS },
   omw:     { color: 0x22d3ee, hex: '#22d3ee', shape: SH.CHEVRON },
   assist:  { color: 0x4ade80, hex: '#4ade80', shape: SH.PLUS },
+  vision:  { color: 0xc084fc, hex: '#c084fc', shape: SH.RING },
+  push:    { color: 0xfb923c, hex: '#fb923c', shape: SH.CHEVRON },
+};
+const CHAMP_AUDIO_FAMILY = {
+  zero: 'blade', closer: 'blade', recruiter: 'blade',
+  stack: 'heavy', roadmap: 'heavy', em: 'heavy',
+  guard: 'shield', lex: 'shield', ledger: 'shield',
+  dev: 'laptop',
+  sprint: 'jab', courier: 'jab', growth: 'jab', cabler: 'jab',
+  oncall: 'sonar', mod: 'sonar',
+  cleaner: 'water', barista: 'water',
+  tester: 'sniper', clip: 'sniper',
+  embedded: 'electric', router: 'electric', cloudy: 'electric',
+  pixel: 'cyber', appdev: 'cyber', cache: 'cyber', lint: 'cyber', model: 'cyber',
+  wire: 'cyber', indie: 'cyber', viral: 'cyber', arch: 'cyber',
+  ops: 'support', hr: 'support', ticket: 'support', aide: 'support',
+};
+const DMG_TYPE_COLOR = {
+  physical: '#ff9234',
+  magic: '#b388ff',
+  true: '#ffffff',
+};
+const CC_POPUP_META = {
+  stun: { label: 'STUNNED', color: '#ffe066' },
+  root: { label: 'ROOTED', color: '#ffd452' },
+  silence: { label: 'SILENCED', color: '#c084fc' },
+  silenced: { label: 'SILENCED', color: '#c084fc' },
+  fear: { label: 'FEARED', color: '#c084fc' },
+  charm: { label: 'CHARMED', color: '#ff85c0' },
+  taunt: { label: 'TAUNTED', color: '#ff5e5e' },
+  airborne: { label: 'AIRBORNE', color: '#7dd3fc' },
+  knockup: { label: 'AIRBORNE', color: '#7dd3fc' },
+  poly: { label: 'POLYMORPHED', color: '#35e0c0' },
+  ground: { label: 'GROUNDED', color: '#cbd5e1' },
+  blind: { label: 'BLINDED', color: '#94a3b8' },
+  disarm: { label: 'DISARMED', color: '#ff9234' },
+  suppress: { label: 'SUPPRESSED', color: '#ff4d6a' },
+  cleanse: { label: 'CLEANSED', color: '#52e07a' },
+  block: { label: 'BLOCKED', color: '#7dd3fc' },
+};
+const LEVEL_BEAM_GOLD = {
+  dark: '#4d3000', mid: '#ffd23f', core: '#fffbe6',
+  scrollSpeed: 3.4, contactWidth: 0.45, hdrBoost: 1.55, additive: true,
+};
+const KILL_PILLAR_GOLD = {
+  dark: '#523200', mid: '#ffbe2e', core: '#fff7d6',
+  scrollSpeed: 4.2, contactWidth: 0.50, hdrBoost: 1.75, additive: true,
+};
+const KILL_PILLAR_SHUTDOWN = {
+  dark: '#4a0612', mid: '#ff2e4c', core: '#ffe8b8',
+  scrollSpeed: 4.6, contactWidth: 0.50, hdrBoost: 1.85, additive: true,
+};
+const EPIC_PILLAR_DEADLINE = {
+  dark: '#3d040c', mid: '#ff2e4c', core: '#ffae52',
+  scrollSpeed: 3.6, contactWidth: 0.55, hdrBoost: 1.7, additive: true,
 };
 
 export function createFx({
@@ -210,17 +265,29 @@ export function createFx({
     if (st.scores && st.scores.forEach) st.scores.forEach(collect);
     return missing ? preloadSkills(missing) : null;
   }
+  const sampleTerrainY = (wx, wz) => {
+    const h = terrainHeight(wx, wz, source && source.world ? source.world : null);
+    return Number.isFinite(h) ? h : 0;
+  };
   const atlas = createVfxTextureAtlas(isLite || !!(Q && Q.pr <= 1.25));
   const vfxPool = createVfxPoolRegistry(root, atlas, depthShared || null, { mobile: isLite, lite: isLite, lodMode: Q.lodMode, maxActiveVfx: Q.maxActiveVfx, camera: cameraRef });
-  const turretBurst = createTurretBurst(root);
-  const presentation = mode === 'team' ? createSkillPresentation(root, source, { isUpgraded: isSkillUpgraded }) : null;
+  const turretBurst = createTurretBurst(root, { groundY: sampleTerrainY });
+  // Lazy-initialized only when an un-upgraded legacy skill event actually arrives (skips dead per-frame loop on upgraded 5v5)
+  let presentation = null;
+  function ensurePresentation() {
+    if (!presentation && mode === 'team' && !disposed) {
+      presentation = createSkillPresentation(root, source, { isUpgraded: isSkillUpgraded });
+    }
+    return presentation;
+  }
   const themedTurrets = new Set();
   const parts = createParticles(THREE, vfxTarget, Math.min(Q.particles || 600, mode === 'story' ? 1500 : 2500), { depthShared: depthShared || null, rng });
-  const sh = createShapes(THREE, vfxTarget, { cap: Math.max(72, (Q.flips || 18) * 4) + 90 });
-  const tg = createTelegraphs(THREE, vfxTarget, { cap: Q.teles || 10, S });
+  const sh = createShapes(THREE, vfxTarget, { cap: Math.max(72, (Q.flips || 18) * 4) + 90, world: (source && source.world) || null });
+  const tg = createTelegraphs(THREE, vfxTarget, { cap: Q.teles || 10, S, world: (source && source.world) || null });
+  let syncedWorldRef = (source && source.world) || null;
   const bolts = [], objs = [], nums = [], numFree = [], numTex = new Map(), ccs = [], zones = [];
   let maxBolts = isLite ? 24 : (Q.lodMode === 'med' ? 40 : 60);
-  let maxNums = isLite ? 10 : (Q.lodMode === 'med' ? 16 : 24);
+  let maxNums = isLite ? 14 : (Q.lodMode === 'med' ? 24 : 36);
   let particleScale = isLite ? 0.35 : (Q.lodMode === 'med' ? 0.65 : 1.0);
   const scaleCount = (n, min = 1) => (n <= min ? n : Math.max(min, Math.round(n * particleScale)));
   // Compensates for VfxPool's internal particleScale multiplier so tiered burst counts hit exact targets.
@@ -323,7 +390,7 @@ export function createFx({
   const _camPosW = new THREE.Vector3();
   const _camDirW = new THREE.Vector3();
   const _camFocus = { x: 3000, y: 3000, valid: false };
-  const _fxScope = { local: false, ult: false, dist: 0, near: true, x: 3000, y: 3000 };
+  const _fxScope = { local: false, ult: false, dist: 0, near: true, x: 3000, y: 3000, relation: undefined };
   let _lastImpactPostMs = -1e9;
   let _lastBloomPulseMs = -1e9;
 
@@ -388,18 +455,22 @@ export function createFx({
     if (m.tid != null) { const e = ent(m.tid); if (e) checkPt(e.x, e.y); }
     if (m.to != null) { const e = ent(m.to); if (e) checkPt(e.x, e.y); }
     if (!Number.isFinite(bestD)) bestD = 0;
+    const relSid = m.sid != null ? m.sid : (m.casterId != null ? m.casterId : null);
     _fxScope.local = isLocal;
     _fxScope.ult = isUlt;
     _fxScope.dist = bestD;
     _fxScope.near = isLocal || bestD <= VFX_CULL_DIST;
     _fxScope.x = bestX;
     _fxScope.y = bestY;
+    _fxScope.relation = (relSid != null || m.team != null)
+      ? relationOf(relSid, m.team)
+      : (isLocal ? 'self' : undefined);
     return _fxScope;
   }
 
-  function withFxScope(local, ult, x, y, fn) {
+  function withFxScope(local, ult, x, y, fn, relation) {
     const prevLocal = _fxScope.local, prevUlt = _fxScope.ult, prevDist = _fxScope.dist;
-    const prevNear = _fxScope.near, prevX = _fxScope.x, prevY = _fxScope.y;
+    const prevNear = _fxScope.near, prevX = _fxScope.x, prevY = _fxScope.y, prevRelation = _fxScope.relation;
     const d = distToCamSim(x, y);
     _fxScope.local = !!local;
     _fxScope.ult = !!ult;
@@ -407,6 +478,11 @@ export function createFx({
     _fxScope.near = !!local || d <= VFX_CULL_DIST;
     _fxScope.x = x;
     _fxScope.y = y;
+    if (relation !== undefined) {
+      _fxScope.relation = relation;
+    } else if (local) {
+      _fxScope.relation = 'self';
+    }
     try {
       return fn();
     } finally {
@@ -416,6 +492,7 @@ export function createFx({
       _fxScope.near = prevNear;
       _fxScope.x = prevX;
       _fxScope.y = prevY;
+      _fxScope.relation = prevRelation;
     }
   }
 
@@ -512,7 +589,60 @@ export function createFx({
     const st = source.state(); if (!st || id == null) return null;
     return (st.champions && st.champions.get(id)) || (st.units && st.units.get(id)) || (st.structures && st.structures.get(id)) || null;
   }
-  const pos = (id) => { const e = ent(id); return e && fin(e.x, e.y) ? { x: e.x, y: e.y } : null; };
+  const _posScratchA = { x: 0, y: 0 };
+  const _posScratchB = { x: 0, y: 0 };
+  const _spatialOut = { gain: 1, pan: 0, distNorm: 0, isLocal: false };
+  const pos = (id, out) => {
+    const e = ent(id);
+    if (!e || !fin(e.x, e.y)) return null;
+    if (out) { out.x = e.x; out.y = e.y; return out; }
+    return { x: e.x, y: e.y };
+  };
+  function relationOf(sid, team) {
+    if (sid != null && source && sid === source.localId) return 'self';
+    const e = sid != null ? ent(sid) : null;
+    const t = team || (e && e.team);
+    if (!t) return 'enemy';
+    const st = source && typeof source.state === 'function' ? source.state() : null;
+    return t === getMyTeam(st) ? 'ally' : 'enemy';
+  }
+  function spatialAt(simX, simY, isLocal = false) {
+    if (!fin(simX, simY)) return null;
+    const cApi = getCamApi();
+    const tgt = cApi && cApi.target;
+    let cx = simX;
+    let cz = simY;
+    let hasFocus = false;
+    if (tgt && fin(tgt.x, tgt.z)) {
+      cx = tgt.x / S;
+      cz = tgt.z / S;
+      hasFocus = true;
+    } else {
+      const cf = updateCamFocus();
+      if (cf && cf.valid) {
+        cx = cf.x;
+        cz = cf.y;
+        hasFocus = true;
+      }
+    }
+    const d = isLocal ? 0 : (hasFocus ? Math.hypot(simX - cx, simY - cz) : 0);
+    if (!isLocal && d > 2400) return null;
+    const distNorm = isLocal ? 0 : Math.min(1, d / 2400);
+    _spatialOut.gain = isLocal ? 1.0 : Math.max(0.06, 1.0 - distNorm * 0.92);
+    _spatialOut.distNorm = distNorm;
+    _spatialOut.pan = isLocal ? 0 : Math.max(-0.85, Math.min(0.85, (simX - cx) / 1400));
+    _spatialOut.isLocal = !!isLocal;
+    return _spatialOut;
+  }
+  function playRangedImpactSfx(attackerId, champId, simX, simY, targetId) {
+    if (!champId || typeof AudioManager.rangedImpact !== 'function') return;
+    const localId = source ? source.localId : null;
+    const isLocal = localId != null && (attackerId === localId || targetId === localId);
+    const sp = spatialAt(simX, simY, isLocal);
+    if (!sp) return;
+    const family = CHAMP_AUDIO_FAMILY[champId] || 'cyber';
+    try { AudioManager.rangedImpact(family, sp); } catch (_) { /* ignore */ }
+  }
   const flairOf = (sid) => { const c = ent(sid); return (c && c.champ && FLAIR[c.champ]) || FL0; };
   const visualOf = (m, fallback) => {
     const c = m && m.sid ? ent(m.sid) : null;
@@ -533,6 +663,8 @@ export function createFx({
     camera: cameraRef,
     getCamera: () => cameraRef,
     getFxScope: () => _fxScope,
+    getRelation: relationOf,
+    getWorld: () => (source && source.world) || null,
     withFxScope,
   });
   const critSuppressUntil = new Map();
@@ -577,8 +709,25 @@ export function createFx({
     onScorch: (x, y, rW, cHex, styleId, dedupKey) => battlefield.spawnScorch(x, y, rW, cHex, styleId, dedupKey),
     quality: Q,
   });
-  const spr = createSprites({ THREE, scene: vfxTarget, S, lite: isLite, ent, pos, source });
-  const objects = createObjects({ THREE, scene: vfxTarget, source, sh, SH, tg, S, ent, CHAMPIONS, addShake, isNearCam: isNearCamSim, flair: (sid) => flairOf(sid).c2, depthShared: depthShared || null, atlas, rng, isLite });
+  let _warmupObjState = null;
+  const EMPTY_MAP = new Map();
+  const EMPTY_WARMUP_STATE = { champions: EMPTY_MAP, units: EMPTY_MAP };
+  const objectsSource = {
+    get localId() { return source ? source.localId : null; },
+    get world() { return source ? source.world : null; },
+    state() { return _warmupObjState || (source && typeof source.state === 'function' ? source.state() : null); },
+  };
+  const objectsEnt = (id) => {
+    if (_warmupObjState && id != null) {
+      const hit = (_warmupObjState.champions && _warmupObjState.champions.get(id))
+        || (_warmupObjState.units && _warmupObjState.units.get(id));
+      if (hit) return hit;
+    }
+    return ent(id);
+  };
+  const spr = createSprites({ THREE, scene: vfxTarget, S, lite: isLite, ent, pos, source, isUpgraded: isSkillUpgraded });
+  const objects = createObjects({ THREE, scene: vfxTarget, source: objectsSource, sh, SH, tg, S, ent: objectsEnt, CHAMPIONS, addShake, isNearCam: isNearCamSim, flair: (sid) => flairOf(sid).c2, depthShared: depthShared || null, atlas, rng, isLite, terrainHeight });
+  const objRoot = (vfxTarget && typeof vfxTarget.getObjectByName === 'function' ? vfxTarget.getObjectByName('fx-objects') : null) || vfxTarget;
   const styleOf = (m) => { if (!m || !m.sid || !m.slot) return null; const c = ent(m.sid); return (c && c.champ && resolveSkill(c.champ, m.slot)) || null; };
   const castStyle = (st, m) => { if (!st || !st.cast) return false; try { return st.cast(kit, m) === true; } catch (_) { return false; } };
   const landStyle = (st, m, x, y) => { if (st && st.land) { try { st.land(kit, m, x, y); } catch (_) { /* style bug must never break fx */ } } };
@@ -589,12 +738,12 @@ export function createFx({
   const _atkHit = new THREE.Vector3();
   const MAX_ATK_HITS = 32;
   const atkHits = new Array(MAX_ATK_HITS);
-  for (let i = 0; i < MAX_ATK_HITS; i++) atkHits[i] = { active: false, left: 0, handler: null, a: null, tx: 0, ty: 0, tz: 0 };
-  function scheduleAtkHit(handler, a, toVec, dur) {
+  for (let i = 0; i < MAX_ATK_HITS; i++) atkHits[i] = { active: false, left: 0, handler: null, a: null, champId: '', tx: 0, ty: 0, tz: 0 };
+  function scheduleAtkHit(handler, a, champId, toVec, dur) {
     for (let i = 0; i < MAX_ATK_HITS; i++) {
       const s = atkHits[i];
       if (!s.active) {
-        s.active = true; s.left = dur; s.handler = handler; s.a = a;
+        s.active = true; s.left = dur; s.handler = handler; s.a = a; s.champId = champId || '';
         s.tx = toVec.x; s.ty = toVec.y; s.tz = toVec.z;
         return;
       }
@@ -607,13 +756,37 @@ export function createFx({
       s.left -= dt;
       if (s.left <= 0) {
         s.active = false;
-        const h = s.handler, a = s.a;
-        s.handler = null; s.a = null;
+        const h = s.handler, a = s.a, champId = s.champId;
+        s.handler = null; s.a = null; s.champId = '';
+        if (a && a.t != null && ent(a.t)) kit.socketPos(a.t, 'chest', _atkHit);
+        else _atkHit.set(s.tx, s.ty, s.tz);
         if (h && typeof h.hit === 'function') {
-          if (a && a.t != null && ent(a.t)) kit.socketPos(a.t, 'chest', _atkHit);
-          else _atkHit.set(s.tx, s.ty, s.tz);
-          try { h.hit(kit, a, _atkHit); } catch (_) { /* atk hit bug must never break fx */ }
+          const attId = a ? a.f : null;
+          const attEnt = attId != null ? ent(attId) : null;
+          const isLocalHit = !!(source && source.localId != null && (attId === source.localId || (a && a.t === source.localId)));
+          const hitX = _atkHit.x / S;
+          const hitY = _atkHit.z / S;
+          const prevLocal = _fxScope.local, prevUlt = _fxScope.ult, prevDist = _fxScope.dist;
+          const prevNear = _fxScope.near, prevX = _fxScope.x, prevY = _fxScope.y, prevRel = _fxScope.relation;
+          const hd = distToCamSim(hitX, hitY);
+          _fxScope.local = isLocalHit;
+          _fxScope.ult = false;
+          _fxScope.dist = hd;
+          _fxScope.near = isLocalHit || hd <= VFX_CULL_DIST;
+          _fxScope.x = hitX;
+          _fxScope.y = hitY;
+          _fxScope.relation = relationOf(attId, attEnt ? attEnt.team : null);
+          try { h.hit(kit, a, _atkHit); } catch (_) { /* atk hit bug must never break fx */ } finally {
+            _fxScope.local = prevLocal;
+            _fxScope.ult = prevUlt;
+            _fxScope.dist = prevDist;
+            _fxScope.near = prevNear;
+            _fxScope.x = prevX;
+            _fxScope.y = prevY;
+            _fxScope.relation = prevRel;
+          }
         }
+        if (champId) playRangedImpactSfx(a ? a.f : null, champId, _atkHit.x / S, _atkHit.z / S, a ? a.t : null);
       }
     }
   }
@@ -625,37 +798,93 @@ export function createFx({
   }
 
   // bolts: persistent shape (streak + champion head shape) + particle glow head + trail. No draw calls of their own.
-  function bolt({ x, y, dx, dy, speed, range, color, size = 0.3, z = 0.75, tx, onEnd, pierce = false, sid = '', fl = FL0, small = false, sprM = null, headType = null, headCol = null, headSz = 1.2, tailLen = null, tailW = 0.8, spin = 6, trail = null }) {
+  function bolt({ x, y, dx, dy, speed, range, color, size = 0.3, z = 0.75, zEnd = null, tx, onEnd, pierce = false, sid = '', fl = FL0, small = false, sprM = null, headType = null, headCol = null, headSz = 1.2, tailLen = null, tailW = 0.8, spin = 6, trail = null }) {
     if (bolts.length >= maxBolts) { onEnd && onEnd(x + dx * range, y + dy * range); return; }
     const rot = Math.atan2(dy, dx), tMul = tailLen || (small ? 2.2 : 3.4);
-    const tail = sh.add({ type: SH.STREAK, x: x * S, y: y * S, z: 0.5, rot, sx: size * tMul, sz: size * tailW, color, alpha: 0.95, dur: 0, prio: 0 });
+    const hasArcZ = Number.isFinite(zEnd);
+    const initTailZ = hasArcZ ? z : 0.5;
+    const initHeadZ = hasArcZ ? z : 0.55;
+    const tail = sh.add({ type: SH.STREAK, x: x * S, y: y * S, z: initTailZ, rot, sx: size * tMul, sz: size * tailW, color, alpha: 0.95, dur: 0, prio: 0, absY: hasArcZ });
     const hType = headType !== null ? headType : (small ? null : fl.head);
-    const head = hType === null ? null : sh.add({ type: hType, x: x * S, y: y * S, z: 0.55, rot, sx: size * headSz, sz: size * headSz, color: headCol !== null ? headCol : fl.c2, alpha: 0.88, dur: 0, prio: 0 });
-    const ob = { t: 0, x, y, dx, dy, speed, T: range / speed, color, size, z, tx, onEnd, pierce, sid, tail, head, fl, small, spr: null, tMul, spin, trail: trail !== null ? trail : !small };
+    const head = hType === null ? null : sh.add({ type: hType, x: x * S, y: y * S, z: initHeadZ, rot, sx: size * headSz, sz: size * headSz, color: headCol !== null ? headCol : fl.c2, alpha: 0.88, dur: 0, prio: 0, absY: hasArcZ });
+    const ob = { t: 0, x, y, dx, dy, speed, T: range / speed, dist0: Math.max(1, range), color, size, z, zEnd: hasArcZ ? zEnd : null, curZ: z, tx, onEnd, pierce, sid, tail, head, fl, small, spr: null, tMul, spin, trail: trail !== null ? trail : !small };
     if (sprM) ob.spr = spr.head(sprM, color, sprM.width, () => ob);
     bolts.push(ob);
   }
   function stepBolts(dt) {
     for (let i = bolts.length - 1; i >= 0; i--) {
       const o = bolts[i]; o.t += dt; let alive = true;
+      let prog = 0;
       if (o.tx !== undefined) {
-        const e = pos(o.tx), px = e ? e.x : o.x, py = e ? e.y : o.y, vx = px - o.x, vy = py - o.y, d = Math.hypot(vx, vy) || 1, st = o.speed * dt;
-        if (d <= st + 20 || o.t > 3) { o.onEnd && o.onEnd(px, py); alive = false; } else { o.dx = vx / d; o.dy = vy / d; o.x += o.dx * st; o.y += o.dy * st; }
-      } else { o.x += o.dx * o.speed * dt; o.y += o.dy * o.speed * dt; if (o.t >= o.T) { o.onEnd && o.onEnd(o.x, o.y); alive = false; } }
+        const e = pos(o.tx, _posScratchA), px = e ? e.x : o.x, py = e ? e.y : o.y, vx = px - o.x, vy = py - o.y, d = Math.hypot(vx, vy) || 1, st = o.speed * dt;
+        if (d <= st + 20 || o.t > 3) { o.onEnd && o.onEnd(px, py); alive = false; } else { o.dx = vx / d; o.dy = vy / d; o.x += o.dx * st; o.y += o.dy * st; prog = Math.max(0, Math.min(1, 1 - d / o.dist0)); }
+      } else { o.x += o.dx * o.speed * dt; o.y += o.dy * o.speed * dt; prog = Math.max(0, Math.min(1, o.t / Math.max(0.05, o.T))); if (o.t >= o.T) { o.onEnd && o.onEnd(o.x, o.y); alive = false; } }
       if (alive) {
         const wx = o.x * S, wz = o.y * S, rot = Math.atan2(o.dy, o.dx), back = o.size * (o.tMul * 0.72);
-        sh.set(o.tail, wx - o.dx * back, wz - o.dy * back, 0.5, rot);
-        if (o.head) sh.set(o.head, wx, wz, 0.55, rot + o.t * o.spin);
-        parts.puff(wx, o.z, wz, 0, 0, 0, 0.07, o.size * (o.small ? 2.2 : 3.2), o.color, 1, 0, 0); // glow head (billboard point)
-        if (!o.small) parts.puff(wx, o.z, wz, 0, 0, 0, 0.07, o.size * 1.1, 0xffffff, 1, 0, 0); // hot core
-        if (o.trail && (!isLite || !o.small)) parts.puff(wx - o.dx * 0.12 + rnd(-0.06, 0.06), o.z + rnd(-0.06, 0.1), wz - o.dy * 0.12 + rnd(-0.06, 0.06), rnd(-0.2, 0.2), o.fl.g * -0.05, rnd(-0.2, 0.2), rnd(0.24, 0.44), o.size * rnd(0.85, 1.4) * o.fl.sz, mix(o.color, o.fl.c2), 0.9, o.fl.g * 0.4, 1.5);
+        const curZ = o.zEnd !== null ? (o.z + (o.zEnd - o.z) * prog) : o.z;
+        o.curZ = curZ;
+        const tailZ = o.zEnd !== null ? curZ : 0.5;
+        const headZ = o.zEnd !== null ? curZ + 0.04 : 0.55;
+        sh.set(o.tail, wx - o.dx * back, wz - o.dy * back, tailZ, rot);
+        if (o.head) sh.set(o.head, wx, wz, headZ, rot + o.t * o.spin);
+        parts.puff(wx, curZ, wz, 0, 0, 0, 0.07, o.size * (o.small ? 2.2 : 3.2), o.color, 1, 0, 0); // glow head (billboard point)
+        if (!o.small) parts.puff(wx, curZ, wz, 0, 0, 0, 0.07, o.size * 1.1, 0xffffff, 1, 0, 0); // hot core
+        if (o.trail && (!isLite || !o.small)) parts.puff(wx - o.dx * 0.12 + rnd(-0.06, 0.06), curZ + rnd(-0.06, 0.1), wz - o.dy * 0.12 + rnd(-0.06, 0.06), rnd(-0.2, 0.2), o.fl.g * -0.05, rnd(-0.2, 0.2), rnd(0.24, 0.44), o.size * rnd(0.85, 1.4) * o.fl.sz, mix(o.color, o.fl.c2), 0.9, o.fl.g * 0.4, 1.5);
       } else { if (o.spr) o.spr.kill = true; sh.kill(o.tail); sh.kill(o.head); bolts[i] = bolts[bolts.length - 1]; bolts.pop(); }
     }
   }
 
-  // floating numbers & world labels (sprite pool, active-safe LRU cached text textures)
-  const MAX_NUM_TEX = 120;
+  // floating numbers & world labels (priority-tiered sprite pool, anti-overlap stagger, active-safe LRU cached text textures)
+  const MAX_NUM_TEX = 180;
   const _activeNumTex = new Set();
+  const numStaggerMap = new Map(); // target/spatial key -> { count, ts }
+  const ccPopupLast = new Map();   // id:label -> tsMs
+  const lastDmgMeta = new Map();   // targetId -> { ts, byChamp, byLocal, dmgType }
+  const dmgMetaFree = [];
+  function recordDmgMeta(targetId, byChamp, byLocal, dmgType) {
+    if (targetId == null) return;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    let rec = lastDmgMeta.get(targetId);
+    if (!rec) {
+      if (lastDmgMeta.size >= 96) {
+        const firstKey = lastDmgMeta.keys().next().value;
+        const old = lastDmgMeta.get(firstKey);
+        lastDmgMeta.delete(firstKey);
+        if (old && dmgMetaFree.length < 64) dmgMetaFree.push(old);
+      }
+      rec = dmgMetaFree.pop() || { ts: 0, byChamp: false, byLocal: false, dmgType: 'physical' };
+      lastDmgMeta.set(targetId, rec);
+    }
+    // Do not let a non-champion tick overwrite a very recent champion/local hit attribution
+    if (!byChamp && rec.byChamp && (nowMs - rec.ts) < 280) return;
+    rec.ts = nowMs;
+    rec.byChamp = !!byChamp;
+    rec.byLocal = !!byLocal;
+    rec.dmgType = dmgType || 'physical';
+  }
+  function inferSkillDmgType(m) {
+    if (!m) return 'physical';
+    if (m.dmgType === 'true' || m.dmgType === 'magic' || m.dmgType === 'physical') return m.dmgType;
+    if (m.k === 'spell') {
+      if (m.spell === 'smite' || m.spell === 'ignite') return 'true';
+      return 'magic';
+    }
+    if (m.k === 'itemProc' || m.k === 'augProc') {
+      if (m.proc === 'execute') return 'true';
+      if (m.proc === 'crit' || m.proc === 'cleave' || m.proc === 'lifesteal') return 'physical';
+      return 'magic';
+    }
+    if (m.sid != null && m.slot) {
+      const c = ent(m.sid);
+      const def = c && c.champ ? CHAMPIONS[c.champ] : null;
+      if (def) {
+        const stance = c.buffs ? (parseKitTags(c.buffs).stance || '') : '';
+        const sk = resolveChampSkill(def, m.slot, stance);
+        if (sk) return skillDamageType(sk);
+      }
+    }
+    return 'magic';
+  }
   function evictOldNumTex() {
     if (numTex.size < MAX_NUM_TEX) return;
     _activeNumTex.clear();
@@ -673,7 +902,7 @@ export function createFx({
   }
   function numberTex(txt, color, style = null) {
     const isCrit = style === 'crit';
-    const key = isCrit ? ('crit:' + txt) : (txt + color);
+    const key = isCrit ? ('crit:' + txt) : (txt + '|' + color);
     let t = numTex.get(key);
     if (t) {
       // Refresh LRU recency in Map iteration order
@@ -690,8 +919,8 @@ export function createFx({
       g.strokeText(txt, w / 2, h / 2 + 2);
       const grad = g.createLinearGradient(0, 12, 0, h - 10);
       grad.addColorStop(0.0, '#fff8cc');
-      grad.addColorStop(0.45, '#ff9800');
-      grad.addColorStop(1.0, '#ff2e1a');
+      grad.addColorStop(0.45, '#ffe066');
+      grad.addColorStop(1.0, '#ff6a1a');
       g.fillStyle = grad;
       g.fillText(txt, w / 2, h / 2 + 2);
       t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
@@ -709,20 +938,91 @@ export function createFx({
     return t;
   }
   function floatNumber(x, y, z, txt, color, opts = null) {
-    if (nums.length >= maxNums) return;
     const isCrit = !!(opts && opts.style === 'crit');
+    const isStatus = !!(opts && opts.style === 'status');
+    const prio = (opts && Number.isFinite(opts.prio)) ? opts.prio : (isCrit || isStatus ? 3 : 2);
+    if (nums.length >= maxNums) {
+      // Priority-aware eviction: replace the oldest lower-priority active number (or oldest same-prio for tier 3)
+      let evictIdx = -1;
+      let worstPrio = prio;
+      let oldestT = -1;
+      for (let i = 0; i < nums.length; i++) {
+        const n = nums[i];
+        const canEvict = n.prio < worstPrio || (n.prio === worstPrio && (n.prio < prio || prio >= 3) && n.t > oldestT);
+        if (canEvict) {
+          worstPrio = n.prio;
+          oldestT = n.t;
+          evictIdx = i;
+        }
+      }
+      if (evictIdx < 0) return;
+      const old = nums[evictIdx];
+      old.sp.material.map = null;
+      root.remove(old.sp);
+      numFree.push(old.sp);
+      nums[evictIdx] = nums[nums.length - 1];
+      nums.pop();
+    }
+    // Per-target / spatial-bucket anti-overlap vertical & horizontal arc stagger
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const sKey = (opts && opts.targetId != null)
+      ? ('t:' + opts.targetId)
+      : ('p:' + Math.round(x * 1.4) + ',' + Math.round(y * 1.4));
+    let stRec = numStaggerMap.get(sKey);
+    if (!stRec) {
+      if (numStaggerMap.size >= 64) numStaggerMap.clear();
+      stRec = { count: 0, ts: 0 };
+      numStaggerMap.set(sKey, stRec);
+    }
+    const slotIdx = (nowMs - stRec.ts) < 550 ? ((stRec.count + 1) % 6) : 0;
+    stRec.count = slotIdx;
+    stRec.ts = nowMs;
+    const yStagger = slotIdx * 0.35;
+    const fanStep = slotIdx === 0 ? 0 : ((slotIdx & 1 ? 1 : -1) * Math.ceil(slotIdx * 0.5));
+    const xStagger = fanStep * 0.16;
+    const vx = fanStep !== 0 ? (fanStep * 0.28 + rnd(-0.08, 0.08)) : rnd(-0.22, 0.22);
+
     const sp = numFree.pop() || (() => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: false, toneMapped: false })); s.renderOrder = 60; return s; })();
-    const bw = isCrit ? 1.45 : (txt.length > 5 ? 1.85 : 0.9);
-    const bh = isCrit ? 0.72 : 0.45;
-    sp.renderOrder = isCrit ? 64 : 60;
-    sp.material.map = numberTex(txt, color, isCrit ? 'crit' : null); sp.material.needsUpdate = true; sp.material.opacity = 1; sp.scale.set(bw, bh, 1); sp.position.set(x, z, y); root.add(sp);
-    nums.push({ sp, t: 0, dur: isCrit ? 1.15 : 1.0, vx: rnd(-0.3, 0.3), bw, bh, crit: isCrit });
+    const bw = isCrit ? 1.45 : (isStatus ? 1.72 : (txt.length > 5 ? 1.85 : 0.92));
+    const bh = isCrit ? 0.72 : (isStatus ? 0.44 : 0.45);
+    sp.renderOrder = isCrit ? 64 : (prio >= 3 ? 62 : 60);
+    sp.material.map = numberTex(txt, color, isCrit ? 'crit' : null);
+    sp.material.needsUpdate = true;
+    sp.material.opacity = 1;
+    sp.visible = true;
+    sp.scale.set(bw, bh, 1);
+    sp.position.set(x + xStagger, z + yStagger, y);
+    root.add(sp);
+    nums.push({ sp, t: 0, dur: isCrit ? 1.15 : (isStatus ? 0.95 : 1.0), vx, bw, bh, crit: isCrit, prio });
+  }
+  function emitCcPopup(id, ccKey, simX, simY) {
+    const meta = CC_POPUP_META[ccKey];
+    if (!meta || !fin(simX, simY)) return;
+    const e = id != null ? ent(id) : null;
+    if (e && !e.champ && id !== source.localId) return;
+    if (id !== source.localId && !isNearCamSim(simX, simY)) return;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const k = (id != null ? id : 'x') + ':' + meta.label;
+    const prev = ccPopupLast.get(k);
+    if (prev !== undefined && (nowMs - prev) < 450) return;
+    if (ccPopupLast.size >= 48) ccPopupLast.clear();
+    ccPopupLast.set(k, nowMs);
+    const wx = simX * S, wz = simY * S;
+    const gy = sampleTerrainY(wx, wz);
+    floatNumber(wx, wz, gy + 2.15, meta.label, meta.color, { style: 'status', prio: 3, targetId: id });
   }
   function stepNums(dt) {
     for (let i = nums.length - 1; i >= 0; i--) {
       const n = nums[i]; n.t += dt;
       const dur = n.dur || 1;
-      if (n.t >= dur) { root.remove(n.sp); numFree.push(n.sp); nums[i] = nums[nums.length - 1]; nums.pop(); continue; }
+      if (n.t >= dur) {
+        n.sp.material.map = null;
+        root.remove(n.sp);
+        numFree.push(n.sp);
+        nums[i] = nums[nums.length - 1];
+        nums.pop();
+        continue;
+      }
       const u = n.t / dur;
       n.sp.position.y += dt * (n.crit ? 1.35 : 1.1) * (1 - u);
       n.sp.position.x += n.vx * dt;
@@ -760,10 +1060,15 @@ export function createFx({
       parts.puff((x0 + (x1 - x0) * t) * S + rnd(-jitter, jitter), h + Math.sin(t * 3.14) * 0.2, (y0 + (y1 - y0) * t) * S + rnd(-jitter, jitter), 0, rnd(-0.1, 0.4), 0, 0.28 + t * 0.2, 0.16, pcol, 1, 0, 3);
     }
   }
-  function ringAt(x, y, color, size = 1.6, dur = 0.45, alpha = 1, follow = null, type = SH.RING) { sh.add({ type, x: x * S, y: y * S, sx: size, dur, color, alpha, follow }); }
+  function ringAt(x, y, color, size = 1.6, dur = 0.45, alpha = 1, follow = null, type = SH.RING) {
+    sh.add({ type, x: x * S, y: y * S, z: 0.08, sx: size, dur, color, alpha, follow });
+  }
   function teleport(x, y, color) {
-    sh.add({ type: SH.FLASH, x: x * S, y: y * S, z: 0.6, sx: 1.1, dur: 0.35, color: 0xffffff }); sh.add({ type: SH.RING, x: x * S, y: y * S, sx: 1.2, dur: 0.4, color }); sh.add({ type: SH.RAYS, x: x * S, y: y * S, z: 0.6, sx: 1.2, dur: 0.4, color });
-    parts.burst(x * S, 0.3, y * S, color, 14, 2.4, 0.12, 0.5);
+    const wx = x * S, wz = y * S, gy = sampleTerrainY(wx, wz);
+    sh.add({ type: SH.FLASH, x: wx, y: wz, z: 0.6, sx: 1.1, dur: 0.35, color: 0xffffff });
+    sh.add({ type: SH.RING, x: wx, y: wz, z: 0.08, sx: 1.2, dur: 0.4, color });
+    sh.add({ type: SH.RAYS, x: wx, y: wz, z: 0.6, sx: 1.2, dur: 0.4, color });
+    parts.burst(wx, gy + 0.3, wz, color, 14, 2.4, 0.12, 0.5);
   }
   function dashTrail(x0, y0, x1, y1, color, fl = FL0) {
     const a = Math.atan2(y1 - y0, x1 - x0), L = Math.hypot(x1 - x0, y1 - y0) * S, mx = ((x0 + x1) / 2) * S, my = ((y0 + y1) / 2) * S;
@@ -786,18 +1091,48 @@ export function createFx({
     light(wx, 1.2, wz, col, 12, 0.3); addShake(R > 1.4 ? 0.12 : 0.05);
   }
 
-  function stampUltScorch(m, sx, sy, col) {
-    if (!m || m.slot !== 'r' || !fin(sx, sy)) return;
-    const rawR = Number.isFinite(m.r) ? m.r : (Number.isFinite(m.width) ? m.width : 150);
-    const rW = Math.max(1.2, Math.min(2.9, rawR * S * 0.95));
-    const dedup = m.sid != null ? ('ult:' + m.sid) : null;
+  function stampImpactScorch(m, sx, sy, col) {
+    if (!m || !fin(sx, sy)) return;
+    const isUlt = m.slot === 'r';
+    const isHeavyBasic = (m.slot === 'q' || m.slot === 'w' || m.slot === 'e') && (
+      (m.k === 'circle' && ((Number.isFinite(m.r) && m.r >= 115) || (m.delay || 0) >= 180))
+      || (m.k === 'area' && ((Number.isFinite(m.width) && m.width >= 135) || (Number.isFinite(m.w) && m.w >= 135) || (Number.isFinite(m.len) && m.len >= 340)))
+      || (m.k === 'dash' && Number.isFinite(m.r) && m.r >= 110)
+    );
+    if (!isUlt && !isHeavyBasic) return;
+    const rawR = Number.isFinite(m.r) ? m.r : (Number.isFinite(m.width) ? m.width : (Number.isFinite(m.w) ? m.w : 150));
+    const rW = isUlt
+      ? Math.max(1.2, Math.min(2.9, rawR * S * 0.95))
+      : Math.max(0.95, Math.min(2.05, rawR * S * 0.80));
+    const dedup = m.sid != null ? ((isUlt ? 'ult:' : ('slam:' + m.slot + ':')) + m.sid) : null;
     battlefield.spawnScorch(sx, sy, rW, col, 0, dedup);
   }
 
   // 'fx' kinds
   function onFx(m) {
     if (disposed || !m || typeof m !== 'object') return;
-    if (m.k === 'ccBreak') statusFx.onCcBreak(m);
+    // Record combat damage-type & champion attribution for color-coded floating combat numbers
+    if (m.k === 'hit' || m.k === 'tgt' || m.k === 'zap' || m.k === 'releaseSoul' || m.k === 'soulProc' || m.k === 'itemProc' || m.k === 'augProc' || m.k === 'spell') {
+      const tid = m.tid != null ? m.tid : (m.id != null ? m.id : (m.to != null ? m.to : null));
+      if (tid != null) {
+        const srcEnt = m.sid != null ? ent(m.sid) : null;
+        const byChamp = !!(srcEnt && srcEnt.champ) || m.k === 'spell' || m.k === 'itemProc' || m.k === 'augProc' || m.k === 'releaseSoul' || m.k === 'soulProc';
+        const byLocal = m.sid != null && m.sid === source.localId;
+        recordDmgMeta(tid, byChamp, byLocal, inferSkillDmgType(m));
+      }
+    }
+    if (m.k === 'ccBreak') {
+      statusFx.onCcBreak(m);
+      const bp = m.id != null ? pos(m.id, _posScratchA) : null;
+      const bx = fin(m.x) ? m.x : (bp ? bp.x : NaN);
+      const by = fin(m.y) ? m.y : (bp ? bp.y : NaN);
+      emitCcPopup(m.id, 'cleanse', bx, by);
+    } else if (m.k === 'ccBlock') {
+      const bp = m.id != null ? pos(m.id, _posScratchA) : null;
+      const bx = fin(m.x) ? m.x : (bp ? bp.x : NaN);
+      const by = fin(m.y) ? m.y : (bp ? bp.y : NaN);
+      emitCcPopup(m.id, 'block', bx, by);
+    }
     const scope = resolveMsgScope(m);
     // Off-screen camera culling: never burn VFX pool slots or trigger flashes from other lanes.
     // Persistent world objects (walls/portals/pins/shadows/tethers/zones) still sync state quietly
@@ -816,11 +1151,11 @@ export function createFx({
     const st = m.k === 'spell' ? null : styleOf(m);
     const sp = m.k === 'spell' ? resolveSpell(m.spell) : null;
     const isUpgraded = !!(st && st.upgraded) || !!(sp && sp.upgraded);
-    if (!isUpgraded) presentation?.event(m);
+    if (!isUpgraded && m.sid && m.slot) ensurePresentation()?.event(m);
     if (statusFx.handle(m)) return;
     if (m.k === 'circle' && m.turretCommand === 'r' && turretBurst.add(m)) {
       if (m.oid) themedTurrets.add(m.oid);
-      presentation?.record('embedded', 'r');
+      if (presentation) presentation.record('embedded', 'r');
       return;
     }
     if (m.k === 'objEnd' && themedTurrets.delete(m.oid)) {
@@ -838,10 +1173,10 @@ export function createFx({
     else if (st && m.k !== 'cc') {
       if (objHandled) { if (STYLE_PASSTHROUGH.has(m.k)) castStyle(st, m); return; }
       if (castStyle(st, m)) {
-        if (m.slot === 'r' && (m.k === 'circle' || m.k === 'area' || m.k === 'tgt' || m.k === 'dash')) {
+        if (m.k === 'circle' || m.k === 'area' || m.k === 'tgt' || m.k === 'dash') {
           const sx = fin(m.x1) ? m.x1 : m.x;
           const sy = fin(m.y1) ? m.y1 : m.y;
-          stampUltScorch(m, sx, sy, col);
+          stampImpactScorch(m, sx, sy, col);
         }
         return;
       }
@@ -851,24 +1186,27 @@ export function createFx({
       case 'proj': {
         if (!fin(m.x, m.y, m.dx, m.dy)) return;
         const c = ent(m.sid), sk = c && CHAMPIONS[c.champ] && CHAMPIONS[c.champ].skills && CHAMPIONS[c.champ].skills[m.slot];
-        bolt({ x: m.x, y: m.y, dx: m.dx, dy: m.dy, speed: m.speed || 1200, range: m.range || 800, color: col, size: Math.max(0.28, Math.min(0.6, (m.width || 60) * S * 0.55)), pierce: !!(sk && sk.pierce), sid: m.sid, fl, sprM: (!isUpgraded && m.slot) ? m : null, headType: fl.head, headCol: fl.c2, tailLen: fl.identity && fl.identity.tailLength, tailW: (fl.identity && fl.identity.tailWidth) || 0.8, spin: fl.identity ? fl.identity.spin : 6, onEnd: (x, y) => { if (!isUpgraded) { impact(x, y, col, 0.9, false, fl); if (m.slot) spr.hit(x, y, col, false); } landStyle(st, m, x, y); stampUltScorch(m, x, y, col); } });
+        bolt({ x: m.x, y: m.y, dx: m.dx, dy: m.dy, speed: m.speed || 1200, range: m.range || 800, color: col, size: Math.max(0.28, Math.min(0.6, (m.width || 60) * S * 0.55)), pierce: !!(sk && sk.pierce), sid: m.sid, fl, sprM: (!isUpgraded && m.slot) ? m : null, headType: fl.head, headCol: fl.c2, tailLen: fl.identity && fl.identity.tailLength, tailW: (fl.identity && fl.identity.tailWidth) || 0.8, spin: fl.identity ? fl.identity.spin : 6, onEnd: (x, y) => { if (!isUpgraded) { impact(x, y, col, 0.9, false, fl); if (m.slot) spr.hit(x, y, col, false); } landStyle(st, m, x, y); stampImpactScorch(m, x, y, col); } });
         if (m.slot && m.range) kit.line(m.x, m.y, m.dx, m.dy, m.range, m.width || 60, col); // true range/width flash
         if (!isUpgraded) { ringAt(m.x, m.y, col, 0.7, 0.25); light(m.x * S, 1, m.y * S, col, 5, 0.2); } break;
       }
       case 'circle': {
         if (!fin(m.x, m.y)) return; const R = (m.r || 100) * S, delay = (m.delay || 0) / 1000;
-        if (delay > 0.04) tg.tele({ x: m.x, y: m.y, mode: 0, a: R, ext: R * 1.1, color: col, delay, onEnd: () => { if (!isUpgraded) circleBurst(m.x, m.y, R, col, fl); landStyle(st, m, m.x, m.y); stampUltScorch(m, m.x, m.y, col); } }); else { if (!isUpgraded) circleBurst(m.x, m.y, R, col, fl); landStyle(st, m, m.x, m.y); stampUltScorch(m, m.x, m.y, col); } break;
+        const rel = relationOf(m.sid, m.team);
+        if (delay > 0.04) tg.tele({ x: m.x, y: m.y, mode: 0, a: R, ext: R * 1.1, color: col, delay, relation: rel, teamRelation: rel, onEnd: () => { if (!isUpgraded) circleBurst(m.x, m.y, R, col, fl); landStyle(st, m, m.x, m.y); stampImpactScorch(m, m.x, m.y, col); } }); else { if (!isUpgraded) circleBurst(m.x, m.y, R, col, fl); landStyle(st, m, m.x, m.y); stampImpactScorch(m, m.x, m.y, col); } break;
       }
       case 'zone': {
         if (!fin(m.x, m.y)) return; const R = (m.r || 100) * S, life = (m.ms || 3000) / 1000;
-        const t = tg.tele({ x: m.x, y: m.y, mode: 1, a: R, ext: R * 1.1, color: col, life, tid: m.tid }); if (!t) return;
+        const rel = relationOf(m.sid, m.team);
+        const t = tg.tele({ x: m.x, y: m.y, mode: 1, a: R, ext: R * 1.1, color: col, life, tid: m.tid, relation: rel, teamRelation: rel }); if (!t) return;
         zones.push({ x: m.x, y: m.y, R, col, fl, tick: (m.tickMs || 800) / 1000, acc: 0, left: life, tid: m.tid }); break;
       }
       case 'trapEnd': tg.end(m.tid); for (let i = zones.length - 1; i >= 0; i--) if (zones[i].tid === m.tid) { zones[i] = zones[zones.length - 1]; zones.pop(); } break;
       case 'area': {
         const len = (m.len || 600) * S, ang = Number.isFinite(m.a) ? m.a : 0, wd = ((m.w || m.width || m.thick || 140) * S) / 2, half = Math.min(Math.PI, Number.isFinite(m.ang) ? m.ang * 0.5 : (m.half ?? m.arc ?? 0.55));
         const cone = m.shape === 'cone' || m.shape === 'arc';
-        tg.tele({ x: m.x, y: m.y, mode: cone ? 3 : 2, a: len, b: cone ? half : wd, ext: len * 1.05, rot: -ang, color: col, delay: Math.max(0.15, (m.delay || 0) / 1000), onEnd: () => {
+        const rel = relationOf(m.sid, m.team);
+        tg.tele({ x: m.x, y: m.y, mode: cone ? 3 : 2, a: len, b: cone ? half : wd, ext: len * 1.05, rot: -ang, color: col, delay: Math.max(0.15, (m.delay || 0) / 1000), relation: rel, teamRelation: rel, onEnd: () => {
           const midX = m.x + Math.cos(ang) * len / S * 0.5;
           const midY = m.y + Math.sin(ang) * len / S * 0.5;
           if (!isUpgraded) {
@@ -881,10 +1219,10 @@ export function createFx({
             light(ox + cx * len * 0.5, 1, oz + cz * len * 0.5, col, 10, 0.25); addShake(0.08);
           }
           landStyle(st, m, midX, midY);
-          stampUltScorch(m, midX, midY, col);
+          stampImpactScorch(m, midX, midY, col);
         } }); break;
       }
-      case 'dash': if (fin(m.x0, m.y0, m.x1, m.y1)) { dashTrail(m.x0, m.y0, m.x1, m.y1, col, fl); ringAt(m.x1, m.y1, col, 1.4, 0.4); sh.add({ type: fl.head || SH.RAYS, x: m.x1 * S, y: m.y1 * S, z: 0.5, sx: 1.1, dur: 0.3, color: fl.c2 }); addShake(0.03); stampUltScorch(m, m.x1, m.y1, col); } break;
+      case 'dash': if (fin(m.x0, m.y0, m.x1, m.y1)) { dashTrail(m.x0, m.y0, m.x1, m.y1, col, fl); ringAt(m.x1, m.y1, col, 1.4, 0.4); sh.add({ type: fl.head || SH.RAYS, x: m.x1 * S, y: m.y1 * S, z: 0.5, sx: 1.1, dur: 0.3, color: fl.c2 }); addShake(0.03); stampImpactScorch(m, m.x1, m.y1, col); } break;
       case 'blink': case 'tp': {
         if (fin(m.x0, m.y0)) teleport(m.x0, m.y0, col); if (fin(m.x1, m.y1)) teleport(m.x1, m.y1, col); break;
       }
@@ -900,7 +1238,7 @@ export function createFx({
         else { ringAt(m.x0, m.y0, c, 1.8, 0.5); sh.add({ type: SH.HEX, x: m.x0 * S, y: m.y0 * S, sx: 1.3, dur: 0.6, color: c }); parts.burst(m.x0 * S, 0.3, m.y0 * S, c, 14, 2, 0.1, 0.5); } break;
       }
       case 'hit': {
-        const p = pos(m.id); if (!p) return;
+        const p = pos(m.id, _posScratchA); if (!p) return;
         const hitEnt = m.id ? ent(m.id) : null;
         if (!isUpgraded) {
           if (hitEnt && hitEnt.champ) { impact(p.x, p.y, col, 0.8, false, fl); spr.hit(p.x, p.y, col, false); } else quietHit(p.x, p.y, col, 0.6);
@@ -914,26 +1252,28 @@ export function createFx({
         }
         for (let i = 0; i < bolts.length; i++) { const o = bolts[i]; if (!o.pierce && o.sid && o.tx === undefined && Math.hypot(o.x - p.x, o.y - p.y) < 90 && o.color === col) { o.onEnd = null; o.T = 0; break; } } break;
       }
-      case 'tgt': if (fin(m.x0, m.y0, m.x1, m.y1)) { if (!isUpgraded) { beam(m.x0, m.y0, m.x1, m.y1, col, 0.9, 20, 0.06, fl); impact(m.x1, m.y1, col, 1.1, true, fl); } landStyle(st, m, m.x1, m.y1); stampUltScorch(m, m.x1, m.y1, col); } break;
+      case 'tgt': if (fin(m.x0, m.y0, m.x1, m.y1)) { if (!isUpgraded) { beam(m.x0, m.y0, m.x1, m.y1, col, 0.9, 20, 0.06, fl); impact(m.x1, m.y1, col, 1.1, true, fl); } landStyle(st, m, m.x1, m.y1); stampImpactScorch(m, m.x1, m.y1, col); } break;
       case 'zap': if (fin(m.x0, m.y0, m.x1, m.y1)) { beam(m.x0, m.y0, m.x1, m.y1, col, 1.0, 16, 0.12, fl); impact(m.x1, m.y1, col, 0.6, false, fl); } break;
       case 'buff': case 'heal': {
-        const id = m.sid || m.id, p = pos(id) || (fin(m.x, m.y) ? { x: m.x, y: m.y } : null); if (!p) return;
-        const heal = m.k === 'heal', c = heal ? 0x7ed957 : col, fo = id ? () => pos(id) : null;
+        const id = m.sid || m.id, p = pos(id, _posScratchA) || (fin(m.x, m.y) ? (_posScratchA.x = m.x, _posScratchA.y = m.y, _posScratchA) : null); if (!p) return;
+        const heal = m.k === 'heal', c = heal ? 0x7ed957 : col, fo = id ? () => pos(id, _posScratchB) : null;
         sh.add({ type: heal ? SH.PLUS : (fl.head || SH.HEX), x: p.x * S, y: p.y * S, z: 0.1, sx: heal ? 1.0 : 1.2, dur: 0.7, color: c, follow: fo });
         sh.add({ type: SH.RING, x: p.x * S, y: p.y * S, sx: 1.3, dur: 0.55, color: heal ? c : (fl.c2 || c), follow: fo });
         for (let i = 0, n = scaleCount(12, 4); i < n; i++) { const a = rnd(6.283), r = rnd(0.2, 0.55); parts.puff(p.x * S + Math.cos(a) * r, 0.1, p.y * S + Math.sin(a) * r, 0, rnd(0.8, 1.8), 0, rnd(0.6, 1), 0.12, heal ? c : mix(c, fl.c2), 1, 0, 0.3); } break;
       }
       case 'cc': {
+        const ty = m.type || 'stun';
+        const vp0 = pos(m.id, _posScratchA);
+        if (vp0) emitCcPopup(m.id, ty, vp0.x, vp0.y);
         if (statusFx.onCc(m)) break;
-        const ms = Math.min(1.8, (m.ms || 800) / 1000), ty = m.type || 'stun', ccCol = CC_COL[ty] ?? 0xffe14a; let o = null; for (const k of ccs) if (k.id === m.id) { o = k; break; }
+        const ms = Math.min(1.8, (m.ms || 800) / 1000), ccCol = CC_COL[ty] ?? 0xffe14a; let o = null; for (const k of ccs) if (k.id === m.id) { o = k; break; }
         if (o) { o.left = Math.max(o.left, ms); o.col = ccCol; o.type = ty; } else if (ccs.length < 12) ccs.push({ id: m.id, left: ms, ph: rnd(6), col: ccCol, type: ty });
-        const vp = pos(m.id);
-        if (vp) {
-          if (ty === 'charm' || ty === 'taunt') { ringAt(vp.x, vp.y, ccCol, 1.5, 0.5); const sp = m.sid ? pos(m.sid) : null; if (sp) beam(vp.x, vp.y, sp.x, sp.y, ccCol, 0.9, 12, 0.05); }
-          else if (ty === 'fear') { ringAt(vp.x, vp.y, ccCol, 1.6, 0.55); sh.add({ type: SH.BLOT, x: vp.x * S, y: vp.y * S, z: 0.12, sx: 1.3, dur: 0.55, color: 0x2b1a4a, alpha: 0.8 }); }
-          else if (ty === 'blind') { ringAt(vp.x, vp.y, ccCol, 1.4, 0.5, 0.9); parts.burst(vp.x * S, 1.1, vp.y * S, ccCol, 10, 1.4, 0.16, 0.55); }
-          else if (ty === 'disarm') ringAt(vp.x, vp.y, ccCol, 1.4, 0.45);
-          else ringAt(vp.x, vp.y, ccCol, 1.3, 0.4, 0.8);
+        if (vp0) {
+          if (ty === 'charm' || ty === 'taunt') { ringAt(vp0.x, vp0.y, ccCol, 1.5, 0.5); const sp = m.sid ? pos(m.sid, _posScratchB) : null; if (sp) beam(vp0.x, vp0.y, sp.x, sp.y, ccCol, 0.9, 12, 0.05); }
+          else if (ty === 'fear') { ringAt(vp0.x, vp0.y, ccCol, 1.6, 0.55); sh.add({ type: SH.BLOT, x: vp0.x * S, y: vp0.y * S, z: 0.12, sx: 1.3, dur: 0.55, color: 0x2b1a4a, alpha: 0.8 }); }
+          else if (ty === 'blind') { ringAt(vp0.x, vp0.y, ccCol, 1.4, 0.5, 0.9); parts.burst(vp0.x * S, 1.1, vp0.y * S, ccCol, 10, 1.4, 0.16, 0.55); }
+          else if (ty === 'disarm') ringAt(vp0.x, vp0.y, ccCol, 1.4, 0.45);
+          else ringAt(vp0.x, vp0.y, ccCol, 1.3, 0.4, 0.8);
         }
         break;
       }
@@ -1035,13 +1375,13 @@ export function createFx({
         break;
       }
       case 'miss': {
-        const p = pos(m.id || m.tid) || (fin(m.x, m.y) ? { x: m.x, y: m.y } : null); if (!p) return;
+        const p = pos(m.id || m.tid, _posScratchA) || (fin(m.x, m.y) ? (_posScratchA.x = m.x, _posScratchA.y = m.y, _posScratchA) : null); if (!p) return;
         sh.add({ type: SH.RING, x: p.x * S, y: p.y * S, z: 1.1, sx: 0.75, dur: 0.28, color: 0xadb5bd, alpha: 0.7 });
-        floatNumber(p.x * S, p.y * S, 1.85, 'MISS', '#ced4da');
+        floatNumber(p.x * S, p.y * S, 1.85, 'MISS', '#ced4da', { style: 'status', prio: 2, targetId: m.id || m.tid });
         break;
       }
       case 'plateBreak': {
-        const tp = fin(m.x, m.y) ? { x: m.x, y: m.y } : pos(m.id);
+        const tp = fin(m.x, m.y) ? (_posScratchA.x = m.x, _posScratchA.y = m.y, _posScratchA) : pos(m.id, _posScratchA);
         if (!tp) return;
         flashStructurePlate(m.id || tp, 0.50);
         const wx = tp.x * S, wz = tp.y * S;
@@ -1051,6 +1391,7 @@ export function createFx({
         const plateShards = rawBurstCount(14, 9, 5);
         vfxPool.spawnEffect({
           dur: 0.72,
+          priority: 2,
           onInit(ctx) {
             ctx.burstInstanced('shard', {
               origin: { x: wx, y: 2.0, z: wz },
@@ -1074,14 +1415,13 @@ export function createFx({
         });
         parts.burst(wx, 1.9, wz, 0xffd23f, scaleCount(12, 4), 3.4, 0.13, 0.50);
         light(wx, 2.2, wz, 0xffd23f, 14, 0.32);
-        AudioManager.plateBreak?.();
         break;
       }
       case 'releaseSoul':
       case 'soulProc': {
-        const tp = fin(m.x, m.y) ? { x: m.x, y: m.y } : pos(m.id || m.tid || m.sid);
+        const tp = fin(m.x, m.y) ? (_posScratchA.x = m.x, _posScratchA.y = m.y, _posScratchA) : pos(m.id || m.tid || m.sid, _posScratchA);
         if (!tp) return;
-        const sp = m.sid ? pos(m.sid) : null;
+        const sp = m.sid ? pos(m.sid, _posScratchB) : null;
         const wx = tp.x * S, wz = tp.y * S;
         const cMain = 0xffd700;
         const cPrism = m.dmgType === 'magic' ? 0x5ef2e6 : 0xff3ef2;
@@ -1097,6 +1437,7 @@ export function createFx({
         if (soulGlints > 0) {
           vfxPool.spawnEffect({
             dur: 0.62,
+            priority: 2,
             onInit(ctx) {
               ctx.burstInstanced('glint', {
                 origin: { x: wx, y: 0.85, z: wz },
@@ -1124,7 +1465,6 @@ export function createFx({
           parts.puff(wx, 0.55, wz, Math.cos(a) * spd, rnd(1.8, 3.6), Math.sin(a) * spd, rnd(0.32, 0.52), 0.13, mix(cMain, cPrism), 0.95, -1.5, 0.9);
         }
         light(wx, 1.3, wz, cMain, 12, 0.28);
-        AudioManager.releaseSoul?.();
         break;
       }
       case 'siegeRam':
@@ -1145,6 +1485,7 @@ export function createFx({
         const ramDebris = rawBurstCount(18, 11, 5);
         vfxPool.spawnEffect({
           dur: 0.90,
+          priority: 2,
           onInit(ctx) {
             ctx.burstInstanced('debris', {
               origin: { x: wx, y: 1.25, z: wz },
@@ -1173,8 +1514,6 @@ export function createFx({
         light(wx, 1.9, wz, 0xff9800, 18, 0.42);
         battlefield.spawnScorch(ix, iy, 2.45, 0xff9800, 1);
         addLocalTrauma(0.22, ix, iy, 1600);
-        if (typeof AudioManager.siegeRam === 'function') AudioManager.siegeRam();
-        else AudioManager.heraldSlam?.();
         break;
       }
       case 'heraldCharge': {
@@ -1184,7 +1523,8 @@ export function createFx({
         const ang = Math.atan2(dy, dx);
         const cCol = m.team === 'blue' ? 0x39c2ff : (m.team === 'red' ? 0xff5e5e : 0xff9800);
         const delay = Math.max(0.25, (m.durMs || 700) / 1000);
-        tg.tele({ x: m.x, y: m.y, mode: 2, a: len * S, b: 0.58, ext: len * S * 1.05, rot: -ang, color: cCol, delay });
+        const rel = relationOf(m.sid, m.team);
+        tg.tele({ x: m.x, y: m.y, mode: 2, a: len * S, b: 0.58, ext: len * S * 1.05, rot: -ang, color: cCol, delay, relation: rel, teamRelation: rel });
         sh.add({ type: SH.CHEVRON, x: m.x * S, y: m.y * S, z: 0.28, rot: ang, sx: 1.1, sz: 1.1, dur: delay, color: 0xffb833, alpha: 0.92, prio: 1 });
         break;
       }
@@ -1341,9 +1681,10 @@ export function createFx({
         const col = entry.isAlly ? 0x0ac8b9 : 0xff5e5e;
         const wx = ch.x * S;
         const wz = ch.y * S;
+        const gy = sampleTerrainY(wx, wz);
         entry.rot += dt * (reducedMotion ? 0.65 : (1.6 + 4.5 * p));
 
-        // Layer 1: Rotating cyber-terminal base ring + counter-rotating hex (0 extra draw calls).
+        // Layer 1: Rotating cyber-terminal base ring + counter-rotating hex (0 extra draw calls; shapes.js grounds z).
         const ringR = 1.35 - 0.50 * p;
         const hexR = 1.05 - 0.40 * p;
         if (!entry.ringH || !entry.ringH.live) {
@@ -1385,7 +1726,7 @@ export function createFx({
           const peakRamp = p > 0.88 ? ((p - 0.88) / 0.12) * 0.45 : 0;
           const hdr = Math.min(1.95, 1.0 + 0.65 * p + peakRamp);
           const scroll = 2.4 + 6.1 * p;
-          bh.setPos(wx, 0.05, wz);
+          bh.setPos(wx, gy + 0.05, wz);
           bh.setRot(-Math.PI * 0.5, entry.rot * 0.35, 0);
           bh.setScale(beamRad, beamRad, beamH);
           bh.setOpacity(0.50 + 0.40 * p);
@@ -1407,7 +1748,7 @@ export function createFx({
           const tanSpd = 0.35 + 0.65 * p;
           parts.puff(
             wx + Math.cos(a) * r,
-            0.12 + rnd(0.22),
+            gy + 0.12 + rnd(0.22),
             wz + Math.sin(a) * r,
             -Math.sin(a) * tanSpd,
             2.2 + 2.0 * p,
@@ -1474,9 +1815,113 @@ export function createFx({
     }
   }
 
-  // -- Champion Death (`SEGFAULT` stack-frame dissolve) --
+  // -- Champion Death (`SEGFAULT` stack-frame dissolve) + Kill-Tier Escalation (First Blood / Multi-Kill / Shutdown) --
+  const recentChampDeaths = [];
+  const pendingKillAnnounces = [];
+  const KILL_TIER_CUES = new Set(['first_blood', 'double', 'triple', 'quadra', 'penta', 'shutdown', 'ace']);
+
+  function spawnKillTierEscalation(ann, simX, simY) {
+    if (disposed || !ann || !fin(simX, simY)) return;
+    const isLocalKiller = ann.killerId != null && ann.killerId === source.localId;
+    if (!isLocalKiller && !isNearCamSim(simX, simY, 2400)) return;
+    const cue = ann.cue || '';
+    const isShutdown = cue === 'shutdown';
+    const tierLevel = cue === 'penta' || cue === 'ace' ? 4
+      : (cue === 'quadra' ? 3 : (cue === 'triple' || cue === 'first_blood' || isShutdown ? 2 : 1));
+    const mainCol = isShutdown ? 0xff2e4c : (tierLevel >= 3 ? 0xff3ef2 : 0xffd23f);
+    const accentCol = isShutdown ? 0xffd23f : (tierLevel >= 3 ? 0xffd23f : 0xfff3a8);
+    const wx = simX * S, wz = simY * S, gy = sampleTerrainY(wx, wz);
+
+    // Expanding shockwave rings + starburst rays (shapes.js grounds z automatically)
+    const ringR = 2.3 + tierLevel * 0.65;
+    sh.add({ type: SH.FLASH, x: wx, y: wz, z: 0.95, sx: 1.65 + tierLevel * 0.35, dur: 0.28, color: 0xffffff, alpha: 0.98, prio: 1 });
+    sh.add({ type: SH.RING, x: wx, y: wz, z: 0.13, sx: ringR, dur: 0.56 + tierLevel * 0.08, color: mainCol, alpha: 0.96, prio: 1 });
+    sh.add({ type: SH.RING, x: wx, y: wz, z: 0.15, sx: ringR * 0.72, dur: 0.48 + tierLevel * 0.06, delay: 0.07, color: accentCol, alpha: 0.92, prio: 1 });
+    sh.add({ type: SH.RAYS, x: wx, y: wz, z: 0.92, rot: rnd(3.14), sx: 1.85 + tierLevel * 0.45, dur: 0.52, color: accentCol, alpha: 0.94, prio: 1 });
+
+    // Vertical kill-tier ascension pillar
+    const pillarH = 4.2 + tierLevel * 1.15;
+    if (!isLite) {
+      const beamCfg = isShutdown ? KILL_PILLAR_SHUTDOWN : KILL_PILLAR_GOLD;
+      const dur = 0.78 + tierLevel * 0.10;
+      vfxPool.spawnEffect({
+        dur,
+        priority: 3,
+        onInit(ctx) {
+          const bm = ctx.mesh('beam', 'beam', beamCfg);
+          if (bm) {
+            const rad = (0.58 + tierLevel * 0.12) / 0.17;
+            bm.setPos(wx, gy + 0.06, wz).setRot(-Math.PI * 0.5, 0, 0).setScale(rad, rad, pillarH);
+            ctx.data.bm = bm;
+            ctx.data.rad = rad;
+          }
+          const glintN = rawBurstCount(14 + tierLevel * 4, 9 + tierLevel * 2, 0);
+          if (glintN > 0) {
+            ctx.burstInstanced('glint', {
+              origin: { x: wx, y: gy + 0.85, z: wz },
+              count: glintN,
+              spreadRadius: 0.42,
+              speedMin: 2.2,
+              speedMax: 5.5,
+              upMin: 2.6,
+              upMax: 6.2,
+              scaleMin: 0.15,
+              scaleMax: 0.30,
+              life: 0.70,
+              drag: 1.9,
+              gravity: 3.5,
+              floorClamp: true,
+              colorA: mainCol,
+              colorB: accentCol,
+              hdr: reducedMotion ? 1.15 : 1.85,
+            });
+          }
+        },
+        onUpdate(t, _dt, _b, ctx) {
+          const bm = ctx.data.bm;
+          if (!bm) return;
+          const u = Math.min(1, t / dur);
+          const fade = u < 0.12 ? (u / 0.12) : Math.max(0, 1 - (u - 0.12) / 0.88);
+          const r = ctx.data.rad * (0.45 + 0.55 * fade);
+          bm.setScale(r, r, pillarH * (0.72 + 0.38 * u));
+          bm.setOpacity(0.88 * fade);
+          bm.setTime(t);
+        },
+      });
+    } else {
+      sh.add({ type: SH.STREAK, x: wx, y: wz, z: 1.8, rot: 1.5708, sx: 2.2, sz: 0.42, dur: 0.48, color: mainCol, alpha: 0.92, prio: 1 });
+    }
+
+    // Pulse killer's rim light in gold / crimson-gold
+    if (ann.killerId != null && units && typeof units.pulseRim === 'function') {
+      units.pulseRim(ann.killerId, mainCol, 1.7 + tierLevel * 0.25, 0.50 + tierLevel * 0.10);
+    }
+    light(wx, gy + 1.9, wz, mainCol, 14 + tierLevel * 3, 0.40);
+    addLocalTrauma(0.08 + tierLevel * 0.04, simX, simY, 1800);
+  }
+
+  function onAnnounce(ann) {
+    if (disposed || !ann || !KILL_TIER_CUES.has(ann.cue)) return;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    // Match against a champion death that happened moments earlier
+    for (let i = recentChampDeaths.length - 1; i >= 0; i--) {
+      const d = recentChampDeaths[i];
+      if ((nowMs - d.ts) > 850) { recentChampDeaths.splice(i, 1); continue; }
+      const match = (ann.victimName && d.name === ann.victimName)
+        || (ann.victimChamp && d.champ === ann.victimChamp && (!ann.team || d.team !== ann.team));
+      if (match) {
+        recentChampDeaths.splice(i, 1);
+        spawnKillTierEscalation(ann, d.x, d.y);
+        return;
+      }
+    }
+    // Otherwise hold briefly in case ch.dead arrives on the next snapshot frame, or use killer pos after grace
+    if (pendingKillAnnounces.length >= 8) pendingKillAnnounces.shift();
+    pendingKillAnnounces.push({ ann, ts: nowMs });
+  }
+
   function spawnChampDeathVfx(e) {
-    const wx = e.x * S, wz = e.y * S;
+    const wx = e.x * S, wz = e.y * S, gy = sampleTerrainY(wx, wz);
     const def = e.champ ? CHAMPIONS[e.champ] : null;
     const primaryCol = (def && Number.isFinite(def.color)) ? def.color : (e.team === 'blue' ? 0x39c2ff : 0xff5a6e);
     sh.add({ type: SH.FLASH, x: wx, y: wz, z: 0.72, sx: 1.15, dur: 0.22, color: 0xffffff, alpha: 0.95, prio: 1 });
@@ -1486,9 +1931,10 @@ export function createFx({
     const boxRaw = rawBurstCount(14, 8, 4);
     vfxPool.spawnEffect({
       dur: 0.74,
+      priority: 3,
       onInit(ctx) {
         ctx.burstInstanced('box', {
-          origin: { x: wx, y: 0.85, z: wz },
+          origin: { x: wx, y: gy + 0.85, z: wz },
           count: boxRaw,
           spreadRadius: 0.34,
           speedMin: 1.8,
@@ -1509,8 +1955,136 @@ export function createFx({
     });
     for (let i = 0, n = scaleCount(14, 4); i < n; i++) {
       const a = rnd(6.283), r = rnd(0.10, 0.55);
-      parts.puff(wx + Math.cos(a) * r, 0.35 + rnd(0.5), wz + Math.sin(a) * r, Math.cos(a) * 0.7, rnd(1.8, 3.8), Math.sin(a) * 0.7, rnd(0.45, 0.75), 0.13, mix(primaryCol, 0xff3b52), 0.92, -1.2, 0.8);
+      parts.puff(wx + Math.cos(a) * r, gy + 0.35 + rnd(0.5), wz + Math.sin(a) * r, Math.cos(a) * 0.7, rnd(1.8, 3.8), Math.sin(a) * 0.7, rnd(0.45, 0.75), 0.13, mix(primaryCol, 0xff3b52), 0.92, -1.2, 0.8);
     }
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    // Check if a kill-tier announce arrived just before ch.dead flipped
+    for (let i = pendingKillAnnounces.length - 1; i >= 0; i--) {
+      const p = pendingKillAnnounces[i];
+      if ((nowMs - p.ts) > 650) { pendingKillAnnounces.splice(i, 1); continue; }
+      const ann = p.ann;
+      const match = (ann.victimName && e.name === ann.victimName)
+        || (ann.victimChamp && e.champ === ann.victimChamp && (!ann.team || e.team !== ann.team));
+      if (match) {
+        pendingKillAnnounces.splice(i, 1);
+        spawnKillTierEscalation(ann, e.x, e.y);
+        return;
+      }
+    }
+    if (recentChampDeaths.length >= 10) recentChampDeaths.shift();
+    recentChampDeaths.push({ id: e.id, name: e.name || '', champ: e.champ || '', team: e.team || '', x: e.x, y: e.y, ts: nowMs });
+  }
+
+  function spawnLevelUpVfx(e) {
+    const wx = e.x * S, wz = e.y * S, gy = sampleTerrainY(wx, wz);
+    ringAt(e.x, e.y, 0xffd23f, 2.45, 0.72, 1);
+    sh.add({ type: SH.RING, x: wx, y: wz, z: 0.14, sx: 1.65, dur: 0.58, delay: 0.08, color: 0xfff3a8, alpha: 0.92, prio: 1 });
+    sh.add({ type: SH.HEX, x: wx, y: wz, z: 0.12, sx: 1.45, dur: 0.62, color: 0xffd23f, alpha: 0.88, prio: 1 });
+    sh.add({ type: SH.RAYS, x: wx, y: wz, z: 0.88, sx: 1.95, dur: 0.65, color: 0xffd23f, prio: 1 });
+    // Crisp 3D vertical golden ascension beam
+    if (!isLite) {
+      const dur = 0.85;
+      vfxPool.spawnEffect({
+        dur,
+        priority: 3,
+        onInit(ctx) {
+          const bm = ctx.mesh('beam', 'beam', LEVEL_BEAM_GOLD);
+          if (bm) {
+            const rad = 0.62 / 0.17;
+            bm.setPos(wx, gy + 0.05, wz).setRot(-Math.PI * 0.5, 0, 0).setScale(rad, rad, 4.6);
+            ctx.data.bm = bm;
+            ctx.data.rad = rad;
+          }
+        },
+        onUpdate(t, _dt, _b, ctx) {
+          const bm = ctx.data.bm;
+          if (!bm) return;
+          const u = Math.min(1, t / dur);
+          const env = u < 0.15 ? (u / 0.15) : Math.max(0, 1 - (u - 0.15) / 0.85);
+          const r = ctx.data.rad * (0.35 + 0.65 * env);
+          bm.setScale(r, r, 3.2 + 2.2 * u);
+          bm.setOpacity(0.82 * env);
+          bm.setTime(t);
+        },
+      });
+    } else {
+      sh.add({ type: SH.STREAK, x: wx, y: wz, z: 1.55, rot: 1.5708, sx: 1.8, sz: 0.36, dur: 0.55, color: 0xffd23f, alpha: 0.88, prio: 1 });
+    }
+    for (let i = 0, n = scaleCount(18, 6); i < n; i++) {
+      const a = rnd(6.283), r = rnd(0.15, 0.68);
+      parts.puff(wx + Math.cos(a) * r, gy + 0.15, wz + Math.sin(a) * r, 0, rnd(1.8, 3.6), 0, rnd(0.55, 0.95), 0.14, mix(0xffd23f, 0xffffff), 1, 0, 0.3);
+    }
+    light(wx, gy + 1.5, wz, 0xffd23f, 14, 0.42);
+    if (units && typeof units.pulseRim === 'function' && e.id != null) {
+      units.pulseRim(e.id, 0xffd23f, 1.85, 0.55);
+    }
+    floatNumber(wx, wz, gy + 2.35, 'LEVEL UP!', '#ffe066', { style: 'status', prio: 3, targetId: e.id });
+  }
+
+  function spawnEpicArrivalVfx(u) {
+    if (!u || !fin(u.x, u.y) || !isNearCamSim(u.x, u.y, 2600)) return;
+    const isDeadline = u.kind === 'deadline';
+    const wx = u.x * S, wz = u.y * S, gy = sampleTerrainY(wx, wz);
+    const colA = isDeadline ? 0xff2e4c : 0xffd23f;
+    const colB = isDeadline ? 0xff9800 : 0x5ef2e6;
+    sh.add({ type: SH.FLASH, x: wx, y: wz, z: 1.15, sx: isDeadline ? 2.4 : 1.9, dur: 0.34, color: 0xffffff, alpha: 0.96, prio: 1 });
+    sh.add({ type: SH.RING, x: wx, y: wz, z: 0.12, sx: isDeadline ? 3.8 : 2.9, dur: 0.72, color: colA, alpha: 0.96, prio: 1 });
+    sh.add({ type: SH.RING, x: wx, y: wz, z: 0.14, sx: isDeadline ? 2.6 : 2.1, dur: 0.62, delay: 0.10, color: colB, alpha: 0.90, prio: 1 });
+    sh.add({ type: SH.HEX, x: wx, y: wz, z: 0.13, sx: isDeadline ? 2.5 : 1.9, dur: 0.75, color: colA, alpha: 0.88, prio: 1 });
+    if (!isLite) {
+      const dur = 0.95;
+      const beamCfg = isDeadline ? EPIC_PILLAR_DEADLINE : LEVEL_BEAM_GOLD;
+      const bCount = rawBurstCount(20, 11, 0);
+      vfxPool.spawnEffect({
+        dur,
+        priority: 3,
+        onInit(ctx) {
+          const bm = ctx.mesh('beam', 'beam', beamCfg);
+          if (bm) {
+            const rad = (isDeadline ? 1.15 : 0.85) / 0.17;
+            bm.setPos(wx, gy + 0.06, wz).setRot(-Math.PI * 0.5, 0, 0).setScale(rad, rad, 5.8);
+            ctx.data.bm = bm;
+            ctx.data.rad = rad;
+          }
+          if (bCount > 0) {
+            ctx.burstInstanced(isDeadline ? 'shard' : 'glint', {
+              origin: { x: wx, y: gy + 0.95, z: wz },
+              count: bCount,
+              spreadRadius: 0.55,
+              speedMin: 2.2,
+              speedMax: 5.4,
+              upMin: 2.4,
+              upMax: 5.8,
+              scaleMin: 0.16,
+              scaleMax: 0.34,
+              life: 0.82,
+              drag: 1.8,
+              gravity: isDeadline ? 6.5 : 3.2,
+              floorClamp: true,
+              colorA: colA,
+              colorB: colB,
+              hdr: reducedMotion ? 1.15 : 1.9,
+            });
+          }
+        },
+        onUpdate(t, _dt, _b, ctx) {
+          const bm = ctx.data.bm;
+          if (!bm) return;
+          const uT = Math.min(1, t / dur);
+          const env = uT < 0.14 ? (uT / 0.14) : Math.max(0, 1 - (uT - 0.14) / 0.86);
+          const r = ctx.data.rad * (0.4 + 0.6 * env);
+          bm.setScale(r, r, 4.2 + 2.4 * uT);
+          bm.setOpacity(0.86 * env);
+          bm.setTime(t);
+        },
+      });
+    }
+    for (let i = 0, n = scaleCount(18, 6); i < n; i++) {
+      const a = rnd(6.283), r = rnd(0.25, 1.05);
+      parts.puff(wx + Math.cos(a) * r, gy + 0.35, wz + Math.sin(a) * r, Math.cos(a) * 1.4, rnd(2.0, 4.2), Math.sin(a) * 1.4, rnd(0.55, 0.90), 0.16, mix(colA, colB), 0.95, -1.5, 0.8);
+    }
+    light(wx, gy + 2.0, wz, colA, 18, 0.50);
+    if (isDeadline) addLocalTrauma(0.14, u.x, u.y, 1800);
   }
 
   // -- Bug, Minion, Camp & Epic Death (`Bug-Splat Burst`) --
@@ -2052,8 +2626,140 @@ export function createFx({
     }
   }
 
-  // damage / heal numbers + level-up / respawn / death VFX derived from state transitions: polled at 10 Hz over champions + units
-  const hpSeen = new Map(), lvSeen = new Map(), deadSeen = new Map(); let hpAcc = 0;
+  // 0ms per-frame champion state-delta detection (HP/shield/silence/level-up/death/respawn + epic boss spawn arrival)
+  // plus 10 Hz non-champion unit HP/death polling (strictly suppresses generic minion-on-minion damage spam).
+  const hpSeen = new Map(), shieldSeen = new Map(), lvSeen = new Map(), deadSeen = new Map(), silSeen = new Map();
+  const epicAliveSeen = new Set();
+  const deadAfterDeadline = new Set();
+  let epicInitDone = false;
+  let hpAcc = 0;
+
+  function stepStateDeltas() {
+    const st = source.state();
+    if (!st) return;
+    if (st.phase === 'lobby' || st.phase === 'select' || st.phase === 'loading') {
+      if (unitAliveSeen.size > 0) clearUnitSeen();
+      epicAliveSeen.clear();
+      epicInitDone = false;
+      pendingKillAnnounces.length = 0;
+      recentChampDeaths.length = 0;
+      return;
+    }
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    // Flush any pending kill-tier announce whose death wasn't on screen (fallback to killer pos)
+    for (let i = pendingKillAnnounces.length - 1; i >= 0; i--) {
+      const p = pendingKillAnnounces[i];
+      if ((nowMs - p.ts) >= 220) {
+        pendingKillAnnounces.splice(i, 1);
+        const kp = p.ann.killerId != null ? pos(p.ann.killerId, _posScratchA) : null;
+        if (kp) spawnKillTierEscalation(p.ann, kp.x, kp.y);
+      }
+    }
+    // 1. Per-frame 0ms Champion deltas (damage/heal/shield, silence popup, level-up, death, respawn)
+    if (st.champions && st.champions.forEach) {
+      st.champions.forEach((e, key) => {
+        if (!e || !fin(e.x, e.y, e.hp)) return;
+        const id = e.id || key;
+        const isLocal = id === source.localId;
+        const near = isLocal || isNearCamSim(e.x, e.y);
+        const wx = e.x * S, wz = e.y * S;
+
+        // HP & Shield delta
+        const prevHp = hpSeen.get(id);
+        hpSeen.set(id, e.hp);
+        const curShield = Number.isFinite(e.shield) ? e.shield : 0;
+        const prevShield = shieldSeen.get(id);
+        shieldSeen.set(id, curShield);
+
+        if (prevHp !== undefined && near) {
+          const d = prevHp - e.hp;
+          const meta = lastDmgMeta.get(id);
+          const freshMeta = meta && (nowMs - meta.ts) < 420 ? meta : null;
+          const gy = sampleTerrainY(wx, wz);
+          if (d >= 1 && d < 5000 && nowMs >= (critSuppressUntil.get(id) || 0)) {
+            const dType = freshMeta ? freshMeta.dmgType : 'physical';
+            const dCol = DMG_TYPE_COLOR[dType] || '#ff9234';
+            const prio = (isLocal || (freshMeta && freshMeta.byLocal)) ? 3 : 2;
+            floatNumber(wx, wz, gy + (isLocal ? 1.95 : 1.75), String(Math.round(d)), dCol, { prio, targetId: id });
+          } else if (d <= -18) {
+            floatNumber(wx, wz, gy + 1.95, '+' + Math.round(-d), '#52e07a', { prio: isLocal ? 3 : 2, targetId: id });
+          }
+        }
+        if (prevShield !== undefined && near) {
+          const sd = curShield - prevShield;
+          if (sd >= 35) {
+            const gy = sampleTerrainY(wx, wz);
+            floatNumber(wx, wz, gy + 1.85, '+' + Math.round(sd), '#7dd3fc', { prio: isLocal ? 3 : 2, targetId: id });
+          } else if (sd <= -25 && prevHp !== undefined && (prevHp - e.hp) < 1) {
+            // Shield absorbed incoming hit cleanly
+            const gy = sampleTerrainY(wx, wz);
+            floatNumber(wx, wz, gy + 1.85, '(' + Math.round(-sd) + ')', '#7dd3fc', { prio: isLocal ? 3 : 2, targetId: id });
+          }
+        }
+
+        // Silenced status popup edge detection
+        const isSil = hasBuffTag(e.buffs, 'silenced');
+        const prevSil = silSeen.get(id);
+        silSeen.set(id, isSil);
+        if (prevSil === false && isSil && !e.dead && near) {
+          emitCcPopup(id, 'silenced', e.x, e.y);
+        }
+
+        // 0ms Level-Up
+        const curLv = e.level || 1, prevLv = lvSeen.get(id);
+        lvSeen.set(id, curLv);
+        if (prevLv !== undefined && curLv > prevLv && near) {
+          spawnLevelUpVfx(e);
+        }
+
+        // 0ms Death & Respawn
+        const curDead = !!e.dead, prevDead = deadSeen.get(id);
+        deadSeen.set(id, curDead);
+        if (prevDead === false && curDead) {
+          if (near) spawnChampDeathVfx(e);
+          // Mark death for team Deadline buff tracking if active
+          if (e.team === 'blue' && st.buffBlue === 'deadline') deadAfterDeadline.add(id);
+          else if (e.team === 'red' && st.buffRed === 'deadline') deadAfterDeadline.add(id);
+        } else if (prevDead === true && !curDead && near) {
+          const gy = sampleTerrainY(wx, wz);
+          ringAt(e.x, e.y, 0x39e8ff, 2.4, 0.75, 1);
+          sh.add({ type: SH.RING, x: wx, y: wz, z: 0.14, sx: 1.6, dur: 0.6, delay: 0.1, color: 0xffd23f, alpha: 0.9, prio: 1 });
+          sh.add({ type: SH.RAYS, x: wx, y: wz, z: 1.0, sx: 2.1, dur: 0.7, color: 0x39e8ff, prio: 1 });
+          for (let i = 0, n = scaleCount(16, 5); i < n; i++) {
+            const a = rnd(6.283), r = rnd(0.15, 0.6);
+            parts.puff(wx + Math.cos(a) * r, gy + 0.2, wz + Math.sin(a) * r, Math.cos(a) * 0.6, rnd(1.4, 2.8), Math.sin(a) * 0.6, rnd(0.55, 0.9), 0.14, mix(0x39e8ff, 0xffd23f), 1, 0, 0.4);
+          }
+        }
+      });
+    }
+
+    // 2. Per-frame 0ms Epic Boss spawn arrival detection (THE DEADLINE & CEO's Golden Bug)
+    if (st.units && st.units.forEach) {
+      let seenDeadline = false;
+      let seenGolden = false;
+      st.units.forEach((u, key) => {
+        if (!u || (u.kind !== 'deadline' && u.kind !== 'golden')) return;
+        const alive = u.alive !== false && (u.hp == null || u.hp > 0);
+        if (!alive) return;
+        const uid = u.id || key;
+        if (u.kind === 'deadline') seenDeadline = true;
+        else seenGolden = true;
+        if (!epicAliveSeen.has(uid)) {
+          epicAliveSeen.add(uid);
+          if (epicInitDone && st.phase === 'playing') spawnEpicArrivalVfx(u);
+        }
+      });
+      if (!seenDeadline || !seenGolden) {
+        // Prune dead epic IDs so respawns trigger arrival bursts again
+        for (const uid of [...epicAliveSeen]) {
+          const u = st.units.get ? st.units.get(uid) : null;
+          if (!u || u.alive === false || (u.hp != null && u.hp <= 0)) epicAliveSeen.delete(uid);
+        }
+      }
+      epicInitDone = true;
+    }
+  }
+
   function pollHp(dt) {
     hpAcc += dt; if (hpAcc < 0.1) return; hpAcc = 0;
     const st = source.state(); if (!st) return;
@@ -2062,70 +2768,48 @@ export function createFx({
       if (unitAliveSeen.size > 0) clearUnitSeen();
       return;
     }
-    const each = (m, fn) => { if (m && m.forEach) m.forEach(fn); };
-    const seen = (e, key) => {
-      if (!e || !fin(e.x, e.y, e.hp)) return;
-      const id = e.id || key;
-      const prev = hpSeen.get(id); hpSeen.set(id, e.hp);
-      const isLocal = id === source.localId;
-      const near = isLocal || isNearCamSim(e.x, e.y);
-      if (prev !== undefined && near) {
-        const d = prev - e.hp;
-        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        if (d >= 1 && d < 5000 && nowMs >= (critSuppressUntil.get(id) || 0)) floatNumber(e.x * S, e.y * S, isLocal ? 1.9 : 1.7, String(Math.round(d)), isLocal ? '#ff5a5a' : (d > 150 ? '#ffb347' : '#ffffff'));
-        else if (d <= -20 && e.champ) floatNumber(e.x * S, e.y * S, 1.9, '+' + Math.round(-d), '#7ed957');
-      }
-      if (e.champ) {
-        const curLv = e.level || 1, prevLv = lvSeen.get(id);
-        lvSeen.set(id, curLv);
-        if (prevLv !== undefined && curLv > prevLv && near) {
-          ringAt(e.x, e.y, 0xffd23f, 2.4, 0.7, 1);
-          sh.add({ type: SH.RING, x: e.x * S, y: e.y * S, z: 0.14, sx: 1.6, dur: 0.55, delay: 0.08, color: 0xfff3a8, alpha: 0.9, prio: 1 });
-          sh.add({ type: SH.RAYS, x: e.x * S, y: e.y * S, z: 0.85, sx: 1.9, dur: 0.65, color: 0xffd23f, prio: 1 });
-          for (let i = 0, n = scaleCount(16, 5); i < n; i++) {
-            const a = rnd(6.283), r = rnd(0.15, 0.65);
-            parts.puff(e.x * S + Math.cos(a) * r, 0.15, e.y * S + Math.sin(a) * r, 0, rnd(1.5, 3.0), 0, rnd(0.55, 0.95), 0.14, mix(0xffd23f, 0xffffff), 1, 0, 0.3);
-          }
-          floatNumber(e.x * S, e.y * S, 2.25, 'LEVEL UP!', '#ffd23f');
-        }
-        const curDead = !!e.dead, prevDead = deadSeen.get(id);
-        deadSeen.set(id, curDead);
-        if (prevDead === false && curDead && near) {
-          spawnChampDeathVfx(e);
-        } else if (prevDead === true && !curDead && near) {
-          ringAt(e.x, e.y, 0x39e8ff, 2.4, 0.75, 1);
-          sh.add({ type: SH.RING, x: e.x * S, y: e.y * S, z: 0.14, sx: 1.6, dur: 0.6, delay: 0.1, color: 0xffd23f, alpha: 0.9, prio: 1 });
-          sh.add({ type: SH.RAYS, x: e.x * S, y: e.y * S, z: 1.0, sx: 2.1, dur: 0.7, color: 0x39e8ff, prio: 1 });
-          for (let i = 0, n = scaleCount(16, 5); i < n; i++) {
-            const a = rnd(6.283), r = rnd(0.15, 0.6);
-            parts.puff(e.x * S + Math.cos(a) * r, 0.2, e.y * S + Math.sin(a) * r, Math.cos(a) * 0.6, rnd(1.4, 2.8), Math.sin(a) * 0.6, rnd(0.55, 0.9), 0.14, mix(0x39e8ff, 0xffd23f), 1, 0, 0.4);
-          }
-        }
-      }
-    };
-    each(st.champions, seen);
-
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     unitSeenIds.clear();
-    each(st.units, (u, key) => {
-      seen(u, key);
-      if (!u || !fin(u.x, u.y)) return;
-      const k = u.kind || '';
-      if (SKIP_UNIT_DEATH_KINDS.has(k)) return;
-      const id = u.id || key;
-      unitSeenIds.add(id);
-      const alive = u.alive !== false && (u.hp == null || u.hp > 0);
-      const prev = unitAliveSeen.get(id);
-      if (alive) {
-        if (prev) {
-          prev.x = u.x; prev.y = u.y; prev.kind = k; prev.team = u.team || ''; prev.triggered = false;
-        } else if (unitAliveSeen.size < 320) {
-          unitAliveSeen.set(id, allocUnitEntry(u.x, u.y, k, u.team));
+    if (st.units && st.units.forEach) {
+      st.units.forEach((u, key) => {
+        if (!u || !fin(u.x, u.y)) return;
+        const id = u.id || key;
+        const k = u.kind || '';
+        // Non-champion damage popups: ONLY show local-player hits or champion hits on epic bosses (NEVER minion-on-minion ticks)
+        if (fin(u.hp)) {
+          const prevHp = hpSeen.get(id);
+          hpSeen.set(id, u.hp);
+          if (prevHp !== undefined && isNearCamSim(u.x, u.y)) {
+            const d = prevHp - u.hp;
+            if (d >= 1 && d < 5000 && nowMs >= (critSuppressUntil.get(id) || 0)) {
+              const meta = lastDmgMeta.get(id);
+              const fresh = meta && (nowMs - meta.ts) < 420 ? meta : null;
+              const isEpic = k === 'deadline' || k === 'golden' || k === 'herald';
+              if (fresh && (fresh.byLocal || (fresh.byChamp && isEpic))) {
+                const wx = u.x * S, wz = u.y * S;
+                const gy = sampleTerrainY(wx, wz);
+                const dCol = DMG_TYPE_COLOR[fresh.dmgType] || '#ff9234';
+                floatNumber(wx, wz, gy + 1.55, String(Math.round(d)), dCol, { prio: fresh.byLocal ? 1 : 1, targetId: id });
+              }
+            }
+          }
         }
-      } else if (prev && !prev.triggered) {
-        prev.triggered = true;
-        spawnUnitDeathVfx(u.x, u.y, k || prev.kind, u.team || prev.team);
-      }
-    });
+        if (SKIP_UNIT_DEATH_KINDS.has(k)) return;
+        unitSeenIds.add(id);
+        const alive = u.alive !== false && (u.hp == null || u.hp > 0);
+        const prev = unitAliveSeen.get(id);
+        if (alive) {
+          if (prev) {
+            prev.x = u.x; prev.y = u.y; prev.kind = k; prev.team = u.team || ''; prev.triggered = false;
+          } else if (unitAliveSeen.size < 320) {
+            unitAliveSeen.set(id, allocUnitEntry(u.x, u.y, k, u.team));
+          }
+        } else if (prev && !prev.triggered) {
+          prev.triggered = true;
+          spawnUnitDeathVfx(u.x, u.y, k || prev.kind, u.team || prev.team);
+        }
+      });
+    }
 
     for (const [id, prev] of unitAliveSeen) {
       if (!unitSeenIds.has(id)) {
@@ -2140,8 +2824,9 @@ export function createFx({
   }
   function stepCC(dt) { // CC stars orbit the head: 3 particles per frame, no pooled objects
     for (let i = ccs.length - 1; i >= 0; i--) {
-      const o = ccs[i]; o.left -= dt; const p = o.left > 0 ? pos(o.id) : null; if (!p) { ccs[i] = ccs[ccs.length - 1]; ccs.pop(); continue; }
-      o.ph += dt * 7; for (let k = 0; k < 3; k++) { const a = o.ph + k * 2.094; parts.puff(p.x * S + Math.cos(a) * 0.42, 2.0 + Math.sin(a * 2) * 0.05, p.y * S + Math.sin(a) * 0.42, 0, 0, 0, 0.09, 0.3, o.col, 1, 0, 0); }
+      const o = ccs[i]; o.left -= dt; const p = o.left > 0 ? pos(o.id, _posScratchA) : null; if (!p) { ccs[i] = ccs[ccs.length - 1]; ccs.pop(); continue; }
+      const wx = p.x * S, wz = p.y * S, gy = sampleTerrainY(wx, wz);
+      o.ph += dt * 7; for (let k = 0; k < 3; k++) { const a = o.ph + k * 2.094; parts.puff(wx + Math.cos(a) * 0.42, gy + 2.0 + Math.sin(a * 2) * 0.05, wz + Math.sin(a) * 0.42, 0, 0, 0, 0.09, 0.3, o.col, 1, 0, 0); }
     }
   }
 
@@ -2188,11 +2873,16 @@ export function createFx({
     if (!isLite) pburst(tx, 0.65, tz, col, { c2, g: -2, v: 0.8, up: 0.8, sz: 0.75 }, 3, 1.8, 0.09, 0.28);
   }
 
+  const towerHeatMap = new Map(); // towerId -> { tid, stacks, ts }
+
   function onAtk(arr) {
     if (disposed || !Array.isArray(arr)) return;
     const localId = source.localId;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     for (const a of arr) {
       if (!a) continue; const f = ent(a.f), t = ent(a.t); if (!f || !t || !fin(f.x, f.y, t.x, t.y)) continue;
+      // Track damage attribution for color-coded combat numbers & minion-spam suppression
+      recordDmgMeta(a.t, !!f.champ, localId != null && a.f === localId, 'physical');
       const isLocalAtk = localId != null && (a.f === localId || a.t === localId);
       const minD = Math.min(distToCamSim(f.x, f.y), distToCamSim(t.x, t.y));
       if (!isLocalAtk && minD > VFX_CULL_DIST) continue;
@@ -2202,6 +2892,7 @@ export function createFx({
       _fxScope.near = true;
       _fxScope.x = t.x;
       _fxScope.y = t.y;
+      _fxScope.relation = relationOf(a.f, f.team);
       const fx = f.x * S, fz = f.y * S, tx = t.x * S, tz = t.y * S;
       const dx0 = t.x - f.x, dy0 = t.y - f.y, dist = Math.hypot(dx0, dy0) || 1, dx = dx0 / dist, dy = dy0 / dist, ang = Math.atan2(dy0, dx0);
       const def = f.champ ? CHAMPIONS[f.champ] : null, st = f.champ ? ATK_STYLE[f.champ] : null;
@@ -2210,7 +2901,7 @@ export function createFx({
       const champAtk = f.champ ? resolveSkill(f.champ, 'atk') : null;
       if (f.champ && !a.r && !(champAtk && champAtk.upgraded && champAtk.hasWeaponTrail === true)) {
         const meleeStance = (f.champ === 'dev' || f.champ === 'cleaner') && f.buffs ? (parseKitTags(f.buffs).stance || '') : '';
-        battlefield.onMeleeAttack(a.f, f.champ, meleeStance, false);
+        battlefield.onMeleeAttack(a.f, f.champ, meleeStance, false, t.x, t.y);
       }
       if (champAtk && champAtk.upgraded) {
         kit.socketPos(a.f, 'weapon_tip', _atkFrom);
@@ -2223,7 +2914,7 @@ export function createFx({
           if (a.r) {
             const spd = champAtk.speed > 0 ? champAtk.speed : ((st && st.speed) || 1650);
             const dur = (typeof fireRes === 'number' && fireRes >= 0) ? fireRes : Math.min(1.5, Math.max(0.04, dist / spd));
-            scheduleAtkHit(champAtk, a, _atkTo, dur);
+            scheduleAtkHit(champAtk, a, f.champ, _atkTo, dur);
           } else {
             try { champAtk.hit(kit, a, _atkTo); } catch (_) { /* atk hit bug must never break fx */ }
           }
@@ -2238,6 +2929,7 @@ export function createFx({
         const c2 = f.champ === 'dev' && stance ? 0xffffff : fl.c2;
         if (a.r) {
           const hitCol = st.hitCol !== null && st.hitCol !== undefined ? st.hitCol : col;
+          const attackerId = a.f, targetId = a.t, champId = f.champ;
           sh.add({ type: st.mz || SH.FLASH, x: fx + dx * 0.28, y: fz + dy * 0.28, z: 0.78, rot: ang, sx: 0.42, sz: 0.42, dur: 0.16, color: c2, alpha: 0.88, prio: 0 });
           bolt({
             x: f.x, y: f.y, dx, dy, speed: st.speed || 1600, range: dist, tx: a.t, color: col,
@@ -2249,6 +2941,7 @@ export function createFx({
               sh.add({ type: st.hitSh || SH.FLASH, x: wx, y: wz, z: 0.65, rot: ang, sx: 0.58, dur: 0.18, color: hitCol, alpha: 0.8, prio: 0 });
               if (st.hitFb) spr.play(st.hitFb, wx, wz, { size: st.hitSz || 1.15, dur: 0.26, color: hitCol, z: 0.72, rot: ang });
               if (!isLite) pburst(wx, 0.65, wz, col, fl, 3, 1.6, 0.08, 0.25);
+              playRangedImpactSfx(attackerId, champId, x, y, targetId);
             },
           });
         } else {
@@ -2259,20 +2952,46 @@ export function createFx({
       // ── 2. Non-champion units & structures ──
       const kind = f.kind || '', isBlue = f.team === 'blue';
       if (kind === 'tower' || kind === 'core') {
-        const isCore = kind === 'core', col = isBlue ? 0x39c2ff : 0xff6b35, z0 = isCore ? 3.4 : 3.0;
-        sh.add({ type: SH.FLASH, x: fx, y: fz, z: z0, sx: isCore ? 0.9 : 0.75, dur: 0.2, color: 0xffffff, alpha: 0.9, prio: 0 });
-        sh.add({ type: SH.RING, x: fx, y: fz, z: z0, sx: isCore ? 1.1 : 0.9, dur: 0.24, color: col, alpha: 0.85, prio: 0 });
+        const isCore = kind === 'core';
+        // Track consecutive champion-hit heat escalation (scales bolt glow, size, and impact intensity)
+        let heatStacks = 0;
+        if (t.champ) {
+          let th = towerHeatMap.get(a.f);
+          if (!th) {
+            if (towerHeatMap.size >= 24) towerHeatMap.clear();
+            th = { tid: a.t, stacks: 0, ts: nowMs };
+            towerHeatMap.set(a.f, th);
+          } else if (th.tid === a.t && (nowMs - th.ts) < 4600) {
+            th.stacks = Math.min(3, th.stacks + 1);
+            th.ts = nowMs;
+          } else {
+            th.tid = a.t;
+            th.stacks = 0;
+            th.ts = nowMs;
+          }
+          heatStacks = th.stacks;
+        } else {
+          towerHeatMap.delete(a.f);
+        }
+        const heatMul = 1 + heatStacks * 0.18;
+        const baseCol = isBlue ? 0x39c2ff : 0xff6b35;
+        const col = heatStacks >= 2 ? (isBlue ? 0x80f0ff : 0xff3b1f) : (heatStacks === 1 ? (isBlue ? 0x5cd8ff : 0xff8533) : baseCol);
+        const z0 = isCore ? 3.4 : 3.0;
+        const targetGy = sampleTerrainY(tx, tz);
+        const zEnd = targetGy + 0.85;
+        sh.add({ type: SH.FLASH, x: fx, y: fz, z: z0, sx: (isCore ? 0.9 : 0.75) * heatMul, dur: 0.2, color: 0xffffff, alpha: 0.92, prio: 0 });
+        sh.add({ type: SH.RING, x: fx, y: fz, z: z0, sx: (isCore ? 1.1 : 0.9) * heatMul, dur: 0.24, color: col, alpha: 0.88, prio: 0 });
         bolt({
           x: f.x, y: f.y, dx, dy, speed: 1450, range: dist, tx: a.t, color: col,
-          size: isCore ? 0.5 : 0.44, z: z0, small: false, fl: { c2: 0xffffff, g: -1, v: 1, up: 0.8, sz: 1.1, head: SH.FLASH },
-          headType: SH.FLASH, headCol: 0xffffff, headSz: 1.35, tailLen: 3.6, tailW: 1.0, trail: true,
+          size: (isCore ? 0.5 : 0.44) * heatMul, z: z0, zEnd, small: false, fl: { c2: heatStacks >= 2 ? 0xffe066 : 0xffffff, g: -1, v: 1, up: 0.8, sz: 1.1 * heatMul, head: SH.FLASH },
+          headType: SH.FLASH, headCol: 0xffffff, headSz: 1.35 * heatMul, tailLen: 3.6, tailW: 1.0 * heatMul, trail: true,
           onEnd: (x, y) => {
-            const wx = x * S, wz = y * S;
-            sh.add({ type: SH.RING, x: wx, y: wz, z: 0.12, sx: isCore ? 1.45 : 1.2, dur: 0.3, color: col, prio: 0 });
-            sh.add({ type: SH.FLASH, x: wx, y: wz, z: 0.7, sx: 0.95, dur: 0.2, color: 0xffffff, alpha: 0.85, prio: 0 });
-            spr.play(isBlue ? 'vfCharged' : 'fireball', wx, wz, { size: isCore ? 1.55 : 1.35, dur: 0.3, color: col, z: 0.8 });
-            spr.play(isBlue ? 'burstBlue' : 'burstFire', wx, wz, { size: isCore ? 1.7 : 1.45, dur: 0.32, color: col, ground: 1 });
-            if (!isLite) light(wx, 1.0, wz, col, 7, 0.22);
+            const wx = x * S, wz = y * S, gy = sampleTerrainY(wx, wz);
+            sh.add({ type: SH.RING, x: wx, y: wz, z: 0.12, sx: (isCore ? 1.45 : 1.2) * heatMul, dur: 0.3, color: col, prio: 0 });
+            sh.add({ type: SH.FLASH, x: wx, y: wz, z: 0.75, sx: 0.95 * heatMul, dur: 0.2, color: 0xffffff, alpha: 0.88, prio: 0 });
+            spr.play(isBlue ? 'vfCharged' : 'fireball', wx, wz, { size: (isCore ? 1.55 : 1.35) * heatMul, dur: 0.3, color: col, z: gy + 0.8 });
+            spr.play(isBlue ? 'burstBlue' : 'burstFire', wx, wz, { size: (isCore ? 1.7 : 1.45) * heatMul, dur: 0.32, color: col, ground: 1 });
+            if (!isLite) light(wx, gy + 1.0, wz, col, 7 + heatStacks * 3, 0.24);
           },
         });
       } else if (kind === 'siege') {
@@ -2350,8 +3069,10 @@ export function createFx({
   }
   function onGold(m) {
     if (disposed || !m || !fin(m.n, m.x, m.y)) return;
-    if (m.id !== source.localId && !isNearCamSim(m.x, m.y)) return;
-    floatNumber(m.x * S, m.y * S, 1.4, '+' + Math.round(m.n), '#ffd23f');
+    const isLocal = m.id === source.localId;
+    if (!isLocal && !isNearCamSim(m.x, m.y)) return;
+    const wx = m.x * S, wz = m.y * S, gy = sampleTerrainY(wx, wz);
+    floatNumber(wx, wz, gy + 1.45, '+' + Math.round(m.n), '#ffd452', { prio: isLocal ? 3 : 2, targetId: m.id });
     battlefield.onGoldCoin(m);
   }
 
@@ -2360,7 +3081,7 @@ export function createFx({
     const isCustomColor = typeof attackOrColor === 'number' && Number.isFinite(attackOrColor);
     const isAttack = isCustomColor ? (attackOrColor !== 0x7ed957) : !!attackOrColor;
     const col = isCustomColor ? attackOrColor : (isAttack ? 0xff4a4a : 0x7ed957);
-    const wx = x * S, wz = y * S;
+    const wx = x * S, wz = y * S, gy = sampleTerrainY(wx, wz);
     sh.add({ type: SH.RING, x: wx, y: wz, z: 0.08, sx: isAttack ? 0.95 : 0.78, dur: 0.38, color: col, alpha: 0.95, prio: 1 });
     sh.add({ type: SH.FLASH, x: wx, y: wz, z: 0.12, sx: 0.38, dur: 0.18, color: col, alpha: 0.75, prio: 1 });
     if (isCustomColor && isAttack) {
@@ -2369,7 +3090,7 @@ export function createFx({
         sh.add({ type: SH.CHEVRON, x: wx + Math.cos(a) * 0.42, y: wz + Math.sin(a) * 0.42, z: 0.10, rot: a + Math.PI, sx: 0.34, sz: 0.34, dur: 0.34, color: col, alpha: 0.9, prio: 1 });
       }
     }
-    parts.burst(wx, 0.16, wz, col, isAttack ? 7 : 5, 1.4, 0.09, 0.28);
+    parts.burst(wx, gy + 0.16, wz, col, isAttack ? 7 : 5, 1.4, 0.09, 0.28);
   }
 
   // -- 5-Kind Pooled 3D Ping Beacons (vertical pillar + ground rings + crisp Canvas 2D vector glyph billboard) --
@@ -2462,6 +3183,31 @@ export function createFx({
       g.moveTo(36, 64);
       g.lineTo(92, 64);
       g.stroke();
+    } else if (kind === 'vision') {
+      // Tactical cyber-eye silhouette + bright iris core
+      g.lineWidth = 8;
+      g.beginPath();
+      g.moveTo(28, 64);
+      g.quadraticCurveTo(64, 32, 100, 64);
+      g.quadraticCurveTo(64, 96, 28, 64);
+      g.closePath();
+      g.stroke();
+      g.beginPath();
+      g.arc(64, 64, 12, 0, Math.PI * 2);
+      g.fill();
+    } else if (kind === 'push') {
+      // Forward lane-push spear + twin thrust chevrons
+      g.lineWidth = 9;
+      g.beginPath();
+      g.moveTo(34, 64);
+      g.lineTo(92, 64);
+      g.moveTo(68, 40);
+      g.lineTo(94, 64);
+      g.lineTo(68, 88);
+      g.moveTo(46, 46);
+      g.lineTo(64, 64);
+      g.lineTo(46, 82);
+      g.stroke();
     } else {
       // 'default': concentric holographic ping ring + center dot
       g.lineWidth = 6;
@@ -2514,7 +3260,7 @@ export function createFx({
       sprite.visible = false;
       root.add(sprite);
 
-      const slot = { active: false, age: 0, dur: PING_LIFETIME, wx: 0, wz: 0, col: 0x38bdf8, midPulse: false, pillar, sprite };
+      const slot = { active: false, age: 0, dur: PING_LIFETIME, wx: 0, wz: 0, gy: 0, col: 0x38bdf8, midPulse: false, pillar, sprite };
       pingBeacons.push(slot);
       return slot;
     }
@@ -2539,10 +3285,11 @@ export function createFx({
       const fadeIn = Math.min(1, b.age / 0.12);
       const fadeOut = u > 0.72 ? Math.max(0, 1 - (u - 0.72) / 0.28) : 1;
       const env = fadeIn * fadeOut;
+      const gy = Number.isFinite(b.gy) ? b.gy : 0;
       if (reducedMotion) {
         b.pillar.scale.set(1.0, 2.35, 1.0);
         b.pillar.material.opacity = 0.50 * env;
-        b.sprite.position.set(b.wx, 2.65, b.wz);
+        b.sprite.position.set(b.wx, gy + 2.65, b.wz);
         b.sprite.scale.set(1.05, 1.05, 1);
         b.sprite.material.opacity = 0.95 * env;
       } else {
@@ -2552,7 +3299,7 @@ export function createFx({
         b.pillar.scale.set(pulse, h, pulse);
         b.pillar.material.opacity = (0.48 + 0.14 * Math.sin(b.age * 9.0)) * env;
         const bob = Math.sin(b.age * 5.2) * 0.16;
-        b.sprite.position.set(b.wx, 2.65 + bob, b.wz);
+        b.sprite.position.set(b.wx, gy + 2.65 + bob, b.wz);
         const spS = (1.0 + Math.max(0, 0.22 - b.age) * 1.4) * (0.96 + 0.06 * Math.sin(b.age * 8.0));
         b.sprite.scale.set(spS, spS, 1);
         b.sprite.material.opacity = env;
@@ -2586,7 +3333,7 @@ export function createFx({
       : (kindOrEnemy === true ? 'danger' : 'default');
     const meta = PING_META[kind];
     const col = meta.color;
-    const wx = x * S, wz = y * S;
+    const wx = x * S, wz = y * S, gy = sampleTerrainY(wx, wz);
 
     const slot = acquirePingBeacon();
     slot.active = true;
@@ -2594,10 +3341,11 @@ export function createFx({
     slot.dur = PING_LIFETIME;
     slot.wx = wx;
     slot.wz = wz;
+    slot.gy = gy;
     slot.col = col;
     slot.midPulse = false;
 
-    slot.pillar.position.set(wx, 0.04, wz);
+    slot.pillar.position.set(wx, gy + 0.04, wz);
     slot.pillar.scale.set(1, 2.35, 1);
     slot.pillar.material.color.setHex(col);
     slot.pillar.material.opacity = 0.50;
@@ -2607,7 +3355,7 @@ export function createFx({
     slot.sprite.material.map = glyphTex;
     slot.sprite.material.needsUpdate = true;
     slot.sprite.material.opacity = 0.95;
-    slot.sprite.position.set(wx, 2.65, wz);
+    slot.sprite.position.set(wx, gy + 2.65, wz);
     slot.sprite.scale.set(1.05, 1.05, 1);
     slot.sprite.visible = !!glyphTex;
 
@@ -3142,7 +3890,7 @@ export function createFx({
   function playEmote(m) {
     if (disposed || !m || m.denied === true) return;
     const kind = (typeof m.kind === 'string' && EMOTE_KINDS.includes(m.kind)) ? m.kind : 'mastery';
-    const p = m.sid != null ? pos(m.sid) : null;
+    const p = m.sid != null ? pos(m.sid, _posScratchA) : null;
     const simX = fin(m.x) ? m.x : (p ? p.x : NaN);
     const simY = fin(m.y) ? m.y : (p ? p.y : NaN);
     if (!fin(simX, simY)) return;
@@ -3157,8 +3905,9 @@ export function createFx({
     const slot = acquireMasterySlot(m.sid);
 
     let wx = simX * S;
-    let wy = 1.65;
     let wz = simY * S;
+    const gy = sampleTerrainY(wx, wz);
+    let wy = gy + 1.65;
     if (m.sid != null && units && typeof units.getSocketWorldPos === 'function' && units.getSocketWorldPos(m.sid, 'head', _emotePos)) {
       wx = _emotePos.x;
       wy = _emotePos.y;
@@ -3199,14 +3948,17 @@ export function createFx({
       }
       sh.add({ type: SH.RING, x: wx, y: wz, z: 0.14, sx: isMastery && level >= 6 ? 1.75 : 1.4, dur: 0.50, color: ringCol, alpha: 0.88, prio: 1 });
       if (!isMastery || level >= 4) {
-        sh.add({ type: SH.RAYS, x: wx, y: wz, z: wy + 0.55, rot: rnd(3.14), sx: isMastery && level >= 6 ? 1.55 : 1.22, dur: 0.42, color: sparkB, alpha: 0.86, prio: 1 });
+        sh.add({ type: SH.RAYS, x: wx, y: wz, z: wy - gy + 0.55, rot: rnd(3.14), sx: isMastery && level >= 6 ? 1.55 : 1.22, dur: 0.42, color: sparkB, alpha: 0.86, prio: 1 });
       }
       if (isMastery && level >= 6) {
         sh.add({ type: SH.RING, x: wx, y: wz, z: 0.16, sx: 2.25, dur: 0.58, delay: 0.08, color: tier.sparkA, alpha: 0.82, prio: 1 });
       }
     }
-    if (AudioManager.officeEmote) AudioManager.officeEmote(kind, level);
-    else AudioManager.masteryEmote?.(level);
+    const emoteSpatial = spatialAt(simX, simY, isLocal);
+    if (emoteSpatial) {
+      if (AudioManager.officeEmote) AudioManager.officeEmote(kind, level, emoteSpatial);
+      else AudioManager.masteryEmote?.(level, emoteSpatial);
+    }
   }
 
   function stepMasteryEmotes(dt) {
@@ -3228,8 +3980,8 @@ export function createFx({
           const e = ent(slot.sid);
           if (e && fin(e.x, e.y)) {
             slot.wx = e.x * S;
-            slot.wy = 1.65;
             slot.wz = e.y * S;
+            slot.wy = sampleTerrainY(slot.wx, slot.wz) + 1.65;
           }
         }
       }
@@ -3309,7 +4061,7 @@ export function createFx({
         soulAuraMap.set(id, entry);
       }
       entry.ph += dt * (reducedMotion ? 0.55 : 2.1);
-      const wx = ch.x * S, wz = ch.y * S;
+      const wx = ch.x * S, wz = ch.y * S, terrY = sampleTerrainY(wx, wz);
       const pulse = reducedMotion ? 0.62 : (0.56 + 0.16 * Math.sin(entry.ph * 2.0));
 
       if (!entry.ringH || !entry.ringH.live) {
@@ -3337,7 +4089,7 @@ export function createFx({
             entry.glintAcc -= cadence;
             const a = entry.ph * 1.65;
             const rad = 0.72;
-            const gy = 0.86 + Math.sin(entry.ph * 2.6) * 0.16;
+            const gy = terrY + 0.86 + Math.sin(entry.ph * 2.6) * 0.16;
             parts.puff(
               wx + Math.cos(a) * rad, gy, wz + Math.sin(a) * rad,
               -Math.sin(a) * 0.35, 0.32, Math.cos(a) * 0.35,
@@ -3346,7 +4098,7 @@ export function createFx({
             if (!isMed) {
               const a2 = a + Math.PI;
               parts.puff(
-                wx + Math.cos(a2) * rad, 0.86 - Math.sin(entry.ph * 2.6) * 0.16, wz + Math.sin(a2) * rad,
+                wx + Math.cos(a2) * rad, terrY + 0.86 - Math.sin(entry.ph * 2.6) * 0.16, wz + Math.sin(a2) * rad,
                 -Math.sin(a2) * 0.35, 0.28, Math.cos(a2) * 0.35,
                 0.26, 0.075, 0x5ef2e6, 0.76, 0.0, 0.5,
               );
@@ -3363,11 +4115,118 @@ export function createFx({
     }
   }
 
+  // -- Persistent THE DEADLINE Team Buff Crimson-Clockwork 3D Aura --
+  const deadlineAuraMap = new Map();
+  const deadlineSeenIds = new Set();
+  let lastDeadlineBlueUntil = 0;
+  let lastDeadlineRedUntil = 0;
+
+  function releaseDeadlineHandles(entry) {
+    if (!entry) return;
+    if (entry.hexH) { sh.kill(entry.hexH); entry.hexH = null; }
+    if (entry.ringH) { sh.kill(entry.ringH); entry.ringH = null; }
+  }
+
+  function clearDeadlineAuras() {
+    for (const entry of deadlineAuraMap.values()) releaseDeadlineHandles(entry);
+    deadlineAuraMap.clear();
+    deadlineSeenIds.clear();
+    deadAfterDeadline.clear();
+    lastDeadlineBlueUntil = 0;
+    lastDeadlineRedUntil = 0;
+  }
+
+  function stepDeadlineAuras(dt) {
+    const st = source && source.state ? source.state() : null;
+    if (!st || !st.champions || !st.champions.forEach || st.phase !== 'playing') {
+      if (deadlineAuraMap.size > 0 || deadAfterDeadline.size > 0) clearDeadlineAuras();
+      return;
+    }
+    const srvNow = (source && typeof source.srvNow === 'function' ? source.srvNow() : Date.now());
+    const blueUntil = st.buffBlue === 'deadline' ? (st.buffBlueUntil || 0) : 0;
+    const redUntil = st.buffRed === 'deadline' ? (st.buffRedUntil || 0) : 0;
+    if (blueUntil > lastDeadlineBlueUntil) {
+      lastDeadlineBlueUntil = blueUntil;
+      st.champions.forEach((c, k) => { if (c && c.team === 'blue') deadAfterDeadline.delete(c.id || k); });
+    }
+    if (redUntil > lastDeadlineRedUntil) {
+      lastDeadlineRedUntil = redUntil;
+      st.champions.forEach((c, k) => { if (c && c.team === 'red') deadAfterDeadline.delete(c.id || k); });
+    }
+    const blueActive = st.buffBlue === 'deadline' && (!blueUntil || srvNow < blueUntil);
+    const redActive = st.buffRed === 'deadline' && (!redUntil || srvNow < redUntil);
+    const myTeam = getMyTeam(st);
+
+    deadlineSeenIds.clear();
+    st.champions.forEach((ch, key) => {
+      if (!ch || !fin(ch.x, ch.y)) return;
+      const id = ch.id || key;
+      const hidden = ch.dead || (isStealthed(ch) && myTeam !== 'all' && ch.team !== myTeam);
+      const teamDeadline = ch.team === 'blue' ? blueActive : (ch.team === 'red' ? redActive : false);
+      const carriesDeadline = hasBuffTag(ch.buffs, 'deadline') || (teamDeadline && !deadAfterDeadline.has(id));
+      if (hidden || !carriesDeadline || !isNearCamSim(ch.x, ch.y)) return;
+
+      deadlineSeenIds.add(id);
+      let entry = deadlineAuraMap.get(id);
+      if (!entry) {
+        if (deadlineAuraMap.size >= 10) return;
+        entry = { hexH: null, ringH: null, ph: rnd(6.283), emberAcc: 0 };
+        deadlineAuraMap.set(id, entry);
+      }
+      entry.ph += dt * (reducedMotion ? 0.45 : 1.75);
+      const wx = ch.x * S, wz = ch.y * S, gy = sampleTerrainY(wx, wz);
+      // Mechanical 1 Hz clock-tick step quantization for the outer crimson-clockwork gear
+      const tickStep = reducedMotion ? entry.ph : (Math.floor(entry.ph * 1.8) * (Math.PI / 6) + Math.min(1, (entry.ph * 1.8) % 1 * 4.5) * (Math.PI / 6));
+      const pulse = reducedMotion ? 0.68 : (0.62 + 0.22 * Math.sin(entry.ph * 3.14));
+
+      if (!entry.hexH || !entry.hexH.live) {
+        entry.hexH = sh.add({ type: SH.HEX, x: wx, y: wz, z: 0.088, rot: 0, sx: 1.42, sz: 1.42, color: 0xff2e4c, alpha: pulse, dur: 0, prio: 0 });
+      }
+      if (entry.hexH) {
+        sh.set(entry.hexH, wx, wz, 0.088, tickStep);
+        entry.hexH.a = pulse;
+      }
+
+      if (isLite) {
+        if (entry.ringH) { sh.kill(entry.ringH); entry.ringH = null; }
+      } else {
+        if (!entry.ringH || !entry.ringH.live) {
+          entry.ringH = sh.add({ type: SH.RING, x: wx, y: wz, z: 0.098, rot: 0, sx: 1.14, sz: 1.14, color: 0xff9800, alpha: 0.55, dur: 0, prio: 0 });
+        }
+        if (entry.ringH) {
+          sh.set(entry.ringH, wx, wz, 0.098, -entry.ph * 0.9);
+          entry.ringH.a = reducedMotion ? 0.46 : (0.44 + 0.16 * Math.sin(entry.ph * 4.2));
+        }
+        if (!reducedMotion) {
+          const cadence = isMed ? 0.14 : 0.08;
+          entry.emberAcc += dt;
+          if (entry.emberAcc >= cadence) {
+            entry.emberAcc -= cadence;
+            const a = entry.ph * 2.0;
+            const rad = 0.78;
+            parts.puff(
+              wx + Math.cos(a) * rad, gy + 0.22 + rnd(0.25), wz + Math.sin(a) * rad,
+              -Math.sin(a) * 0.42, rnd(1.0, 1.9), Math.cos(a) * 0.42,
+              0.38, 0.095, mix(0xff2e4c, 0xff9800), 0.88, 0.15, 0.6,
+            );
+          }
+        }
+      }
+    });
+    for (const [id, entry] of deadlineAuraMap) {
+      if (!deadlineSeenIds.has(id)) {
+        releaseDeadlineHandles(entry);
+        deadlineAuraMap.delete(id);
+      }
+    }
+  }
+
   const offs = [
     source.on('fx', onFx),
     source.on('atk', onAtk),
     source.on('gold', onGold),
     source.on('emote', playEmote),
+    source.on('announce', onAnnounce),
   ].filter((o) => typeof o === 'function');
 
   function seed(n) {
@@ -3410,7 +4269,7 @@ export function createFx({
     if (isLite) releaseAllRecallBeams();
     particleScale = isLow ? 0.35 : (isMed ? 0.65 : 1.0);
     maxBolts = isLow ? 24 : (isMed ? 40 : 60);
-    maxNums = isLow ? 10 : (isMed ? 16 : 24);
+    maxNums = isLow ? 14 : (isMed ? 24 : 36);
     const reqLights = (isLite || (settings.vfxLights !== undefined && (settings.vfxLights || 0) <= 0))
       ? 0
       : (Number.isFinite(settings.vfxLights) ? Math.max(0, settings.vfxLights | 0) : (isLow ? 0 : (isMed ? 1 : 3)));
@@ -3451,23 +4310,459 @@ export function createFx({
   // Preload active match champion skills immediately if state is already populated.
   preloadFromState(source && typeof source.state === 'function' ? source.state() : null);
 
-  function warmup(gl, cam, wOpts = {}) {
-    if (disposed || !gl) return Promise.resolve(false);
+  // Match-scoped deployed-object warmup map (avoids compiling ~26 unused champions' niche shaders during boot).
+  const HEAVY_DEPLOY_KEYS = new Set([
+    'wall', 'barrier', 'guide', 'firewall', 'stack_portal', 'router_portal',
+  ]);
+  const MAX_BOOT_HEAVY_DEPLOY = 1;
+  const CHAMP_DEPLOY_WARMUP = {
+    pixel: ['wall'],
+    stack: ['stack_portal'],
+    router: ['router_portal'],
+    model: ['barrier', 'orbs'],
+    wire: ['guide'],
+    mod: ['firewall', 'pin_flag', 'zone_mod'],
+    indie: ['indie_beacon'],
+    roadmap: ['roadmap_beacon', 'charge'],
+    lint: ['pin_lint'],
+    lex: ['pin_exhibit'],
+    ticket: ['pin_ticket', 'tether_ticket'],
+    recruiter: ['pin_cv'],
+    ops: ['tether_ops'],
+    hr: ['link_hr', 'zone_hr'],
+    cleaner: ['zone_cleaner'],
+    ledger: ['zone_ledger'],
+    sprint: ['timebox'],
+    cache: ['echo'],
+    zero: ['shadow', 'suppress'],
+    appdev: ['reload'],
+    embedded: ['turret', 'pet_fallback', 'turret_burst'],
+    guard: ['barricade'],
+    tester: ['pet_tester'],
+    clip: ['pet_clip'],
+    courier: ['pkg'],
+    barista: ['orbs'],
+  };
+  const warmedDeployKeys = new Set();
+  const dripQueue = [];
+  const dripQueued = new Set();
+  let telegraphWarmed = false;
+
+  function makeMergedMap(baseMap, extras) {
+    return {
+      get(k) {
+        if (extras.has(k)) return extras.get(k);
+        return baseMap && typeof baseMap.get === 'function' ? baseMap.get(k) : undefined;
+      },
+      forEach(cb) {
+        if (baseMap && typeof baseMap.forEach === 'function') baseMap.forEach(cb);
+        extras.forEach(cb);
+      },
+    };
+  }
+
+  function collectMatchChampIds(wOpts) {
+    const out = new Set();
+    if (wOpts && wOpts.champs) {
+      const list = typeof wOpts.champs === 'string' ? [wOpts.champs] : wOpts.champs;
+      for (const id of list) { if (id) out.add(id); }
+    }
+    const st = source && typeof source.state === 'function' ? source.state() : null;
+    if (st && st.champions && typeof st.champions.forEach === 'function') {
+      st.champions.forEach((c) => { if (c && c.champ) out.add(c.champ); });
+    }
+    if (st && st.scores && typeof st.scores.forEach === 'function') {
+      st.scores.forEach((c) => { if (c && c.champ) out.add(c.champ); });
+    }
+    return out;
+  }
+
+  function queueMatchWarmup(champIds) {
+    if (disposed || !champIds) return;
+    const list = typeof champIds === 'string' ? [champIds] : champIds;
+    for (const cid of list) {
+      const keys = CHAMP_DEPLOY_WARMUP[cid];
+      if (!keys) continue;
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        if (!warmedDeployKeys.has(key) && !dripQueued.has(key)) {
+          dripQueued.add(key);
+          dripQueue.push(key);
+        }
+      }
+    }
+  }
+
+  // Stage a targeted list of deployed-object pool keys off-clip and return a synchronous teardown closure.
+  function stageDeployKeys(keys) {
+    const endMsgs = [];
+    const extraChamps = new Map();
+    const extraUnits = new Map();
+    let usedState = false;
+    let usedTg = false;
+
+    const addObj = (m) => {
+      objects.onFx(m);
+      endMsgs.push({ k: 'objEnd', oid: m.oid, boom: false });
+    };
+
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      switch (key) {
+        case 'core':
+          extraUnits.set('__wu_ward', { id: '__wu_ward', kind: 'ward', x: -90000, y: -90000, team: 'blue', alive: true });
+          extraChamps.set('__wu_core_c', { id: '__wu_core_c', champ: 'dev', team: 'blue', x: -90000, y: -90000, shield: 100, buffs: 'silenced', dead: false });
+          usedState = true;
+          break;
+        case 'wall':
+          addObj({ k: 'obj', oid: '__wu_wall', kind: 'wall', champ: 'pixel', team: 'blue', x: -90000, y: -90000, x2: -89800, y2: -90000, thick: 46, ms: 5000 });
+          break;
+        case 'barrier':
+          addObj({ k: 'obj', oid: '__wu_barrier', kind: 'barrier', champ: 'model', team: 'blue', x: -90000, y: -90000, x2: -89800, y2: -90000, thick: 46, ms: 5000 });
+          break;
+        case 'guide':
+          addObj({ k: 'obj', oid: '__wu_guide', kind: 'guide', champ: 'wire', team: 'blue', x: -90000, y: -90000, x2: -89800, y2: -90000, thick: 46, ms: 5000 });
+          break;
+        case 'firewall':
+          addObj({ k: 'obj', oid: '__wu_fw', kind: 'firewall', champ: 'mod', team: 'blue', x: -90000, y: -90000, x2: -89800, y2: -90000, thick: 46, ms: 5000 });
+          break;
+        case 'stack_portal':
+          addObj({ k: 'obj', oid: '__wu_sp1', kind: 'portal', pair: '__wu_sp', champ: 'stack', team: 'blue', x: -90000, y: -90000, r: 70, ms: 5000 });
+          addObj({ k: 'obj', oid: '__wu_sp2', kind: 'portal', pair: '__wu_sp', champ: 'stack', team: 'blue', x: -89800, y: -90000, r: 70, ms: 5000 });
+          break;
+        case 'router_portal':
+          addObj({ k: 'obj', oid: '__wu_rp1', kind: 'portal', pair: '__wu_rp', champ: 'router', team: 'blue', x: -90000, y: -90000, r: 70, ms: 5000 });
+          addObj({ k: 'obj', oid: '__wu_rp2', kind: 'portal', pair: '__wu_rp', champ: 'router', team: 'blue', x: -89800, y: -90000, r: 70, ms: 5000 });
+          break;
+        case 'indie_beacon':
+          addObj({ k: 'obj', oid: '__wu_ib', kind: 'beacon', champ: 'indie', team: 'blue', x: -90000, y: -90000, r: 70, ms: 5000 });
+          break;
+        case 'roadmap_beacon':
+          addObj({ k: 'obj', oid: '__wu_rb', kind: 'beacon', champ: 'roadmap', team: 'blue', x: -90000, y: -90000, r: 70, ms: 5000 });
+          break;
+        case 'pin_lint':
+          addObj({ k: 'obj', oid: '__wu_pn1', kind: 'pin', pin: 'nit', slot: 'q', champ: 'lint', team: 'blue', x: -90000, y: -90000, r: 70, ms: 5000 });
+          addObj({ k: 'obj', oid: '__wu_pn2', kind: 'pin', pin: 'block', slot: 'w', champ: 'lint', team: 'blue', x: -89900, y: -90000, r: 70, ms: 5000 });
+          addObj({ k: 'obj', oid: '__wu_pn3', kind: 'pin', pin: 'suggest', slot: 'e', champ: 'lint', team: 'blue', x: -89800, y: -90000, r: 70, ms: 5000 });
+          usedTg = true;
+          break;
+        case 'pin_exhibit':
+          addObj({ k: 'obj', oid: '__wu_pex', kind: 'pin', pin: 'exhibit', slot: 'w', champ: 'lex', team: 'blue', x: -90000, y: -90000, r: 70, ms: 5000 });
+          usedTg = true;
+          break;
+        case 'pin_flag':
+          addObj({ k: 'obj', oid: '__wu_pfl', kind: 'pin', pin: 'flag', slot: 'q', champ: 'mod', team: 'blue', x: -90000, y: -90000, r: 70, ms: 5000 });
+          usedTg = true;
+          break;
+        case 'pin_ticket':
+          addObj({ k: 'obj', oid: '__wu_ptk', kind: 'ticket', champ: 'ticket', team: 'blue', x: -90000, y: -90000, r: 70, ms: 5000 });
+          usedTg = true;
+          break;
+        case 'pin_cv':
+          addObj({ k: 'obj', oid: '__wu_pcv', kind: 'cv', champ: 'recruiter', team: 'blue', x: -90000, y: -90000, r: 70, ms: 5000 });
+          usedTg = true;
+          break;
+        case 'turret':
+          extraUnits.set('__wu_turret', { id: '__wu_turret', kind: 'obj', campId: 'turret', x: -90000, y: -90000, team: 'blue', alive: true });
+          usedState = true;
+          break;
+        case 'barricade':
+          extraUnits.set('__wu_barricade', { id: '__wu_barricade', kind: 'obj', campId: 'barricade', x: -90000, y: -90000, team: 'blue', alive: true });
+          usedState = true;
+          break;
+        case 'pet_tester':
+          extraChamps.set('__wu_own_tester', { id: '__wu_own_tester', champ: 'tester', team: 'blue', x: -90000, y: -90000, dead: false });
+          extraUnits.set('__wu_pet_tester', { id: '__wu_pet_tester', kind: 'pet', owner: '__wu_own_tester', x: -90000, y: -90000, team: 'blue', alive: true });
+          usedState = true;
+          break;
+        case 'pet_clip':
+          extraChamps.set('__wu_own_clip', { id: '__wu_own_clip', champ: 'clip', team: 'blue', x: -90000, y: -90000, dead: false });
+          extraUnits.set('__wu_pet_clip', { id: '__wu_pet_clip', kind: 'pet', owner: '__wu_own_clip', x: -90000, y: -90000, team: 'blue', alive: true });
+          usedState = true;
+          break;
+        case 'pet_fallback':
+          extraChamps.set('__wu_own_emb', { id: '__wu_own_emb', champ: 'embedded', team: 'blue', x: -90000, y: -90000, dead: false });
+          extraUnits.set('__wu_pet_emb', { id: '__wu_pet_emb', kind: 'pet', owner: '__wu_own_emb', x: -90000, y: -90000, team: 'blue', alive: true });
+          usedState = true;
+          break;
+        case 'orbs':
+          extraChamps.set('__wu_orbs_c', { id: '__wu_orbs_c', champ: 'model', team: 'blue', x: -90000, y: -90000, buffs: 'kit:orbs:1', dead: false });
+          usedState = true;
+          break;
+        case 'pkg':
+          extraChamps.set('__wu_pkg_c', { id: '__wu_pkg_c', champ: 'courier', team: 'blue', x: -90000, y: -90000, buffs: 'kit:pkg:1', dead: false });
+          usedState = true;
+          break;
+        case 'shadow':
+          objects.onFx({ k: 'shadow', sid: '__wu_sh', x: -90000, y: -90000, ms: 5000 });
+          endMsgs.push({ k: 'shadowEnd', sid: '__wu_sh' });
+          break;
+        case 'tether_ops':
+          objects.onFx({ k: 'tether', tid: '__wu_tops', sid: '__wu_ops', to: '__wu_ops', champ: 'ops', ms: 5000, color: 0x7ed957 });
+          endMsgs.push({ k: 'tetherEnd', tid: '__wu_tops' });
+          break;
+        case 'tether_ticket':
+          objects.onFx({ k: 'tether', tid: '__wu_ttik', sid: '__wu_tik', to: '__wu_tik', champ: 'ticket', ms: 5000, color: 0x38d9f5 });
+          endMsgs.push({ k: 'tetherEnd', tid: '__wu_ttik' });
+          break;
+        case 'link_hr':
+          objects.onFx({ k: 'link', lid: '__wu_lhr', a: '__wu_hr', b: '__wu_hr', sid: '__wu_hr', champ: 'hr', ms: 5000, color: 0x7ed957 });
+          endMsgs.push({ k: 'linkEnd', lid: '__wu_lhr' });
+          break;
+        case 'timebox':
+          objects.onFx({ k: 'timebox', sid: '__wu_tb', champ: 'sprint', x: -90000, y: -90000, ms: 5000, color: 0xffe066 });
+          endMsgs.push({ k: 'timeboxEnd', sid: '__wu_tb' });
+          break;
+        case 'echo':
+          objects.onFx({ k: 'echo', sid: '__wu_ec', champ: 'cache', x: -90000, y: -90000, ms: 5000 });
+          endMsgs.push({ k: 'echoFire', sid: '__wu_ec' });
+          break;
+        case 'suppress':
+          objects.onFx({ k: 'suppress', tid: '__wu_sup', sid: '__wu_sup', champ: 'zero', x: -90000, y: -90000, ms: 5000 });
+          endMsgs.push({ k: 'suppressEnd', tid: '__wu_sup' });
+          break;
+        case 'reload':
+          objects.onFx({ k: 'reload', sid: '__wu_rl', champ: 'appdev', x: -90000, y: -90000, ms: 1500, from: 500, to: 1000 });
+          endMsgs.push({ k: 'reloadEnd', sid: '__wu_rl' });
+          break;
+        case 'charge':
+          objects.onFx({ k: 'charge', sid: '__wu_chg', champ: 'roadmap', x: -90000, y: -90000, maxMs: 1200, color: 0xffe066 });
+          endMsgs.push({ k: 'chargeEnd', sid: '__wu_chg' });
+          break;
+        case 'zone_cleaner':
+          objects.onFx({ k: 'zone', tid: '__wu_z_cl', sid: '__wu_cl', champ: 'cleaner', x: -90000, y: -90000, r: 100, ms: 3000, color: 0x39c2ff });
+          endMsgs.push({ k: 'trapEnd', tid: '__wu_z_cl' });
+          break;
+        case 'zone_hr':
+          objects.onFx({ k: 'zone', tid: '__wu_z_hr', sid: '__wu_hr', champ: 'hr', x: -90000, y: -90000, r: 100, ms: 3000, color: 0x7ed957 });
+          endMsgs.push({ k: 'trapEnd', tid: '__wu_z_hr' });
+          break;
+        case 'zone_mod':
+          objects.onFx({ k: 'zone', tid: '__wu_z_mod', sid: '__wu_mod', champ: 'mod', x: -90000, y: -90000, r: 100, ms: 3000, color: 0xff6b6b });
+          endMsgs.push({ k: 'trapEnd', tid: '__wu_z_mod' });
+          break;
+        case 'zone_ledger':
+          objects.onFx({ k: 'zone', tid: '__wu_z_led', sid: '__wu_led', champ: 'ledger', x: -90000, y: -90000, r: 100, ms: 3000, color: 0xffd23f });
+          endMsgs.push({ k: 'trapEnd', tid: '__wu_z_led' });
+          break;
+        default:
+          break;
+      }
+    }
+
+    if (usedState) {
+      const realSt = source && typeof source.state === 'function' ? source.state() : null;
+      _warmupObjState = {
+        champions: makeMergedMap(realSt && realSt.champions, extraChamps),
+        units: makeMergedMap(realSt && realSt.units, extraUnits),
+      };
+      objects.update(0);
+    }
+
+    return () => {
+      for (let i = 0; i < endMsgs.length; i++) {
+        try { objects.onFx(endMsgs[i]); } catch (_) { /* ignore */ }
+      }
+      if (usedState) {
+        const realSt = source && typeof source.state === 'function' ? source.state() : null;
+        _warmupObjState = realSt ? null : EMPTY_WARMUP_STATE;
+        try { objects.update(0); } catch (_) { /* ignore */ }
+        _warmupObjState = null;
+      }
+      if (usedTg) {
+        try { tg.update(0); } catch (_) { /* ignore */ }
+      }
+    };
+  }
+
+  function dripWarmup(gl, cam, sc, frameMs = 99) {
+    if (disposed || !gl || typeof gl.compile !== 'function' || dripQueue.length === 0) return false;
+    if (!(frameMs < 14)) return false;
+    const camArg = cam || cameraRef;
+    if (!camArg) return false;
+    const scArg = sc || rootScene || vfxTarget;
+
+    while (dripQueue.length > 0) {
+      const key = dripQueue.shift();
+      dripQueued.delete(key);
+      if (warmedDeployKeys.has(key)) continue;
+      warmedDeployKeys.add(key);
+      if (key === 'turret_burst') {
+        try { turretBurst.warmup?.(gl, camArg, scArg); } catch (_) { /* ignore */ }
+        return true;
+      }
+      let teardown = null;
+      try {
+        teardown = stageDeployKeys([key]);
+        gl.compile(objRoot, camArg, scArg);
+      } catch (_) { /* ignore */ } finally {
+        if (teardown) teardown();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  async function warmup(gl, cam, wOpts = {}) {
+    if (disposed || !gl) return false;
+    const camArg = cam || cameraRef;
+    const scArg = (wOpts && wOpts.scene) || rootScene || null;
     const useLight = (wOpts && wOpts.light !== undefined) ? !!wOpts.light : isLite;
-    const targetRoot = useLight
-      ? vfxPool.poolGroup
-      : ((wOpts && wOpts.vfxRootGroup) || vfxTarget);
-    return vfxPool.warmup(gl, cam || cameraRef, {
-      ...wOpts,
-      scene: (wOpts && wOpts.scene) || rootScene || null,
-      light: useLight,
-      root: targetRoot,
-    });
+    const force = !!(wOpts && wOpts.force);
+
+    if (force) {
+      warmedDeployKeys.clear();
+      dripQueue.length = 0;
+      dripQueued.clear();
+      telegraphWarmed = false;
+    }
+
+    const matchChamps = collectMatchChampIds(wOpts);
+    const bootKeys = [];
+    let heavyBootCount = 0;
+    let warmTurretBurstNow = false;
+
+    if (!warmedDeployKeys.has('core')) {
+      bootKeys.push('core');
+      warmedDeployKeys.add('core');
+    }
+
+    for (const cid of matchChamps) {
+      const keys = CHAMP_DEPLOY_WARMUP[cid];
+      if (!keys) continue;
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        if (warmedDeployKeys.has(key)) continue;
+        if (key === 'turret_burst') {
+          warmTurretBurstNow = true;
+          warmedDeployKeys.add(key);
+          continue;
+        }
+        if (HEAVY_DEPLOY_KEYS.has(key)) {
+          if (heavyBootCount < MAX_BOOT_HEAVY_DEPLOY) {
+            heavyBootCount += 1;
+            bootKeys.push(key);
+            warmedDeployKeys.add(key);
+          } else if (!dripQueued.has(key)) {
+            dripQueued.add(key);
+            dripQueue.push(key);
+          }
+        } else {
+          bootKeys.push(key);
+          warmedDeployKeys.add(key);
+        }
+      }
+    }
+
+    // Stage universal core (telegraph, ward/shield/silenced, ping, float text, mastery) + match-only deployed objects
+    // BEFORE vfxPool.warmup triggers the single full-scene gl.compile pass.
+    let deployTeardown = null;
+    let teleWarmItem = null;
+    let pSlot = null, nSp = null, mSlot = null;
+    let compiledOnce = false;
+    const trackedGl = (camArg && typeof gl.compile === 'function')
+      ? {
+        compile(obj, c, sc) {
+          compiledOnce = true;
+          return gl.compile(obj, c, sc);
+        },
+      }
+      : gl;
+
+    try {
+      if (camArg && typeof gl.compile === 'function') {
+        if (!telegraphWarmed) {
+          teleWarmItem = tg.tele({ x: -90000, y: -90000, mode: 1, a: 1.0, ext: 1.1, color: 0xff5a5a, life: 1, tid: '__wu_tele', teamRelation: 2 });
+          if (teleWarmItem && teleWarmItem.mesh) {
+            teleWarmItem.mesh.position.set(0, -1000, 0);
+            if (teleWarmItem.mesh.material && teleWarmItem.mesh.material.uniforms && teleWarmItem.mesh.material.uniforms.uAlpha) {
+              teleWarmItem.mesh.material.uniforms.uAlpha.value = 0;
+            }
+          }
+          telegraphWarmed = true;
+        }
+
+        if (bootKeys.length > 0) {
+          deployTeardown = stageDeployKeys(bootKeys);
+        }
+
+        pSlot = acquirePingBeacon();
+        pSlot.pillar.position.set(0, -1000, 0);
+        pSlot.pillar.visible = true;
+        pSlot.sprite.material.map = getPingGlyphTex('default');
+        pSlot.sprite.material.needsUpdate = true;
+        pSlot.sprite.position.set(0, -1000, 0);
+        pSlot.sprite.visible = true;
+
+        nSp = numFree.pop() || (() => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: false, toneMapped: false })); s.renderOrder = 60; return s; })();
+        if (typeof document !== 'undefined') {
+          nSp.material.map = numberTex('100', '#ff9234', null);
+          nSp.material.needsUpdate = true;
+        }
+        nSp.position.set(0, -1000, 0);
+        nSp.visible = true;
+        root.add(nSp);
+
+        mSlot = acquireMasterySlot(null);
+        if (typeof document !== 'undefined') {
+          mSlot.sprite.material.map = getMasteryCrestTex(1);
+          mSlot.sprite.material.needsUpdate = true;
+        }
+        mSlot.sprite.position.set(0, -1000, 0);
+        mSlot.sprite.visible = true;
+      }
+
+      const poolOk = await vfxPool.warmup(trackedGl, camArg, {
+        ...wOpts,
+        scene: scArg,
+        light: useLight,
+        root: vfxPool.poolGroup,
+      });
+
+      if (!compiledOnce && camArg && typeof gl.compile === 'function') {
+        gl.compile(scArg || vfxTarget, camArg);
+      }
+
+      if (camArg && typeof gl.compile === 'function') {
+        try { statusFx.warmup?.(gl, camArg, scArg); } catch (_) { /* ignore */ }
+        try { battlefield.warmup?.(gl, camArg, scArg); } catch (_) { /* ignore */ }
+        try { spr.warmup?.(gl, camArg, scArg); } catch (_) { /* ignore */ }
+        if (warmTurretBurstNow) {
+          try { turretBurst.warmup?.(gl, camArg, scArg); } catch (_) { /* ignore */ }
+        }
+      }
+
+      return poolOk;
+    } finally {
+      if (deployTeardown) {
+        try { deployTeardown(); } catch (_) { /* ignore */ }
+      }
+      if (teleWarmItem) {
+        try { tg.end('__wu_tele'); tg.update(0); } catch (_) { /* ignore */ }
+      }
+      if (pSlot && !pSlot.active) {
+        pSlot.pillar.visible = false; pSlot.pillar.position.set(0, 0, 0);
+        pSlot.sprite.visible = false; pSlot.sprite.position.set(0, 0, 0);
+      }
+      if (nSp) {
+        nSp.material.map = null;
+        nSp.visible = true;
+        nSp.position.set(0, 0, 0);
+        root.remove(nSp);
+        numFree.push(nSp);
+      }
+      if (mSlot && !mSlot.active) {
+        mSlot.sprite.visible = false; mSlot.sprite.position.set(0, 0, 0);
+      }
+    }
   }
 
   return {
     update(dtSec) {
       if (disposed) return;
+      _fxScope.local = false;
+      _fxScope.ult = false;
+      _fxScope.relation = undefined;
       vfxPool.setCamera(cameraRef);
       if (pausedForScreenshot) return;
       dtSec = Math.min(0.1, dtSec || 0);
@@ -3475,12 +4770,17 @@ export function createFx({
       const vfxDt = (!reducedMotion && clk && Number.isFinite(clk.vfxDt) && clk.vfxScale < 0.999)
         ? Math.min(dtSec, Math.max(0, clk.vfxDt))
         : dtSec;
+      if (source && source.world && source.world !== syncedWorldRef) {
+        syncedWorldRef = source.world;
+        if (typeof sh.setWorld === 'function') sh.setWorld(syncedWorldRef);
+        if (typeof tg.setWorld === 'function') tg.setWorld(syncedWorldRef);
+      }
       const st = source && typeof source.state === 'function' ? source.state() : null;
       if (cameraRef) cameraRef.getWorldPosition(_camPos);
-      tg.update(vfxDt); stepBolts(vfxDt); stepAtkHits(vfxDt); stepZones(vfxDt); stepCC(vfxDt); stepNums(vfxDt); stepObjs(vfxDt); stepRecalls(vfxDt); stepPingBeacons(vfxDt); stepMasteryEmotes(vfxDt); stepReleaseSouls(vfxDt); statusFx.update(vfxDt, st); battlefield.update(vfxDt, st, _camPos); objects.update(vfxDt); pollHp(dtSec); stepStructures(); spr.update(vfxDt); parts.step(vfxDt); sh.update(vfxDt);
+      tg.update(vfxDt); stepBolts(vfxDt); stepAtkHits(vfxDt); stepZones(vfxDt); stepCC(vfxDt); stepNums(vfxDt); stepObjs(vfxDt); stepRecalls(vfxDt); stepPingBeacons(vfxDt); stepMasteryEmotes(vfxDt); stepReleaseSouls(vfxDt); stepDeadlineAuras(vfxDt); statusFx.update(vfxDt, st); battlefield.update(vfxDt, st, _camPos); objects.update(vfxDt); stepStateDeltas(); pollHp(dtSec); stepStructures(); spr.update(vfxDt); parts.step(vfxDt); sh.update(vfxDt);
       vfxPool.update(vfxDt, cameraRef);
       turretBurst.update(vfxDt);
-      presentation?.update(vfxDt);
+      if (presentation) presentation.update(vfxDt);
       for (let i = 0; i < activeLightCap; i++) {
         const l = lights[i]; const u = l.userData;
         if (u.t < u.dur) { u.t += vfxDt; l.intensity = u.peak * Math.max(0, 1 - u.t / u.dur) ** 2; }
@@ -3489,6 +4789,9 @@ export function createFx({
       shake *= Math.max(0, 1 - dtSec * 9);
     },
     preloadSkills: preloadSkillsList,
+    queueMatchWarmup,
+    dripWarmup,
+    get hasPendingWarmup() { return dripQueue.length > 0; },
     vfxPool,
     warmup,
     clickMark,
@@ -3506,11 +4809,14 @@ export function createFx({
     setViewport(hPx, fov) { parts.setViewport(hPx, fov || (cameraRef && cameraRef.fov) || 40); },
     stats,
     dispose() {
-      disposed = true; preloadedSkills.clear(); for (const o of offs) { try { o(); } catch (_) { /* ignore */ } }
-      for (let i = 0; i < MAX_ATK_HITS; i++) { atkHits[i].active = false; atkHits[i].handler = null; atkHits[i].a = null; }
-      clearRecalls(); clearReleaseSouls(); clearUnitSeen(); structAliveSeen.clear(); coreCollapseFired = false; disposePingBeacons(); disposeMasteryEmotes();
-      bolts.length = 0; objs.length = 0; hpSeen.clear(); lvSeen.clear(); deadSeen.clear(); critSuppressUntil.clear(); zones.length = 0; ccs.length = 0;
-      for (const n of nums) root.remove(n.sp); for (const s of [...nums.map((n) => n.sp), ...numFree]) s.material.dispose(); nums.length = 0; numFree.length = 0;
+      disposed = true; preloadedSkills.clear(); warmedDeployKeys.clear(); dripQueue.length = 0; dripQueued.clear(); _warmupObjState = null;
+      for (const o of offs) { try { o(); } catch (_) { /* ignore */ } }
+      for (let i = 0; i < MAX_ATK_HITS; i++) { atkHits[i].active = false; atkHits[i].handler = null; atkHits[i].a = null; atkHits[i].champId = ''; }
+      clearRecalls(); clearReleaseSouls(); clearDeadlineAuras(); clearUnitSeen(); structAliveSeen.clear(); coreCollapseFired = false; disposePingBeacons(); disposeMasteryEmotes();
+      bolts.length = 0; objs.length = 0; hpSeen.clear(); shieldSeen.clear(); lvSeen.clear(); deadSeen.clear(); silSeen.clear(); epicAliveSeen.clear(); epicInitDone = false;
+      lastDmgMeta.clear(); dmgMetaFree.length = 0; numStaggerMap.clear(); ccPopupLast.clear(); towerHeatMap.clear(); recentChampDeaths.length = 0; pendingKillAnnounces.length = 0;
+      critSuppressUntil.clear(); zones.length = 0; ccs.length = 0;
+      for (const n of nums) { n.sp.material.map = null; root.remove(n.sp); } for (const s of [...nums.map((n) => n.sp), ...numFree]) s.material.dispose(); nums.length = 0; numFree.length = 0;
       for (const t of numTex.values()) t.dispose(); numTex.clear();
       if (impactController && typeof impactController.reset === 'function') impactController.reset();
       statusFx.dispose(); battlefield.dispose();

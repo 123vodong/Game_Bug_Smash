@@ -11,6 +11,42 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 export const FX = { uT: { value: 0 } }; // sim time in seconds, updated once per sync()
 export const CLOCK_Y = 0.62;
 
+/** Detect global high-contrast colorblind mode class toggled on document.body. */
+export function isColorblindMode() {
+  return typeof document !== 'undefined' && !!document.body && document.body.classList.contains('bs-colorblind');
+}
+
+/** Unified relative team palette (consistent across rings, Fresnel rims, HP bars, minions, towers, lasers). */
+export const TEAM_PALETTE_STD = Object.freeze({
+  local: 0x39e8ff,
+  ally: 0x5fe36a,
+  allyUnit: 0x39a8ff,
+  allyBody: 0xa4c6ff,
+  enemy: 0xff3b52,
+  enemyDanger: 0xff2238,
+  enemyBody: 0xffaeb8,
+  neutral: 0xffd23f,
+  bush: 0x34d399,
+  stealth: 0xa78bfa,
+});
+
+export const TEAM_PALETTE_CB = Object.freeze({
+  local: 0xf0e442,
+  ally: 0x39a8ff,
+  allyUnit: 0x39a8ff,
+  allyBody: 0x9cd4ff,
+  enemy: 0xffaa00,
+  enemyDanger: 0xff7a00,
+  enemyBody: 0xffcf88,
+  neutral: 0xd9b3ff,
+  bush: 0x56b4e9,
+  stealth: 0xc4b5fd,
+});
+
+export function getTeamPalette(cb = isColorblindMode()) {
+  return cb ? TEAM_PALETTE_CB : TEAM_PALETTE_STD;
+}
+
 const _col = new THREE.Color();
 const _up = new THREE.Vector3(0, 1, 0);
 const _d = new THREE.Vector3();
@@ -177,17 +213,40 @@ export function legs6(y, spanZ, reach, c, r = 0.016, kneeLift = 0.07) {
   return out;
 }
 
-/** Patch a MeshStandardMaterial with scuttle / phase-jitter / emissive / blink / spin animation. */
+const DETAIL_COLOR_PRESERVE_GLSL = `#include <color_vertex>
+        #if defined( USE_COLOR ) && defined( USE_INSTANCING_COLOR )
+          float _cMax = max(color.r, max(color.g, color.b));
+          float _cMin = min(color.r, min(color.g, color.b));
+          float _cPreserve = smoothstep(0.18, 0.40, _cMax - _cMin);
+          vColor.xyz = mix(vColor.xyz, color.xyz, _cPreserve);
+        #endif`;
+
+/** Patch a MeshStandardMaterial with scuttle / phase-jitter / emissive / blink / spin / hit-flash / detail-preservation. */
 export function patchFx(mat) {
+  mat.userData = mat.userData || {};
+  mat.userData._hasFlashShader = true;
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.uT = FX.uT;
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec4 aFx; uniform float uT; varying float vGl;')
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute vec4 aFx;
+        #ifdef USE_INSTANCING
+          attribute float aFlash;
+        #endif
+        uniform float uT;
+        varying float vGl;
+        varying float vFlash;`,
+      )
+      .replace('#include <color_vertex>', DETAIL_COLOR_PRESERVE_GLSL)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         #ifdef USE_INSTANCING
           float ip = instanceMatrix[3].x * 2.3 + instanceMatrix[3].z * 1.7;
+          vFlash = aFlash;
         #else
           float ip = 0.0;
+          vFlash = 0.0;
         #endif
         float absSw = abs(aFx.x);
         if (absSw > 1.8) {
@@ -224,9 +283,65 @@ export function patchFx(mat) {
           }
         }`);
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vGl;')
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance += diffuseColor.rgb * max(0.0, vGl);');
+      .replace('#include <common>', '#include <common>\nvarying float vGl;\nvarying float vFlash;')
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        totalEmissiveRadiance += diffuseColor.rgb * max(0.0, vGl);
+        if (vFlash > 0.001) {
+          totalEmissiveRadiance += vec3(0.95, 0.85, 0.75) * vFlash;
+        }`,
+      );
   };
-  mat.customProgramCacheKey = () => 'unitfx2';
+  mat.customProgramCacheKey = () => 'unitfx3';
+  return mat;
+}
+
+/** Lightweight Lambert companion patch: per-instance hit flash (albedo pop + emissive) and detail color preservation. */
+export function patchLiteFx(mat) {
+  mat.userData = mat.userData || {};
+  mat.userData._hasFlashShader = true;
+  mat.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute vec4 aFx;
+        #ifdef USE_INSTANCING
+          attribute float aFlash;
+        #endif
+        varying float vGl;
+        varying float vFlash;`,
+      )
+      .replace('#include <color_vertex>', DETAIL_COLOR_PRESERVE_GLSL)
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vGl = abs(aFx.y);
+        #ifdef USE_INSTANCING
+          vFlash = aFlash;
+        #else
+          vFlash = 0.0;
+        #endif`,
+      );
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vGl;\nvarying float vFlash;')
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        if (vFlash > 0.001) {
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0, 0.96, 0.90), clamp(vFlash * 0.85, 0.0, 1.0));
+        }`,
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        totalEmissiveRadiance += diffuseColor.rgb * max(0.0, vGl) * 0.85;
+        if (vFlash > 0.001) {
+          totalEmissiveRadiance += vec3(0.95, 0.85, 0.75) * vFlash;
+        }`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'unitfx-lite-v1';
   return mat;
 }

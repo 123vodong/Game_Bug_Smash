@@ -85,9 +85,15 @@ export function createWallPortalBuilders({
   depthShared = null,
   isLite = false,
   cache = null,
+  groundY = null,
 }) {
   let lite = Boolean(isLite);
   let disposed = false;
+  const gyAt = (wx, wz) => {
+    if (typeof groundY !== 'function') return 0;
+    const h = groundY(wx, wz);
+    return fin(h) ? h : 0;
+  };
 
   const ownCache = !cache;
   const resCache = cache || createLocalCache(THREE);
@@ -1358,8 +1364,9 @@ export function createWallPortalBuilders({
     const isRouter = wp.subtype === 'router_portal' || mate._wp.subtype === 'router_portal';
     const lp = isRouter ? routerLinkPool : stackLinkPool;
     const link = lp.get();
+    const gyLink = (gyAt(rec.x * S, rec.y * S) + gyAt(mate.x * S, mate.y * S)) * 0.5;
     link.group.visible = true;
-    link.group.position.set(rec.x * S, 0, rec.y * S);
+    link.group.position.set(rec.x * S, gyLink, rec.y * S);
     link.group.rotation.set(0, -Math.atan2(dz, dx), 0);
     link.group.scale.set(dist, 1, 1);
     link.hiMat.uniforms.uLength.value = dist;
@@ -1462,7 +1469,7 @@ export function createWallPortalBuilders({
     const g = item.group;
     g.visible = true;
     g.scale.set(1, 1, 1);
-    g.position.set(mx, 0, mz);
+    g.position.set(mx, gyAt(mx, mz), mz);
     g.rotation.set(0, isLine ? rotY : 0, 0);
 
     const access = src.access || src.filter || '';
@@ -1851,6 +1858,28 @@ export function createWallPortalBuilders({
     if (ownCache) resCache.dispose();
   }
 
+  function prepareWarmup() {
+    if (disposed) return () => {};
+    const staged = [];
+    const stagePool = (pool) => {
+      const item = pool.get();
+      item.group.position.set(0, -1000, 0);
+      item.group.scale.set(1, 1, 1);
+      item.group.visible = true;
+      staged.push([pool, item]);
+    };
+    for (const k in pools) stagePool(pools[k]);
+    stagePool(stackLinkPool);
+    stagePool(routerLinkPool);
+    return () => {
+      for (let i = 0; i < staged.length; i++) {
+        const [pool, item] = staged[i];
+        item.group.position.set(0, 0, 0);
+        pool.put(item);
+      }
+    };
+  }
+
   return {
     supports,
     build,
@@ -1858,6 +1887,7 @@ export function createWallPortalBuilders({
     updateAccess,
     linkPair,
     release,
+    prepareWarmup,
     setLite,
     dispose,
   };

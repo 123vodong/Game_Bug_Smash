@@ -9,11 +9,21 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { EPIC_SPOTS } from '../../../shared/moba/map.js';
 import { parseObjectivesState } from '../../../shared/moba/rules.js';
-import { S } from './ground.js';
+import { S, terrainHeight } from './ground.js';
+import { injectWorldFogOfWar } from './vision.js';
 
 const WARN = 30000; // ms of countdown shown as radial fill arc (mirrors HUD 30s epic warning window)
 const ENGAGE_PROX_PX = 440;
 const _col = new THREE.Color();
+
+function hasBuffTag(buffs, tag) {
+  if (!buffs || typeof buffs !== 'string') return false;
+  return buffs === tag || buffs.startsWith(tag + ',') || buffs.endsWith(',' + tag) || buffs.includes(',' + tag + ',');
+}
+
+function isStealthedChamp(ch) {
+  return !!(ch && (ch.stealthed || hasBuffTag(ch.buffs, 'stealth')));
+}
 
 function paintPart(g, hex) {
   _col.set(hex);
@@ -160,10 +170,13 @@ const PAD_VERT = `
 attribute float aId;
 varying vec2 vUv;
 varying float vId;
+varying vec3 vWPos;
 void main() {
   vUv = uv;
   vId = aId;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vWPos = wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
 }`;
 
 const PAD_FRAG = `
@@ -173,8 +186,12 @@ uniform vec4 uA;
 uniform vec4 uB;
 uniform float uUpperHerald;
 uniform float uReducedMotion;
+uniform sampler2D tVision;
+uniform float uVisionOn;
+uniform vec2 uFowWorld;
 varying vec2 vUv;
 varying float vId;
+varying vec3 vWPos;
 void main() {
   vec4 s = vId < 0.5 ? uA : uB;
   float r = length(vUv);
@@ -232,8 +249,19 @@ void main() {
     float hdrBoost = 1.0 + finalSurge * (0.35 + 0.22 * warnPulse) + cursor * 0.30;
     col = mix(base, hot, finalSurge * 0.45 * warnPulse + cursor * 0.55) * hdrBoost;
   }
+
+  // Fog of War dimming across epic pit floor pad
+  vec2 fowUv = clamp(vWPos.xz / max(uFowWorld, vec2(0.0001)), vec2(0.0), vec2(1.0));
+  float fowOn = clamp(uVisionOn, 0.0, 1.0);
+  float fowVis = mix(1.0, clamp(texture2D(tVision, fowUv).r, 0.0, 1.0), fowOn);
+  float fowClear = smoothstep(0.06, 0.92, fowVis);
+  col *= mix(0.22, 1.0, fowClear);
+  a *= mix(0.45, 1.0, fowClear);
+
   if (a < 0.005) discard;
   gl_FragColor = vec4(col * a, a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }`;
 
 const BEACON_VERT = `
@@ -241,9 +269,11 @@ attribute float aId;
 varying float vId;
 varying vec3 vNormalW;
 varying vec3 vViewDir;
+varying vec3 vWPos;
 void main() {
   vId = aId;
   vec4 wp = modelMatrix * vec4(position, 1.0);
+  vWPos = wp.xyz;
   vNormalW = normalize(mat3(modelMatrix) * normal + vec3(1e-5));
   vViewDir = normalize(cameraPosition - wp.xyz + vec3(1e-5));
   gl_Position = projectionMatrix * viewMatrix * wp;
@@ -256,9 +286,13 @@ uniform vec4 uA;
 uniform vec4 uB;
 uniform float uUpperHerald;
 uniform float uReducedMotion;
+uniform sampler2D tVision;
+uniform float uVisionOn;
+uniform vec2 uFowWorld;
 varying float vId;
 varying vec3 vNormalW;
 varying vec3 vViewDir;
+varying vec3 vWPos;
 void main() {
   vec4 s = vId < 0.5 ? uA : uB;
   vec3 upperBase = mix(vec3(1.0, 0.22, 0.30), vec3(1.0, 0.56, 0.10), uUpperHerald);
@@ -276,7 +310,17 @@ void main() {
   float engEmit = mix(1.15, 1.42, pulse);
   float intensity = mix(idleEmit, engEmit, smoothstep(0.08, 0.85, eng));
   vec3 col = mix(base, hot, rim * 0.55 + eng * 0.25) * intensity;
+
+  // Fog of War dimming across epic pit beacons
+  vec2 fowUv = clamp(vWPos.xz / max(uFowWorld, vec2(0.0001)), vec2(0.0), vec2(1.0));
+  float fowOn = clamp(uVisionOn, 0.0, 1.0);
+  float fowVis = mix(1.0, clamp(texture2D(tVision, fowUv).r, 0.0, 1.0), fowOn);
+  float fowClear = smoothstep(0.06, 0.92, fowVis);
+  col *= mix(0.20, 1.0, fowClear);
+
   gl_FragColor = vec4(col, 0.92);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }`;
 
 function buildBeaconGeo(gx, gz, gBack, dx, dz, dBack) {
@@ -313,7 +357,7 @@ function buildBeaconGeo(gx, gz, gBack, dx, dz, dBack) {
   return merged;
 }
 
-export function makeEpics(world) {
+export function makeEpics(world, visionUniforms = null, vision = null) {
   if (world && world.id && world.id !== '5v5') return null;
 
   const g = EPIC_SPOTS.golden;
@@ -362,6 +406,8 @@ export function makeEpics(world) {
     metalness: 0.40,
   });
   const decorLiteMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  injectWorldFogOfWar(decorStdMat, visionUniforms);
+  injectWorldFogOfWar(decorLiteMat, visionUniforms);
   const decor = new THREE.Mesh(mergedGeo, decorStdMat);
   decor.name = 'epic-decor';
   decor.castShadow = true;
@@ -369,28 +415,56 @@ export function makeEpics(world) {
   decor.frustumCulled = false;
   decor.matrixAutoUpdate = false;
   decor.updateMatrix();
-  decor.userData._altMat = decorLiteMat;
+  decor.userData._altMaterials = [decorStdMat, decorLiteMat];
 
+  const fallbackFowTex = visionUniforms ? null : (() => {
+    const t = new THREE.DataTexture(new Uint8Array([255, 255, 0, 255]), 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+    t.colorSpace = THREE.NoColorSpace;
+    t.needsUpdate = true;
+    return t;
+  })();
+  const W = ((world && world.w) || 6000) * S;
+  const H = ((world && world.h) || 6000) * S;
   const uni = {
     uTime: { value: 0 },
     uA: { value: new THREE.Vector4(1, 1, 3, 0) }, // x: alive (0|1), y: progress (0..1), z: pulse speed, w: engagement (0..1)
     uB: { value: new THREE.Vector4(1, 1, 3, 0) },
     uUpperHerald: { value: 0.0 },
     uReducedMotion: { value: 0.0 },
+    tVision: visionUniforms ? visionUniforms.tVision : { value: fallbackFowTex },
+    uVisionOn: visionUniforms ? visionUniforms.uVisionOn : { value: 0.0 },
+    uFowWorld: (visionUniforms && visionUniforms.uWorld) ? visionUniforms.uWorld : { value: new THREE.Vector2(W, H) },
   };
 
+  // Terrain-conforming 6x6 grid per pit sitting flush at terrainHeight(x, z) + 0.035 on the recessed -0.32 pit floor
   const pos = [];
   const uvs = [];
   const ids = [];
   const quads = [[gx, gz, 0], [dx, dz, 1]];
-  const corners = [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]];
+  const SUB = 6;
+  const pushV = (qx, qz, u, v, qid) => {
+    const vx = qx + u * R;
+    const vz = qz + v * R;
+    const vy = terrainHeight(vx, vz, world) + 0.035;
+    pos.push(vx, vy, vz);
+    uvs.push(u, v);
+    ids.push(qid);
+  };
   for (let q = 0; q < quads.length; q++) {
     const [qx, qz, qid] = quads[q];
-    for (let c = 0; c < corners.length; c++) {
-      const [ca, cb] = corners[c];
-      pos.push(qx + ca * R, 0.036, qz + cb * R);
-      uvs.push(ca, cb);
-      ids.push(qid);
+    for (let iy = 0; iy < SUB; iy++) {
+      const v0 = -1 + (2 * iy) / SUB;
+      const v1 = -1 + (2 * (iy + 1)) / SUB;
+      for (let ix = 0; ix < SUB; ix++) {
+        const u0 = -1 + (2 * ix) / SUB;
+        const u1 = -1 + (2 * (ix + 1)) / SUB;
+        pushV(qx, qz, u0, v0, qid);
+        pushV(qx, qz, u1, v0, qid);
+        pushV(qx, qz, u1, v1, qid);
+        pushV(qx, qz, u0, v0, qid);
+        pushV(qx, qz, u1, v1, qid);
+        pushV(qx, qz, u0, v1, qid);
+      }
     }
   }
 
@@ -406,7 +480,10 @@ export function makeEpics(world) {
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    toneMapped: false,
+    toneMapped: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
   });
   const pad = new THREE.Mesh(padGeo, padMat);
   pad.name = 'epic-pad';
@@ -424,7 +501,7 @@ export function makeEpics(world) {
     fragmentShader: BEACON_FRAG,
     transparent: true,
     depthWrite: true,
-    toneMapped: false,
+    toneMapped: true,
   });
   const beacons = new THREE.Mesh(beaconGeo, beaconMat);
   beacons.name = 'epic-beacons';
@@ -444,7 +521,6 @@ export function makeEpics(world) {
     const isLite = !!lt;
     const sh = !isLite && curHasShadow;
     decor.material = isLite ? decorLiteMat : decorStdMat;
-    decor.userData._altMat = isLite ? decorStdMat : decorLiteMat;
     decor.castShadow = sh;
     decor.receiveShadow = sh;
     beacons.visible = !isLite;
@@ -473,6 +549,44 @@ export function makeEpics(world) {
   let lastT = 0;
   const engOut = { golden: 0, upper: 0, upperKind: 'deadline' };
 
+  // Hoisted iteration state & callbacks (zero per-frame closure allocations)
+  const PROX_SQ = ENGAGE_PROX_PX * ENGAGE_PROX_PX;
+  let _goldenAlive = false;
+  let _upperAlive = false;
+  let _wantGold = 0;
+  let _wantUpper = 0;
+  let _goldVisible = true;
+  let _upperVisible = true;
+  let _myTeam = null;
+
+  const onUnit = (u) => {
+    if (!u || u.alive === false || (u.hp != null && u.hp <= 0)) return;
+    if (u.kind === 'golden') {
+      _goldenAlive = true;
+      if (_goldVisible && u.maxHp > 0 && u.hp < u.maxHp * 0.995) _wantGold = 1.0;
+    } else if (u.kind === 'herald' || u.kind === 'deadline') {
+      _upperAlive = true;
+      if (u.kind === 'herald') { upperIsHerald = true; uni.uUpperHerald.value = 1.0; }
+      if (_upperVisible && u.maxHp > 0 && u.hp < u.maxHp * 0.995) _wantUpper = 1.0;
+    }
+  };
+
+  const onChamp = (ch) => {
+    if (!ch || ch.dead) return;
+    const isEnemy = _myTeam && ch.team !== _myTeam;
+    if (isEnemy && isStealthedChamp(ch)) return;
+    if (_goldVisible && _goldenAlive && _wantGold < 0.55) {
+      const dgx = ch.x - g.x;
+      const dgy = ch.y - g.y;
+      if (dgx * dgx + dgy * dgy <= PROX_SQ) _wantGold = 0.55;
+    }
+    if (_upperVisible && _upperAlive && _wantUpper < 0.55) {
+      const ddx = ch.x - d.x;
+      const ddy = ch.y - d.y;
+      if (ddx * ddx + ddy * ddy <= PROX_SQ) _wantUpper = 0.55;
+    }
+  };
+
   return {
     group,
     setLite,
@@ -483,7 +597,7 @@ export function makeEpics(world) {
       engOut.upperKind = upperIsHerald ? 'herald' : 'deadline';
       return engOut;
     },
-    update(ctx, dtArg, reducedMotionArg) {
+    update(ctx, dtArg, reducedMotionArg, localIdArg) {
       const st = ctx && ctx.state;
       if (!st) return;
       const t = ctx.t || 0;
@@ -499,50 +613,33 @@ export function makeEpics(world) {
       upperIsHerald = heraldActiveOrPending;
       uni.uUpperHerald.value = heraldActiveOrPending ? 1.0 : 0.0;
 
+      // Gate pit combat engagement ring & HDR beacon pulsing on pit visibility (zero global fog info leak)
+      const fowActive = !!(vision && vision.isEnabled && vision.isEnabled());
+      _goldVisible = !fowActive || vision.isVisible(g.x, g.y, 0.25);
+      _upperVisible = !fowActive || vision.isVisible(d.x, d.y, 0.25);
+
+      const lid = localIdArg !== undefined ? localIdArg : (ctx && ctx.localId) || null;
+      const me = (lid && st.champions && st.champions.get) ? st.champions.get(lid) : null;
+      _myTeam = (me && (me.team === 'blue' || me.team === 'red')) ? me.team : null;
+
       // Live combat engagement weight (0 = idle, 0.55 = pre-pull standoff <= 440px, 1.0 = damaged/fighting)
-      let goldenAlive = false;
-      let upperAlive = false;
-      let wantGold = 0;
-      let wantUpper = 0;
-      if (st.units && st.units.forEach) {
-        st.units.forEach((u) => {
-          if (!u || u.alive === false || (u.hp != null && u.hp <= 0)) return;
-          if (u.kind === 'golden') {
-            goldenAlive = true;
-            if (u.maxHp > 0 && u.hp < u.maxHp * 0.995) wantGold = 1.0;
-          } else if (u.kind === 'herald' || u.kind === 'deadline') {
-            upperAlive = true;
-            if (u.kind === 'herald') { upperIsHerald = true; uni.uUpperHerald.value = 1.0; }
-            if (u.maxHp > 0 && u.hp < u.maxHp * 0.995) wantUpper = 1.0;
-          }
-        });
-      }
-      if ((goldenAlive && wantGold < 1.0) || (upperAlive && wantUpper < 1.0)) {
-        const proxSq = ENGAGE_PROX_PX * ENGAGE_PROX_PX;
-        if (st.champions && st.champions.forEach) {
-          st.champions.forEach((ch) => {
-            if (!ch || ch.dead) return;
-            if (goldenAlive && wantGold < 0.55) {
-              const dgx = ch.x - g.x;
-              const dgy = ch.y - g.y;
-              if (dgx * dgx + dgy * dgy <= proxSq) wantGold = 0.55;
-            }
-            if (upperAlive && wantUpper < 0.55) {
-              const ddx = ch.x - d.x;
-              const ddy = ch.y - d.y;
-              if (ddx * ddx + ddy * ddy <= proxSq) wantUpper = 0.55;
-            }
-          });
-        }
+      _goldenAlive = false;
+      _upperAlive = false;
+      _wantGold = 0;
+      _wantUpper = 0;
+      if (st.units && st.units.forEach) st.units.forEach(onUnit);
+      if (((_goldVisible && _goldenAlive && _wantGold < 1.0) || (_upperVisible && _upperAlive && _wantUpper < 1.0))
+        && st.champions && st.champions.forEach) {
+        st.champions.forEach(onChamp);
       }
 
       if (dt > 0) {
-        const kG = 1 - Math.exp(-dt * (wantGold > engGolden ? 3.2 : 1.3));
-        const kU = 1 - Math.exp(-dt * (wantUpper > engUpper ? 3.2 : 1.3));
-        engGolden += (wantGold - engGolden) * kG;
-        engUpper += (wantUpper - engUpper) * kU;
-        if (engGolden < 0.002 && wantGold === 0) engGolden = 0;
-        if (engUpper < 0.002 && wantUpper === 0) engUpper = 0;
+        const kG = 1 - Math.exp(-dt * (_wantGold > engGolden ? 3.2 : 1.3));
+        const kU = 1 - Math.exp(-dt * (_wantUpper > engUpper ? 3.2 : 1.3));
+        engGolden += (_wantGold - engGolden) * kG;
+        engUpper += (_wantUpper - engUpper) * kU;
+        if (engGolden < 0.002 && _wantGold === 0) engGolden = 0;
+        if (engUpper < 0.002 && _wantUpper === 0) engUpper = 0;
       }
 
       setTimer(uni.uA.value, st.epicGoldenAt || 0, now, engGolden);

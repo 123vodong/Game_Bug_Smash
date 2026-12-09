@@ -15,7 +15,9 @@ import { AudioManager } from '../../core/AudioManager.js';
 const S = 0.01;
 const MAX_WEAPON_TRAILS = 6;
 const MAX_DECALS = 16;
+const MAX_RIPPLES = 8;
 const MAX_COINS = 24;
+const RIVER_WATER_Y = -0.075; // sits cleanly over ground.js WATER_Y (-0.09)
 const MAX_FOUNTAIN_ENTRIES = 10;
 const TRAIL_POINTS = 14;
 const TRAIL_ACTIVE_DUR = 0.24;
@@ -81,6 +83,7 @@ export function createBattlefieldFx({
 
   let trailCap = MAX_WEAPON_TRAILS;
   let decalCap = MAX_DECALS;
+  let rippleCap = MAX_RIPPLES;
   let coinCap = MAX_COINS;
 
   const bfGroup = new THREE.Group();
@@ -105,6 +108,7 @@ export function createBattlefieldFx({
   // 1. Pooled Melee Weapon Ribbon Trails (fixed 6 geometries + 6 materials)
   // ---------------------------------------------------------------------------
   const trailSlots = new Array(MAX_WEAPON_TRAILS);
+  const attackerSwingSign = new Map();
   let trailSeq = 0;
   for (let i = 0; i < MAX_WEAPON_TRAILS; i += 1) {
     const mat = createEnergyRibbonMaterial(noiseTex, {
@@ -128,17 +132,50 @@ export function createBattlefieldFx({
       baseWidth: 0.24,
       seq: 0,
       lastTip: new THREE.Vector3(),
+      useArcFallback: false,
+      arcBaseAng: 0,
+      arcSwingDir: 1,
+      arcRadius: 1.0,
+      arcHeight: 0.88,
+      arcCx: 0,
+      arcCz: 0,
     };
+  }
+
+  function sampleGroundY(wx, wz) {
+    if (typeof terrainHeight !== 'function') return 0;
+    const h = terrainHeight(wx, wz, source && source.world ? source.world : null);
+    return Number.isFinite(h) ? h : 0;
   }
 
   function resolveWeaponTip(attackerId, out) {
     if (units && typeof units.getSocketWorldPos === 'function') {
-      if (units.getSocketWorldPos(attackerId, 'weapon_tip', out)) return true;
+      if (units.getSocketWorldPos(attackerId, 'weapon_tip', out)) return 2;
     }
     const e = lookupEnt(attackerId);
-    if (!e || e.dead || !fin(e.x, e.y)) return false;
-    out.set(e.x * S, 0.85, e.y * S);
-    return true;
+    if (!e || e.dead || !fin(e.x, e.y)) return 0;
+    const wx = e.x * S;
+    const wz = e.y * S;
+    out.set(wx, sampleGroundY(wx, wz) + 0.88, wz);
+    return 1;
+  }
+
+  function evalFallbackArc(slot, e, u, out) {
+    const wx = e && fin(e.x, e.y) ? e.x * S : slot.arcCx;
+    const wz = e && fin(e.x, e.y) ? e.y * S : slot.arcCz;
+    slot.arcCx = wx;
+    slot.arcCz = wz;
+    const gy = sampleGroundY(wx, wz);
+    // Ease-out slash sweep across ~135 deg around the facing vector
+    const eased = 1 - (1 - u) * (1 - u);
+    const halfSpan = 1.18;
+    const ang = slot.arcBaseAng + slot.arcSwingDir * (-halfSpan + 2 * halfSpan * eased);
+    const lift = Math.sin(u * Math.PI) * 0.14;
+    out.set(
+      wx + Math.cos(ang) * slot.arcRadius,
+      gy + slot.arcHeight + lift,
+      wz + Math.sin(ang) * slot.arcRadius,
+    );
   }
 
   function applyTrailPalette(slot, champId, stance, isCrit) {
@@ -162,9 +199,10 @@ export function createBattlefieldFx({
     u.uTime.value = 0.0;
   }
 
-  function onMeleeAttack(attackerId, champId, stance = '', isCrit = false) {
+  function onMeleeAttack(attackerId, champId, stance = '', isCrit = false, targetX = NaN, targetY = NaN) {
     if (disposed || reducedMotion || trailCap <= 0 || attackerId == null) return;
-    if (!resolveWeaponTip(attackerId, _tipPos)) return;
+    const tipMode = resolveWeaponTip(attackerId, _tipPos);
+    if (!tipMode) return;
 
     let chosen = null;
     let oldest = null;
@@ -193,6 +231,29 @@ export function createBattlefieldFx({
     chosen.fadeAge = 0;
     chosen.baseWidth = baseWidthFor(champId) * (isCrit ? 1.35 : 1.0);
     chosen.seq = trailSeq;
+    chosen.useArcFallback = tipMode === 1;
+    if (chosen.useArcFallback) {
+      const e = lookupEnt(attackerId);
+      let baseAng = 0;
+      if (e && fin(e.x, e.y) && fin(targetX, targetY) && (Math.abs(targetX - e.x) > 1 || Math.abs(targetY - e.y) > 1)) {
+        baseAng = Math.atan2(targetY - e.y, targetX - e.x);
+      } else if (e && Number.isFinite(e.facing)) {
+        baseAng = e.facing;
+      } else if (e && Number.isFinite(e.ang)) {
+        baseAng = e.ang;
+      }
+      const prevDir = attackerSwingSign.get(attackerId) || 1;
+      const nextDir = -prevDir;
+      if (attackerSwingSign.size > 48) attackerSwingSign.clear();
+      attackerSwingSign.set(attackerId, nextDir);
+      chosen.arcBaseAng = baseAng;
+      chosen.arcSwingDir = nextDir;
+      chosen.arcRadius = (HEAVY_MELEE.has(champId) ? 1.18 : (SWEEP_MELEE.has(champId) ? 1.28 : 0.96)) * (isCrit ? 1.12 : 1.0);
+      chosen.arcHeight = HEAVY_MELEE.has(champId) ? 0.95 : 0.85;
+      chosen.arcCx = e && fin(e.x, e.y) ? e.x * S : _tipPos.x;
+      chosen.arcCz = e && fin(e.x, e.y) ? e.y * S : _tipPos.z;
+      evalFallbackArc(chosen, e, 0, _tipPos);
+    }
     chosen.lastTip.copy(_tipPos);
     chosen.trail.reset(_tipPos);
     applyTrailPalette(chosen, champId, stance, isCrit);
@@ -244,7 +305,15 @@ export function createBattlefieldFx({
 
       if (s.age <= TRAIL_ACTIVE_DUR) {
         const entObj = lookupEnt(s.attackerId);
-        const ok = entObj && !entObj.dead && resolveWeaponTip(s.attackerId, _tipPos);
+        let ok = false;
+        if (entObj && !entObj.dead) {
+          if (s.useArcFallback) {
+            evalFallbackArc(s, entObj, clamp(s.age / TRAIL_ACTIVE_DUR, 0, 1), _tipPos);
+            ok = true;
+          } else {
+            ok = !!resolveWeaponTip(s.attackerId, _tipPos);
+          }
+        }
         if (!ok || _tipPos.distanceToSquared(s.lastTip) > TRAIL_TELEPORT_SQ) {
           s.stopped = true;
           s.fadeAge = 0;
@@ -317,6 +386,189 @@ export function createBattlefieldFx({
   let activeDecalCount = 0;
   const ultDedup = new Map(); // bounded <= 16 entries
 
+  // ---------------------------------------------------------------------------
+  // 2b. Pooled River Wet-Steam / Water-Ripple Decals (1 Draw Call, Cap 8)
+  // ---------------------------------------------------------------------------
+  const ripplePlane = new THREE.PlaneGeometry(2, 2);
+  ripplePlane.rotateX(-Math.PI / 2);
+  const rippleGeo = new THREE.InstancedBufferGeometry();
+  rippleGeo.copy(ripplePlane);
+  ripplePlane.dispose();
+
+  const rippleT = new Float32Array(MAX_RIPPLES * 4);
+  const rippleS = new Float32Array(MAX_RIPPLES * 4);
+  const rippleC = new Float32Array(MAX_RIPPLES * 4);
+  const attrRT = new THREE.InstancedBufferAttribute(rippleT, 4).setUsage(THREE.DynamicDrawUsage);
+  const attrRS = new THREE.InstancedBufferAttribute(rippleS, 4).setUsage(THREE.DynamicDrawUsage);
+  const attrRC = new THREE.InstancedBufferAttribute(rippleC, 4).setUsage(THREE.DynamicDrawUsage);
+  rippleGeo.setAttribute('iTransform', attrRT);
+  rippleGeo.setAttribute('iState', attrRS);
+  rippleGeo.setAttribute('iTint', attrRC);
+  rippleGeo.instanceCount = 0;
+
+  const rippleMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uLow: { value: 0 },
+      uReducedMotion: { value: 0 },
+    },
+    vertexShader: `
+      attribute vec4 iTransform;
+      attribute vec4 iState;
+      attribute vec4 iTint;
+      varying vec2 vLocal;
+      varying vec4 vState;
+      varying vec4 vTint;
+      void main() {
+        vLocal = position.xz;
+        vState = iState;
+        vTint = iTint;
+        float ca = cos(iState.y);
+        float sa = sin(iState.y);
+        vec2 p = vec2(position.x * ca - position.z * sa, position.x * sa + position.z * ca) * iTransform.w;
+        vec3 wp = vec3(iTransform.x + p.x, iTransform.y, iTransform.z + p.y);
+        gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uLow;
+      uniform float uReducedMotion;
+      varying vec2 vLocal;
+      varying vec4 vState;
+      varying vec4 vTint;
+      void main() {
+        float life = clamp(vState.x, 0.0, 1.0);
+        float r = length(vLocal);
+        if (r > 1.0) discard;
+        float waveSpd = mix(1.0, 0.35, uReducedMotion);
+        float front1 = mix(0.12, 0.96, pow(life, 0.72));
+        float front2 = mix(0.04, 0.78, pow(clamp(life * 1.15 - 0.12, 0.0, 1.0), 0.78));
+        float w1 = exp(-pow((r - front1) / 0.055, 2.0));
+        float w2 = exp(-pow((r - front2) / 0.045, 2.0)) * 0.72;
+        float foam = (1.0 - smoothstep(0.0, 0.48, r)) * (1.0 - smoothstep(0.15, 0.75, life)) * 0.42;
+        float caustic = 0.0;
+        if (uLow < 0.5) {
+          float ang = atan(vLocal.y, vLocal.x + 0.0001);
+          caustic = (0.5 + 0.5 * sin(ang * 7.0 + uTime * 3.0 * waveSpd + vState.w)) * w1 * 0.25;
+        }
+        float edgeMask = 1.0 - smoothstep(0.84, 1.0, r);
+        float fade = smoothstep(0.0, 0.07, life) * (1.0 - smoothstep(0.55, 1.0, life));
+        float intensity = (w1 + w2 + foam + caustic) * edgeMask * fade;
+        if (intensity < 0.01) discard;
+        vec3 baseWater = vec3(0.58, 0.92, 1.0);
+        vec3 col = mix(baseWater, vTint.rgb, 0.34) * (1.05 + w1 * 0.45);
+        gl_FragColor = vec4(col, clamp(intensity * vTint.a, 0.0, 0.88));
+        #include <colorspace_fragment>
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const rippleMesh = new THREE.Mesh(rippleGeo, rippleMat);
+  rippleMesh.name = 'fx-river-ripples';
+  rippleMesh.frustumCulled = false;
+  rippleMesh.visible = false;
+  rippleMesh.renderOrder = 3;
+  bfGroup.add(rippleMesh);
+
+  const rippleSlots = new Array(MAX_RIPPLES);
+  for (let i = 0; i < MAX_RIPPLES; i += 1) {
+    rippleSlots[i] = {
+      active: false, wx: 0, wy: RIVER_WATER_Y, wz: 0,
+      radius: 1.8, age: 0, dur: 1.65, rot: 0, seed: 0,
+      r: 0.55, g: 0.92, b: 1.0, op: 0.78,
+    };
+  }
+  let rippleCursor = 0;
+  let activeRippleCount = 0;
+
+  function spawnRiverRipple(wx, wz, radiusWorld, colorHex, styleId) {
+    const cap = Math.max(1, rippleCap);
+    const idx = rippleCursor % cap;
+    rippleCursor = (idx + 1) % cap;
+    const slot = rippleSlots[idx];
+    _tmpCol.set(Number.isFinite(colorHex) ? colorHex : 0x56d8ff);
+    slot.active = true;
+    slot.wx = wx;
+    slot.wy = RIVER_WATER_Y;
+    slot.wz = wz;
+    slot.radius = clamp((Number.isFinite(radiusWorld) ? radiusWorld : 1.6) * 1.25, 1.1, 5.2);
+    slot.age = 0;
+    slot.dur = styleId === 2 ? 2.15 : (styleId === 1 ? 1.85 : 1.5);
+    slot.rot = randRange(0, Math.PI * 2);
+    slot.seed = randRange(0, 100);
+    slot.r = _tmpCol.r;
+    slot.g = _tmpCol.g;
+    slot.b = _tmpCol.b;
+    slot.op = styleId >= 1 ? 0.84 : 0.72;
+    if (parts) {
+      const puffs = reducedMotion ? 2 : (tier === 'low' ? 3 : (styleId >= 1 ? 7 : 5));
+      for (let i = 0; i < puffs; i += 1) {
+        const a = randRange(0, Math.PI * 2);
+        const rr = randRange(0.12, slot.radius * 0.42);
+        parts.puff(
+          wx + Math.cos(a) * rr,
+          RIVER_WATER_Y + 0.08,
+          wz + Math.sin(a) * rr,
+          Math.cos(a) * randRange(0.35, 0.95),
+          randRange(1.15, 2.2),
+          Math.sin(a) * randRange(0.35, 0.95),
+          randRange(0.62, 1.05),
+          randRange(0.28, 0.56),
+          0xdaf6ff,
+          0.42,
+          -0.4,
+          0.95,
+        );
+      }
+    }
+    return true;
+  }
+
+  function stepRipples(dt) {
+    rippleMat.uniforms.uTime.value = elapsed;
+    let count = 0;
+    for (let i = 0; i < MAX_RIPPLES; i += 1) {
+      const s = rippleSlots[i];
+      if (!s.active) continue;
+      if (i >= rippleCap) {
+        s.active = false;
+        continue;
+      }
+      s.age += dt;
+      if (s.age >= s.dur) {
+        s.active = false;
+        continue;
+      }
+      const k = count * 4;
+      rippleT[k + 0] = s.wx;
+      rippleT[k + 1] = s.wy;
+      rippleT[k + 2] = s.wz;
+      rippleT[k + 3] = s.radius;
+      rippleS[k + 0] = clamp(s.age / Math.max(0.1, s.dur), 0, 1);
+      rippleS[k + 1] = s.rot;
+      rippleS[k + 2] = 0;
+      rippleS[k + 3] = s.seed;
+      rippleC[k + 0] = s.r;
+      rippleC[k + 1] = s.g;
+      rippleC[k + 2] = s.b;
+      rippleC[k + 3] = s.op;
+      count += 1;
+    }
+    activeRippleCount = count;
+    rippleGeo.instanceCount = count;
+    rippleMesh.visible = count > 0;
+    if (count > 0) {
+      attrRT.needsUpdate = true;
+      attrRS.needsUpdate = true;
+      attrRC.needsUpdate = true;
+    }
+  }
+
   function decalLifetime(styleId) {
     if (tier === 'low') return styleId === 2 ? 5.5 : (styleId === 1 ? 5.0 : 4.5);
     if (tier === 'med') return styleId === 2 ? 7.0 : (styleId === 1 ? 6.5 : 5.5);
@@ -336,8 +588,10 @@ export function createBattlefieldFx({
     const wz = simY * S;
     const worldDef = source && source.world ? source.world : null;
     const h = typeof terrainHeight === 'function' ? terrainHeight(wx, wz, worldDef) : 0;
-    // Skip deep cooling-channel river so charred circuit marks never float over water
-    if (Number.isFinite(h) && h < -0.14) return false;
+    // In river beds / deep cooling channels, render wet-steam + concentric water ripples on WATER_Y instead of charring dry stone
+    if (Number.isFinite(h) && h < -0.14) {
+      return spawnRiverRipple(wx, wz, radiusWorld, colorHex, styleId);
+    }
     const wy = Math.max(0.042, (Number.isFinite(h) ? h : 0) + 0.042);
 
     const cap = Math.max(1, decalCap);
@@ -603,8 +857,12 @@ export function createBattlefieldFx({
     const count = coinCountFor(m.n, m.src);
     const wx = m.x * S;
     const wz = m.y * S;
-    const dx = (rec.x - m.x) * S;
-    const dz = (rec.y - m.y) * S;
+    const startGy = sampleGroundY(wx, wz);
+    const endWx = rec.x * S;
+    const endWz = rec.y * S;
+    const endGy = sampleGroundY(endWx, endWz);
+    const dx = endWx - wx;
+    const dz = endWz - wz;
     const dLen = Math.hypot(dx, dz) || 1;
     // Perpendicular horizontal vector for graceful fanning
     const px = -dz / dLen;
@@ -621,11 +879,11 @@ export function createBattlefieldFx({
       slot.delay = i * 0.045;
       slot.dur = 0.44 + i * 0.035;
       slot.sx = wx + randRange(-0.18, 0.18);
-      slot.sy = 0.48 + randRange(0, 0.16);
+      slot.sy = startGy + 0.48 + randRange(0, 0.16);
       slot.sz = wz + randRange(-0.18, 0.18);
-      slot.ex = rec.x * S;
-      slot.ey = 0.85;
-      slot.ez = rec.y * S;
+      slot.ex = endWx;
+      slot.ey = endGy + 0.85;
+      slot.ez = endWz;
       slot.apex = (reducedMotion ? 0.95 : 1.45) + randRange(0, 0.55);
       slot.latX = px * spread * latAmp;
       slot.latZ = pz * spread * latAmp;
@@ -670,8 +928,8 @@ export function createBattlefieldFx({
           s.ez = _coinEnd.z;
         } else if (fin(rec.x, rec.y)) {
           s.ex = rec.x * S;
-          s.ey = 0.85;
           s.ez = rec.y * S;
+          s.ey = sampleGroundY(s.ex, s.ez) + 0.85;
         }
       }
 
@@ -681,7 +939,7 @@ export function createBattlefieldFx({
         coinMesh.setMatrixAt(i, _zeroMat);
         dirty = true;
         if (sh && SH && SH.FLASH !== undefined) {
-          sh.add({ type: SH.FLASH, x: s.ex, y: s.ez, z: s.ey, sx: 0.55, dur: 0.16, color: 0xfff3a8, alpha: 0.9, prio: 0 });
+          sh.add({ type: SH.FLASH, x: s.ex, y: s.ez, z: s.ey, sx: 0.55, dur: 0.16, color: 0xfff3a8, alpha: 0.9, prio: 0, absY: true });
         }
         if (parts) {
           for (let k = 0; k < 3; k += 1) {
@@ -746,21 +1004,22 @@ export function createBattlefieldFx({
     const isLow = !!(settings.lite || settings.lodMode === 'low');
     const isMed = !isLow && settings.lodMode === 'med';
     tier = isLow ? 'low' : (isMed ? 'med' : 'high');
-    trailCap = isLow ? 0 : (isMed ? 3 : MAX_WEAPON_TRAILS);
+    trailCap = isLow ? 3 : (isMed ? 5 : MAX_WEAPON_TRAILS);
     decalCap = isLow ? 6 : (isMed ? 10 : MAX_DECALS);
+    rippleCap = isLow ? 4 : (isMed ? 6 : MAX_RIPPLES);
     coinCap = isLow ? 6 : (isMed ? 12 : MAX_COINS);
     decalMat.uniforms.uLow.value = isLow ? 1.0 : 0.0;
-    if (trailCap === 0) {
-      for (let i = 0; i < MAX_WEAPON_TRAILS; i += 1) {
-        trailSlots[i].active = false;
-        trailSlots[i].trail.mesh.visible = false;
-      }
+    rippleMat.uniforms.uLow.value = isLow ? 1.0 : 0.0;
+    for (let i = trailCap; i < MAX_WEAPON_TRAILS; i += 1) {
+      trailSlots[i].active = false;
+      trailSlots[i].trail.mesh.visible = false;
     }
   }
 
   function setReducedMotion(flag) {
     reducedMotion = !!flag;
     decalMat.uniforms.uReducedMotion.value = reducedMotion ? 1.0 : 0.0;
+    rippleMat.uniforms.uReducedMotion.value = reducedMotion ? 1.0 : 0.0;
     if (reducedMotion) {
       for (let i = 0; i < MAX_WEAPON_TRAILS; i += 1) {
         trailSlots[i].active = false;
@@ -774,10 +1033,15 @@ export function createBattlefieldFx({
       trailSlots[i].active = false;
       trailSlots[i].trail.mesh.visible = false;
     }
+    attackerSwingSign.clear();
     for (let i = 0; i < MAX_DECALS; i += 1) decalSlots[i].active = false;
     activeDecalCount = 0;
     decalGeo.instanceCount = 0;
     decalMesh.visible = false;
+    for (let i = 0; i < MAX_RIPPLES; i += 1) rippleSlots[i].active = false;
+    activeRippleCount = 0;
+    rippleGeo.instanceCount = 0;
+    rippleMesh.visible = false;
     ultDedup.clear();
     clearFountainTrackers();
     for (let i = 0; i < MAX_COINS; i += 1) {
@@ -789,6 +1053,45 @@ export function createBattlefieldFx({
     coinMesh.instanceMatrix.needsUpdate = true;
   }
 
+  function warmup(gl, cam, sc) {
+    if (disposed || !gl || typeof gl.compile !== 'function' || !cam) return;
+    const t0 = trailSlots[0];
+    const prevTVis = t0.trail.mesh.visible;
+    const prevDVis = decalMesh.visible;
+    const prevDCnt = decalGeo.instanceCount;
+    const prevRVis = rippleMesh.visible;
+    const prevRCnt = rippleGeo.instanceCount;
+    const prevCVis = coinMesh.visible;
+
+    t0.trail.mesh.visible = true;
+    if (prevDCnt === 0) {
+      decalT[0] = 0; decalT[1] = -1000; decalT[2] = 0; decalT[3] = 0.01;
+      decalS[0] = 0.5; decalS[1] = 0; decalS[2] = 0; decalS[3] = 0;
+      decalG[0] = 1; decalG[1] = 0.5; decalG[2] = 0.2; decalG[3] = 0.01;
+      attrT.needsUpdate = true; attrS.needsUpdate = true; attrG.needsUpdate = true;
+      decalGeo.instanceCount = 1;
+    }
+    decalMesh.visible = true;
+    if (prevRCnt === 0) {
+      rippleT[0] = 0; rippleT[1] = -1000; rippleT[2] = 0; rippleT[3] = 0.01;
+      rippleS[0] = 0.5; rippleS[1] = 0; rippleS[2] = 0; rippleS[3] = 0;
+      rippleC[0] = 0.5; rippleC[1] = 0.9; rippleC[2] = 1; rippleC[3] = 0.01;
+      attrRT.needsUpdate = true; attrRS.needsUpdate = true; attrRC.needsUpdate = true;
+      rippleGeo.instanceCount = 1;
+    }
+    rippleMesh.visible = true;
+    coinMesh.visible = true;
+
+    try { gl.compile(bfGroup, cam, sc || root); } catch (_) { /* ignore */ }
+
+    t0.trail.mesh.visible = prevTVis;
+    decalGeo.instanceCount = prevDCnt;
+    decalMesh.visible = prevDVis;
+    rippleGeo.instanceCount = prevRCnt;
+    rippleMesh.visible = prevRVis;
+    coinMesh.visible = prevCVis;
+  }
+
   function update(dt, st, camPos) {
     if (disposed) return;
     elapsed += dt;
@@ -797,6 +1100,7 @@ export function createBattlefieldFx({
     }
     stepWeaponTrails(dt, camPos);
     stepDecals(dt);
+    stepRipples(dt);
     stepFountainHeal(dt, st);
     stepCoins(dt);
   }
@@ -809,6 +1113,7 @@ export function createBattlefieldFx({
     return {
       weaponTrails: activeTrails,
       scorchDecals: activeDecalCount,
+      riverRipples: activeRippleCount,
       fountainStreams: fountainMap.size,
       goldCoins: activeCoinCount,
       tier,
@@ -825,6 +1130,8 @@ export function createBattlefieldFx({
     }
     decalGeo.dispose();
     decalMat.dispose();
+    rippleGeo.dispose();
+    rippleMat.dispose();
     coinGeo.dispose();
     coinMat.dispose();
     coinMesh.dispose();
@@ -839,6 +1146,7 @@ export function createBattlefieldFx({
     spawnScorch,
     onGoldCoin,
     update,
+    warmup,
     setQuality,
     setReducedMotion,
     clear,

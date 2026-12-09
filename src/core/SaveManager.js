@@ -5,8 +5,8 @@
 // Save migration rule: keys are only ever ADDED, every new key has a default on read,
 // `muted` is never renamed, and `reset()` stays the one wipe.
 //   settings      { volume, shake, flashes, sfxVolume, musicVolume, announcerVolume,
-//                   camEdgeSpeed, camLock, castMode, slotCastModes, attackMoveCursor,
-//                   targetChampsMode, keybinds, quality, reducedMotion, colorblind }
+//                   camEdgeSpeed, camLock, minimapScale, castMode, slotCastModes,
+//                   attackMoveCursor, targetChampsMode, keybinds, quality, reducedMotion, colorblind }
 //   flags         { welcomeSeen, coachCampaign, tipsArena, tipsSiege }  (any JSON value; falsy = unset)
 //   levelStars    { [levelId]: 0..3 }   — best stars per campaign level
 //   career        += teamPractice, teamTakedowns, bestStreak, campaignLevels, campaignStars
@@ -68,6 +68,7 @@ const SETTINGS_DEFAULTS = {
   announcerVolume: 0.9,
   camEdgeSpeed: 1.0,
   camLock: true,
+  minimapScale: 1.0,
   castMode: 'quick',
   slotCastModes: {},
   attackMoveCursor: true,
@@ -160,6 +161,7 @@ function normalizeSettings(raw) {
   s.announcerVolume = clampNum(src.announcerVolume ?? src.volAnnouncer, 0, 1, SETTINGS_DEFAULTS.announcerVolume);
   s.camEdgeSpeed = clampNum(src.camEdgeSpeed, 0.4, 2.0, SETTINGS_DEFAULTS.camEdgeSpeed);
   s.camLock = src.camLock === undefined ? readLegacyCamLock() : !!src.camLock;
+  s.minimapScale = clampNum(src.minimapScale ?? SETTINGS_DEFAULTS.minimapScale, 0.85, 1.5, SETTINGS_DEFAULTS.minimapScale);
   s.castMode = CAST_MODES.has(src.castMode) ? src.castMode : SETTINGS_DEFAULTS.castMode;
   s.slotCastModes = sanitizeSlotCastModes(src.slotCastModes);
   s.attackMoveCursor = src.attackMoveCursor === undefined ? SETTINGS_DEFAULTS.attackMoveCursor : !!src.attackMoveCursor;

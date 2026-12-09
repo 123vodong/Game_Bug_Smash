@@ -6,11 +6,14 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CAMPS } from '../../../shared/moba/map.js';
-import { CAMPS as CAMP_RULES } from '../../../shared/moba/rules.js';
+import * as R from '../../../shared/moba/rules.js';
 import { S } from './ground.js';
+import { makeWorldGlowMaterial } from './util.js';
+import { injectWorldFogOfWar } from './vision.js';
 
+const CAMP_RULES = R.CAMPS;
 const RAD = { big: 130, medium: 105, small: 85 };
-const SIGHT = 1100; // sim px; matches fog radius used by 2D scene
+const SIGHT = (R.VISION_RADIUS && R.VISION_RADIUS.champ) || 1150; // sim px; aligned with unified VISION_RADIUS
 
 // Four distinct programmer-bug camp themes mapped symmetrically across Blue & Red jungles
 const THEMES = {
@@ -225,26 +228,27 @@ function buildLegacyMarker(x, z, ry, theme) {
   return placeLocal(p, x, z, ry);
 }
 
-function makeCampDecorMaterial() {
-  const mat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.54,
-    metalness: 0.34,
-  });
-  mat.onBeforeCompile = (sh) => {
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aGlow;\nvarying float vGlow;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;');
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vGlow;')
-      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += min(vColor.rgb * vGlow, vec3(0.80));');
-  };
-  return mat;
+function makeCampDecorMaterial(visionUniforms) {
+  return makeWorldGlowMaterial(0.54, 0.34, visionUniforms);
 }
 
-function makeHoloRingMaterial(uTime, uLite) {
+function makeHoloRingMaterial(uTime, uLite, visionUniforms, world) {
+  const fallbackFowTex = visionUniforms ? null : (() => {
+    const t = new THREE.DataTexture(new Uint8Array([255, 255, 0, 255]), 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+    t.colorSpace = THREE.NoColorSpace;
+    t.needsUpdate = true;
+    return t;
+  })();
+  const W = ((world && world.w) || 6000) * S;
+  const H = ((world && world.h) || 6000) * S;
   return new THREE.ShaderMaterial({
-    uniforms: { uTime, uLite },
+    uniforms: {
+      uTime,
+      uLite,
+      tVision: visionUniforms ? visionUniforms.tVision : { value: fallbackFowTex },
+      uVisionOn: visionUniforms ? visionUniforms.uVisionOn : { value: 0.0 },
+      uFowWorld: (visionUniforms && visionUniforms.uWorld) ? visionUniforms.uWorld : { value: new THREE.Vector2(W, H) },
+    },
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
@@ -255,21 +259,27 @@ function makeHoloRingMaterial(uTime, uLite) {
       varying vec2 vUv;
       varying vec4 vState;
       varying vec3 vAccent;
+      varying vec3 vWPos;
       void main() {
         vUv = uv * 2.0 - 1.0;
         vState = aState;
         vAccent = aAccent;
-        vec4 mv = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
-        gl_Position = projectionMatrix * mv;
+        vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+        vWPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: `
       precision highp float;
       uniform float uTime;
       uniform float uLite;
+      uniform sampler2D tVision;
+      uniform float uVisionOn;
+      uniform vec2 uFowWorld;
       varying vec2 vUv;
       varying vec4 vState;
       varying vec3 vAccent;
+      varying vec3 vWPos;
 
       float sdOctagon(vec2 p) {
         vec2 a = abs(p);
@@ -327,14 +337,22 @@ function makeHoloRingMaterial(uTime, uLite) {
           alpha = outerBand * (0.18 + 0.58 * arcMask * warnPulse + 0.28 * headGlow) + innerHair * 0.16 + rebootInner;
         }
 
-        col = min(col, vec3(0.84));
-        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.84));
+        // Fog of War dimming so camp holo-rings never glow at 100% over darkened terrain
+        vec2 fowUv = clamp(vWPos.xz / max(uFowWorld, vec2(0.0001)), vec2(0.0), vec2(1.0));
+        float fowOn = clamp(uVisionOn, 0.0, 1.0);
+        float fowVis = mix(1.0, clamp(texture2D(tVision, fowUv).r, 0.0, 1.0), fowOn);
+        float fowClear = smoothstep(0.06, 0.92, fowVis);
+        col = min(col, vec3(0.84)) * mix(0.22, 1.0, fowClear);
+        alpha = clamp(alpha, 0.0, 0.84) * mix(0.40, 1.0, fowClear);
+        gl_FragColor = vec4(col, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });
 }
 
-export function makeCamps(world) {
+export function makeCamps(world, visionUniforms = null, vision = null) {
   if (world && world.id && world.id !== '5v5') return null;
 
   const parts = [];
@@ -373,8 +391,9 @@ export function makeCamps(world) {
 
   const decorGeo = mergeGeometries(parts, false);
   for (let i = 0; i < parts.length; i++) parts[i].dispose();
-  const decorStdMat = makeCampDecorMaterial();
+  const decorStdMat = makeCampDecorMaterial(visionUniforms);
   const decorLiteMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  injectWorldFogOfWar(decorLiteMat, visionUniforms);
   const decor = new THREE.Mesh(decorGeo, decorStdMat);
   decor.name = 'camp-decor';
   decor.receiveShadow = true;
@@ -382,7 +401,7 @@ export function makeCamps(world) {
   decor.frustumCulled = false;
   decor.matrixAutoUpdate = false;
   decor.updateMatrix();
-  decor.userData._altMat = decorLiteMat;
+  decor.userData._altMaterials = [decorStdMat, decorLiteMat];
 
   // Instanced octagonal Cyber-Server shrine & respawn progress rings (1 draw call)
   const uTime = { value: 0 };
@@ -406,7 +425,7 @@ export function makeCamps(world) {
   ringGeo.setAttribute('aState', stateAttr);
   ringGeo.setAttribute('aAccent', new THREE.InstancedBufferAttribute(accentData, 3));
 
-  const ring = new THREE.InstancedMesh(ringGeo, makeHoloRingMaterial(uTime, uLite), n);
+  const ring = new THREE.InstancedMesh(ringGeo, makeHoloRingMaterial(uTime, uLite, visionUniforms, world), n);
   ring.name = 'camp-respawn';
   ring.frustumCulled = false;
 
@@ -452,7 +471,6 @@ export function makeCamps(world) {
     const isLite = !!lt;
     uLite.value = isLite ? 1 : 0;
     decor.material = isLite ? decorLiteMat : decorStdMat;
-    decor.userData._altMat = isLite ? decorStdMat : decorLiteMat;
     decor.castShadow = false;
     decor.receiveShadow = !isLite && curHasShadow;
   };
@@ -489,12 +507,18 @@ export function makeCamps(world) {
             down[i] = 0;
             downAt[i] = 0;
           }
-        } else if (!down[i] && _seenTeam && st.champions && st.champions.forEach) {
-          _seenCampX = cp.x;
-          _seenCampY = cp.y;
-          _seenResult = false;
-          st.champions.forEach(checkTeammateSight);
-          if (_seenResult) {
+        } else if (!down[i] && _seenTeam) {
+          let campSeen = false;
+          if (vision && vision.isEnabled && vision.isEnabled()) {
+            campSeen = vision.isVisible(cp.x, cp.y, 0.25);
+          } else if (st.champions && st.champions.forEach) {
+            _seenCampX = cp.x;
+            _seenCampY = cp.y;
+            _seenResult = false;
+            st.champions.forEach(checkTeammateSight);
+            campSeen = _seenResult;
+          }
+          if (campSeen) {
             down[i] = 1;
             downAt[i] = now;
           }

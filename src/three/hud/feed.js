@@ -56,6 +56,8 @@ const PING_META = {
   missing: { tag: '404', icon: 'pingMissing', color: '#f5b841' },
   omw: { tag: 'Deploy', icon: 'pingOmw', color: '#22d3ee' },
   assist: { tag: 'Review', icon: 'pingAssist', color: '#4ade80' },
+  vision: { tag: 'Vision', icon: 'ward', color: '#c084fc' },
+  push: { tag: 'Push', icon: 'target', color: '#fb923c' },
 };
 
 const BANNER_CUE_ICON = {
@@ -99,6 +101,32 @@ function resolveBannerTitle(cue, fallbackTitle) {
     }
   }
   return fallbackTitle;
+}
+
+const BANNER_PRIO = {
+  match_end: 100,
+  penta: 90,
+  ace: 85,
+  quadra: 80,
+  triple: 70,
+  first_blood: 65,
+  deadline: 60,
+  golden: 60,
+  crunch: 60,
+  shutdown: 55,
+  double: 40,
+  streak: 35,
+  tower_down: 30,
+  inhib_down: 30,
+  inhib_soon: 28,
+  inhib_respawn: 28,
+};
+
+const MULTI_TIER_RANK = { double: 2, triple: 3, quadra: 4, penta: 5 };
+
+function bannerPriority(cue, b) {
+  if (cue && BANNER_PRIO[cue] != null) return BANNER_PRIO[cue];
+  return (b && b.big) ? 50 : 20;
 }
 
 function resolveBannerTier(cue, b) {
@@ -196,9 +224,19 @@ export function createFeed({ source, root, left, onBannerShow = null, now: clock
   let dead = false;
   const isSpec = () => !!(source && source.isSpectator);
 
-  // ---- kill feed ----
+  // ---- kill feed (crisp crest cards + team color border accents) ----
   const feedEl = el('div', 'bsh-feed bsh-mono bsh-stroke'); root.appendChild(feedEl);
   const feed = [];
+  function lookupParticipant(id) {
+    if (!id || !source || typeof source.state !== 'function') return null;
+    const st = source.state();
+    if (!st) return null;
+    const fromCh = st.champions && st.champions.get ? st.champions.get(id) : null;
+    if (fromCh && fromCh.champ) return fromCh;
+    const fromSc = st.scores && st.scores.get ? st.scores.get(id) : null;
+    if (fromSc && fromSc.champ) return fromSc;
+    return fromCh || fromSc || null;
+  }
   function addFeed(m) {
     if (!m || !m.text) return;
     const me = source.localId;
@@ -208,14 +246,73 @@ export function createFeed({ source, root, left, onBannerShow = null, now: clock
     const bounty = (Number(m.bounty) > 0 ? Math.floor(Number(m.bounty)) : (matchB ? Number(matchB[1]) : 0));
     const baseText = (matchB ? clean.replace(/\s*\[SHUTDOWN\s+\+\d+g\]/i, '').trim() : clean).slice(0, 96);
     if (!baseText && !(bounty > 0)) return;
-    const cls = [me && (m.a === me || m.b === me) ? 'mine' : '', bounty > 0 ? 'shutdown' : ''].filter(Boolean).join(' ');
+
+    const killer = m.a ? lookupParticipant(m.a) : null;
+    const victim = m.b ? lookupParticipant(m.b) : null;
+    const isMine = !!(me && (m.a === me || m.b === me));
+    const teamCls = killer && killer.team === 'blue' ? 'team-blue'
+      : killer && killer.team === 'red' ? 'team-red'
+        : victim && victim.team === 'blue' ? 'team-red'
+          : victim && victim.team === 'red' ? 'team-blue' : '';
+    const isKillCard = !!(killer && killer.champ && victim && victim.champ);
+    const isExecCard = !!(!killer && victim && victim.champ);
+    const isActorCard = !!(killer && killer.champ && !victim);
+    const cls = [
+      isKillCard || isExecCard || isActorCard ? 'feed-card' : 'feed-sys',
+      isKillCard ? 'feed-kill' : '',
+      isExecCard ? 'feed-exec' : '',
+      teamCls,
+      isMine ? 'mine' : '',
+      bounty > 0 ? 'shutdown' : '',
+    ].filter(Boolean).join(' ');
+
     const d = el('div', cls);
-    if (bounty > 0) {
-      d.innerHTML = `<span>${esc(baseText)}</span><span class="feed-bounty">${hudIconHtml('gold', 11, '#ffd23f')}SHUTDOWN +${bounty}g</span>`;
+    d.title = baseText;
+    const bountyHtml = bounty > 0
+      ? `<span class="feed-bounty">${hudIconHtml('gold', 10, '#ffd23f')}+${bounty}g</span>`
+      : '';
+
+    if (isKillCard) {
+      const kName = String(killer.name || killer.champ).slice(0, 14);
+      const vName = String(victim.name || victim.champ).slice(0, 14);
+      const kCol = killer.team === 'red' ? 'foe-red' : 'foe-blue';
+      const vCol = victim.team === 'red' ? 'foe-red' : 'foe-blue';
+      const midIcon = hudIconHtml(bounty > 0 ? 'target' : 'skull', 12, bounty > 0 ? '#ffd23f' : '#ff6b6b');
+      d.innerHTML = `<span class="fc-crest killer ${kCol}">${champCrestSvg(killer.champ, 20)}</span>`
+        + `<span class="fc-nm killer ${kCol}">${esc(kName)}</span>`
+        + `<span class="fc-ic">${midIcon}</span>`
+        + `<span class="fc-crest victim ${vCol}">${champCrestSvg(victim.champ, 20)}</span>`
+        + `<span class="fc-nm victim ${vCol}">${esc(vName)}</span>`
+        + bountyHtml;
+    } else if (isExecCard) {
+      const vName = String(victim.name || victim.champ).slice(0, 14);
+      const vCol = victim.team === 'red' ? 'foe-red' : 'foe-blue';
+      const execIcon = /tower|firewall|rack|server|core/i.test(baseText)
+        ? hudIconHtml('tower', 13, '#ffb347')
+        : /deadline/i.test(baseText)
+          ? hudIconHtml('deadlineClock', 13, '#ff5e5e')
+          : hudIconHtml('bug', 13, '#f5b841');
+      d.innerHTML = `<span class="fc-exec-tag">${execIcon}<span>EXEC</span></span>`
+        + `<span class="fc-ic">${hudIconHtml('skull', 11, '#ff6b6b')}</span>`
+        + `<span class="fc-crest victim ${vCol}">${champCrestSvg(victim.champ, 20)}</span>`
+        + `<span class="fc-nm victim ${vCol}">${esc(vName)}</span>`;
+    } else if (isActorCard) {
+      const kCol = killer.team === 'red' ? 'foe-red' : 'foe-blue';
+      d.innerHTML = `<span class="fc-crest killer ${kCol}">${champCrestSvg(killer.champ, 18)}</span>`
+        + `<span class="fc-txt">${esc(baseText)}</span>`
+        + bountyHtml;
+      if (m.color) d.style.setProperty('--fc-accent', m.color);
     } else {
-      d.textContent = baseText;
+      if (bounty > 0) {
+        d.innerHTML = `<span class="fc-txt">${esc(baseText)}</span>${bountyHtml}`;
+      } else {
+        d.textContent = baseText;
+      }
+      if (m.color) {
+        d.style.color = m.color;
+        d.style.setProperty('--fc-accent', m.color);
+      }
     }
-    if (m.color) d.style.color = m.color;
     d._born = clock(); feed.push(d); feedEl.appendChild(d);
     while (feed.length > FEED_MAX) feed.shift().remove();
   }
@@ -290,25 +387,79 @@ export function createFeed({ source, root, left, onBannerShow = null, now: clock
   };
   addEventListener('keydown', onGlobalKey);
 
-  // ---- announce banner (queued) ----
+  // ---- announce banner (smart priority queue) ----
   const bannerEl = el('div', 'bsh-banner bsh-stroke'); bannerEl.hidden = true; root.appendChild(bannerEl);
-  const bq = []; let bcur = false;
+  const bq = [];
+  let bcur = false, bTimer = 0, bShowAt = 0, bEndsAt = 0;
+
+  function scheduleBannerHide(ms) {
+    if (bTimer) { clearTimeout(bTimer); timers.delete(bTimer); bTimer = 0; }
+    bEndsAt = clock() + ms;
+    bTimer = later(() => {
+      bTimer = 0;
+      bannerEl.classList.remove('show');
+      bannerEl.classList.add('out');
+      later(nextBanner, 280);
+    }, ms);
+  }
+
   function banner(b) {
     if (!b || (!b.title && !BANNER_CUE_I18N[b.cue])) return;
+    const cue = inferBannerCue(b);
+    const isHighMulti = cue === 'triple' || cue === 'quadra' || cue === 'penta' || cue === 'ace';
+    const newMultiRank = MULTI_TIER_RANK[cue] || 0;
+
+    // Higher-tier multikills & Ace supersede queued lower-tier double/streak/earlier multikill banners
+    if (isHighMulti && bq.length > 0) {
+      for (let i = bq.length - 1; i >= 0; i--) {
+        const qCue = inferBannerCue(bq[i]);
+        if (qCue === 'double' || qCue === 'streak') {
+          bq.splice(i, 1);
+          continue;
+        }
+        const qRank = MULTI_TIER_RANK[qCue] || 0;
+        if (newMultiRank > 0 && qRank > 0 && qRank < newMultiRank) {
+          bq.splice(i, 1);
+        }
+      }
+    }
+
     bq.push(b);
-    while (bq.length > 4) { const i = bq.findIndex((x) => !x.big); bq.splice(i >= 0 ? i : 0, 1); }
-    if (!bcur) nextBanner();
+    while (bq.length > 4) {
+      let dropIdx = 0;
+      let lowPrio = Infinity;
+      for (let i = 0; i < bq.length; i++) {
+        const pr = bannerPriority(inferBannerCue(bq[i]), bq[i]);
+        if (pr < lowPrio) { lowPrio = pr; dropIdx = i; }
+      }
+      bq.splice(dropIdx, 1);
+    }
+
+    if (!bcur) {
+      nextBanner();
+    } else if (bTimer && bq.length > 0) {
+      // Queue depth > 1: compress currently active banner hold down to 1450ms so high-tier banners aren't delayed
+      const now = clock();
+      const targetEnd = bShowAt + 1450;
+      if (bEndsAt > targetEnd + 40) {
+        scheduleBannerHide(Math.max(120, targetEnd - now));
+      }
+    }
   }
   function nextBanner() {
     const b = bq.shift();
     if (!b || dead) {
       bcur = false;
+      bTimer = 0;
+      bShowAt = 0;
+      bEndsAt = 0;
       bannerEl.hidden = true;
       delete bannerEl.dataset.cue;
       delete bannerEl.dataset.tier;
       return;
     }
     bcur = true;
+    bShowAt = clock();
     bannerEl.hidden = false;
     const cue = inferBannerCue(b);
     const tier = resolveBannerTier(cue, b);
@@ -386,8 +537,9 @@ export function createFeed({ source, root, left, onBannerShow = null, now: clock
       + `</div></div>`;
 
     try { if (typeof onBannerShow === 'function') onBannerShow({ ...b, cue, tier, title: displayTitle }); } catch (_) { /* ignore */ }
-    const holdMs = (tier === 't5' || tier === 'ace') ? 3200 : isBig ? 2800 : 2100;
-    later(() => { bannerEl.classList.remove('show'); bannerEl.classList.add('out'); later(nextBanner, 280); }, holdMs);
+    const baseHold = (tier === 't5' || tier === 'ace') ? 3200 : isBig ? 2800 : 2100;
+    const holdMs = bq.length > 0 ? Math.min(baseHold, 1450) : baseHold;
+    scheduleBannerHide(holdMs);
   }
 
   // ---- toasts (max 2 visible, queue 4, dupes dropped) ----
@@ -463,8 +615,8 @@ export function createFeed({ source, root, left, onBannerShow = null, now: clock
   const voteEl = el('div', 'bsh-card bsh-vote'); voteEl.hidden = true;
   voteEl.innerHTML = `<div class="vby"></div><div class="vcount bsh-mono"></div><div class="bsh-vbar"><i></i></div>`
     + `<div class="bsh-vbtns">`
-    + `<button class="bsh-btn yes">${hudIconHtml('check', 13, '#7ed957')}<span>YES (Y)</span></button>`
-    + `<button class="bsh-btn no">${hudIconHtml('close', 13, '#ff6b6b')}<span>NO (N)</span></button>`
+    + `<button class="bsh-btn yes" title="Vote Yes (F9 or Alt+Y)">${hudIconHtml('check', 13, '#7ed957')}<span>YES (F9)</span></button>`
+    + `<button class="bsh-btn no" title="Vote No (F10 or Alt+N)">${hudIconHtml('close', 13, '#ff6b6b')}<span>NO (F10)</span></button>`
     + `</div><div class="bsh-vmine"></div>`;
   left.appendChild(voteEl);
   const vby = voteEl.querySelector('.vby'), vcount = voteEl.querySelector('.vcount'), vbar = voteEl.querySelector('.bsh-vbar > i'), vmine = voteEl.querySelector('.bsh-vmine');
@@ -506,9 +658,12 @@ export function createFeed({ source, root, left, onBannerShow = null, now: clock
   }
   const onVoteKey = (e) => {
     if (dead || !vote || isSpec() || (e.target && /^(INPUT|TEXTAREA)$/.test(e.target.tagName))) return;
-    if (e.code === 'KeyY' || e.code === 'KeyN') {
+    const isYes = e.code === 'F9' || (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyY');
+    const isNo = e.code === 'F10' || (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyN');
+    if (isYes || isNo) {
+      e.preventDefault();
       e.stopPropagation();
-      if (mine == null) castVote(e.code === 'KeyY');
+      if (mine == null) castVote(isYes);
     }
   };
   addEventListener('keydown', onVoteKey, true);

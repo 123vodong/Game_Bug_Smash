@@ -7,13 +7,15 @@ import * as THREE from 'three';
 import {
   TOWER, INHIBITOR, CORE, TURRET_PLATES, TURRET_PLATE_END_MS, turretPlatesRemaining, parseInhibitorRespawns,
 } from '../../../shared/moba/rules.js';
-import { S, TEAM_COL } from '../world/ground.js';
+import { S } from '../world/ground.js';
+import { isColorblindMode, getTeamPalette } from './geo.js';
 
 const _c = new THREE.Color();
 const _bodyCol = new THREE.Color();
 const _charCol = new THREE.Color(0x3a404e);
 const _plateGoldCol = new THREE.Color(0xffcf40);
 const _plateGlowCol = new THREE.Color(0xffe066);
+const _hotRampCol = new THREE.Color(0xfff0c8);
 const _vA = new THREE.Vector3();
 const _vB = new THREE.Vector3();
 const _vDir = new THREE.Vector3();
@@ -25,19 +27,78 @@ const _bPos = new THREE.Vector3();
 const _bQuat = new THREE.Quaternion();
 const _bScale = new THREE.Vector3();
 const _bEuler = new THREE.Euler();
+const _tgtXY = { x: 0, y: 0 };
 
 const MAX_BEACONS = 32;
 const RANGE_WARN_PAD = 320;
 const OVERLAY_CULL_DIST = 26;
 const OVERLAY_CULL_DIST_SQ = OVERLAY_CULL_DIST * OVERLAY_CULL_DIST;
+const STRUCT_CULL_DIST = 30;
+const STRUCT_CULL_DIST_SQ = STRUCT_CULL_DIST * STRUCT_CULL_DIST;
 const PLATE_FLASH_DUR = 0.48;
+const TOWER_HEAD_Y = 3.22;
+const CORE_SCALE = 1.42;
+const RECOIL_DUR = 0.22;
+const SHOT_FLASH_DUR = 0.18;
+const COLLAPSE_DUR = 0.45;
 const scenePools = new WeakMap();
 const plateFlashes = new Map();
 const pendingPlateFlashes = [];
+const structKinetics = new Map();
 let _structuresLite = false;
 
 export function setStructuresLite(isLite) {
   _structuresLite = !!isLite;
+}
+
+function getOrCreateKinetic(id, defaultYaw = 0) {
+  let k = structKinetics.get(id);
+  if (!k) {
+    k = {
+      yaw: defaultYaw,
+      pitch: 0.08,
+      ringAngle: 0,
+      recoilT: 0,
+      shotFlashT: 0,
+      rampId: '',
+      rampHits: 0,
+      wasAlive: undefined,
+      collapseT: 0,
+      collapseDir: 0,
+    };
+    structKinetics.set(id, k);
+  }
+  return k;
+}
+
+/**
+ * Trigger turret shot recoil, dish HDR flash, and consecutive champion-hit ramp escalation.
+ */
+export function triggerStructureShot(structId, targetId = '', isChampTarget = false) {
+  if (!structId) return;
+  const k = getOrCreateKinetic(structId, 0);
+  k.recoilT = RECOIL_DUR;
+  k.shotFlashT = SHOT_FLASH_DUR;
+  if (isChampTarget && targetId) {
+    if (k.rampId === targetId) {
+      k.rampHits = Math.min(4, k.rampHits + 1);
+    } else {
+      k.rampId = targetId;
+      k.rampHits = 1;
+    }
+  } else {
+    k.rampId = '';
+    k.rampHits = 0;
+  }
+}
+
+/**
+ * Pre-allocate pooled structure overlay meshes (range ring, aggro beam, firewall dome, status beacon)
+ * at init so Renderer.warmupShaders() compiles them during boot with zero mid-combat stall.
+ */
+export function initStructures(overlayRoot, isLite = false) {
+  if (!overlayRoot) return;
+  getOverlayPool(overlayRoot, isLite);
 }
 
 /**
@@ -87,13 +148,20 @@ void main() {
   if (a < 0.005) discard;
   vec3 col = uColor * (1.0 + outer * 0.25 * uDanger);
   gl_FragColor = vec4(col, a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }`;
 
 const BEAM_VERT = `
 varying vec2 vUv;
+varying vec3 vNorm;
+varying vec3 vView;
 void main() {
   vUv = uv;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vNorm = normalize(normalMatrix * normal + vec3(1e-5));
+  vView = normalize(-mv.xyz + vec3(1e-5));
+  gl_Position = projectionMatrix * mv;
 }`;
 
 const BEAM_FRAG = `
@@ -103,16 +171,21 @@ uniform float uTime;
 uniform float uIntensity;
 uniform float uSpeed;
 varying vec2 vUv;
+varying vec3 vNorm;
+varying vec3 vView;
 void main() {
-  // Cylinder radial fade across vUv.x + marching energy dashes streaming from emitter (vUv.y = 0) to target (vUv.y = 1)
-  float radial = sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265);
-  float core = pow(max(0.0001, radial), 2.4);
-  float sheath = pow(max(0.0001, radial), 0.7) * 0.35;
+  // Seamless view-normal Fresnel profile across cylinder + marching energy dashes from emitter (vUv.y=0) to target (vUv.y=1)
+  float ndv = abs(dot(normalize(vNorm + vec3(1e-5)), normalize(vView + vec3(1e-5))));
+  float radial = pow(max(0.0001, ndv), 1.8);
+  float core = pow(max(0.0001, ndv), 3.0);
+  float sheath = radial * 0.42;
   float dash = 0.55 + 0.45 * sin(vUv.y * 28.0 - uTime * uSpeed);
   float endFade = smoothstep(0.0, 0.06, vUv.y) * (1.0 - smoothstep(0.94, 1.0, vUv.y));
-  vec3 col = mix(uColor * 0.65, vec3(1.0, 0.94, 0.90), core * 0.48) * uIntensity * dash;
-  float a = clamp((core * 0.92 + sheath) * endFade, 0.0, 1.0);
+  vec3 col = mix(uColor * 0.65, vec3(1.0, 0.94, 0.90), core * 0.52) * uIntensity * dash;
+  float a = clamp((core * 0.94 + sheath) * endFade, 0.0, 1.0);
   gl_FragColor = vec4(col * a, a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }`;
 
 const DOME_VERT = `
@@ -150,6 +223,8 @@ void main() {
   // Keep luminance <= 0.85 so invulnerable shield frames cleanly without blinding bloom
   vec3 col = uColor * min(0.85, 0.58 + fresnel * 0.27);
   gl_FragColor = vec4(col, alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }`;
 
 const BEACON_VERT = `
@@ -235,6 +310,8 @@ void main() {
   alpha = clamp(alpha * inten, 0.0, 0.86);
   if (alpha < 0.01) discard;
   gl_FragColor = vec4(min(col, vec3(0.86)), alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }`;
 
 function resolveOverlayRoot(b, overrideRoot) {
@@ -249,7 +326,7 @@ function resolveOverlayRoot(b, overrideRoot) {
   return host;
 }
 
-function getOverlayPool(overlayRoot) {
+function getOverlayPool(overlayRoot, initLite = _structuresLite) {
   if (!overlayRoot) return null;
   let p = scenePools.get(overlayRoot);
   if (!p) {
@@ -257,7 +334,7 @@ function getOverlayPool(overlayRoot) {
     group.name = 'structure-overlays';
     overlayRoot.add(group);
 
-    // 1 pooled InstancedMesh for all Tower & Deploy Gate Inhibitor floating holographic status beacons
+    // 1 pooled InstancedMesh for all Tower, Inhibitor & Production Core floating holographic status beacons
     const beaconGeo = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
     const beaconStateData = new Float32Array(MAX_BEACONS * 4);
     const beaconColData = new Float32Array(MAX_BEACONS * 3);
@@ -271,7 +348,7 @@ function getOverlayPool(overlayRoot) {
     const beaconMat = new THREE.ShaderMaterial({
       uniforms: {
         uTime: { value: 0 },
-        uLite: { value: 0 },
+        uLite: { value: initLite ? 1.0 : 0.0 },
       },
       vertexShader: BEACON_VERT,
       fragmentShader: BEACON_FRAG,
@@ -282,8 +359,12 @@ function getOverlayPool(overlayRoot) {
     });
     const beaconMesh = new THREE.InstancedMesh(beaconGeo, beaconMat, MAX_BEACONS);
     beaconMesh.name = 'structure-beacons';
-    beaconMesh.count = 0;
-    beaconMesh.visible = false;
+    // Stage 1 off-clip dormant beacon instance at boot so Renderer.warmupShaders compiles BEACON_FRAG cleanly.
+    _bMat4.makeScale(0.0001, 0.0001, 0.0001);
+    _bMat4.setPosition(0, -1000, 0);
+    beaconMesh.setMatrixAt(0, _bMat4);
+    beaconMesh.count = 1;
+    beaconMesh.visible = true;
     beaconMesh.renderOrder = 12;
     beaconMesh.frustumCulled = false;
     group.add(beaconMesh);
@@ -292,7 +373,7 @@ function getOverlayPool(overlayRoot) {
       group,
       ringGeo: new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2),
       ringLiteGeo: new THREE.RingGeometry(0.93, 1.0, 28).rotateX(-Math.PI / 2),
-      beamGeo: new THREE.CylinderGeometry(0.048, 0.048, 1, 8, 1, true),
+      beamGeo: new THREE.CylinderGeometry(0.052, 0.052, 1, 12, 1, true),
       domeGeo: new THREE.SphereGeometry(1, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.60),
       domeLiteGeo: new THREE.SphereGeometry(1, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.60),
       beaconGeo,
@@ -313,6 +394,22 @@ function getOverlayPool(overlayRoot) {
       di: 0,
     };
     scenePools.set(overlayRoot, p);
+
+    // Pre-allocate 1 dormant range-ring, aggro-laser, and firewall-dome off-clip so boot warmup compiles all 3 shaders!
+    const r0 = nextRing(p, !!initLite);
+    r0.position.set(0, -1000, 0);
+    r0.scale.setScalar(0.0001);
+    if (r0.material && r0.material.uniforms && r0.material.uniforms.uAlpha) r0.material.uniforms.uAlpha.value = 0;
+
+    const b0 = nextBeam(p, !!initLite);
+    b0.position.set(0, -1000, 0);
+    b0.scale.setScalar(0.0001);
+    if (b0.material && b0.material.uniforms && b0.material.uniforms.uIntensity) b0.material.uniforms.uIntensity.value = 0;
+
+    const d0 = nextDome(p, !!initLite);
+    d0.position.set(0, -1000, 0);
+    d0.scale.setScalar(0.0001);
+    if (d0.material && d0.material.uniforms && d0.material.uniforms.uOpacity) d0.material.uniforms.uOpacity.value = 0;
   }
   p.ri = p.bi = p.di = 0;
   p.beaconCount = 0;
@@ -369,6 +466,7 @@ export function disposeStructures(overlayRoot) {
   p.lastPlates.clear();
   plateFlashes.clear();
   pendingPlateFlashes.length = 0;
+  structKinetics.clear();
   if (p.group.parent) p.group.parent.remove(p.group);
   scenePools.delete(overlayRoot);
 }
@@ -550,6 +648,33 @@ function findTarget(st, tid) {
     || null;
 }
 
+function resolveTargetXY(tgt, tid, myId, pred, minions, champs, out) {
+  if (pred && myId && tid === myId && Number.isFinite(pred.x) && Number.isFinite(pred.y)) {
+    out.x = pred.x;
+    out.y = pred.y;
+    return out;
+  }
+  if (minions && minions.has(tid)) {
+    const ms = minions.get(tid);
+    if (ms && Number.isFinite(ms.x) && Number.isFinite(ms.y)) {
+      out.x = ms.x;
+      out.y = ms.y;
+      return out;
+    }
+  }
+  if (champs && champs.has(tid)) {
+    const cv = champs.get(tid);
+    if (cv && Number.isFinite(cv.px) && Number.isFinite(cv.py)) {
+      out.x = cv.px;
+      out.y = cv.py;
+      return out;
+    }
+  }
+  out.x = tgt.x;
+  out.y = tgt.y;
+  return out;
+}
+
 function emitSmokePlume(b, x, y0, z, t, scale, seed, count, warmEmber) {
   for (let i = 0; i < count; i++) {
     const ph = (t * 0.42 + i / count + seed * 0.017) % 1;
@@ -612,13 +737,24 @@ function emitRuinedArcSpark(b, x, z, t, seed, isCore) {
  */
 export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayRootArg = null, opts = null) {
   if (!st.structures || !st.structures.forEach) return;
+  const structCount = typeof st.structures.size === 'number' ? st.structures.size : 1;
+  if (structCount === 0) return; // Keep boot warmup overlays intact while in lobby/select
+
   const overlayRoot = resolveOverlayRoot(b, overlayRootArg);
-  const pool = getOverlayPool(overlayRoot);
   const isLite = (opts && opts.lite !== undefined) ? !!opts.lite : _structuresLite;
+  const pool = getOverlayPool(overlayRoot, isLite);
   const hideBars = !!(opts && opts.hideBars);
+  const cb = (opts && opts.colorblind !== undefined) ? !!opts.colorblind : isColorblindMode();
+  const pal = getTeamPalette(cb);
+  const pred = (opts && opts.pred) || null;
+  const minionsMap = (opts && opts.minions) || null;
+  const champsMap = (opts && opts.champs) || null;
+  const safeDt = Math.max(0.001, Math.min(0.1, Number.isFinite(dt) ? dt : 0.016));
   const src = (typeof window !== 'undefined' && window.__three && window.__three.source) || null;
-  const myId = (src && src.localId) || null;
+  const myId = (opts && opts.myId) || (src && src.localId) || null;
   const me = myId && st.champions && st.champions.get ? st.champions.get(myId) : null;
+  const meX = (pred && me && !me.dead && Number.isFinite(pred.x)) ? pred.x : (me ? me.x : 0);
+  const meY = (pred && me && !me.dead && Number.isFinite(pred.y)) ? pred.y : (me ? me.y : 0);
   const srvNow = (opts && Number.isFinite(opts.srvNow))
     ? opts.srvNow
     : (src && typeof src.srvNow === 'function' ? src.srvNow() : Date.now());
@@ -626,6 +762,17 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
     ? opts.matchMs
     : (st.startedAt > 0 ? Math.max(0, srvNow - st.startedAt) : 0);
   const inhibRespawns = parseInhibitorRespawns(st.objectivesJson);
+
+  // Relative & colorblind-aware status/danger hues
+  const beaconNomHex = cb ? 0x39a8ff : 0x2ce6ff;
+  const beaconWarnHex = cb ? 0xf0e442 : 0xffb833;
+  const beaconCritHex = cb ? 0xff7a00 : 0xff2d44;
+  const ledOkHex = cb ? 0x39a8ff : 0x46e878;
+  const ledWarnHex = cb ? 0xf0e442 : 0xffb833;
+  const ledCritHex = cb ? 0xff7a00 : 0xff3642;
+  const ringLockHex = cb ? 0xff7a00 : 0xff2238;
+  const ringInHex = cb ? 0xff9a00 : 0xff4a54;
+  const ringProxHex = cb ? 0xffb422 : 0xff5258;
 
   if (pendingPlateFlashes.length > 0) {
     for (let i = 0; i < pendingPlateFlashes.length; i++) {
@@ -649,27 +796,41 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
     camX = opts.camX;
     camZ = opts.camZ;
     hasCam = true;
-  } else if (me && Number.isFinite(me.x) && Number.isFinite(me.y)) {
-    camX = me.x * S;
-    camZ = me.y * S;
+  } else if (me && Number.isFinite(meX) && Number.isFinite(meY)) {
+    camX = meX * S;
+    camZ = meY * S;
     hasCam = true;
   }
 
   st.structures.forEach((s, key) => {
     const id = s.id || key;
-    const col = TEAM_COL[s.team] || TEAM_COL.neutral;
+    const isAlly = !!(s.team && s.team === myTeam);
+    const col = isAlly ? pal.allyUnit : (s.team === 'neutral' ? pal.neutral : pal.enemy);
     const dead = s.alive === false || s.hp <= 0;
     const isCore = s.kind === 'core';
     const isInhib = s.kind === 'inhibitor';
     const x = s.x * S;
     const z = s.y * S;
-    const nearCam = !hasCam || ((x - camX) * (x - camX) + (z - camZ) * (z - camZ) <= OVERLAY_CULL_DIST_SQ);
+    const distSq = hasCam ? ((x - camX) * (x - camX) + (z - camZ) * (z - camZ)) : 0;
+    const nearCam = !hasCam || distSq <= OVERLAY_CULL_DIST_SQ;
+    const inRenderRange = !hasCam || distSq <= STRUCT_CULL_DIST_SQ;
     const seed = s.x * 0.031 + s.y * 0.017;
     const hpRatio = Math.max(0, Math.min(1, s.maxHp > 0 ? s.hp / s.maxHp : 1));
     const pulse = 0.75 + 0.25 * Math.sin(t * 2.2 + seed);
 
+    const defYaw = s.team === 'blue' ? 2.35 : -0.78;
+    const kin = getOrCreateKinetic(id, defYaw);
+    if (kin.wasAlive === true && dead) {
+      kin.collapseT = COLLAPSE_DUR;
+      kin.collapseDir = Math.sin(seed * 9.1) * Math.PI;
+    }
+    kin.wasAlive = !dead;
+    if (kin.recoilT > 0) kin.recoilT = Math.max(0, kin.recoilT - safeDt);
+    if (kin.shotFlashT > 0) kin.shotFlashT = Math.max(0, kin.shotFlashT - safeDt);
+    if (dead && kin.collapseT > 0) kin.collapseT = Math.max(0, kin.collapseT - safeDt);
+
     const f = Math.max(0, flashes.get(id) || 0);
-    if (f > 0) flashes.set(id, Math.max(0, f - dt));
+    if (f > 0) flashes.set(id, Math.max(0, f - safeDt));
     const fl = f / 0.14;
 
     const platesLeft = dead ? 0 : turretPlatesRemaining(s, matchMs);
@@ -688,13 +849,16 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
 
     let pfLeft = plateFlashes.get(id) || 0;
     if (pfLeft > 0) {
-      const nextPf = pfLeft - dt;
+      const nextPf = pfLeft - safeDt;
       if (nextPf <= 0) plateFlashes.delete(id);
       else plateFlashes.set(id, nextPf);
     }
     const pf = pfLeft > 0 ? Math.min(1, pfLeft / PLATE_FLASH_DUR) : 0;
 
-    const baseBodyHex = s.team === 'blue' ? 0xa4c6ff : 0xffaeb8;
+    // Distance-cull off-screen structure bodies & overlays before batch.add()
+    if (!inRenderRange) return;
+
+    const baseBodyHex = isAlly ? pal.allyBody : pal.enemyBody;
     _bodyCol.setHex(baseBodyHex);
     if (!dead && hpRatio < 0.60) {
       const charAmt = ((0.60 - hpRatio) / 0.60) * 0.34;
@@ -704,20 +868,59 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
       _bodyCol.lerp(_plateGoldCol, pf * 0.78);
     }
 
-    // Resolve live attack target (if any) once so both optical turret head and targeting laser share it
+    // Resolve live attack target (if any) with predicted/smoothed coordinates
     let tgt = null;
     if (!dead && !isInhib && nearCam && s.targetId) {
       const cand = findTarget(st, s.targetId);
       if (cand && Number.isFinite(cand.x) && Number.isFinite(cand.y) && !cand.dead && cand.alive !== false) {
         tgt = cand;
+        resolveTargetXY(cand, s.targetId, myId, pred, minionsMap, champsMap, _tgtXY);
       }
     }
+    if (!tgt || (kin.rampId && s.targetId !== kin.rampId)) {
+      kin.rampId = '';
+      kin.rampHits = 0;
+    }
+    const simRamp = Number.isFinite(s._rampCount) ? s._rampCount : (Number.isFinite(s.ramp) ? s.ramp : 0);
+    const rampLvl = tgt ? Math.min(4, Math.max(kin.rampHits, simRamp)) : 0;
+
+    // Laser emitter origin (updated for aimed tower turret dish or grander Production Core)
+    let beamSrcX = x;
+    let beamSrcY = isCore ? (2.72 * CORE_SCALE) : TOWER_HEAD_Y;
+    let beamSrcZ = z;
 
     if (dead) {
-      const k = isCore ? 2.25 : isInhib ? 1.24 : 1.38;
-      b.rubble.add(x, 0, z, seed * 3.7, k, k, k, 0xbec4d2, fl);
+      const k = isCore ? 2.65 : isInhib ? 1.24 : 1.38;
+      if (kin.collapseT > 0) {
+        // 0.45s sinking & tilting structural collapse transition into rubble
+        const cp = 1 - kin.collapseT / COLLAPSE_DUR;
+        const ease = cp * cp;
+        const lean = ease * 0.72;
+        const cPitch = Math.cos(kin.collapseDir) * lean;
+        const cRoll = Math.sin(kin.collapseDir) * lean + Math.sin(t * 48.0 + seed) * 0.04 * (1 - cp);
+        const sinkY = -ease * (isCore ? 2.6 : isInhib ? 1.5 : 2.4);
+        _bodyCol.lerp(_charCol, 0.45 + 0.45 * cp);
+        const rubK = k * Math.min(1, 0.25 + cp * 0.95);
+        b.rubble.add(x, 0, z, seed * 3.7, rubK, rubK, rubK, 0xbec4d2, fl);
+        if (isCore) {
+          b.cBody.add(x, sinkY, z, 0, CORE_SCALE, CORE_SCALE, CORE_SCALE, _bodyCol, 0, cPitch, cRoll);
+          _c.set(col).multiplyScalar(0.55 * (1 - cp));
+          b.cCrystal.add(x, sinkY, z, t * 0.72, CORE_SCALE, CORE_SCALE, CORE_SCALE, _c, 0, cPitch, cRoll);
+        } else if (isInhib) {
+          if (b.iBody) b.iBody.add(x, sinkY, z, 0, 1.0, 1.0, 1.0, _bodyCol, 0, cPitch, cRoll);
+        } else {
+          b.tBody.add(x, sinkY, z, 0, 1.0, 1.0, 1.0, _bodyCol, 0, cPitch, cRoll);
+          _c.set(col).multiplyScalar(0.50 * (1 - cp));
+          b.tCrystal.add(x, TOWER_HEAD_Y + sinkY, z, kin.yaw, 1.0, 1.0, 1.0, _c, 0, kin.pitch + cPitch, cRoll);
+        }
+        if (!isLite && nearCam) {
+          emitSmokePlume(b, x, 0.40, z, t, isCore ? 1.85 : 1.15, seed, 3, true);
+        }
+      } else {
+        b.rubble.add(x, 0, z, seed * 3.7, k, k, k, 0xbec4d2, fl);
+      }
       if (!isLite && nearCam) {
-        emitSmokePlume(b, x, 0.24, z, t, isCore ? 1.45 : isInhib ? 0.78 : 0.92, seed, isInhib ? 2 : 3, true);
+        emitSmokePlume(b, x, 0.24, z, t, isCore ? 1.65 : isInhib ? 0.78 : 0.92, seed, isInhib ? 2 : 3, true);
         emitRuinedArcSpark(b, x, z, t, seed, isCore);
       }
       if (isInhib && nearCam) {
@@ -746,7 +949,7 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
             prog,
             seed,
             0.96,
-            imminent ? 0xffd23f : 0x39e2ff,
+            imminent ? 0xffd23f : beaconNomHex,
           );
         }
       }
@@ -758,14 +961,14 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
       if (b.iCrystal) b.iCrystal.add(x, bobY, z, t * 0.95 + seed, 1.0, 1.0, 1.0, _c, fl * 0.4);
       if (b.iRings && nearCam) {
         const ringY = 1.65 + bobY;
-        const ringHex = !s.invulnerable && hpRatio < 0.35 ? 0xff4654 : col;
+        const ringHex = !s.invulnerable && hpRatio < 0.35 ? beaconCritHex : col;
         const ringMult = s.invulnerable ? 0.32 : (0.92 + 0.20 * pulse);
         _c.set(ringHex).multiplyScalar(ringMult);
         b.iRings.add(x, ringY, z, -t * 1.05 + seed, 1.0, 1.0, 1.0, _c, 0, 0.28, 0.08);
       }
       if (pool && nearCam) {
         const bState = s.invulnerable ? 4 : hpRatio > 0.50 ? 0 : hpRatio > 0.25 ? 1 : 2;
-        const bHex = bState === 4 ? 0x4ca8e8 : bState === 0 ? 0x2ce6ff : bState === 1 ? 0xffb833 : 0xff2d44;
+        const bHex = bState === 4 ? 0x4ca8e8 : bState === 0 ? beaconNomHex : bState === 1 ? beaconWarnHex : beaconCritHex;
         const bRad = bState === 2 ? (0.98 + 0.06 * (0.5 + 0.5 * Math.sin(t * 11.5 + seed))) : 0.96;
         pushBeacon(
           pool,
@@ -788,30 +991,53 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
         }
       }
     } else if (isCore) {
-      const coreScale = 1.1;
-      b.cBody.add(x, 0, z, 0, coreScale, coreScale, coreScale, _bodyCol, fl);
-      const bobY = 0.08 * Math.sin(t * 1.6 + seed);
-      const crystalMult = s.invulnerable ? 0.42 : (1.28 + 0.24 * pulse);
+      // Grander Production Core Nexus (1.42x scale -> clearly towers over lane turrets as the primary objective!)
+      const shotFlash = kin.shotFlashT > 0 ? (kin.shotFlashT / SHOT_FLASH_DUR) : 0;
+      const corePulseScale = CORE_SCALE * (1 + shotFlash * 0.028);
+      b.cBody.add(x, 0, z, 0, CORE_SCALE, CORE_SCALE, CORE_SCALE, _bodyCol, fl);
+      const bobY = 0.09 * Math.sin(t * 1.6 + seed);
+      const crystalMult = s.invulnerable ? 0.42 : (1.30 + 0.24 * pulse + shotFlash * 0.75 + rampLvl * 0.16);
       _c.set(col).multiplyScalar(crystalMult);
-      b.cCrystal.add(x, bobY, z, t * 0.72, coreScale, coreScale, coreScale, _c);
+      b.cCrystal.add(x, bobY, z, t * (tgt ? 1.45 : 0.72), corePulseScale, corePulseScale, corePulseScale, _c, Math.min(1, fl * 0.4 + shotFlash * 0.5));
+      beamSrcY = (2.72 + bobY) * CORE_SCALE;
 
       // Counter-rotating tilted holographic uptime rings around Production Core reactor prism
       if (b.cRings && nearCam) {
-        const ringY = (2.72 + bobY) * coreScale;
-        const ringHex = !s.invulnerable && hpRatio < 0.35 ? 0xff4654 : col;
-        const ringMult = s.invulnerable ? 0.32 : (0.95 + 0.22 * pulse);
+        const ringY = (2.72 + bobY) * CORE_SCALE;
+        const ringHex = !s.invulnerable && hpRatio < 0.35 ? beaconCritHex : col;
+        const ringMult = s.invulnerable ? 0.32 : (0.98 + 0.22 * pulse + shotFlash * 0.45);
         _c.set(ringHex).multiplyScalar(ringMult);
-        b.cRings.add(x, ringY, z - 0.02 * coreScale, t * 0.75 + seed, 1.14, 1.14, 1.14, _c, 0, 0.38, 0.06);
-        _c.multiplyScalar(0.85);
-        b.cRings.add(x, ringY, z - 0.02 * coreScale, -t * 1.15 - seed, 0.90, 0.90, 0.90, _c, 0, -0.38, -0.06);
+        b.cRings.add(x, ringY, z - 0.02 * CORE_SCALE, t * 0.85 + seed, 1.48, 1.48, 1.48, _c, 0, 0.38, 0.06);
+        _c.multiplyScalar(0.86);
+        b.cRings.add(x, ringY, z - 0.02 * CORE_SCALE, -t * 1.25 - seed, 1.16, 1.16, 1.16, _c, 0, -0.38, -0.06);
+      }
+
+      // Floating holographic Production Core status beacon (unmistakable primary objective crown)
+      if (pool && nearCam) {
+        const bState = s.invulnerable ? 4 : hpRatio > 0.50 ? 0 : hpRatio > 0.25 ? 1 : 2;
+        const bHex = bState === 4 ? 0x4ca8e8 : bState === 0 ? col : bState === 1 ? beaconWarnHex : beaconCritHex;
+        const bRad = bState === 2 ? (1.62 + 0.10 * (0.5 + 0.5 * Math.sin(t * 11.5 + seed))) : 1.56;
+        pushBeacon(
+          pool,
+          x,
+          5.05 + 0.09 * Math.sin(t * 2.0 + seed),
+          z,
+          t * (bState === 2 ? 1.65 : 0.48) + seed,
+          bRad,
+          bState,
+          hpRatio,
+          seed,
+          bState === 4 ? 0.56 : 0.92,
+          bHex,
+        );
       }
 
       // Progressive exhaust smoke on damaged Production Core (skipped on lite or off-screen)
       if (!isLite && nearCam && hpRatio < 0.45) {
-        emitSmokePlume(b, x + 0.95, 0.85, z, t, 0.85, seed + 1.1, 2, false);
+        emitSmokePlume(b, x + 1.25, 1.10, z, t, 1.05, seed + 1.1, 2, false);
         if (hpRatio < 0.25) {
-          emitSmokePlume(b, x - 0.95, 0.85, z, t, 0.95, seed + 4.2, 2, true);
-          emitChassisSpark(b, x + 0.45, 1.45, z + 0.75, t, seed);
+          emitSmokePlume(b, x - 1.25, 1.10, z, t, 1.15, seed + 4.2, 2, true);
+          emitChassisSpark(b, x + 0.58, 1.90, z + 0.96, t, seed);
         }
       }
     } else {
@@ -831,17 +1057,17 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
 
       b.tBody.add(x, 0, z, 0, 1.0, 1.0, 1.0, _bodyCol, fl, tiltPitch, tiltRoll);
 
-      // HP-reactive vertical status-LED bay: Green (>50%, <0.88 idle) -> Amber (25-50%) -> Crimson strobe (<25%)
+      // HP-reactive vertical status-LED bay: Green/Blue (>50%) -> Amber/Yellow (25-50%) -> Crimson/Orange strobe (<25%)
       if (b.tLedBay) {
         if (s.invulnerable) {
           _c.setHex(0x4ca8e8).multiplyScalar(0.62);
         } else if (hpRatio > 0.50) {
-          _c.setHex(0x46e878).multiplyScalar(0.82);
+          _c.setHex(ledOkHex).multiplyScalar(0.82);
         } else if (hpRatio > 0.25) {
-          _c.setHex(0xffb833).multiplyScalar(0.92);
+          _c.setHex(ledWarnHex).multiplyScalar(0.92);
         } else {
           const strobe = 1.02 + 0.34 * (0.5 + 0.5 * Math.sin(t * 14.0 + seed));
-          _c.setHex(0xff3642).multiplyScalar(strobe);
+          _c.setHex(ledCritHex).multiplyScalar(strobe);
         }
         if (pf > 0) {
           _c.lerp(_plateGlowCol, pf * 0.88).multiplyScalar(1 + 0.42 * pf);
@@ -849,44 +1075,77 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
         b.tLedBay.add(x, 0, z, 0, 1.0, 1.0, 1.0, _c, Math.max(fl * 0.5, pf * 0.35), tiltPitch, tiltRoll);
       }
 
-      // Articulated top optical turret/dish head: smoothly yaws toward active target or patrols lane approach
-      let turretYaw = s.team === 'blue' ? 2.35 : -0.78;
-      if (pool) {
-        const prev = pool.turretYaw.has(id) ? pool.turretYaw.get(id) : turretYaw;
-        if (nearCam) {
-          const want = tgt
-            ? Math.atan2(tgt.x - s.x, tgt.y - s.y)
-            : turretYaw + Math.sin(t * 0.55 + seed) * 0.72;
-          let diff = want - prev;
-          diff = Math.atan2(Math.sin(diff), Math.cos(diff));
-          turretYaw = prev + diff * Math.min(1, Math.max(0.016, dt) * 8.5);
-          pool.turretYaw.set(id, turretYaw);
-        } else {
-          turretYaw = prev;
-        }
+      // Articulated top optical turret/dish head: smoothly yaws & pitches downward toward locked target
+      let turretYaw = kin.yaw;
+      if (nearCam) {
+        const wantYaw = tgt
+          ? Math.atan2(_tgtXY.x - s.x, _tgtXY.y - s.y)
+          : defYaw + Math.sin(t * 0.55 + seed) * 0.72;
+        let diff = wantYaw - kin.yaw;
+        diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+        turretYaw = kin.yaw + diff * Math.min(1, safeDt * 10.0);
+        kin.yaw = turretYaw;
+
+        const horizD = tgt ? Math.max(0.5, Math.hypot(_tgtXY.x * S - x, _tgtXY.y * S - z)) : 6.0;
+        const wantPitch = tgt ? Math.min(0.62, Math.atan2(TOWER_HEAD_Y - 0.88, horizD)) : 0.08;
+        kin.pitch += (wantPitch - kin.pitch) * Math.min(1, safeDt * 10.0);
       }
+
+      // Turret shot recoil kickback + upward barrel kick + dish HDR flash + ramp glow escalation
+      const rec = kin.recoilT > 0 ? Math.sin((kin.recoilT / RECOIL_DUR) * Math.PI) : 0;
+      const shotFlash = kin.shotFlashT > 0 ? (kin.shotFlashT / SHOT_FLASH_DUR) : 0;
+      const sinY = Math.sin(turretYaw);
+      const cosY = Math.cos(turretYaw);
+      const recX = -sinY * rec * 0.14;
+      const recZ = -cosY * rec * 0.14;
+      const effPitch = kin.pitch - rec * 0.16;
 
       const emitterMult = s.invulnerable
         ? 0.36
         : tgt
-          ? (1.42 + 0.26 * pulse)
-          : (0.86 + 0.06 * pulse);
-      _c.set(col).multiplyScalar(emitterMult);
-      b.tCrystal.add(x, 0, z, turretYaw, 1.0, 1.0, 1.0, _c, fl * 0.4, tiltPitch, tiltRoll);
+          ? (1.42 + 0.26 * pulse + rampLvl * 0.20 + shotFlash * 0.90)
+          : (0.86 + 0.06 * pulse + shotFlash * 0.70);
+      _c.set(col);
+      if (rampLvl >= 2) _c.lerp(_hotRampCol, Math.min(0.45, (rampLvl - 1) * 0.14));
+      _c.multiplyScalar(emitterMult);
+      b.tCrystal.add(
+        x + recX,
+        TOWER_HEAD_Y,
+        z + recZ,
+        turretYaw,
+        1.0,
+        1.0,
+        1.0,
+        _c,
+        Math.min(1, fl * 0.4 + shotFlash * 0.65),
+        effPitch + tiltPitch,
+        tiltRoll,
+      );
 
-      // Continuously rotating cooling-dish stabilizer ring
-      _c.set(col).multiplyScalar(s.invulnerable ? 0.30 : tgt ? (1.18 + 0.16 * pulse) : 0.74);
+      // Compute exact aimed optical lens emitter tip for targeting laser origin
+      const cosP = Math.cos(effPitch);
+      const sinP = Math.sin(effPitch);
+      beamSrcX = x + recX + sinY * cosP * 0.30;
+      beamSrcY = TOWER_HEAD_Y - sinP * 0.30;
+      beamSrcZ = z + recZ + cosY * cosP * 0.30;
+
+      // Continuously rotating cooling-dish stabilizer ring (accelerates on target lock & ramp escalation!)
+      const ringSpeed = s.invulnerable ? 0.55 : tgt ? (4.6 + rampLvl * 1.35) : 1.65;
+      kin.ringAngle += safeDt * ringSpeed;
+      _c.set(col);
+      if (rampLvl >= 2) _c.lerp(_hotRampCol, Math.min(0.40, (rampLvl - 1) * 0.12));
+      _c.multiplyScalar(s.invulnerable ? 0.30 : tgt ? (1.22 + 0.18 * pulse + rampLvl * 0.16 + shotFlash * 0.40) : 0.74);
       if (pf > 0) {
         _c.lerp(_plateGoldCol, pf * 0.90).multiplyScalar(1 + 0.55 * pf);
       }
-      b.tRing.add(x, 0, z, t * 1.65 + seed, 1.0, 1.0, 1.0, _c, 0, tiltPitch, tiltRoll);
+      b.tRing.add(x, TOWER_HEAD_Y, z, kin.ringAngle + seed, 1.0, 1.0, 1.0, _c, 0, tiltPitch, tiltRoll);
 
-      // Floating holographic status beacon above Server-Rack Tower (200 OK cyan -> <50% amber -> <25% crimson)
+      // Floating holographic status beacon above Server-Rack Tower
       if (pool && nearCam) {
         const bState = s.invulnerable ? 4 : hpRatio > 0.50 ? 0 : hpRatio > 0.25 ? 1 : 2;
         const bHex = pf > 0.15
           ? 0xffd23f
-          : bState === 4 ? 0x4ca8e8 : bState === 0 ? 0x2ce6ff : bState === 1 ? 0xffb833 : 0xff2d44;
+          : bState === 4 ? 0x4ca8e8 : bState === 0 ? beaconNomHex : bState === 1 ? beaconWarnHex : beaconCritHex;
         const bRad = bState === 2 ? (1.06 + 0.08 * (0.5 + 0.5 * Math.sin(t * 11.5 + seed))) : 1.04;
         pushBeacon(
           pool,
@@ -918,12 +1177,12 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
       _plateHpOpts.plates = platesActive ? TURRET_PLATES : 0;
       hp.add(
         x,
-        isCore ? 4.3 : isInhib ? 3.2 : 5.3,
+        isCore ? 5.65 : isInhib ? 3.2 : 5.3,
         z,
-        isCore ? 2.4 : isInhib ? 1.9 : 1.8,
+        isCore ? 2.6 : isInhib ? 1.9 : 1.8,
         platesActive ? 0.155 : 0.13,
         hpRatio,
-        s.team === myTeam ? cols.ally : cols.foe,
+        isAlly ? cols.ally : cols.foe,
         platesActive ? _plateHpOpts : null,
       );
     }
@@ -931,9 +1190,9 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
     if (!dead && pool && nearCam) {
       const atkRange = isCore ? (CORE.range || 650) : (TOWER.range || 600);
 
-      // 1. Crisp tactical ground attack-range ring when local champion approaches enemy structure (skip non-attacking Inhibitors)
-      if (!isInhib && me && !me.dead && s.team && s.team !== myTeam) {
-        const d = Math.hypot(me.x - s.x, me.y - s.y);
+      // 1. Crisp tactical ground attack-range ring using predicted local position (colorblind-aware)
+      if (!isInhib && me && !me.dead && s.team && !isAlly) {
+        const d = Math.hypot(meX - s.x, meY - s.y);
         if (d <= atkRange + RANGE_WARN_PAD) {
           const ring = nextRing(pool, isLite);
           const targetingMe = !!(myId && s.targetId === myId);
@@ -944,16 +1203,16 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
             if (targetingMe) {
               const p = 0.5 + 0.5 * Math.sin(t * 14);
               ring.scale.setScalar(baseR * (1 + 0.012 * p));
-              ring.material.color.setHex(0xff2238);
+              ring.material.color.setHex(ringLockHex);
               ring.material.opacity = 0.72 + 0.22 * p;
             } else if (inside) {
               ring.scale.setScalar(baseR);
-              ring.material.color.setHex(0xff4a54);
+              ring.material.color.setHex(ringInHex);
               ring.material.opacity = 0.55;
             } else {
               const prox = Math.max(0, Math.min(1, 1 - (d - atkRange) / RANGE_WARN_PAD));
               ring.scale.setScalar(baseR);
-              ring.material.color.setHex(0xff5258);
+              ring.material.color.setHex(ringProxHex);
               ring.material.opacity = 0.14 + 0.34 * prox;
             }
           } else {
@@ -962,19 +1221,19 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
             if (targetingMe) {
               const p = 0.5 + 0.5 * Math.sin(t * 14);
               ring.scale.setScalar(baseR * (1 + 0.012 * p));
-              u.uColor.value.setHex(0xff2238);
+              u.uColor.value.setHex(ringLockHex);
               u.uAlpha.value = 0.72 + 0.22 * p;
               u.uDanger.value = 1.0;
             } else if (inside) {
               const p = 0.5 + 0.5 * Math.sin(t * 7.5);
               ring.scale.setScalar(baseR * (1 + 0.006 * p));
-              u.uColor.value.setHex(0xff4a54);
+              u.uColor.value.setHex(ringInHex);
               u.uAlpha.value = 0.48 + 0.18 * p;
               u.uDanger.value = 0.45;
             } else {
               const prox = Math.max(0, Math.min(1, 1 - (d - atkRange) / RANGE_WARN_PAD));
               ring.scale.setScalar(baseR);
-              u.uColor.value.setHex(0xff5258);
+              u.uColor.value.setHex(ringProxHex);
               u.uAlpha.value = 0.12 + 0.34 * prox;
               u.uDanger.value = 0.0;
             }
@@ -982,64 +1241,54 @@ export function syncStructures(st, b, hp, flashes, dt, t, myTeam, cols, overlayR
         }
       }
 
-      // 2. Upgraded aggro targeting laser beam (outer sheath + 1.75x HDR hot core + marching dashes; unlit beam on lite)
+      // 2. Seamless Fresnel aggro targeting laser beam using predicted/smoothed target coords + ramp heat escalation
       if (tgt) {
         const beam = nextBeam(pool, isLite);
-        const topY = isCore ? 2.98 : 3.22;
-        _vA.set(x, topY, z);
-        _vB.set(tgt.x * S, 0.88, tgt.y * S);
+        _vA.set(beamSrcX, beamSrcY, beamSrcZ);
+        _vB.set(_tgtXY.x * S, 0.88, _tgtXY.y * S);
         _vDir.subVectors(_vB, _vA);
         const len = _vDir.length();
         if (len > 0.05) {
           beam.position.addVectors(_vA, _vB).multiplyScalar(0.5);
           beam.quaternion.setFromUnitVectors(_up, _vDir.divideScalar(len));
           const targetingMe = !!(myId && s.targetId === myId);
+          const beamHex = targetingMe ? pal.enemyDanger : (isAlly ? pal.allyUnit : pal.enemy);
+          _c.setHex(beamHex);
+          if (rampLvl >= 1) _c.lerp(_hotRampCol, Math.min(0.42, rampLvl * 0.10));
           if (isLite) {
-            if (targetingMe) {
-              beam.scale.set(1.2, len, 1.2);
-              beam.material.color.setHex(0xff2236);
-              beam.material.opacity = 0.90;
-            } else {
-              beam.scale.set(0.78, len, 0.78);
-              beam.material.color.setHex(s.team === 'blue' ? 0x39b8ff : 0xff4c58);
-              beam.material.opacity = 0.75;
-            }
+            const th = (targetingMe ? 1.2 : 0.78) + rampLvl * 0.16;
+            beam.scale.set(th, len, th);
+            beam.material.color.copy(_c);
+            beam.material.opacity = targetingMe ? 0.92 : 0.78;
           } else {
             const u = beam.material.uniforms;
             u.uTime.value = t;
-            if (targetingMe) {
-              const p = 0.5 + 0.5 * Math.sin(t * 16);
-              const th = 1.25 + 0.35 * p;
-              beam.scale.set(th, len, th);
-              u.uColor.value.setHex(0xff2236);
-              u.uIntensity.value = 1.65 + 0.25 * p;
-              u.uSpeed.value = 24.0;
-            } else {
-              const p = 0.5 + 0.5 * Math.sin(t * 8);
-              beam.scale.set(0.82, len, 0.82);
-              u.uColor.value.setHex(s.team === 'blue' ? 0x39b8ff : 0xff4c58);
-              u.uIntensity.value = 1.30 + 0.18 * p;
-              u.uSpeed.value = 16.0;
-            }
+            const p = 0.5 + 0.5 * Math.sin(t * (targetingMe ? 16 : 8));
+            const th = (targetingMe ? (1.22 + 0.30 * p) : 0.84) + rampLvl * 0.22;
+            beam.scale.set(th, len, th);
+            u.uColor.value.copy(_c);
+            u.uIntensity.value = Math.min(2.45, (targetingMe ? 1.62 : 1.30) + rampLvl * 0.22 + p * 0.22);
+            u.uSpeed.value = (targetingMe ? 24.0 : 16.0) + rampLvl * 5.0;
           }
         } else {
           beam.visible = false;
         }
       }
 
-      // 3. Fresnel-rimmed hexagonal firewall dome for invulnerable structures (simple translucent dome on lite)
+      // 3. Fresnel-rimmed hexagonal firewall dome for invulnerable structures (relative & colorblind-aware)
       if (s.invulnerable) {
         const dome = nextDome(pool, isLite);
-        const rad = (isCore ? 2.18 : isInhib ? 1.38 : 1.48) * (1 + 0.018 * Math.sin(t * 3.0 + seed));
+        const rad = (isCore ? 2.68 : isInhib ? 1.38 : 1.48) * (1 + 0.018 * Math.sin(t * 3.0 + seed));
+        const domeHex = isAlly ? pal.allyUnit : pal.enemy;
         dome.position.set(x, 0.02, z);
         dome.scale.set(rad, rad * 1.18, rad);
         if (isLite) {
-          dome.material.color.setHex(s.team === 'blue' ? 0x39b8ff : 0xff6270);
+          dome.material.color.setHex(domeHex);
           dome.material.opacity = 0.22;
         } else {
           const u = dome.material.uniforms;
           u.uTime.value = t;
-          u.uColor.value.setHex(s.team === 'blue' ? 0x39b8ff : 0xff6270);
+          u.uColor.value.setHex(domeHex);
           u.uOpacity.value = 0.55 + 0.14 * (0.5 + 0.5 * Math.sin(t * 3.8 + seed));
         }
       }

@@ -9,6 +9,7 @@ import { LANES, LANE_WIDTH, RIVER, RIVER_PATH, CAMPS, EPIC_SPOTS, BASE_RADIUS } 
 import { CHAMPIONS } from '../../../shared/moba/champions.js';
 import { IS_MOBILE } from '../core/Quality.js';
 import { AudioManager } from '../../core/AudioManager.js';
+import { SaveManager } from '../../core/SaveManager.js';
 import { t, onLangChange } from '../../core/I18n.js';
 import { hudIconHtml } from './shop.js';
 
@@ -75,7 +76,19 @@ const PING_STYLE = {
   missing: { color: '#f5b841' },
   omw: { color: '#22d3ee' },
   assist: { color: '#4ade80' },
+  vision: { color: '#c084fc' },
+  push: { color: '#fb923c' },
 };
+
+function hasBuffTag(buffs, tag) {
+  if (!buffs || typeof buffs !== 'string') return false;
+  return buffs === tag || buffs.startsWith(tag + ',') || buffs.endsWith(',' + tag) || buffs.includes(',' + tag + ',');
+}
+
+function clampMinimapScale(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(0.85, Math.min(1.5, n)) : 1.0;
+}
 
 function normalizePingKind(m) {
   const k = m && typeof m.kind === 'string' ? m.kind : '';
@@ -136,6 +149,27 @@ function drawPingGlyph(g, kind, px, py, col) {
     g.moveTo(px, py - 2.6);
     g.lineTo(px, py + 2.6);
     g.stroke();
+  } else if (kind === 'vision') {
+    g.lineWidth = 1.3;
+    g.beginPath();
+    g.moveTo(px - 3.3, py);
+    g.quadraticCurveTo(px, py - 2.6, px + 3.3, py);
+    g.quadraticCurveTo(px, py + 2.6, px - 3.3, py);
+    g.closePath();
+    g.stroke();
+    g.beginPath();
+    g.arc(px, py, 1.15, 0, Math.PI * 2);
+    g.fill();
+  } else if (kind === 'push') {
+    g.lineWidth = 1.5;
+    g.beginPath();
+    g.moveTo(px - 2.4, py + 2.1);
+    g.lineTo(px, py - 0.3);
+    g.lineTo(px + 2.4, py + 2.1);
+    g.moveTo(px - 2.4, py - 0.5);
+    g.lineTo(px, py - 2.9);
+    g.lineTo(px + 2.4, py - 0.5);
+    g.stroke();
   } else {
     g.lineWidth = 1.25;
     g.beginPath();
@@ -193,13 +227,15 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
   const WW = world.w || 6000, WH = world.h || 6000;
   let size = 0, dpr = 1, k = 1, aim = null, lastSend = 0, drag = false, specEndTimer = 0;
   let lowFx = IS_MOBILE, lastDraw = 0, needLayout = true;
-  let objSig = '', tipHtml = '', objPanning = false, lastState = null, lastSrvNow = 0;
+  let objSig = '', tipHtml = '', objPanning = false, objDownAt = 0, objHoldTimer = 0;
+  let lastState = null, lastSrvNow = 0, lastMyTeam = 'blue', appliedMmScale = -1;
   let objEntries = [];
   const gpings = [];
   const ripples = [];
   const siegeBotTrack = new Map();
   const siegeBotSeen = new Set();
   const siegeBots = [];
+  const structHpTrack = new Map();
   const isSpectator = () => !!(source && source.isSpectator);
   let cachedDynRect = null;
   let lastInhibJson = undefined, cachedInhibRespawns = {};
@@ -215,6 +251,22 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
     return cachedDynRect;
   };
   const markLayout = () => { needLayout = true; objSig = ''; cachedDynRect = null; };
+  const scaleHost = (parent && parent.closest && parent.closest('#bsh-root')) || parent;
+  const applyMinimapScale = (settingsObj) => {
+    try {
+      const cfg = settingsObj || (SaveManager && SaveManager.getSettings ? SaveManager.getSettings() : null);
+      const nextScale = clampMinimapScale(cfg && cfg.minimapScale);
+      if (Math.abs(nextScale - appliedMmScale) < 1e-4) return;
+      appliedMmScale = nextScale;
+      if (scaleHost && scaleHost.style) scaleHost.style.setProperty('--mm-scale', nextScale.toFixed(2));
+      markLayout();
+      lastDraw = 0;
+    } catch (_) { /* ignore */ }
+  };
+  applyMinimapScale(null);
+  const offSettings = SaveManager && typeof SaveManager.onSettingsChange === 'function'
+    ? SaveManager.onSettingsChange(applyMinimapScale)
+    : null;
   addEventListener('resize', markLayout);
   const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(markLayout) : null;
   if (ro) ro.observe(root);
@@ -274,6 +326,9 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
     else if (hooks && hooks.onView) hooks.onView(spot.x, spot.y, 'down');
   }
 
+  const clearObjHold = () => {
+    if (objHoldTimer) { clearTimeout(objHoldTimer); objHoldTimer = 0; }
+  };
   const onObjDown = (e) => {
     const btn = e.target.closest('[data-mm-obj]');
     if (!btn) return;
@@ -285,14 +340,30 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
       pingPit(id, !!(ent && ent.live));
       return;
     }
+    clearObjHold();
+    try { btn.setPointerCapture(e.pointerId); } catch (_) { /* ok */ }
     objPanning = true;
+    objDownAt = performance.now();
     panPit(id, 'down');
     AudioManager.uiClick?.();
   };
   const onObjUp = () => {
     if (!objPanning) return;
     objPanning = false;
-    panPit('', 'up');
+    if (camera && camera.locked === false) {
+      panPit('', 'up');
+      return;
+    }
+    const heldMs = performance.now() - objDownAt;
+    if (heldMs >= 260) {
+      panPit('', 'up');
+      return;
+    }
+    clearObjHold();
+    objHoldTimer = setTimeout(() => {
+      objHoldTimer = 0;
+      panPit('', 'up');
+    }, 1350);
   };
   const onObjMove = (e) => {
     if (e.pointerType === 'touch') return;
@@ -303,8 +374,14 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
   };
   const onObjLeave = () => {
     setTip('');
-    onObjUp();
   };
+  const onKeyCancelObjPeek = (e) => {
+    if (objHoldTimer && (e.code === 'Space' || e.code === 'KeyZ' || e.code === 'KeyY')) {
+      clearObjHold();
+      panPit('', 'up');
+    }
+  };
+  addEventListener('keydown', onKeyCancelObjPeek);
   const onObjCtx = (e) => {
     e.preventDefault();
     const btn = e.target.closest('[data-mm-obj]');
@@ -552,6 +629,7 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
   let pd = null;
   const down = (e) => {
     if (e.altKey && e.button === 0 && !isSpectator()) return; // allow Alt+drag ping wheel over minimap
+    clearObjHold();
     e.preventDefault(); e.stopPropagation();
     try { dyn.setPointerCapture(e.pointerId); } catch (_) { /* ok */ }
     if (isSpectator()) {
@@ -672,10 +750,12 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
       });
     }
 
-    // 3. Alive Champions
+    // 3. Alive Champions (never reveal stealthed enemy champions in tooltips)
     if (lastState.champions && lastState.champions.forEach) {
+      const hoverTeam = isSpectator() ? 'all' : lastMyTeam;
       lastState.champions.forEach((c) => {
         if (c.dead) return;
+        if (hoverTeam !== 'all' && c.team !== hoverTeam && (c.stealthed || hasBuffTag(c.buffs, 'stealth'))) return;
         const dx = w.x - c.x, dy = w.y - c.y;
         const d2 = dx * dx + dy * dy;
         if (d2 >= bestD2) return;
@@ -706,6 +786,30 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
     if (!(Math.abs(sx) > 1e-4) || !(Math.abs(sy) > 1e-4)) return null;
     const vw = innerWidth, vh = innerHeight;
     return { x: me.x - a.x / sx, y: me.y - a.y / sy, width: vw / sx, height: vh / Math.abs(sy) * Math.sign(sy) };
+  }
+
+  function drawUnderAttackRing(g, x, y, baseR, now, hitUntil) {
+    const rem = Math.max(0, Math.min(1, (hitUntil - now) / 2600));
+    g.save();
+    if (lowFx) {
+      g.strokeStyle = `rgba(255, 59, 78, ${(0.55 + 0.35 * rem).toFixed(2)})`;
+      g.lineWidth = 1.8;
+      g.beginPath(); g.arc(x, y, baseR + 4.5, 0, Math.PI * 2); g.stroke();
+    } else {
+      const phase = (now * 0.0022) % 1;
+      for (let i = 0; i < 2; i++) {
+        const p = (phase + i * 0.5) % 1;
+        g.globalAlpha = (1 - p) * (0.45 + 0.55 * rem);
+        g.strokeStyle = '#ff3b4e';
+        g.lineWidth = 1.9 - p * 0.7;
+        g.beginPath(); g.arc(x, y, baseR + 2.2 + p * 9.5, 0, Math.PI * 2); g.stroke();
+      }
+      g.globalAlpha = 0.88 * (0.4 + 0.6 * rem);
+      g.strokeStyle = '#ffcf40';
+      g.lineWidth = 1.1;
+      g.beginPath(); g.arc(x, y, baseR + 2.2, 0, Math.PI * 2); g.stroke();
+    }
+    g.restore();
   }
 
   function drawTower(g, x, y, col, alive, hpFrac) {
@@ -969,6 +1073,7 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
     lastSrvNow = srvNow;
     const myChamp = st.champions && st.champions.get ? st.champions.get(myId) : null;
     const myTeam = isSpectator() ? 'all' : (myChamp ? myChamp.team : 'blue');
+    lastMyTeam = myTeam;
 
     // 0. 3D Fog of War synchronized shroud (drawn underneath wards, structures, units, champions & frustum)
     const visionCanvas = typeof getVisionCanvas === 'function' ? getVisionCanvas() : null;
@@ -1003,20 +1108,37 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
       });
     }
 
-    // 2. Structures (Server Rack towers, Deploy Gate Inhibitors & Production Core)
+    // 2. Structures (Server Rack towers, Deploy Gate Inhibitors & Production Core + allied under-attack rings)
     const inhibRespawns = getInhibRespawns(st.objectivesJson);
     if (st.structures) {
       st.structures.forEach((t, key) => {
-        const hpFrac = t.maxHp > 0 ? Math.max(0, Math.min(1, (t.hp || 0) / t.maxHp)) : 1;
-        const col = teamCol(t.team);
-        if (t.kind === 'core') {
-          drawCore(g, t.x * k, t.y * k, col, t.alive !== false, hpFrac, !!t.invulnerable, now);
-        } else if (t.kind === 'inhibitor') {
-          const sid = t.id || key;
-          const remMs = t.alive === false && inhibRespawns[sid] > srvNow ? (inhibRespawns[sid] - srvNow) : 0;
-          drawInhibitor(g, t.x * k, t.y * k, col, t.alive !== false, hpFrac, !!t.invulnerable, remMs, now);
+        const sid = t.id || key;
+        const alive = t.alive !== false;
+        const hp = Math.max(0, t.hp || 0);
+        const maxHp = Math.max(1, t.maxHp || 1);
+        const hpFrac = t.maxHp > 0 ? Math.max(0, Math.min(1, hp / maxHp)) : 1;
+        let rec = structHpTrack.get(sid);
+        if (!rec) {
+          rec = { hp, hitUntil: 0 };
+          structHpTrack.set(sid, rec);
         } else {
-          drawTower(g, t.x * k, t.y * k, col, t.alive !== false, hpFrac);
+          if (!alive || hp >= maxHp) rec.hitUntil = 0;
+          else if (hp < rec.hp - 0.5 && myTeam !== 'all' && t.team === myTeam) rec.hitUntil = now + 2600;
+          rec.hp = hp;
+        }
+        const col = teamCol(t.team);
+        const sx = t.x * k, sy = t.y * k;
+        if (t.kind === 'core') {
+          drawCore(g, sx, sy, col, alive, hpFrac, !!t.invulnerable, now);
+        } else if (t.kind === 'inhibitor') {
+          const remMs = !alive && inhibRespawns[sid] > srvNow ? (inhibRespawns[sid] - srvNow) : 0;
+          drawInhibitor(g, sx, sy, col, alive, hpFrac, !!t.invulnerable, remMs, now);
+        } else {
+          drawTower(g, sx, sy, col, alive, hpFrac);
+        }
+        if (alive && myTeam !== 'all' && t.team === myTeam && rec.hitUntil > now) {
+          const alertR = t.kind === 'core' ? 6.6 : t.kind === 'inhibitor' ? 4.8 : 4.2;
+          drawUnderAttackRing(g, sx, sy, alertR, now, rec.hitUntil);
         }
       });
     }
@@ -1148,6 +1270,7 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
     if (st.champions) {
       st.champions.forEach((c, id) => {
         if (c.dead) return;
+        if (myTeam !== 'all' && c.team !== myTeam && (c.stealthed || hasBuffTag(c.buffs, 'stealth'))) return;
         const mine = id === myId;
         if (mine && !me) me = c;
         champList.push({ c, id, mine });
@@ -1300,9 +1423,12 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
     dispose() {
       clearTimeout(specEndTimer);
       specEndTimer = 0;
+      clearObjHold();
       if (typeof offFx === 'function') offFx();
       if (typeof offPing === 'function') offPing();
       if (typeof offLang === 'function') offLang();
+      if (typeof offSettings === 'function') offSettings();
+      removeEventListener('keydown', onKeyCancelObjPeek);
       removeEventListener('resize', markLayout);
       if (ro) ro.disconnect();
       gpings.length = 0;
@@ -1310,6 +1436,7 @@ export function createMinimap({ source, project, parent, hooks = null, getVision
       siegeBots.length = 0;
       siegeBotTrack.clear();
       siegeBotSeen.clear();
+      structHpTrack.clear();
       objEntries = [];
       lastState = null;
       objBar.removeEventListener('pointerdown', onObjDown);

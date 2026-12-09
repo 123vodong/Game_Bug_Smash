@@ -5,6 +5,9 @@
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import * as THREE from 'three';
 import { createSeededRng, evaluateFiveBeat } from '../vfx-kit/VfxTimeline.js';
+import { P_SKILL, P_ULT, VFX_PRIORITY } from '../vfx-kit/VfxPool.js';
+import { RELATION_SELF } from '../vfx-kit/VfxShaders.js';
+import { terrainHeight } from '../../world/ground.js';
 import { parseKitTags } from '../../../../shared/moba/champions.js';
 
 const SOCKET_Y_FALLBACK = {
@@ -69,7 +72,33 @@ export function createKit(b) {
     blackHoleRadius: 0,
   };
 
-  const k = { ...b, n, rng, rnd, mix };
+  const _scopeArg = {
+    local: false,
+    ult: false,
+    x: 0,
+    y: 0,
+    run: typeof b.withFxScope === 'function' ? b.withFxScope : null,
+    priority: undefined,
+    relation: undefined,
+  };
+  const _teleArg = {};
+
+  const k = { ...b, n, rng, rnd, mix, PRIORITY: VFX_PRIORITY };
+
+  /** Samples deterministic terrain elevation at world (wx, wz), clamped for river/pit floor alignment. */
+  k.groundYWorld = (wx, wz, offset = 0) => {
+    const world = typeof b.getWorld === 'function' ? b.getWorld() : (b.world || (b.source && b.source.world) || null);
+    const h = terrainHeight(fin(wx) ? wx : 0, fin(wz) ? wz : 0, world);
+    const base = fin(h) ? (h < -0.42 ? -0.42 : h) : 0;
+    return base + (fin(offset) ? offset : 0);
+  };
+
+  /** Samples deterministic terrain elevation at sim (xSim, ySim) + world height offset. */
+  k.groundY = (xSim, ySim, offset = 0) => k.groundYWorld(
+    (fin(xSim) ? xSim : 0) * S,
+    (fin(ySim) ? ySim : 0) * S,
+    offset,
+  );
 
   /** Read-only entity lookup (champions / units / structures). */
   k.ent = (id) => (typeof b.ent === 'function' ? b.ent(id) : null);
@@ -80,9 +109,11 @@ export function createKit(b) {
     return e && e.buffs ? parseKitTags(e.buffs) : EMPTY_TAGS;
   };
 
-  /** Zero-alloc sim (x, y) -> Three.js world (x * S, yWorld, y * S). Uses scratch Vector3 if outVec3 omitted. */
+  /** Zero-alloc sim (x, y) -> Three.js world (x * S, groundY + yWorld, y * S). Uses scratch Vector3 if outVec3 omitted. */
   k.toWorld = (xSim, ySim, yWorld = 0.05, outVec3 = _worldPos) => {
-    outVec3.set((fin(xSim) ? xSim : 0) * S, yWorld, (fin(ySim) ? ySim : 0) * S);
+    const wx = (fin(xSim) ? xSim : 0) * S;
+    const wz = (fin(ySim) ? ySim : 0) * S;
+    outVec3.set(wx, k.groundYWorld(wx, wz, yWorld), wz);
     return outVec3;
   };
 
@@ -96,8 +127,13 @@ export function createKit(b) {
     }
     const p = b.pos ? b.pos(id) : null;
     const h = SOCKET_Y_FALLBACK[socketName] !== undefined ? SOCKET_Y_FALLBACK[socketName] : 0.85;
-    if (p && fin(p.x, p.y)) outVec3.set(p.x * S, h, p.y * S);
-    else outVec3.set(0, h, 0);
+    if (p && fin(p.x, p.y)) {
+      const wx = p.x * S;
+      const wz = p.y * S;
+      outVec3.set(wx, k.groundYWorld(wx, wz, h), wz);
+    } else {
+      outVec3.set(0, h, 0);
+    }
     return outVec3;
   };
 
@@ -141,26 +177,41 @@ export function createKit(b) {
   };
 
   /** Registers a scrubbable 5-beat parametric AAA effect on the shared VfxPool.
-   * Captures the active dispatch scope (local/ult/origin) so delayed Beat-3 climax calls to
-   * k.shake / k.impactPost / k.bloomPulse obey the same locality and ult-only screen-FX rules. */
+   * Captures the active dispatch scope (local/ult/origin/relation) flat onto the pool slot
+   * with ZERO wrapper object or per-frame closure allocations. */
   k.spawnEffect = (spec) => {
     if (!b.vfxPool || !spec) return null;
-    if (typeof b.getFxScope === 'function' && typeof b.withFxScope === 'function' && typeof spec.onUpdate === 'function') {
+    const hasExplicitRel = spec.teamRelation !== undefined || spec.relation !== undefined;
+    if (typeof b.getFxScope === 'function') {
       const sc = b.getFxScope();
-      const capLocal = !!sc.local;
-      const capUlt = !!sc.ult;
-      const capX = sc.x;
-      const capY = sc.y;
-      const origUpdate = spec.onUpdate;
-      const origInit = spec.onInit;
-      const wrapped = {
-        ...spec,
-        onInit: typeof origInit === 'function'
-          ? (ctx) => b.withFxScope(capLocal, capUlt, capX, capY, () => origInit(ctx))
-          : origInit,
-        onUpdate: (t, dt, beats, ctx) => b.withFxScope(capLocal, capUlt, capX, capY, () => origUpdate(t, dt, beats, ctx)),
-      };
-      return b.vfxPool.spawnEffect(wrapped);
+      _scopeArg.local = !!(sc && sc.local);
+      _scopeArg.ult = !!(sc && sc.ult);
+      _scopeArg.x = sc && fin(sc.x) ? sc.x : 0;
+      _scopeArg.y = sc && fin(sc.y) ? sc.y : 0;
+      _scopeArg.run = typeof b.withFxScope === 'function' ? b.withFxScope : null;
+      _scopeArg.priority = _scopeArg.ult ? P_ULT : P_SKILL;
+      let rel;
+      if (hasExplicitRel) {
+        rel = spec.teamRelation !== undefined ? spec.teamRelation : spec.relation;
+      } else if (typeof b.getRelation === 'function' && (spec.sid !== undefined || spec.team !== undefined)) {
+        rel = b.getRelation(spec.sid, spec.team);
+      } else if (sc && sc.relation !== undefined) {
+        rel = sc.relation;
+      } else if (_scopeArg.local) {
+        rel = RELATION_SELF;
+      }
+      _scopeArg.relation = rel;
+      return b.vfxPool.spawnEffect(spec, _scopeArg);
+    }
+    if (!hasExplicitRel && typeof b.getRelation === 'function' && (spec.sid !== undefined || spec.team !== undefined)) {
+      _scopeArg.local = false;
+      _scopeArg.ult = false;
+      _scopeArg.x = 0;
+      _scopeArg.y = 0;
+      _scopeArg.run = typeof b.withFxScope === 'function' ? b.withFxScope : null;
+      _scopeArg.priority = P_SKILL;
+      _scopeArg.relation = b.getRelation(spec.sid, spec.team);
+      return b.vfxPool.spawnEffect(spec, _scopeArg);
     }
     return b.vfxPool.spawnEffect(spec);
   };
@@ -220,8 +271,46 @@ export function createKit(b) {
     if (typeof b.addShake === 'function') b.addShake(amt);
   };
 
-  /** Reference to the authoritative ground telegraph pool (telegraph.js). */
-  k.telegraph = b.tg || null;
+  /** Team-aware wrapper around the authoritative ground telegraph pool (telegraph.js). */
+  k.telegraph = b.tg
+    ? {
+      tele(opts) {
+        if (!opts) return null;
+        if (opts.relation !== undefined || opts.teamRelation !== undefined) {
+          return b.tg.tele(opts);
+        }
+        let rel;
+        if (typeof b.getRelation === 'function' && (opts.sid !== undefined || opts.team !== undefined)) {
+          rel = b.getRelation(opts.sid, opts.team);
+        } else if (typeof b.getFxScope === 'function') {
+          const sc = b.getFxScope();
+          if (sc && sc.relation !== undefined) rel = sc.relation;
+          else if (sc && sc.local) rel = RELATION_SELF;
+        }
+        if (rel === undefined) return b.tg.tele(opts);
+        _teleArg.x = opts.x;
+        _teleArg.y = opts.y;
+        _teleArg.mode = opts.mode;
+        _teleArg.a = opts.a;
+        _teleArg.b = opts.b;
+        _teleArg.rot = opts.rot;
+        _teleArg.color = opts.color;
+        _teleArg.delay = opts.delay;
+        _teleArg.life = opts.life;
+        _teleArg.ext = opts.ext;
+        _teleArg.onEnd = opts.onEnd;
+        _teleArg.follow = opts.follow;
+        _teleArg.tid = opts.tid;
+        _teleArg.relation = rel;
+        _teleArg.teamRelation = rel;
+        return b.tg.tele(_teleArg);
+      },
+      end(tid) { return b.tg.end(tid); },
+      update(dt) { return b.tg.update(dt); },
+      setQuality(s) { return b.tg.setQuality ? b.tg.setQuality(s) : undefined; },
+      get count() { return b.tg.count; },
+    }
+    : null;
 
   /** caster position (scratch object, consume immediately) */
   k.me = (m, o = M) => { const p = b.pos(m.sid); if (p) { o.x = p.x; o.y = p.y; } else if (fin(m.x0) && fin(m.y0)) { o.x = m.x0; o.y = m.y0; } else { o.x = fin(m.x) ? m.x : 0; o.y = fin(m.y) ? m.y : 0; } return o; };
@@ -234,7 +323,11 @@ export function createKit(b) {
   /** ring / hex at the TRUE radius (telegraph-grade, prio 1) */
   k.ring = (x, y, r, color, dur = 0.5, delay = 0, alpha = 1) => shape(SH.RING, x, y, r, color, { dur, delay, alpha, prio: 1 });
   k.hex = (x, y, r, color, dur = 0.6, delay = 0, alpha = 1) => shape(SH.HEX, x, y, r, color, { dur, delay, alpha, prio: 1 });
-  k.dot = (x, y, z, color, size, life, vx = 0, vy = 0, vz = 0, g = 0) => parts.puff(x * S, z, y * S, vx, vy, vz, life, size, color, 1, g, 0.6);
+  k.dot = (x, y, z, color, size, life, vx = 0, vy = 0, vz = 0, g = 0) => {
+    const wx = x * S;
+    const wz = y * S;
+    return parts.puff(wx, k.groundYWorld(wx, wz, z), wz, vx, vy, vz, life, size, color, 1, g, 0.6);
+  };
   /** pixel grid of dots inside radius r (Pixel / Cache) */
   k.lattice = (x, y, r, color, c2, life = 0.7) => {
     const st = Math.max(r / 3, 28), m = Math.floor(r / st);

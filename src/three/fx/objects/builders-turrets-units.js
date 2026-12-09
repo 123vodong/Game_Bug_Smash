@@ -1052,7 +1052,8 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
     const f = fin(flash) ? Math.max(0, Math.min(1, flash)) : 0;
     const alphaK = fin(k) ? Math.max(0, Math.min(1, k)) : 1;
 
-    g.position.y = 0.05 + Math.sin(time * 3.2 + g.position.x * 0.7) * 0.045;
+    const baseY = fin(ud.baseY) ? ud.baseY : 0;
+    g.position.y = baseY + 0.05 + Math.sin(time * 3.2 + g.position.x * 0.7) * 0.045;
     g.scale.setScalar(1 + f * 0.32);
     if (fin(yaw)) g.rotation.y = yaw;
 
@@ -1213,6 +1214,34 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
     if (ownCache) resCache.dispose();
   }
 
+  function prepareWarmup() {
+    if (disposed) return () => {};
+    const staged = [
+      [acquireTurret(0x39c2ff), releaseTurret],
+      [acquireBarricade(0xffa41b), releaseBarricade],
+      [acquireWard(0x39c2ff), releaseWard],
+      [acquirePet('tester', 0xff9800), releasePet],
+      [acquirePet('clip', 0xff6b35), releasePet],
+      [acquirePet('', 0x7ed957), releasePet],
+      [acquireShadow(0xb084ff), releaseShadow],
+      [acquirePackage(), releasePackage],
+    ];
+    for (let i = 0; i < staged.length; i++) {
+      const g = staged[i][0];
+      if (!g) continue;
+      g.position.set(0, -1000, 0);
+      g.visible = true;
+    }
+    return () => {
+      for (let i = 0; i < staged.length; i++) {
+        const [g, rel] = staged[i];
+        if (!g) continue;
+        g.position.set(0, 0, 0);
+        rel(g);
+      }
+    };
+  }
+
   return {
     acquireTurret,
     updateTurret,
@@ -1231,6 +1260,7 @@ export function createTurretUnitBuilders({ THREE, root, sh, SH, S, isLite = fals
     releaseShadow,
     acquirePackage,
     releasePackage,
+    prepareWarmup,
     setLite,
     dispose,
   };

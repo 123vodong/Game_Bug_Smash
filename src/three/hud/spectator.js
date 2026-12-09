@@ -4,7 +4,10 @@
 // Author: Duke Nguyen <duc.nguyen@onethesis.com>
 import { CHAMPIONS } from '../../../shared/moba/champions.js';
 import { ITEMS } from '../../../shared/moba/items.js';
-import { TEAM_INFO, TEAM_SIZE, ULT_UNLOCK_LEVEL } from '../../../shared/moba/rules.js';
+import {
+  TEAM_INFO, TEAM_SIZE, ULT_UNLOCK_LEVEL,
+  parseObjectivesState, SPRINT_TIERS, SPRINT_MAX_STACKS, RELEASE_SOUL,
+} from '../../../shared/moba/rules.js';
 import { AudioManager } from '../../core/AudioManager.js';
 import { hudIconHtml, statIconHtml, teamIconHtml } from './shop.js';
 import { champCrestSvg } from './select-icons.js';
@@ -50,6 +53,27 @@ const setHtml = (e, v) => { if (e._h !== v) { e._h = v; e.innerHTML = v; } };
 const setStyle = (e, k, v) => { const key = `_s${k}`; if (e[key] !== v) { e[key] = v; e.style.setProperty(k, v); } };
 const setHidden = (e, h) => { if (e.hidden !== h) e.hidden = h; };
 
+function sprintSummaryTip(stacks) {
+  const n = Math.max(0, Math.min(SPRINT_MAX_STACKS, stacks | 0));
+  const soul = n >= RELEASE_SOUL.stacksRequired;
+  const tiers = SPRINT_TIERS.map((t0, i) => `${i < n ? '[ON]' : '[  ]'} ${t0.stack}. ${t0.name}: ${t0.short}`).join(' | ');
+  return `${tiers} | ${soul ? `RELEASE SOUL ACTIVE: ${RELEASE_SOUL.desc}` : '4 stacks unlocks Release Soul'}`;
+}
+
+function sprintPipsHtml(team, stacks) {
+  const n = Math.max(0, Math.min(SPRINT_MAX_STACKS, stacks | 0));
+  const soul = n >= RELEASE_SOUL.stacksRequired;
+  let pips = '';
+  for (let i = 0; i < SPRINT_MAX_STACKS; i++) {
+    const tier = SPRINT_TIERS[i];
+    const on = i < n;
+    const pTip = tier ? `${tier.name} (${tier.short})${on ? ' - Active' : ''}` : '';
+    pips += `<i class="sp-pip${on ? ' on' : ''}" title="${esc(pTip)}"></i>`;
+  }
+  const badge = soul ? `<span class="sp-soul-badge" title="${esc(RELEASE_SOUL.desc)}">SOUL</span>` : '';
+  return team === 'blue' ? `${badge}${pips}` : `${pips}${badge}`;
+}
+
 export function createSpectatorHud({ root, source, camera = null, minimap = null, onToggleScoreboard = null, onTogglePause = null }) {
   const wrap = el(root, 'div', 'bsh-spec');
   wrap.hidden = true;
@@ -65,6 +89,7 @@ export function createSpectatorHud({ root, source, camera = null, minimap = null
     + `<span class="sp-team">${teamIconHtml('blue', 16)}<b>${esc(blueName)}</b></span>`
     + `<span class="sp-stat sp-tw-b bsh-mono"></span>`
     + `<span class="sp-stat sp-gd-b bsh-mono"></span>`
+    + `<span class="sp-sprints sp-sprints-b"></span>`
     + `<span class="sp-kills sp-k-b bsh-mono">0</span>`
     + `</div>`
     + `<div class="sp-mid">`
@@ -74,6 +99,7 @@ export function createSpectatorHud({ root, source, camera = null, minimap = null
     + `</div>`
     + `<div class="sp-side red">`
     + `<span class="sp-kills sp-k-r bsh-mono">0</span>`
+    + `<span class="sp-sprints sp-sprints-r"></span>`
     + `<span class="sp-stat sp-gd-r bsh-mono"></span>`
     + `<span class="sp-stat sp-tw-r bsh-mono"></span>`
     + `<span class="sp-team"><b>${esc(redName)}</b>${teamIconHtml('red', 16)}</span>`
@@ -81,8 +107,10 @@ export function createSpectatorHud({ root, source, camera = null, minimap = null
 
   const twBlueEl = topBar.querySelector('.sp-tw-b');
   const gdBlueEl = topBar.querySelector('.sp-gd-b');
+  const sprintsBlueEl = topBar.querySelector('.sp-sprints-b');
   const kBlueEl = topBar.querySelector('.sp-k-b');
   const kRedEl = topBar.querySelector('.sp-k-r');
+  const sprintsRedEl = topBar.querySelector('.sp-sprints-r');
   const gdRedEl = topBar.querySelector('.sp-gd-r');
   const twRedEl = topBar.querySelector('.sp-tw-r');
   const clockEl = topBar.querySelector('.sp-clock');
@@ -243,11 +271,33 @@ export function createSpectatorHud({ root, source, camera = null, minimap = null
       setText(card.cs, `${c.cs | 0} CS`);
 
       const maxHp = Math.max(1, c.maxHp || 1);
-      const hpPct = isDead ? 0 : Math.max(0, Math.min(100, ((c.hp || 0) / maxHp) * 100));
-      const shPct = isDead ? 0 : Math.max(0, Math.min(100 - hpPct, ((c.shield || 0) / maxHp) * 100));
-      setStyle(card.hpFill, 'width', `${hpPct.toFixed(1)}%`);
-      setStyle(card.shFill, 'left', `${hpPct.toFixed(1)}%`);
-      setStyle(card.shFill, 'width', `${shPct.toFixed(1)}%`);
+      const hp = isDead ? 0 : Math.max(0, c.hp || 0);
+      const sh = isDead ? 0 : Math.max(0, c.shield || 0);
+      const hpFrac = Math.min(1, hp / maxHp);
+      setStyle(card.hpFill, 'width', `${(hpFrac * 100).toFixed(1)}%`);
+      if (sh > 0) {
+        const shFrac = Math.min(1, sh / maxHp);
+        const ovf = hpFrac + shFrac > 1;
+        if (card._ovf !== ovf) {
+          card._ovf = ovf;
+          card.shFill.classList.toggle('ovf', ovf);
+        }
+        if (ovf) {
+          setStyle(card.shFill, 'left', 'auto');
+          setStyle(card.shFill, 'right', '0px');
+          setStyle(card.shFill, 'width', `${(shFrac * 100).toFixed(1)}%`);
+        } else {
+          setStyle(card.shFill, 'right', 'auto');
+          setStyle(card.shFill, 'left', `${(hpFrac * 100).toFixed(1)}%`);
+          setStyle(card.shFill, 'width', `${(shFrac * 100).toFixed(1)}%`);
+        }
+      } else {
+        if (card._ovf) {
+          card._ovf = false;
+          card.shFill.classList.remove('ovf');
+        }
+        setStyle(card.shFill, 'width', '0%');
+      }
 
       const maxMp = Math.max(1, c.maxMana || 1);
       const mpPct = isDead ? 0 : Math.max(0, Math.min(100, ((c.mana || 0) / maxMp) * 100));
@@ -256,6 +306,19 @@ export function createSpectatorHud({ root, source, camera = null, minimap = null
   }
 
   let slowAt = 0;
+  let lastObjRaw = null;
+  let lastObjParsed = parseObjectivesState('');
+  let prevBlueSprints = -1;
+  let prevRedSprints = -1;
+
+  function getObjectives(st) {
+    const raw = typeof st?.objectivesJson === 'string' ? st.objectivesJson : '';
+    if (raw !== lastObjRaw) {
+      lastObjRaw = raw;
+      lastObjParsed = parseObjectivesState(raw);
+    }
+    return lastObjParsed;
+  }
 
   function update(st, srvNow, phase) {
     if (disposed) return;
@@ -327,11 +390,31 @@ export function createSpectatorHud({ root, source, camera = null, minimap = null
       setHtml(gdBlueEl, `${statIconHtml('gold', 12, '#f0d58a')}<span>${fmtGold(goldBlue)}</span>`);
       setHtml(gdRedEl, `${statIconHtml('gold', 12, '#f0d58a')}<span>${fmtGold(goldRed)}</span>`);
 
-      const ep = (at, icon) => `<span class="ep-seg">${icon}<span>${at > srvNow ? fmtTime(at - srvNow) : (phase === 'playing' ? 'UP' : '-')}</span></span>`;
+      const obj = getObjectives(st);
+      if (prevBlueSprints !== obj.b) {
+        prevBlueSprints = obj.b;
+        setHtml(sprintsBlueEl, sprintPipsHtml('blue', obj.b));
+        sprintsBlueEl.title = `Blue Sprint Stacks (${obj.b}/${SPRINT_MAX_STACKS}): ${sprintSummaryTip(obj.b)}`;
+      }
+      if (prevRedSprints !== obj.r) {
+        prevRedSprints = obj.r;
+        setHtml(sprintsRedEl, sprintPipsHtml('red', obj.r));
+        sprintsRedEl.title = `Red Sprint Stacks (${obj.r}/${SPRINT_MAX_STACKS}): ${sprintSummaryTip(obj.r)}`;
+      }
+
+      const ep = (at, icon, tip) => `<span class="ep-seg" title="${esc(tip)}">${icon}<span>${at > srvNow ? fmtTime(at - srvNow) : (phase === 'playing' ? 'UP' : '-')}</span></span>`;
+      let ciHtml = '';
+      if (phase === 'playing' && !obj.heraldDone && (obj.heraldUp || obj.heraldAt > 0)) {
+        const ciLive = obj.heraldUp || obj.heraldAt <= srvNow;
+        ciHtml = ciLive
+          ? `<span class="ep-seg ci-up" title="CI Runner live in upper river pit - deploys Siege Bot">${hudIconHtml('bot', 12, '#ff9800')}<span>CI UP</span></span>`
+          : `<span class="ep-seg ci-soon" title="CI Runner spawns in upper river pit (6:00-13:00)">${hudIconHtml('bot', 12, '#ff9800')}<span>${fmtTime(obj.heraldAt - srvNow)}</span></span>`;
+      }
       setHtml(
         epicsEl,
-        `${ep(st.epicGoldenAt || 0, hudIconHtml('goldenBug', 12, '#f0d58a'))}`
-        + `${ep(st.epicDeadlineAt || 0, hudIconHtml('deadlineClock', 12, '#ff5e5e'))}`,
+        `${ep(st.epicGoldenAt || 0, hudIconHtml('goldenBug', 12, '#f0d58a'), "The CEO's Golden Bug (Lower Pit) - Sprint Stacks")}`
+        + ciHtml
+        + `${ep(st.epicDeadlineAt || 0, hudIconHtml('deadlineClock', 12, '#ff5e5e'), 'THE DEADLINE (Upper Pit)')}`,
       );
 
       const buffs = [];

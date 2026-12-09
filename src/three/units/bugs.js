@@ -245,8 +245,8 @@ export function minionGeos() {
     // Stepped overlapping dorsal carapace armor plates (team-tinted front crest)
     chamferBox(0.54, 0.07, 0.28, 0, 0.41, 0.16, 0xffffff, 0.04),
     chamferBox(0.50, 0.07, 0.26, 0, 0.44, -0.10, 0xcad2df, 0.04),
-    // Retro beige Legacy Printer paper-feed hood + COBOL nameplate
-    chamferBox(0.42, 0.14, 0.24, 0, 0.47, -0.30, 0xd8cfb8, 0.03),
+    // Retro beige Legacy Printer paper-feed hood + COBOL nameplate (warm ivory chroma preserved under team tint)
+    chamferBox(0.42, 0.14, 0.24, 0, 0.47, -0.30, 0xe4cfa2, 0.03),
     bx(0.32, 0.03, 0.04, 0, 0.55, -0.28, INK), // paper feed slot
     bx(0.26, 0.028, 0.09, 0, 0.48, 0.18, 0x3b352a), // COBOL nameplate
     // Armored head + glowing red optics
@@ -447,7 +447,7 @@ export function towerGeos() {
     ...rotYList(ledFace(W, 0.42, 8, 0.265, 8.3), -Math.PI / 2),
   ]);
 
-  // 3. Articulated Top Optical Turret / Parabolic Dish Head (aims along +Z toward s.targetId!)
+  // 3. Articulated Top Optical Turret / Parabolic Dish Head (gimbal pivot centered at origin; rendered at y = TOWER_HEAD_Y = 3.22)
   const crystal = bakeAO(merge([
     // Gimbal yoke arms & armored turret housing
     bx(0.36, 0.10, 0.24, 0, 3.08, -0.04, 0x343d4f),
@@ -462,14 +462,15 @@ export function towerGeos() {
     cyl(0.09, 0.13, 0.16, 0, 3.22, 0.22, 0xffffff, 10, Math.PI / 2, 0, 0, 0, 0.95),
     oct(0.105, 1.0, 1.0, 1.15, 0, 3.22, 0.30, 0xffffff, 0, 1.20),
   ]), 2.98, 3.46, 0.72);
+  crystal.translate(0, -3.22, 0);
 
-  // 4. Rotating Cooling-Dish Stabilizer Ring & Focus Fins around turret head
+  // 4. Rotating Cooling-Dish Stabilizer Ring & Focus Fins around turret head (centered at y = 0; rendered at y = 3.22)
   const ring = merge([
-    torus(0.46, 0.022, 0, 3.22, 0, 0xffffff, 5, 16, Math.PI / 2, 0, 0),
-    bx(0.18, 0.036, 0.05, 0.50, 3.22, 0, 0xffffff),
-    bx(0.18, 0.036, 0.05, -0.50, 3.22, 0, 0xffffff),
-    bx(0.05, 0.036, 0.18, 0, 3.22, 0.50, 0xffffff),
-    bx(0.05, 0.036, 0.18, 0, 3.22, -0.50, 0xffffff),
+    torus(0.46, 0.022, 0, 0, 0, 0xffffff, 5, 16, Math.PI / 2, 0, 0),
+    bx(0.18, 0.036, 0.05, 0.50, 0, 0, 0xffffff),
+    bx(0.18, 0.036, 0.05, -0.50, 0, 0, 0xffffff),
+    bx(0.05, 0.036, 0.18, 0, 0, 0.50, 0xffffff),
+    bx(0.05, 0.036, 0.18, 0, 0, -0.50, 0xffffff),
   ]);
 
   // 5. Production Core (Nexus) Mainframe Pedestal (multi-tier architectural glass/metal server mainframe)

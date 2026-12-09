@@ -47,22 +47,23 @@ export function createWorld({ scene, source, renderer, quality, mode } = {}) {
   scene.add(root);
 
   const vision = createVisionGrid({ THREE, world, source, quality });
-  const ground = makeGround(world, aniso, lite, isDesktopHigh, vision.uniforms);
+  const vUni = vision.uniforms;
+  const ground = makeGround(world, aniso, lite, isDesktopHigh, vUni);
   const outskirts = makeOutskirts(world, lite);
-  const pads = makePads(world, lite);
-  const walls = makeWalls(world, aniso, lite);
-  const bushes = makeBushes(world, lite);
+  const pads = makePads(world, lite, vUni);
+  const walls = makeWalls(world, aniso, lite, vUni);
+  const bushes = makeBushes(world, lite, vUni, vision);
   root.add(ground, outskirts, pads, walls.group);
   if (bushes) root.add(bushes);
 
-  const codeWalls = makeCodeWalls(world, lite);
+  const codeWalls = makeCodeWalls(world, lite, vUni);
   if (codeWalls) root.add(codeWalls);
-  const props = makeProps(world, lite);
+  const props = makeProps(world, lite, vUni);
   if (props) root.add(props);
 
-  const camps = makeCamps(world);
-  const epics = makeEpics(world);
-  const relics = (!source || !source.world || source.world.id === '5v5') ? makeRelics() : null;
+  const camps = makeCamps(world, vUni, vision);
+  const epics = makeEpics(world, vUni, vision);
+  const relics = (!source || !source.world || source.world.id === '5v5') ? makeRelics(vUni, world) : null;
   if (camps && camps.group) root.add(camps.group);
   if (epics && epics.group) root.add(epics.group);
   if (relics && relics.group) root.add(relics.group);
@@ -149,6 +150,51 @@ export function createWorld({ scene, source, renderer, quality, mode } = {}) {
   };
   if (quality) setQuality(quality);
 
+  // Pre-allocated camera look-at ground focus scratch (zero per-frame allocations)
+  const _lookAt = { x: W * 0.5, z: H * 0.5, valid: false };
+  const resolveLookAt = (c, me, pred, out) => {
+    const camTarget = c.camera && c.camera.userData && c.camera.userData.cam && c.camera.userData.cam.target;
+    if (camTarget && Number.isFinite(camTarget.x) && Number.isFinite(camTarget.z)) {
+      out.x = camTarget.x;
+      out.z = camTarget.z;
+      out.valid = true;
+      return out;
+    }
+    const rawCam = c.camera;
+    const threeCam = rawCam && rawCam.isCamera
+      ? rawCam
+      : (rawCam && rawCam.camera && rawCam.camera.isCamera ? rawCam.camera : null);
+    if (threeCam && threeCam.position && threeCam.matrixWorld) {
+      const e = threeCam.matrixWorld.elements;
+      const pos = threeCam.position;
+      if (pos.y > 0.1 && e[9] > 0.15) {
+        const dist = pos.y / e[9];
+        const fx = pos.x - e[8] * dist;
+        const fz = pos.z - e[10] * dist;
+        if (Number.isFinite(fx) && Number.isFinite(fz)) {
+          out.x = fx;
+          out.z = fz;
+          out.valid = true;
+          return out;
+        }
+      }
+    }
+    if (pred && me && !me.dead && Number.isFinite(pred.x) && Number.isFinite(pred.y)) {
+      out.x = pred.x * S;
+      out.z = pred.y * S;
+      out.valid = true;
+      return out;
+    }
+    if (me && Number.isFinite(me.x) && Number.isFinite(me.y)) {
+      out.x = me.x * S;
+      out.z = me.y * S;
+      out.valid = true;
+      return out;
+    }
+    out.valid = false;
+    return out;
+  };
+
   let lastT = 0;
   let frameIdx = 0;
   return {
@@ -165,9 +211,9 @@ export function createWorld({ scene, source, renderer, quality, mode } = {}) {
       const pred = (!source || source.kind === 'online' || c.pred) ? rawPred : null;
       const reducedMotion = resolveReducedMotion(c);
       const me = c.state && c.state.champions && c.state.champions.get && c.state.champions.get(localId);
-      const camTarget = c.camera && c.camera.userData && c.camera.userData.cam && c.camera.userData.cam.target;
-      const focusSimX = (camTarget && Number.isFinite(camTarget.x)) ? (camTarget.x / S) : (me ? me.x : NaN);
-      const focusSimY = (camTarget && Number.isFinite(camTarget.z)) ? (camTarget.z / S) : (me ? me.y : NaN);
+      resolveLookAt(c, me, pred, _lookAt);
+      const focusSimX = _lookAt.valid ? (_lookAt.x / S) : NaN;
+      const focusSimY = _lookAt.valid ? (_lookAt.z / S) : NaN;
 
       vision.update(c, dt, pred);
 
@@ -177,12 +223,12 @@ export function createWorld({ scene, source, renderer, quality, mode } = {}) {
           if (codeUni && codeUni.uTime) codeUni.uTime.value = t;
           if (bushUni && bushUni.uTime) bushUni.uTime.value = t;
           if (camps) camps.update(c, localId);
-          if (epics) epics.update(c, dt * 2, reducedMotion);
+          if (epics) epics.update(c, dt * 2, reducedMotion, localId);
           if (relics) relics.update(c);
         }
         if (walls && walls.update) walls.update(dt, t);
-        if (bushFx) bushFx.update(c, dt);
-        if (me) lights.follow(me.x * S, me.y * S);
+        if (bushFx) bushFx.update(c, dt, localId);
+        if (_lookAt.valid) lights.follow(_lookAt.x, _lookAt.z);
         const atmoMode = deriveAtmosphereMode(c.state, c.srvNow || 0, focusSimX, focusSimY);
         if (lights && lights.setAtmosphere) lights.setAtmosphere(atmoMode, dt, t, reducedMotion);
         return;
@@ -194,11 +240,11 @@ export function createWorld({ scene, source, renderer, quality, mode } = {}) {
       if (codeUni && codeUni.uTime) codeUni.uTime.value = t;
       if (bushUni && bushUni.uTime) bushUni.uTime.value = t;
       if (walls && walls.update) walls.update(dt, t);
-      if (bushFx) bushFx.update(c, dt);
+      if (bushFx) bushFx.update(c, dt, localId);
       if (camps) camps.update(c, localId);
-      if (epics) epics.update(c, dt, reducedMotion);
+      if (epics) epics.update(c, dt, reducedMotion, localId);
       if (relics) relics.update(c);
-      if (me) lights.follow(me.x * S, me.y * S);
+      if (_lookAt.valid) lights.follow(_lookAt.x, _lookAt.z);
       const atmoMode = deriveAtmosphereMode(c.state, c.srvNow || 0, focusSimX, focusSimY);
       if (lights && lights.setAtmosphere) lights.setAtmosphere(atmoMode, dt, t, reducedMotion);
       if (lights && lights.update) lights.update(dt, t);
