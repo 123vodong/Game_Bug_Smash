@@ -4,6 +4,16 @@
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import * as THREE from 'three';
 import { S } from './ground.js';
+import { injectWorldFogOfWar } from './vision.js';
+
+function hasBuffTag(buffs, tag) {
+  if (!buffs || typeof buffs !== 'string') return false;
+  return buffs === tag || buffs.startsWith(tag + ',') || buffs.endsWith(',' + tag) || buffs.includes(',' + tag + ',');
+}
+
+function isStealthedChamp(ch) {
+  return !!(ch && (ch.stealthed || hasBuffTag(ch.buffs, 'stealth')));
+}
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -157,7 +167,7 @@ function buildFrondClusterGeo(lite) {
   return g;
 }
 
-export function makeBushes(world, lite = false) {
+export function makeBushes(world, lite = false, visionUniforms = null, vision = null) {
   const bushesList = (world && world.bushes) || [];
   if (!bushesList.length) return null;
 
@@ -238,11 +248,13 @@ export function makeBushes(world, lite = false) {
       metalness: 0.14,
     });
     baseLiteMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    injectWorldFogOfWar(baseStdMat, visionUniforms, { bushTint: true });
+    injectWorldFogOfWar(baseLiteMat, visionUniforms, { bushTint: true });
     baseIm = new THREE.InstancedMesh(baseGeo, baseStdMat, bases.length);
     baseIm.name = 'planter-bases';
     baseIm.castShadow = false;
     baseIm.receiveShadow = true;
-    baseIm.userData._altMat = baseLiteMat;
+    baseIm.userData._altMaterials = [baseStdMat, baseLiteMat];
     for (let i = 0; i < bases.length; i++) {
       const b = bases[i];
       m.compose(p.set(b.x, 0, b.z), q.setFromAxisAngle(UP, b.yaw), s.set(b.sx, 1, b.sz));
@@ -254,16 +266,16 @@ export function makeBushes(world, lite = false) {
     group.add(baseIm);
   }
 
-  // Draw Call 2 (1 on lite): Instanced multi-tier cyber-fern frond clusters with wind sway & champion parting
+  // Draw Call 2 (1 on lite): Instanced multi-tier cyber-fern frond clusters with wind sway,
+  // champion parting, and opaque Bayer screen-door local dither (zero transparent sorting fringes)
   const frondGeo = buildFrondClusterGeo(lite);
   const frondStdMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.70,
     metalness: 0.02,
     side: THREE.DoubleSide,
-    transparent: true,
   });
-  // Lite companion material: opaque MeshLambertMaterial with zero PBR/wind/Fresnel/rustle shader cost
+  // Lite companion material: opaque MeshLambertMaterial with cheap local stealth tint feedback
   const frondLiteMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
     side: THREE.DoubleSide,
@@ -271,8 +283,10 @@ export function makeBushes(world, lite = false) {
 
   const NR = 8;
   const uR = Array.from({ length: NR }, () => new THREE.Vector4(0, 0, 0, 0));
-  const uni = { uTime: { value: 0 }, uLow: { value: lite ? 1 : 0 }, uR: { value: uR } };
+  const uLocalPos = { value: new THREE.Vector4(0, 0, 0, 0) };
+  const uni = { uTime: { value: 0 }, uLow: { value: lite ? 1 : 0 }, uR: { value: uR }, uLocalPos };
 
+  frondStdMat.customProgramCacheKey = () => 'bush-frond-std-v2';
   frondStdMat.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = uni.uTime;
     sh.uniforms.uLow = uni.uLow;
@@ -329,20 +343,58 @@ export function makeBushes(world, lite = false) {
     sh.fragmentShader = sh.fragmentShader
       .replace(
         '#include <common>',
-        '#include <common>\nvarying float vOcc;\nvarying float vLocal;\nvarying float vRim;',
+        `#include <common>
+        varying float vOcc;
+        varying float vLocal;
+        varying float vRim;
+        float bushBayer4(vec2 p) {
+          vec2 c = floor(mod(p, 4.0));
+          vec2 hi = floor(c * 0.5);
+          vec2 lo = c - hi * 2.0;
+          float q0 = mod(lo.x * 2.0 + lo.y * 3.0, 4.0);
+          float q1 = mod(hi.x * 2.0 + hi.y * 3.0, 4.0);
+          return (q0 * 4.0 + q1 + 0.5) / 16.0;
+        }`,
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+        if (vLocal > 0.01) {
+          if (bushBayer4(gl_FragCoord.xy) < min(vLocal, 1.0) * 0.52) discard;
+        }
         diffuseColor.rgb += vec3(0.06, 0.20, 0.16) * vRim * 0.45;
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.10, 0.46, 0.54), min(vOcc, 1.0) * 0.44);
-        diffuseColor.a *= (1.0 - min(vLocal, 1.0) * 0.56);`,
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.10, 0.46, 0.54), min(vOcc, 1.0) * 0.44);`,
       );
   };
+  injectWorldFogOfWar(frondStdMat, visionUniforms, { bushTint: true });
+
+  frondLiteMat.customProgramCacheKey = () => 'bush-frond-lite-v2';
+  frondLiteMat.onBeforeCompile = (sh) => {
+    sh.uniforms.uLocalPos = uLocalPos;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform vec4 uLocalPos;\nvarying float vLiteLocal;')
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vLiteLocal = uLocalPos.z > 0.01
+          ? uLocalPos.z * (1.0 - smoothstep(0.25, 1.55, length(instanceMatrix[3].xz - uLocalPos.xy)))
+          : 0.0;`,
+      );
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vLiteLocal;')
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        if (vLiteLocal > 0.01) {
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.12, 0.52, 0.60), min(vLiteLocal, 1.0) * 0.48);
+        }`,
+      );
+  };
+  injectWorldFogOfWar(frondLiteMat, visionUniforms, { bushTint: true });
 
   const frondIm = new THREE.InstancedMesh(frondGeo, lite ? frondLiteMat : frondStdMat, clusters.length);
   frondIm.name = 'planter-fronds';
-  frondIm.userData._altMat = lite ? frondStdMat : frondLiteMat;
+  frondIm.userData._altMaterials = [frondStdMat, frondLiteMat];
   const yBase = lite ? 0.0 : 0.06;
 
   for (let i = 0; i < clusters.length; i++) {
@@ -366,15 +418,77 @@ export function makeBushes(world, lite = false) {
   frondIm.updateMatrix();
   group.add(frondIm);
 
-  // Zero-allocation champion rustle & local stealth parting controller
+  // Zero-allocation champion rustle & local stealth parting controller (filtered to allied/visible champs only)
   const track = new Map(); // id -> { b, k, lw, x, z }
   let isLiteMode = !!lite;
   let curHasShadow = !lite;
   let curNoSmallShadow = !!lite;
   let rustleAccum = 0;
 
+  // Hoisted iteration state (zero per-frame closures)
+  let _myId = null;
+  let _myTeam = null;
+  let _srvNow = 0;
+  let _dec = 0;
+  let _lrate = 0;
+  let _slotCount = 0;
+  let _hasLocalFeedback = false;
+
+  const onChamp = (ch, id) => {
+    if (!ch) return;
+    const cid = ch.id || id;
+    const isAlly = !_myTeam || ch.team === _myTeam;
+    let canShow = isAlly;
+    if (!isAlly) {
+      if (ch.dead || isStealthedChamp(ch)) {
+        canShow = false;
+      } else if (vision && vision.isEnabled && vision.isEnabled()) {
+        const revealedByCombat = (ch._revealUntil || 0) > _srvNow;
+        canShow = revealedByCombat || (vision.isBushRevealed ? vision.isBushRevealed(ch.x, ch.y, ch.inBush) : false);
+      } else {
+        canShow = true;
+      }
+    }
+
+    let r = track.get(cid);
+    if (!canShow) {
+      if (r) {
+        r.b = false;
+        r.k = 0;
+        r.lw = 0;
+      }
+      return;
+    }
+    if (!r) {
+      r = { b: false, k: 0, lw: 0, x: 0, z: 0 };
+      track.set(cid, r);
+    }
+    const inBush = !!ch.inBush && !ch.dead;
+    if (inBush !== r.b) {
+      r.b = inBush;
+      r.k = 1;
+    } else {
+      r.k = Math.max(0, r.k - _dec);
+    }
+    const isLocal = !!(_myId && cid === _myId);
+    const wantLocal = (isLocal && inBush) ? 1 : 0;
+    r.lw += (wantLocal - r.lw) * _lrate;
+    if (r.lw < 0.005) r.lw = 0;
+    r.x = ch.x * S;
+    r.z = ch.y * S;
+    if (isLocal && r.lw > 0.005) {
+      uLocalPos.value.set(r.x, r.z, r.lw, 0);
+      _hasLocalFeedback = true;
+    }
+    const w = Math.max(r.k, inBush ? 0.38 : 0);
+    if ((w > 0.01 || r.lw > 0.01) && _slotCount < NR) {
+      uR[_slotCount].set(r.x, r.z, w, r.lw);
+      _slotCount++;
+    }
+  };
+
   const fx = {
-    update(ctx, dt) {
+    update(ctx, dt, localIdArg) {
       if (isLiteMode) {
         rustleAccum += dt;
         if (rustleAccum < 0.16) return;
@@ -383,37 +497,24 @@ export function makeBushes(world, lite = false) {
       }
       const st = ctx && ctx.state;
       if (!st || !st.champions || !st.champions.forEach) return;
-      const myId = ctx.localId || (typeof window !== 'undefined' && window.__three && window.__three.source && window.__three.source.localId) || null;
-      let n = 0;
-      const dec = Math.min(1, dt * 1.7);
-      const lrate = Math.min(1, dt * 6);
-      st.champions.forEach((ch, id) => {
-        const cid = ch.id || id;
-        let r = track.get(cid);
-        if (!r) {
-          r = { b: false, k: 0, lw: 0, x: 0, z: 0 };
-          track.set(cid, r);
-        }
-        const inBush = !!ch.inBush && !ch.dead;
-        if (inBush !== r.b) {
-          r.b = inBush;
-          r.k = 1;
-        } else {
-          r.k = Math.max(0, r.k - dec);
-        }
-        const wantLocal = (myId && cid === myId && inBush) ? 1 : 0;
-        r.lw += (wantLocal - r.lw) * lrate;
-        if (r.lw < 0.005) r.lw = 0;
-        r.x = ch.x * S;
-        r.z = ch.y * S;
-        const w = Math.max(r.k, inBush ? 0.38 : 0);
-        if ((w > 0.01 || r.lw > 0.01) && n < NR) {
-          uR[n].set(r.x, r.z, w, r.lw);
-          n++;
-        }
-      });
-      for (; n < NR; n++) {
-        if (uR[n].z !== 0 || uR[n].w !== 0) uR[n].set(0, 0, 0, 0);
+      _myId = localIdArg !== undefined
+        ? localIdArg
+        : (ctx.localId || (typeof window !== 'undefined' && window.__three && window.__three.source && window.__three.source.localId) || null);
+      const me = (_myId && st.champions.get) ? st.champions.get(_myId) : null;
+      _myTeam = (me && (me.team === 'blue' || me.team === 'red')) ? me.team : null;
+      _srvNow = ctx.srvNow || 0;
+      _dec = Math.min(1, dt * 1.7);
+      _lrate = Math.min(1, dt * 6);
+      _slotCount = 0;
+      _hasLocalFeedback = false;
+
+      st.champions.forEach(onChamp);
+
+      if (!_hasLocalFeedback && uLocalPos.value.z !== 0) {
+        uLocalPos.value.set(0, 0, 0, 0);
+      }
+      for (let i = _slotCount; i < NR; i++) {
+        if (uR[i].z !== 0 || uR[i].w !== 0) uR[i].set(0, 0, 0, 0);
       }
     },
   };
@@ -425,12 +526,10 @@ export function makeBushes(world, lite = false) {
     if (baseIm) {
       baseIm.visible = !isLite;
       baseIm.material = isLite ? baseLiteMat : baseStdMat;
-      baseIm.userData._altMat = isLite ? baseStdMat : baseLiteMat;
       baseIm.castShadow = false;
       baseIm.receiveShadow = !isLite && curHasShadow;
     }
     frondIm.material = isLite ? frondLiteMat : frondStdMat;
-    frondIm.userData._altMat = isLite ? frondStdMat : frondLiteMat;
     frondIm.castShadow = !isLite && !curNoSmallShadow && curHasShadow;
     frondIm.receiveShadow = !isLite && curHasShadow;
   };

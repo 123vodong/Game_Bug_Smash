@@ -3,6 +3,7 @@
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import * as THREE from 'three';
 import { S } from './ground.js';
+import { injectWorldFogOfWar } from './vision.js';
 
 const KW = '#569cd6', FN = '#dcdcaa', ST = '#ce9178', NU = '#b5cea8', CM = '#6a9955', TY = '#4ec9b0', CT = '#c586c0', DF = '#d4d4d4';
 const SNIPS = [
@@ -176,7 +177,7 @@ function emitDisplayPanel(scr, bez, cx, cy, cz, rx, ry, rz, ux, uy, uz, nx, ny, 
 }
 
 /** Build framed IDE glass code-wall displays across world.walls. Returns Group/Mesh (1-2 draw calls) or null. */
-export function makeCodeWalls(world, lite = false) {
+export function makeCodeWalls(world, lite = false, visionUniforms = null) {
   const scr = { pos: [], uv: [], localUv: [] };
   const bez = { pos: [], norm: [], col: [] };
   const addBezel = !lite;
@@ -304,7 +305,22 @@ export function makeCodeWalls(world, lite = false) {
   scrGeo.setAttribute('aLocalUv', new THREE.Float32BufferAttribute(scr.localUv, 2));
 
   const atlasTex = buildCodeAtlas(lite);
-  const uni = { map: { value: atlasTex }, uTime: { value: 0 } };
+  const fallbackFowTex = visionUniforms ? null : (() => {
+    const t = new THREE.DataTexture(new Uint8Array([255, 255, 0, 255]), 1, 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+    t.colorSpace = THREE.NoColorSpace;
+    t.needsUpdate = true;
+    return t;
+  })();
+  const W = ((world && world.w) || 6000) * S;
+  const H = ((world && world.h) || 6000) * S;
+  const uni = {
+    map: { value: atlasTex },
+    uTime: { value: 0 },
+    tVision: visionUniforms ? visionUniforms.tVision : { value: fallbackFowTex },
+    uVisionOn: visionUniforms ? visionUniforms.uVisionOn : { value: 0.0 },
+    uVisionTint: visionUniforms ? visionUniforms.uVisionTint : { value: new THREE.Color(0x091622) },
+    uFowWorld: (visionUniforms && visionUniforms.uWorld) ? visionUniforms.uWorld : { value: new THREE.Vector2(W, H) },
+  };
   const scrStdMat = new THREE.ShaderMaterial({
     uniforms: uni,
     toneMapped: true,
@@ -312,18 +328,26 @@ export function makeCodeWalls(world, lite = false) {
       attribute vec2 aLocalUv;
       varying vec2 vUv;
       varying vec2 vLocalUv;
+      varying vec3 vWPos;
       void main() {
         vUv = uv;
         vLocalUv = aLocalUv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: `
       precision highp float;
       uniform sampler2D map;
       uniform float uTime;
+      uniform sampler2D tVision;
+      uniform float uVisionOn;
+      uniform vec3 uVisionTint;
+      uniform vec2 uFowWorld;
       varying vec2 vUv;
       varying vec2 vLocalUv;
+      varying vec3 vWPos;
       void main() {
         vec2 f = vLocalUv;
         vec3 col = texture2D(map, vUv).rgb;
@@ -336,7 +360,14 @@ export function makeCodeWalls(world, lite = false) {
         col = col * scan * vig + vec3(0.14, 0.22, 0.30) * sheen;
         // Strict selective-bloom ceiling (< 0.85 linear) so text stays razor-sharp
         col = min(col * 0.84, vec3(0.76));
+        // Fog of War dimming so emissive IDE screens dim cleanly inside fogged jungle
+        vec2 fowUv = clamp(vWPos.xz / max(uFowWorld, vec2(0.0001)), vec2(0.0), vec2(1.0));
+        float fowOn = clamp(uVisionOn, 0.0, 1.0);
+        float fowVis = mix(1.0, clamp(texture2D(tVision, fowUv).r, 0.0, 1.0), fowOn);
+        float fowClear = smoothstep(0.06, 0.92, fowVis);
+        col = mix(col * 0.20 + uVisionTint * 0.14, col, fowClear);
         gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }
     `,
@@ -355,6 +386,7 @@ export function makeCodeWalls(world, lite = false) {
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
+  injectWorldFogOfWar(scrLiteMat, visionUniforms, { mode: 'emissive', dimMin: 0.20 });
 
   const scrMesh = new THREE.Mesh(scrGeo, lite ? scrLiteMat : scrStdMat);
   scrMesh.name = 'code-screen';
@@ -363,7 +395,7 @@ export function makeCodeWalls(world, lite = false) {
   scrMesh.frustumCulled = false;
   scrMesh.matrixAutoUpdate = false;
   scrMesh.updateMatrix();
-  scrMesh.userData._altMat = lite ? scrStdMat : scrLiteMat;
+  scrMesh.userData._altMaterials = [scrStdMat, scrLiteMat];
   group.add(scrMesh);
 
   // Draw Call 2 (desktop): Angled brushed-metal monitor bezels
@@ -381,6 +413,8 @@ export function makeCodeWalls(world, lite = false) {
       metalness: 0.72,
     });
     bezLiteMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    injectWorldFogOfWar(bezStdMat, visionUniforms);
+    injectWorldFogOfWar(bezLiteMat, visionUniforms);
     bezMesh = new THREE.Mesh(bezGeo, bezStdMat);
     bezMesh.name = 'code-bezel';
     bezMesh.castShadow = false;
@@ -388,7 +422,7 @@ export function makeCodeWalls(world, lite = false) {
     bezMesh.frustumCulled = false;
     bezMesh.matrixAutoUpdate = false;
     bezMesh.updateMatrix();
-    bezMesh.userData._altMat = bezLiteMat;
+    bezMesh.userData._altMaterials = [bezStdMat, bezLiteMat];
     group.add(bezMesh);
   }
 
@@ -396,11 +430,9 @@ export function makeCodeWalls(world, lite = false) {
   const setLite = (lt) => {
     const isLite = !!lt;
     scrMesh.material = isLite ? scrLiteMat : scrStdMat;
-    scrMesh.userData._altMat = isLite ? scrStdMat : scrLiteMat;
     if (bezMesh) {
       bezMesh.visible = !isLite;
       bezMesh.material = isLite ? bezLiteMat : bezStdMat;
-      bezMesh.userData._altMat = isLite ? bezStdMat : bezLiteMat;
       bezMesh.castShadow = false;
       bezMesh.receiveShadow = !isLite && curHasShadow;
     }
