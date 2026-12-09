@@ -1009,18 +1009,20 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
   // Glue between modules (kept here so the modules stay independent of each other).
   const offs = [];
   let endSfxPlayed = false, coreCollapseTriggered = false, lastAtkAt = 0, lastLocalCombatAt = 0, deadFilter = false;
-  let camCx = 0, camCy = 0, camHalfW = 800, camViewReady = false;
-  const _audProj = { x: 0, y: 0, visible: false };
+  let camCx = 0, camCy = 0, camHalfW = 800, camRightX = 1, camRightZ = 0, camViewReady = false;
   const prevDead = new Map();
   const prevAlive = new Map();
-  let prevLevel = 0, prevRecalling = false, prevMeHp = -1;
+  let prevLevel = 0, prevRecalling = false, prevMeHp = -1, prevTowerTargetMe = false;
   let prevRecallDur = 4000, prevRecallProg = 0, prevRecallX = 0, prevRecallY = 0;
   let lastTowerDownAnnAt = -1e9;
-  let bgmAcc = 0, lastBgmState = '';
+  let bgmAcc = 0, lastBgmState = '', bgmHoldUntil = 0;
   const BGM_EVAL_MS = 500; // 2 Hz adaptive BGM state evaluation
+  const BGM_HOLD_MS = 3500; // 3.5 s hold hysteresis on combat BGM downgrades
+  const BGM_RANK = { laning: 1, skirmish: 2, teamfight: 3, crunch: 4, boss: 5 };
   const AUDIO_SCAN_MS = 100; // 10 Hz world death/structure audio scan
   let audioScanAcc = AUDIO_SCAN_MS;
-  const _spatialOut = { gain: 1, pan: 0 };
+  const _spatialOut = { gain: 1, pan: 0, distNorm: 0, isLocal: false };
+  const _pingSpatialOut = { gain: 0.72, pan: 0, distNorm: 0.25, isLocal: false };
   let _camPx = NaN, _camPy = NaN, _camPz = NaN;
   let _camQx = NaN, _camQy = NaN, _camQz = NaN, _camQw = NaN;
   let _camFov = NaN, _camAsp = NaN;
@@ -1042,6 +1044,21 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       _camPx = p.x; _camPy = p.y; _camPz = p.z;
       _camQx = q.x; _camQy = q.y; _camQz = q.z; _camQw = q.w;
       _camFov = cam.fov; _camAsp = cam.aspect;
+      // Camera world-space horizontal right axis (matrixWorld col 0 projected onto XZ) avoids behind-camera pan inversion.
+      if (typeof cam.updateMatrixWorld === 'function') cam.updateMatrixWorld();
+      const me = cam.matrixWorld && cam.matrixWorld.elements;
+      if (me) {
+        const rx = me[0];
+        const rz = me[2];
+        const rLen = Math.hypot(rx, rz);
+        if (rLen > 1e-4) {
+          camRightX = rx / rLen;
+          camRightZ = rz / rLen;
+        } else {
+          camRightX = 1;
+          camRightZ = 0;
+        }
+      }
     }
     cameraView();
     camCx = view.x + view.width * 0.5;
@@ -1056,22 +1073,30 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       if (!isLocal) return null;
       _spatialOut.gain = 1;
       _spatialOut.pan = 0;
+      _spatialOut.distNorm = 0;
+      _spatialOut.isLocal = true;
       return _spatialOut;
     }
     if (!camViewReady) updateCamAudioView(true);
-    const p = project(x, y, 0, _audProj);
-    const w = Math.max(1, sz.w);
-    const rawPan = Math.max(-0.82, Math.min(0.82, ((p.x / w) * 2 - 1) * 0.82));
+    const dx = x - camCx;
+    const dy = y - camCy;
+    const panSpan = Math.max(550, camHalfW * 1.15);
+    const rawPan = Math.max(-0.85, Math.min(0.85, ((dx * camRightX + dy * camRightZ) / panSpan) * 0.85));
     if (isLocal) {
       _spatialOut.gain = 1;
       _spatialOut.pan = Math.abs(rawPan) < 0.12 ? 0 : rawPan * 0.5;
+      _spatialOut.distNorm = 0;
+      _spatialOut.isLocal = true;
       return _spatialOut;
     }
-    const d = Math.hypot(x - camCx, y - camCy);
+    const d = Math.hypot(dx, dy);
     if (d > AUDIO_CULL_DIST) return null;
-    const t = 1 - d / AUDIO_CULL_DIST;
-    _spatialOut.gain = 0.14 + 0.62 * t * t;
+    const distNorm = Math.max(0, Math.min(1, d / AUDIO_CULL_DIST));
+    const t = 1 - distNorm;
+    _spatialOut.gain = 0.01 + 0.75 * t * t;
     _spatialOut.pan = rawPan;
+    _spatialOut.distNorm = distNorm;
+    _spatialOut.isLocal = false;
     return _spatialOut;
   }
 
@@ -1103,6 +1128,13 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     if (/first blood/i.test(title)) return 'first_blood';
     if (/shutdown/i.test(title)) return 'shutdown';
     if (/\bace\b/i.test(title)) return 'ace';
+    if (/rampage|unstoppable|godlike|legendary|killing spree|dominating|streak/i.test(title)) return 'streak';
+    if (/release soul|sprint soul/i.test(title)) return 'release_soul';
+    if (/ci runner|herald/i.test(title)) return 'herald';
+    if (/plates? fall|plating.*fallen|firewall plating/i.test(title)) return 'plates_fall';
+    if (/(deploy gate|inhibitor).*(respawned|online|restored)/i.test(title)) return 'inhib_respawn';
+    if (/(deploy gate|inhibitor).*(soon|respawning)/i.test(title)) return 'inhib_soon';
+    if (/deploy gate|inhibitor/i.test(title)) return 'inhib_down';
     if (/deadline/i.test(title)) return 'deadline';
     if (/golden bug/i.test(title)) return 'golden';
     if (/crunch/i.test(title)) return 'crunch';
@@ -1118,8 +1150,8 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     const st = source && source.state ? source.state() : null;
     const me = st && st.champions && st.champions.get ? st.champions.get(source.localId) : null;
     const annOpts = {};
-    if (me && cue === 'tower_down') {
-      const title = String(b.title || '');
+    const title = String(b.title || '');
+    if (me && (cue === 'tower_down' || cue === 'inhib_down' || cue === 'inhib_soon' || cue === 'inhib_respawn')) {
       if (me.team === 'blue' && /startup/i.test(title)) annOpts.ours = true;
       else if (me.team === 'red' && /megacorp|enterprise/i.test(title)) annOpts.ours = true;
       else if (b.team) annOpts.ours = b.team === me.team;
@@ -1133,8 +1165,14 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
         const played = AudioManager.announcer(cue, annOpts);
         if (played !== false) return;
       }
-      if (b.big) AudioManager.combo?.(2);
-      else AudioManager.uiClick?.();
+      if (/ultimate|unlocked|level up|augment/i.test(title)) {
+        if (AudioManager.augProc) AudioManager.augProc();
+        else AudioManager.levelUp?.();
+      } else if (b.big) {
+        AudioManager.combo?.(2);
+      } else {
+        AudioManager.uiClick?.();
+      }
     } catch (_) { /* ignore */ }
   }
 
@@ -1200,11 +1238,30 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     const isDeadPlaying = !!(me && me.dead && st && st.phase === 'playing');
     try { music.setDeadMuffle?.(isDeadPlaying); } catch (_) { /* ignore */ }
     const next = deriveBgmState(st, srvNow);
-    if (next !== lastBgmState) {
-      lastBgmState = next;
-      try { music.setState?.(next); } catch (_) { /* ignore */ }
+    const nowMs = performance.now();
+    const curRank = BGM_RANK[lastBgmState] || 0;
+    const nextRank = BGM_RANK[next] || 0;
+    if (next === lastBgmState) {
+      if (curRank > 1) bgmHoldUntil = nowMs + BGM_HOLD_MS;
+      return;
     }
+    if (curRank > 0 && nextRank > 0 && nextRank < curRank && nowMs < bgmHoldUntil) {
+      // 3.5 s hold hysteresis on combat state downgrades prevents thrashing across proximity thresholds.
+      return;
+    }
+    lastBgmState = next;
+    bgmHoldUntil = nextRank > 1 ? nowMs + BGM_HOLD_MS : 0;
+    try { music.setState?.(next); } catch (_) { /* ignore */ }
   }
+
+  let _aggroMe = null;
+  let _aggroHit = false;
+  const checkTowerAggroStruct = (s) => {
+    if (_aggroHit || !s || s.kind === 'inhibitor') return;
+    const alive = s.alive !== false && (s.hp == null || s.hp > 0);
+    if (!alive || !_aggroMe || s.team === _aggroMe.team) return;
+    if (s.targetId === source.localId) _aggroHit = true;
+  };
 
   function syncStateAudio(st, srvNow, scanWorld = true) {
     if (!st) return;
@@ -1213,6 +1270,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       if (prevAlive.size) prevAlive.clear();
       prevLevel = 0;
       prevMeHp = -1;
+      prevTowerTargetMe = false;
       if (prevRecalling) {
         prevRecalling = false;
         try { AudioManager.stopRecallChannel?.(); } catch (_) { /* ignore */ }
@@ -1225,6 +1283,18 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       return;
     }
     const me = st.champions && st.champions.get ? st.champions.get(source.localId) : null;
+    if (me && !me.dead && st.phase === 'playing' && st.structures && st.structures.forEach) {
+      _aggroMe = me;
+      _aggroHit = false;
+      st.structures.forEach(checkTowerAggroStruct);
+      _aggroMe = null;
+      if (_aggroHit && !prevTowerTargetMe) {
+        try { AudioManager.towerAggro?.(); } catch (_) { /* ignore */ }
+      }
+      prevTowerTargetMe = _aggroHit;
+    } else {
+      prevTowerTargetMe = false;
+    }
     if (scanWorld && st.champions && st.champions.forEach) {
       st.champions.forEach((c, key) => {
         if (!c) return;
@@ -1254,6 +1324,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
         prevAlive.set(id, alive);
         if (wasAlive === true && !alive) {
           const isCore = s.kind === 'core';
+          const isInhib = s.kind === 'inhibitor';
           const sp = spatialAt(s.x, s.y, false);
           if (isCore) {
             triggerCoreEvent(st, s);
@@ -1262,8 +1333,11 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
             if (sp) {
               try { AudioManager.structureCollapse?.(false, sp); } catch (_) { /* ignore */ }
             }
-            lastTowerDownAnnAt = performance.now();
-            try { AudioManager.announcer?.('tower_down', { ours: !!(me && s.team === me.team) }); } catch (_) { /* ignore */ }
+            // Skip tower_down for inhibitors so inhib_down handles announcement without double-playing.
+            if (!isInhib) {
+              lastTowerDownAnnAt = performance.now();
+              try { AudioManager.announcer?.('tower_down', { ours: !!(me && s.team === me.team) }); } catch (_) { /* ignore */ }
+            }
           }
         }
       });
@@ -1417,6 +1491,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     }
     if (source.on) {
       const sfxAt = Object.create(null);
+      const sfxKey = (base, local) => (local ? `${base}:L` : `${base}:R`);
       const sfx = (key, minMs, fn) => {
         const nowMs = performance.now();
         if (nowMs - (sfxAt[key] || -1e9) < minMs) return;
@@ -1431,16 +1506,51 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
           if (!a) continue;
           if (units) { units.attack(a.f, a.t); units.flash(a.t); }
           const isLocal = a.f === source.localId;
+          const isTargetMe = a.t === source.localId;
           if (isLocal) { lastAtkAt = Date.now(); lastLocalCombatAt = lastAtkAt; }
-          else if (a.t === source.localId) { lastLocalCombatAt = Date.now(); }
+          else if (isTargetMe) { lastLocalCombatAt = Date.now(); }
+
           const attacker = st?.champions?.get?.(a.f) || null;
-          if (!isLocal && !attacker) continue; // ignore noisy minion-on-minion spam
-          const sp = spatialAt(attacker ? attacker.x : NaN, attacker ? attacker.y : NaN, isLocal);
-          if (!sp) continue;
-          sfx(isLocal ? 'atk_me' : 'atk_near', isLocal ? 90 : 140, () => {
-            if (AudioManager.champAttack) AudioManager.champAttack(attacker?.champ || '', !!a.r, sp);
-            else if (isLocal) AudioManager.smashHit?.();
-          });
+          if (attacker || isLocal) {
+            const sp = spatialAt(attacker ? attacker.x : NaN, attacker ? attacker.y : NaN, isLocal);
+            if (!sp) continue;
+            sfx(isLocal ? 'atk_me' : 'atk_near', isLocal ? 90 : 140, () => {
+              if (AudioManager.champAttack) AudioManager.champAttack(attacker?.champ || '', !!a.r, sp, isLocal);
+              else if (isLocal) AudioManager.smashHit?.();
+            });
+            continue;
+          }
+
+          const structAtt = st?.structures?.get?.(a.f) || null;
+          if (structAtt) {
+            const sp = spatialAt(structAtt.x, structAtt.y, isTargetMe);
+            if (!sp) continue;
+            if (structAtt.kind === 'core') {
+              sfx(sfxKey('coreShot', isTargetMe), isTargetMe ? 130 : 210, () => AudioManager.coreShot?.(sp, isTargetMe));
+            } else {
+              sfx(sfxKey('towerShot', isTargetMe), isTargetMe ? 120 : 190, () => AudioManager.towerShot?.(sp, isTargetMe));
+            }
+            continue;
+          }
+
+          const unitAtt = st?.units?.get?.(a.f) || null;
+          if (unitAtt) {
+            const k = unitAtt.kind || '';
+            if (k === 'deadline' || k === 'golden' || k === 'herald') {
+              const sp = spatialAt(unitAtt.x, unitAtt.y, isTargetMe);
+              if (sp) {
+                sfx(sfxKey('bossAtk', isTargetMe), isTargetMe ? 150 : 220, () => AudioManager.bossAttack?.(sp, isTargetMe));
+              }
+            } else if (
+              k !== 'melee' && k !== 'ranged' && k !== 'siege' && k !== 'super' &&
+              (unitAtt.team === 'neutral' || unitAtt.campId || k === 'small' || k === 'medium' || k === 'big')
+            ) {
+              const sp = spatialAt(unitAtt.x, unitAtt.y, isTargetMe);
+              if (sp) {
+                sfx(sfxKey('jungleAtk', isTargetMe), isTargetMe ? 140 : 220, () => AudioManager.jungleAttack?.(sp));
+              }
+            }
+          }
         }
       });
       sub('fx', (m) => {
@@ -1449,83 +1559,115 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
           if ((m.k === 'hit' || m.k === 'knock') && m.id != null) units.flash(m.id);
           else if (m.k === 'dash' && m.sid != null) units.lunge(m.sid);
         }
-        if (m.sid === source.localId && OFFENSIVE_FX.has(m.k)) { lastAtkAt = Date.now(); lastLocalCombatAt = lastAtkAt; }
-        if (m.k === 'hit' && m.id === source.localId) lastLocalCombatAt = Date.now();
+        const srcId = m.sid != null ? m.sid : m.casterId;
+        const isLocalSrc = srcId === source.localId;
+        const isLocalTgt = m.id === source.localId;
+        if (isLocalSrc && OFFENSIVE_FX.has(m.k)) { lastAtkAt = Date.now(); lastLocalCombatAt = lastAtkAt; }
+        if (m.k === 'hit' && isLocalTgt) lastLocalCombatAt = Date.now();
         const st = source.state && source.state();
-        const ch = m.sid != null ? st?.champions?.get?.(m.sid) : null;
-        const tgt = (!ch && m.id != null) ? (st?.champions?.get?.(m.id) || st?.units?.get?.(m.id) || null) : null;
-        const fxX = Number.isFinite(m.x) ? m.x : (Number.isFinite(m.x1) ? m.x1 : (Number.isFinite(m.x0) ? m.x0 : (ch ? ch.x : tgt?.x)));
-        const fxY = Number.isFinite(m.y) ? m.y : (Number.isFinite(m.y1) ? m.y1 : (Number.isFinite(m.y0) ? m.y0 : (ch ? ch.y : tgt?.y)));
-        const isLocal = m.sid === source.localId || m.id === source.localId;
+        const ch = srcId != null ? st?.champions?.get?.(srcId) : null;
+        const tgt = m.id != null ? (st?.champions?.get?.(m.id) || st?.units?.get?.(m.id) || st?.structures?.get?.(m.id) || null) : null;
+        const preferTgtPos = m.k === 'hit' || m.k === 'knock' || m.k === 'ccBreak';
+        const fallbackEnt = preferTgtPos ? (tgt || ch) : (ch || tgt);
+        const fxX = Number.isFinite(m.x) ? m.x : (Number.isFinite(m.x1) ? m.x1 : (Number.isFinite(m.x0) ? m.x0 : fallbackEnt?.x));
+        const fxY = Number.isFinite(m.y) ? m.y : (Number.isFinite(m.y1) ? m.y1 : (Number.isFinite(m.y0) ? m.y0 : fallbackEnt?.y));
+        const isLocal = isLocalSrc || isLocalTgt;
         const sp = spatialAt(fxX, fxY, isLocal);
         if (!sp) return;
 
         if (m.k === 'hit') {
-          if (m.id === source.localId) {
-            sfx('hit', 180, () => (AudioManager.hit ? AudioManager.hit() : AudioManager.smashHit?.()));
+          if (isLocalTgt) {
+            sfx('hit:L', 180, () => (AudioManager.hit ? AudioManager.hit(sp, true) : AudioManager.smashHit?.()));
+          }
+          if (isLocalSrc && !isLocalTgt) {
+            const targetKind = st?.champions?.has?.(m.id)
+              ? 'champ'
+              : (st?.structures?.has?.(m.id) ? 'struct' : 'minion');
+            sfx('hitConfirm:L', 65, () => AudioManager.hitConfirm?.(targetKind, !!m.crit, sp));
           }
           return;
         }
         if (m.k === 'trapTrigger' || ((m.k === 'trapEnd' || m.k === 'objEnd') && (m.boom || m.trigger))) {
-          sfx('trap', 110, () => AudioManager.trapTrigger?.(sp));
+          sfx(sfxKey('trap', isLocal), isLocal ? 95 : 130, () => AudioManager.trapTrigger?.(sp));
           return;
         }
         if (m.k === 'tp') {
-          sfx('portal', 140, () => {
+          sfx(sfxKey('portal', isLocal), isLocal ? 120 : 160, () => {
             if (AudioManager.portalWarp) AudioManager.portalWarp(sp);
-            else AudioManager.champSkill?.({ champId: ch?.champ || '', slot: m.slot || '', kind: 'blink', color: m.color, spatial: sp });
+            else AudioManager.champSkill?.({ champId: ch?.champ || '', slot: m.slot || '', kind: 'blink', color: m.color, spatial: sp, isLocal });
           });
           return;
         }
-        if (m.k === 'knock') {
-          if (m.wall) {
-            sfx('cc', 150, () => AudioManager.champSkill?.({ champId: ch?.champ || '', kind: 'knock', wall: true, color: m.color, spatial: sp }));
-          }
+        if (m.k === 'knock' || m.k === 'airborne' || m.k === 'pull') {
+          const isWall = !!m.wall;
+          sfx(sfxKey('knock', isLocal), isLocal ? 110 : 160, () => {
+            if (AudioManager.knock) AudioManager.knock(isWall, sp);
+            else if (isWall) AudioManager.champSkill?.({ champId: ch?.champ || '', kind: 'knock', wall: true, color: m.color, spatial: sp, isLocal });
+          });
+          return;
+        }
+        if (m.k === 'ccBreak') {
+          sfx(sfxKey('ccBreak', isLocal), isLocal ? 110 : 170, () => AudioManager.ccBreak?.(sp));
           return;
         }
         if (m.k === 'itemAct') {
-          if (m.item === 'stasis') sfx('itemStasis', 180, () => AudioManager.itemStasis?.(sp));
-          else if (m.item === 'cleanse') sfx('itemCleanse', 180, () => AudioManager.itemCleanse?.(sp));
-          else if (m.item === 'veil') sfx('itemVeil', 180, () => AudioManager.itemVeil?.(sp));
+          if (m.item === 'stasis') sfx(sfxKey('itemStasis', isLocal), 180, () => AudioManager.itemStasis?.(sp));
+          else if (m.item === 'cleanse') sfx(sfxKey('itemCleanse', isLocal), 180, () => AudioManager.itemCleanse?.(sp));
+          else if (m.item === 'veil') sfx(sfxKey('itemVeil', isLocal), 180, () => AudioManager.itemVeil?.(sp));
           return;
         }
         if (m.k === 'itemProc') {
-          if (m.proc === 'crit' || m.proc === 'crit3') sfx('critHit', 95, () => AudioManager.critHit?.(sp));
-          else if (m.proc === 'anti_shield' && m.broke) sfx('shieldBreak', 140, () => AudioManager.shieldBreak?.(sp));
+          const procKind = m.proc || m.kind || '';
+          if (procKind === 'crit' || procKind === 'crit3') {
+            sfx(sfxKey('critHit', isLocal), isLocal ? 85 : 120, () => (AudioManager.itemProc ? AudioManager.itemProc(procKind, sp) : AudioManager.critHit?.(sp)));
+          } else if (procKind === 'anti_shield' && m.broke) {
+            sfx(sfxKey('shieldBreak', isLocal), isLocal ? 120 : 160, () => (AudioManager.shieldBreak ? AudioManager.shieldBreak(sp) : AudioManager.itemProc?.('anti_shield', sp)));
+          } else if (procKind === 'lifeline' || procKind === 'overclock' || procKind === 'execute' || procKind === 'anti_shield' || procKind === 'grievous') {
+            sfx(sfxKey(`item_${procKind}`, isLocal), isLocal ? 120 : 190, () => AudioManager.itemProc?.(procKind, sp));
+          }
           return;
         }
         if (m.k === 'augProc') {
+          sfx(sfxKey('augProc', isLocal), isLocal ? 140 : 220, () => AudioManager.augProc?.(sp));
           return;
         }
         if (m.k === 'plateBreak') {
-          sfx('plateBreak', 120, () => AudioManager.plateBreak?.(sp));
+          sfx(sfxKey('plateBreak', isLocal), 120, () => AudioManager.plateBreak?.(sp));
           return;
         }
         if (m.k === 'releaseSoul' || m.k === 'soulProc') {
-          sfx(m.k, m.k === 'releaseSoul' ? 240 : 180, () => AudioManager.releaseSoul?.(sp));
+          sfx(sfxKey(m.k, isLocal), m.k === 'releaseSoul' ? 240 : 180, () => AudioManager.releaseSoul?.(sp));
           return;
         }
         if (m.k === 'siegeRam' || m.k === 'heraldSlam') {
-          sfx('heraldSlam', 180, () => (m.k === 'siegeRam' ? AudioManager.siegeRam?.(sp) : AudioManager.heraldSlam?.(sp)));
+          sfx(sfxKey('heraldSlam', isLocal), 180, () => (m.k === 'siegeRam' ? AudioManager.siegeRam?.(sp) : AudioManager.heraldSlam?.(sp)));
           return;
         }
         if (m.k === 'heraldCharge') {
-          sfx('heraldCharge', 220, () => AudioManager.heraldCharge?.(sp));
+          sfx(sfxKey('heraldCharge', isLocal), 220, () => AudioManager.heraldCharge?.(sp));
           return;
         }
         if (m.k === 'heraldSpawn') {
-          sfx('heraldSpawn', 250, () => AudioManager.heraldSpawn?.(sp));
+          sfx(sfxKey('heraldSpawn', isLocal), 250, () => AudioManager.heraldSpawn?.(sp));
           return;
         }
         if (!SKILL_FX.has(m.k)) return;
 
+        if (m.k === 'cc' && (m.type === 'airborne' || m.type === 'pull')) {
+          sfx(sfxKey('knock', isLocal), isLocal ? 110 : 160, () => {
+            if (AudioManager.knock) AudioManager.knock(false, sp);
+            else AudioManager.champSkill?.({ champId: ch?.champ || '', slot: m.slot || '', kind: 'cc', ccType: m.type, color: m.color, spatial: sp, isLocal });
+          });
+          return;
+        }
+
         let key = isLocal ? 'cast_me' : 'cast_near';
         let minMs = isLocal ? 85 : 160;
-        if (m.slot === 'r') { key = 'ult'; minMs = 200; }
-        else if (m.k === 'cc' || m.k === 'ccBlock') { key = 'cc'; minMs = 150; }
-        else if (m.k === 'pinBoom' || m.k === 'ricochetHop') { key = m.k; minMs = 70; }
-        else if (m.k === 'arenaPulse' || m.k === 'objHit' || m.k === 'step' || m.k === 'crunchHit') { key = m.k; minMs = 110; }
-        else if (m.k === 'deny' || m.k === 'track') { key = m.k; minMs = 140; }
+        if (m.slot === 'r') { key = sfxKey('ult', isLocal); minMs = 200; }
+        else if (m.k === 'cc' || m.k === 'ccBlock') { key = sfxKey('cc', isLocal); minMs = 150; }
+        else if (m.k === 'pinBoom' || m.k === 'ricochetHop') { key = sfxKey(m.k, isLocal); minMs = 70; }
+        else if (m.k === 'arenaPulse' || m.k === 'objHit' || m.k === 'step' || m.k === 'crunchHit') { key = sfxKey(m.k, isLocal); minMs = 110; }
+        else if (m.k === 'deny' || m.k === 'track') { key = sfxKey(m.k, isLocal); minMs = 140; }
         sfx(key, minMs, () => {
           if (AudioManager.champSkill) {
             AudioManager.champSkill({
@@ -1537,6 +1679,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
               wall: !!m.wall,
               color: m.color,
               spatial: sp,
+              isLocal,
             });
           } else if (isLocal && CAST_FX.has(m.k)) {
             if (m.k === 'buff' || m.k === 'heal') AudioManager.skillPickup?.('buff');
@@ -1545,13 +1688,31 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
         });
       });
       sub('gold', (m) => {
-        if (m && m.n > 0) sfx('gold', 250, () => AudioManager.reward?.());
+        if (!m || !(m.n > 0)) return;
+        const src = String(m.src || '');
+        const isMajor = m.n >= 150 || src === 'epic' || src === 'tower' || src === 'plate' || src === 'champ' || src === 'bounty';
+        if (isMajor) {
+          sfx('goldMajor:L', 250, () => AudioManager.reward?.());
+        } else {
+          sfx('csGold:L', 90, () => (AudioManager.csGold ? AudioManager.csGold(m.n, src || 'minion') : AudioManager.uiClick?.()));
+        }
       });
       sub('ping', (m) => {
         if (!m || m.denied === true) return;
         if (Number.isFinite(m.x) && Number.isFinite(m.y)) {
           mods.fx?.pingWorld?.(m.x, m.y, m.kind || 'default');
-          try { AudioManager.ping?.(m.kind || 'default'); } catch (_) { /* ignore */ }
+          if (!camViewReady) updateCamAudioView(true);
+          const dx = m.x - camCx;
+          const dy = m.y - camCy;
+          const panSpan = Math.max(550, camHalfW * 1.15);
+          const rawPan = Math.max(-0.85, Math.min(0.85, ((dx * camRightX + dy * camRightZ) / panSpan) * 0.85));
+          const d = Math.hypot(dx, dy);
+          const farT = Math.min(1, d / (AUDIO_CULL_DIST * 1.6));
+          _pingSpatialOut.pan = rawPan * 0.72;
+          _pingSpatialOut.gain = Math.max(0.65, 0.92 - farT * 0.27);
+          _pingSpatialOut.distNorm = 0.25;
+          _pingSpatialOut.isLocal = m.sid === source.localId;
+          try { AudioManager.ping?.(m.kind || 'default', _pingSpatialOut); } catch (_) { /* ignore */ }
         }
       });
       sub('announce', (m) => {
@@ -1693,7 +1854,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
         const wantGray = !!(me && me.dead && state && state.phase === 'playing');
         if (wantGray !== deadFilter) {
           deadFilter = wantGray;
-          canvas.style.filter = wantGray ? 'grayscale(0.85) brightness(0.84)' : '';
+          canvas.style.filter = wantGray ? 'grayscale(0.52) brightness(0.92)' : '';
         }
         if (mods.hud) {
           hudPayload.st = state;
@@ -1775,7 +1936,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     dispose() {
       if (disposed) return; disposed = true;
       modulesReady = false; bootReady = false; pendingWarmupSettings = null; preloadedMatchChamps.clear();
-      prevDead.clear(); prevAlive.clear();
+      prevDead.clear(); prevAlive.clear(); prevTowerTargetMe = false; bgmHoldUntil = 0;
       try { AudioManager.music?.stop?.(); } catch (_) { /* ignore */ }
       try { AudioManager.stopRecallChannel?.(); } catch (_) { /* ignore */ }
       try { camBox && typeof camBox.clearFocusEvent === 'function' && camBox.clearFocusEvent(); } catch (_) { /* ignore */ }
