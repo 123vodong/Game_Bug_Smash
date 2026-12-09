@@ -1,6 +1,33 @@
 // world/util.js - vertex-colored sculpting and PBR geometry helpers shared by world modules (build-time only).
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import * as THREE from 'three';
+import { injectWorldFogOfWar } from './vision.js';
+
+export const WORLD_AGLOW_CACHE_KEY = 'world-aglow-pbr-v1';
+
+/**
+ * Shared PBR material with sub-threshold vertex-driven emissive glow (< 0.85 linear)
+ * and optional world Fog of War injection. Shared cache key deduplicates WebGL programs
+ * across props.js, camps.js, and relics.js.
+ */
+export function makeWorldGlowMaterial(roughness, metalness, visionUniforms = null) {
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness,
+    metalness,
+  });
+  mat.customProgramCacheKey = () => WORLD_AGLOW_CACHE_KEY;
+  mat.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aGlow;\nvarying float vGlow;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vGlow;')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += min(vColor.rgb * vGlow, vec3(0.82));');
+  };
+  if (visionUniforms) injectWorldFogOfWar(mat, visionUniforms);
+  return mat;
+}
 
 export const col = (g, hex) => {
   const c = new THREE.Color(hex);

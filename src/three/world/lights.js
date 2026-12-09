@@ -211,6 +211,8 @@ function createAmbientMotes() {
         if (r2 > 0.25) discard;
         float soft = smoothstep(0.25, 0.02, r2);
         gl_FragColor = vec4(min(vColor * uTint, vec3(0.84)), soft * vAlpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });

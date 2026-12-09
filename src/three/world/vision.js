@@ -1,12 +1,14 @@
-// world/vision.js - Adaptive 96x96 (desktop high/med) / 64x64 (low/mobile) tactical Fog of War DataTexture,
-// static bush occlusion lookup, temporal smoothing, quality-tier upload cadence, and lazy minimap shroud mask.
+// world/vision.js - Adaptive 96x96 (desktop high/med) / 80x80 (low/mobile) tactical Fog of War DataTexture,
+// static bush + solid wall DDA occlusion, temporal smoothing, shared world FoW shader injector,
+// quality-tier upload cadence, and lazy minimap shroud mask.
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import * as THREE_NS from 'three';
-import { MAP_W, MAP_H, BUSHES, FOUNTAIN, bushAt, distToSeg } from '../../../shared/moba/map.js';
-import { WARD, TOWER, CORE, INHIBITOR } from '../../../shared/moba/rules.js';
+import { MAP_W, MAP_H, BUSHES, WALLS, FOUNTAIN, bushAt, distToSeg } from '../../../shared/moba/map.js';
+import { wallDist, wallBounds } from '../../../shared/moba/nav.js';
+import * as R from '../../../shared/moba/rules.js';
 import { IS_MOBILE } from '../core/Quality.js';
 
-const GRID_LOW = 64;
+const GRID_LOW = 80;
 const GRID_HIGH = 96;
 const FEATHER_PX = 140;
 const BUSH_UNREVEALED_CAP = 0.16;
@@ -15,21 +17,131 @@ const SNAP_EPS = 0.004;
 const SMOOTH_RATE = 9.5;
 const LOW_LERP_ALPHA = 0.55;
 const MINIMAP_MAX_ALPHA = 148; // ~0.58 opacity so blueprint lanes/walls remain legible
+const WORLD_SCALE = 0.01;
 
-// Authoritative sight radii (sim px, aligned with shared/moba/rules.js & TeamRoom.js canSee())
-const R_CHAMP = 1150;
-const R_MINION = 650;
-const R_TOWER = 850;
-const R_TOWER_BUSH = (TOWER && TOWER.range) || 600;
-const R_CORE = 1050;
-const R_CORE_BUSH = (CORE && CORE.range) || 640;
-const R_INHIBITOR = (INHIBITOR && INHIBITOR.sightRadius) || 750;
+// Authoritative sight radii (sim px, unified with shared/moba/rules.js VISION_RADIUS & TeamRoom.js canSee())
+const VIS = R.VISION_RADIUS || { champ: 1150, tower: 850, inhib: 750, core: 1050, minion: 650, ward: 750 };
+const R_CHAMP = VIS.champ || 1150;
+const R_MINION = VIS.minion || 650;
+const R_TOWER = VIS.tower || 850;
+const R_TOWER_BUSH = (R.TOWER && R.TOWER.range) || 600;
+const R_CORE = VIS.core || 1050;
+const R_CORE_BUSH = (R.CORE && R.CORE.range) || 640;
+const R_INHIBITOR = VIS.inhib || (R.INHIBITOR && R.INHIBITOR.sightRadius) || 750;
 const R_FOUNTAIN = 900;
-const R_WARD = (WARD && WARD.sightRadius) || 750;
-const R_DRONE_DEFAULT = 750;
+const R_WARD = VIS.ward || (R.WARD && R.WARD.sightRadius) || 750;
+const R_DRONE_DEFAULT = VIS.ward || 750;
 const R_PET = 420;
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+
+const FALLBACK_WORLD_VEC = new THREE_NS.Vector2(MAP_W * WORLD_SCALE, MAP_H * WORLD_SCALE);
+
+/**
+ * Inject world-space Fog of War shroud sampling into any Three.js built-in material
+ * (MeshStandardMaterial, MeshLambertMaterial, MeshBasicMaterial; supports InstancedMesh
+ * and chains cleanly with existing onBeforeCompile / customProgramCacheKey).
+ *
+ * opts:
+ *   mode: 'solid' (opaque/lit props, walls, bushes) | 'emissive' (unlit screens, LED trims) | 'additive' (wireframe holos)
+ *   dimMin: minimum multiplier in fog for emissive/additive modes (default 0.22; solid uses uVisionDark)
+ *   alphaMin: optional alpha multiplier in fog (default 1.0)
+ *   bushTint: true for foliage so unrevealed bushes gain matching cool tactical shroud depth
+ */
+export function injectWorldFogOfWar(mat, visionUniforms, opts = {}) {
+  if (!mat || !visionUniforms) return mat;
+  mat.userData = mat.userData || {};
+  if (mat.userData._hasWorldFow) return mat;
+
+  const mode = opts.mode || 'solid';
+  const dimMin = opts.dimMin != null ? opts.dimMin : (mode === 'solid' ? 1.0 : 0.22);
+  const alphaMin = opts.alphaMin != null ? opts.alphaMin : 1.0;
+  const useBushTint = !!opts.bushTint;
+  const dimLit = Number(dimMin).toFixed(3);
+  const alphaLit = Number(alphaMin).toFixed(3);
+  const fowTag = `fow:${mode}:${dimLit}:${alphaLit}:${useBushTint ? 1 : 0}`;
+
+  const prevCompile = mat.onBeforeCompile;
+  const prevKeyFn = typeof mat.customProgramCacheKey === 'function' ? mat.customProgramCacheKey : null;
+  mat.customProgramCacheKey = () => {
+    const base = prevKeyFn ? prevKeyFn.call(mat) : '';
+    return base ? `${base}|${fowTag}` : fowTag;
+  };
+
+  let fragBody;
+  if (mode === 'additive') {
+    fragBody = `
+      vec2 fowUv = clamp(vFowWorldPos.xz / max(uFowWorld, vec2(0.0001)), vec2(0.0), vec2(1.0));
+      float fowOn = clamp(uVisionOn, 0.0, 1.0);
+      float fowVis = mix(1.0, clamp(texture2D(tVision, fowUv).r, 0.0, 1.0), fowOn);
+      float fowClear = smoothstep(0.06, 0.92, fowVis);
+      gl_FragColor.rgb *= mix(${dimLit}, 1.0, fowClear);
+      gl_FragColor.a *= mix(${alphaLit}, 1.0, fowClear);
+    `;
+  } else if (mode === 'emissive') {
+    fragBody = `
+      vec2 fowUv = clamp(vFowWorldPos.xz / max(uFowWorld, vec2(0.0001)), vec2(0.0), vec2(1.0));
+      float fowOn = clamp(uVisionOn, 0.0, 1.0);
+      float fowVis = mix(1.0, clamp(texture2D(tVision, fowUv).r, 0.0, 1.0), fowOn);
+      float fowClear = smoothstep(0.06, 0.92, fowVis);
+      gl_FragColor.rgb = mix(gl_FragColor.rgb * ${dimLit} + uVisionTint * 0.14, gl_FragColor.rgb, fowClear);
+      gl_FragColor.a *= mix(${alphaLit}, 1.0, fowClear);
+    `;
+  } else {
+    fragBody = `
+      vec2 fowUv = clamp(vFowWorldPos.xz / max(uFowWorld, vec2(0.0001)), vec2(0.0), vec2(1.0));
+      vec4 fowSample = texture2D(tVision, fowUv);
+      float fowOn = clamp(uVisionOn, 0.0, 1.0);
+      float fowVis = mix(1.0, clamp(fowSample.r, 0.0, 1.0), fowOn);
+      float fowExp = mix(1.0, clamp(fowSample.g, 0.0, 1.0), fowOn);
+      float fowClear = smoothstep(0.06, 0.92, fowVis);
+      float fowDark = mix(uVisionDark * mix(0.84, 1.0, fowExp), 1.0, fowClear);
+      float fowLuma = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
+      vec3 fowShroud = mix(gl_FragColor.rgb, uVisionTint + vec3(fowLuma * 0.36), 0.38);
+      vec3 fowOut = mix(fowShroud * fowDark, gl_FragColor.rgb, fowClear);
+      ${useBushTint ? `
+      float fowBush = clamp(fowSample.b, 0.0, 1.0) * fowOn;
+      vec3 bushDark = mix(fowOut * 0.62, vec3(0.022, 0.080, 0.090) + vec3(fowLuma * 0.14), 0.38);
+      fowOut = mix(fowOut, bushDark, fowBush * 0.72);
+      ` : ''}
+      gl_FragColor.rgb = fowOut;
+      ${alphaMin < 0.999 ? `gl_FragColor.a *= mix(${alphaLit}, 1.0, fowClear);` : ''}
+    `;
+  }
+
+  mat.onBeforeCompile = (sh, renderer) => {
+    if (typeof prevCompile === 'function') prevCompile.call(mat, sh, renderer);
+    sh.uniforms.tVision = visionUniforms.tVision;
+    sh.uniforms.uVisionOn = visionUniforms.uVisionOn;
+    sh.uniforms.uVisionDark = visionUniforms.uVisionDark;
+    sh.uniforms.uVisionTint = visionUniforms.uVisionTint;
+    sh.uniforms.uFowWorld = visionUniforms.uWorld || { value: FALLBACK_WORLD_VEC };
+
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vFowWorldPos;')
+      .replace(
+        '#include <project_vertex>',
+        `vec4 fowWp = vec4( transformed, 1.0 );
+        #ifdef USE_INSTANCING
+          fowWp = instanceMatrix * fowWp;
+        #endif
+        fowWp = modelMatrix * fowWp;
+        vFowWorldPos = fowWp.xyz;
+        #include <project_vertex>`,
+      );
+
+    sh.fragmentShader = sh.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying vec3 vFowWorldPos;\nuniform sampler2D tVision;\nuniform float uVisionOn;\nuniform float uVisionDark;\nuniform vec3 uVisionTint;\nuniform vec2 uFowWorld;',
+      )
+      .replace('#include <opaque_fragment>', `#include <opaque_fragment>\n{${fragBody}}`);
+  };
+
+  mat.userData._hasWorldFow = true;
+  mat.userData._fowUniforms = visionUniforms;
+  return mat;
+}
 
 function parseFowQueryOverride() {
   try {
@@ -117,6 +229,32 @@ export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = 
   const allyBushMask = new Uint8Array(bushesList.length + 1);
   const prevAllyBushMask = new Uint8Array(bushesList.length + 1);
 
+  // Startup pre-bake: solid wall occlusion grid (AABB-culled, zero runtime allocations)
+  const wallCellMap = new Uint8Array(CELLS);
+  const wallsList = is5v5World ? WALLS : ((world && world.walls) || []);
+  let hasWalls = false;
+  for (let wi = 0; wi < wallsList.length; wi++) {
+    const w = wallsList[wi];
+    if (!w) continue;
+    const b = wallBounds(w);
+    const minX = Math.max(0, Math.floor((b[0] / worldW) * GRID));
+    const maxX = Math.min(GRID - 1, Math.ceil((b[2] / worldW) * GRID));
+    const minY = Math.max(0, Math.floor((b[1] / worldH) * GRID));
+    const maxY = Math.min(GRID - 1, Math.ceil((b[3] / worldH) * GRID));
+    const inset = w.kind === 'poly' ? -6 : 0;
+    for (let iy = minY; iy <= maxY; iy++) {
+      const cy = cellY[iy];
+      const row = iy * GRID;
+      for (let ix = minX; ix <= maxX; ix++) {
+        if (wallCellMap[row + ix]) continue;
+        if (wallDist(cellX[ix], cy, w) <= inset) {
+          wallCellMap[row + ix] = 1;
+          hasWalls = true;
+        }
+      }
+    }
+  }
+
   // Zero-allocation simulation & upload buffers
   const targetBuf = new Float32Array(CELLS);
   const smoothBuf = new Float32Array(CELLS);
@@ -127,7 +265,7 @@ export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = 
     texData[i * 4 + 3] = 255;
   }
 
-  // Live RGBA DataTexture (96x96 on desktop high/med, 64x64 on low/mobile)
+  // Live RGBA DataTexture (96x96 on desktop high/med, 80x80 on low/mobile)
   const texture = new T.DataTexture(texData, GRID, GRID, T.RGBAFormat, T.UnsignedByteType);
   texture.minFilter = T.LinearFilter;
   texture.magFilter = T.LinearFilter;
@@ -154,6 +292,7 @@ export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = 
     uVisionOn: { value: 0.0 },
     uVisionDark: { value: 0.44 },
     uVisionTint: { value: new T.Color(0x091622) },
+    uWorld: { value: new T.Vector2(worldW * WORLD_SCALE, worldH * WORLD_SCALE) },
   };
 
   // Lazy offscreen 64x64 minimap shroud canvas & reused ImageData
@@ -193,13 +332,46 @@ export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = 
     }
   }
 
-  function stampDisc(sx, sy, radius) {
+  function hasLineOfSight(gx0, gy0, ix, iy, srcInWall) {
+    const dx = ix - gx0;
+    const dy = iy - gy0;
+    const ax = dx < 0 ? -dx : dx;
+    const ay = dy < 0 ? -dy : dy;
+    const steps = ax > ay ? ax : ay;
+    if (steps <= 1) return true;
+    const inv = 1 / steps;
+    const stepX = dx * inv;
+    const stepY = dy * inv;
+    const startK = srcInWall ? 2 : 1;
+    let fx = gx0 + 0.5 + stepX * startK;
+    let fy = gy0 + 0.5 + stepY * startK;
+    for (let k = startK; k < steps; k++) {
+      const cx = fx | 0;
+      const cy = fy | 0;
+      if (wallCellMap[cy * GRID + cx]) return false;
+      fx += stepX;
+      fy += stepY;
+    }
+    return true;
+  }
+
+  function stampDisc(sx, sy, radius, occlude = true) {
     if (!Number.isFinite(sx) || !Number.isFinite(sy) || !(radius > 0)) return;
     const minX = Math.max(0, Math.floor(((sx - radius) / worldW) * GRID - 0.5));
     const maxX = Math.min(GRID - 1, Math.ceil(((sx + radius) / worldW) * GRID - 0.5));
     const minY = Math.max(0, Math.floor(((sy - radius) / worldH) * GRID - 0.5));
     const maxY = Math.min(GRID - 1, Math.ceil(((sy + radius) / worldH) * GRID - 0.5));
     if (minX > maxX || minY > maxY) return;
+
+    const doOcclude = occlude && hasWalls;
+    let gx0 = 0;
+    let gy0 = 0;
+    let srcInWall = false;
+    if (doOcclude) {
+      gx0 = Math.max(0, Math.min(GRID - 1, Math.floor((sx / worldW) * GRID)));
+      gy0 = Math.max(0, Math.min(GRID - 1, Math.floor((sy / worldH) * GRID)));
+      srcInWall = wallCellMap[gy0 * GRID + gx0] === 1;
+    }
 
     const r2 = radius * radius;
     const innerR = radius > FEATHER_PX ? radius - FEATHER_PX : 0;
@@ -221,7 +393,9 @@ export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = 
           v = t * t * (3 - 2 * t);
         }
         const idx = row + ix;
-        if (v > targetBuf[idx]) targetBuf[idx] = v;
+        if (v <= targetBuf[idx]) continue;
+        if (doOcclude && !hasLineOfSight(gx0, gy0, ix, iy, srcInWall)) continue;
+        targetBuf[idx] = v;
       }
     }
   }
@@ -232,20 +406,15 @@ export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = 
     const usePred = curLocalId && cid === curLocalId && curPred && Number.isFinite(curPred.x) && Number.isFinite(curPred.y);
     const px = usePred ? curPred.x : ch.x;
     const py = usePred ? curPred.y : ch.y;
-    stampDisc(px, py, R_CHAMP);
+    stampDisc(px, py, R_CHAMP, true);
 
     if (bushesList.length > 0) {
-      if (ch.inBush) {
-        const bIdx = bushIdToIndex.get(ch.inBush) || 0;
-        if (bIdx > 0) allyBushMask[bIdx] = 1;
-      }
-      if (usePred && lookupBush) {
+      let bIdx = (typeof ch.inBush === 'string' && ch.inBush) ? (bushIdToIndex.get(ch.inBush) || 0) : 0;
+      if (!bIdx && (ch.inBush || usePred) && lookupBush) {
         const pb = lookupBush(px, py);
-        if (pb) {
-          const bIdx = bushIdToIndex.get(pb) || 0;
-          if (bIdx > 0) allyBushMask[bIdx] = 1;
-        }
+        if (pb) bIdx = bushIdToIndex.get(pb) || 0;
       }
+      if (bIdx > 0) allyBushMask[bIdx] = 1;
     }
   };
 
@@ -254,11 +423,11 @@ export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = 
     if (u.alive === false || (u.hp != null && u.hp <= 0)) return;
     const k = u.kind;
     if (k === 'melee' || k === 'ranged' || k === 'siege' || k === 'super' || k === 'siege_bot') {
-      stampDisc(u.x, u.y, R_MINION);
+      stampDisc(u.x, u.y, R_MINION, true);
       return;
     }
     if (k === 'ward') {
-      stampDisc(u.x, u.y, R_WARD);
+      stampDisc(u.x, u.y, R_WARD, true);
       if (lookupBush && bushesList.length > 0) {
         const wb = lookupBush(u.x, u.y);
         if (wb) {
@@ -272,12 +441,12 @@ export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = 
     const isDrone = !!(u.drone || hasDroneObj || (k === 'pet' && u.owner === 'tester'));
     if (isDrone) {
       const dr = (u._drone && u._drone.vision > 0) ? u._drone.vision : (u.sightRadius || R_DRONE_DEFAULT);
-      stampDisc(u.x, u.y, dr);
+      stampDisc(u.x, u.y, dr, false);
       if (bushesList.length > 0) markBushesOverlapped(u.x, u.y, dr);
       return;
     }
     if (k === 'pet') {
-      stampDisc(u.x, u.y, R_PET);
+      stampDisc(u.x, u.y, R_PET, true);
     }
   };
 
@@ -285,13 +454,13 @@ export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = 
     if (!s || s.team !== curTeam) return;
     if (s.alive === false || (s.hp != null && s.hp <= 0)) return;
     if (s.kind === 'tower') {
-      stampDisc(s.x, s.y, R_TOWER);
+      stampDisc(s.x, s.y, R_TOWER, true);
       if (bushesList.length > 0) markBushesOverlapped(s.x, s.y, R_TOWER_BUSH);
     } else if (s.kind === 'core') {
-      stampDisc(s.x, s.y, R_CORE);
+      stampDisc(s.x, s.y, R_CORE, true);
       if (bushesList.length > 0) markBushesOverlapped(s.x, s.y, R_CORE_BUSH);
     } else if (s.kind === 'inhibitor') {
-      stampDisc(s.x, s.y, R_INHIBITOR);
+      stampDisc(s.x, s.y, R_INHIBITOR, true);
       if (bushesList.length > 0) markBushesOverlapped(s.x, s.y, R_INHIBITOR * 0.75);
     }
   };
@@ -303,7 +472,7 @@ export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = 
     // Allied fountain baseline (keeps base deck lit even while dead)
     const f = (world && world.fountain && world.fountain[team]) || FOUNTAIN[team];
     if (f && Number.isFinite(f.x) && Number.isFinite(f.y) && f.x >= 0 && f.y >= 0 && f.x <= worldW && f.y <= worldH) {
-      stampDisc(f.x, f.y, R_FOUNTAIN);
+      stampDisc(f.x, f.y, R_FOUNTAIN, false);
     }
 
     curTeam = team;
@@ -565,6 +734,29 @@ export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = 
     mmImgData = null;
   }
 
+  function sample(simX, simY) {
+    if (!enabled) return 1.0;
+    if (!Number.isFinite(simX) || !Number.isFinite(simY)) return 0.0;
+    const ix = Math.max(0, Math.min(GRID - 1, Math.floor((simX / worldW) * GRID)));
+    const iy = Math.max(0, Math.min(GRID - 1, Math.floor((simY / worldH) * GRID)));
+    return targetBuf[iy * GRID + ix];
+  }
+
+  function isVisible(simX, simY, threshold = 0.25) {
+    return !enabled || sample(simX, simY) >= threshold;
+  }
+
+  function isBushRevealed(simX, simY, bushId) {
+    if (!enabled) return true;
+    let bIdx = (typeof bushId === 'string' && bushId) ? (bushIdToIndex.get(bushId) || 0) : 0;
+    if (!bIdx && lookupBush && Number.isFinite(simX) && Number.isFinite(simY)) {
+      const bid = lookupBush(simX, simY);
+      if (bid) bIdx = bushIdToIndex.get(bid) || 0;
+    }
+    if (bIdx > 0) return allyBushMask[bIdx] === 1;
+    return sample(simX, simY) >= 0.25;
+  }
+
   if (quality) setQuality(quality);
 
   return {
@@ -575,6 +767,9 @@ export function createVisionGrid({ THREE = THREE_NS, world, source, quality } = 
       return syncMinimapCanvas();
     },
     isEnabled: () => enabled,
+    sample,
+    isVisible,
+    isBushRevealed,
     setOverride,
     setQuality,
     update,

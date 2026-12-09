@@ -311,6 +311,8 @@ function makeChasmHaze(W, H) {
         float alpha = fade * 0.76;
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(uMistCol, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }`,
   });
   const mesh = new THREE.Mesh(geo, mat);
@@ -318,6 +320,8 @@ function makeChasmHaze(W, H) {
   mesh.renderOrder = 1;
   mesh.frustumCulled = false;
   mesh.matrixAutoUpdate = false;
+  mesh.userData.skipDepthPrepass = true;
+  mesh.layers.set(0);
   mesh.updateMatrix();
   return mesh;
 }
@@ -352,6 +356,8 @@ function mergeBatch(parts, material, name) {
   mesh.receiveShadow = false;
   mesh.frustumCulled = false;
   mesh.matrixAutoUpdate = false;
+  mesh.userData.skipDepthPrepass = true;
+  mesh.layers.set(0);
   mesh.updateMatrix();
   return mesh;
 }
@@ -444,6 +450,8 @@ export function makeOutskirts(world, lite = false) {
 
   const root = new THREE.Group();
   root.name = 'outskirts';
+  root.userData.skipDepthPrepass = true;
+  root.layers.set(0);
   root.matrixAutoUpdate = false;
   root.updateMatrix();
 
