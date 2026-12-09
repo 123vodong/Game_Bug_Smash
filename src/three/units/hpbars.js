@@ -50,91 +50,94 @@ export class HpBars {
           float by = 0.13;
           bool hasPlates = vMeta.w < -0.5;
           bool outerBorder = (vUv.x < bx || vUv.x > 1.0 - bx || vUv.y < by || vUv.y > 1.0 - by);
+          vec3 outCol;
+          float outA = 0.96;
           if (outerBorder) {
             if (hasPlates) {
-              vec3 plateRim = (vUv.y > 1.0 - by * 0.65)
+              outCol = (vUv.y > 1.0 - by * 0.65)
                 ? vec3(0.98, 0.80, 0.28)
                 : vec3(0.36, 0.27, 0.08);
-              gl_FragColor = vec4(plateRim, 0.98);
-              return;
-            }
-            // Metallic obsidian outer border with top antique-gold hairline
-            vec3 rim = (vUv.y > 1.0 - by * 0.55) ? vec3(0.45, 0.37, 0.20) : vec3(0.02, 0.035, 0.055);
-            gl_FragColor = vec4(rim, 0.96);
-            return;
-          }
-
-          float ix = clamp((vUv.x - bx) / (1.0 - 2.0 * bx), 0.0, 1.0);
-          float iy = clamp((vUv.y - by) / (1.0 - 2.0 * by), 0.0, 1.0);
-          float sh = vMeta.x;
-          float lag = max(vHp, vMeta.y);
-          float minorN = vMeta.z;
-          float majorN = vMeta.w;
-
-          // Deep obsidian well background
-          vec3 col = vec3(0.04, 0.065, 0.095);
-
-          // Damage-trail amber/white lag segment
-          if (ix <= lag && ix > vHp) {
-            col = mix(vec3(0.95, 0.68, 0.28), vec3(1.0, 0.96, 0.85), iy);
-          }
-
-          // Primary HP gradient fill
-          if (ix <= vHp) {
-            float gloss = mix(0.76, 1.22, smoothstep(0.0, 1.0, iy));
-            col = clamp(vCol * gloss, 0.0, 1.0);
-          }
-
-          // Translucent white/cyan overshield overlay (right-anchored if hp + sh > 1)
-          if (sh > 0.001) {
-            float shStart = (vHp + sh <= 1.0) ? vHp : max(0.0, 1.0 - sh);
-            float shEnd = (vHp + sh <= 1.0) ? (vHp + sh) : 1.0;
-            if (ix >= shStart && ix <= shEnd) {
-              vec3 shCol = mix(vec3(0.62, 0.88, 0.98), vec3(0.96, 0.99, 1.0), iy);
-              float a = (ix <= vHp) ? 0.68 : 0.92;
-              col = mix(col, shCol, a);
-            }
-          }
-
-          // Outer tower Firewall Plating (vMeta.w < -0.5 encodes -plateCount, e.g. -5.0)
-          if (hasPlates) {
-            float plates = -majorN;
-            float cell = ix * plates;
-            float distP = min(fract(cell), 1.0 - fract(cell));
-            bool isDivider = ix > 0.025 && ix < 0.975 && distP < 0.044;
-            bool isGoldBand = iy > 0.72;
-            bool isGoldTrim = iy > 0.64 && iy <= 0.72;
-            vec3 goldBright = vec3(0.98, 0.82, 0.30);
-            vec3 goldWarm = vec3(0.88, 0.65, 0.16);
-            if (isDivider) {
-              col = (ix <= vHp && iy > 0.72) ? vec3(0.30, 0.20, 0.04) : vec3(0.06, 0.045, 0.02);
-            } else if (ix <= vHp) {
-              if (isGoldBand) col = mix(col, goldBright, 0.80);
-              else if (isGoldTrim) col = mix(col, goldWarm, 0.48);
-            } else if (isGoldBand) {
-              col = mix(col, vec3(0.24, 0.18, 0.06), 0.38);
+              outA = 0.98;
+            } else {
+              // Metallic obsidian outer border with top antique-gold hairline
+              outCol = (vUv.y > 1.0 - by * 0.55) ? vec3(0.45, 0.37, 0.20) : vec3(0.02, 0.035, 0.055);
             }
           } else {
-            // Minor 100-HP segment ticks (top 65% of bar height for clean MOBA read)
-            if (minorN >= 2.0 && ix > 0.01 && ix < 0.99 && iy > 0.30) {
-              float mf = fract(ix * minorN);
-              float distM = min(mf, 1.0 - mf);
-              if (distM < 0.032 * minorN * 0.22) {
-                col = mix(col, vec3(0.02, 0.03, 0.05), 0.78);
+            float ix = clamp((vUv.x - bx) / (1.0 - 2.0 * bx), 0.0, 1.0);
+            float iy = clamp((vUv.y - by) / (1.0 - 2.0 * by), 0.0, 1.0);
+            float sh = vMeta.x;
+            float lag = max(vHp, vMeta.y);
+            float minorN = vMeta.z;
+            float majorN = vMeta.w;
+
+            // Deep obsidian well background
+            vec3 col = vec3(0.04, 0.065, 0.095);
+
+            // Damage-trail amber/white lag segment
+            if (ix <= lag && ix > vHp) {
+              col = mix(vec3(0.95, 0.68, 0.28), vec3(1.0, 0.96, 0.85), iy);
+            }
+
+            // Primary HP gradient fill
+            if (ix <= vHp) {
+              float gloss = mix(0.76, 1.22, smoothstep(0.0, 1.0, iy));
+              col = clamp(vCol * gloss, 0.0, 1.0);
+            }
+
+            // Translucent white/cyan overshield overlay (right-anchored if hp + sh > 1)
+            if (sh > 0.001) {
+              float shStart = (vHp + sh <= 1.0) ? vHp : max(0.0, 1.0 - sh);
+              float shEnd = (vHp + sh <= 1.0) ? (vHp + sh) : 1.0;
+              if (ix >= shStart && ix <= shEnd) {
+                vec3 shCol = mix(vec3(0.62, 0.88, 0.98), vec3(0.96, 0.99, 1.0), iy);
+                float a = (ix <= vHp) ? 0.68 : 0.92;
+                col = mix(col, shCol, a);
               }
             }
 
-            // Major 500/1000-HP full-height bold ticks
-            if (majorN >= 1.0 && ix > 0.01 && ix < 0.99) {
-              float jf = fract(ix * majorN);
-              float distJ = min(jf, 1.0 - jf);
-              if (distJ < 0.022) {
-                col = vec3(0.01, 0.015, 0.025);
+            // Outer tower Firewall Plating (vMeta.w < -0.5 encodes -plateCount, e.g. -5.0)
+            if (hasPlates) {
+              float plates = -majorN;
+              float cell = ix * plates;
+              float distP = min(fract(cell), 1.0 - fract(cell));
+              bool isDivider = ix > 0.025 && ix < 0.975 && distP < 0.044;
+              bool isGoldBand = iy > 0.72;
+              bool isGoldTrim = iy > 0.64 && iy <= 0.72;
+              vec3 goldBright = vec3(0.98, 0.82, 0.30);
+              vec3 goldWarm = vec3(0.88, 0.65, 0.16);
+              if (isDivider) {
+                col = (ix <= vHp && iy > 0.72) ? vec3(0.30, 0.20, 0.04) : vec3(0.06, 0.045, 0.02);
+              } else if (ix <= vHp) {
+                if (isGoldBand) col = mix(col, goldBright, 0.80);
+                else if (isGoldTrim) col = mix(col, goldWarm, 0.48);
+              } else if (isGoldBand) {
+                col = mix(col, vec3(0.24, 0.18, 0.06), 0.38);
+              }
+            } else {
+              // Minor 100-HP segment ticks (top 65% of bar height for clean MOBA read)
+              if (minorN >= 2.0 && ix > 0.01 && ix < 0.99 && iy > 0.30) {
+                float mf = fract(ix * minorN);
+                float distM = min(mf, 1.0 - mf);
+                if (distM < 0.032 * minorN * 0.22) {
+                  col = mix(col, vec3(0.02, 0.03, 0.05), 0.78);
+                }
+              }
+
+              // Major 500/1000-HP full-height bold ticks
+              if (majorN >= 1.0 && ix > 0.01 && ix < 0.99) {
+                float jf = fract(ix * majorN);
+                float distJ = min(jf, 1.0 - jf);
+                if (distJ < 0.022) {
+                  col = vec3(0.01, 0.015, 0.025);
+                }
               }
             }
+            outCol = col;
           }
 
-          gl_FragColor = vec4(col, 0.96);
+          gl_FragColor = vec4(outCol, outA);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }`,
     });
 
@@ -142,6 +145,7 @@ export class HpBars {
     this.inst.frustumCulled = false;
     this.inst.renderOrder = 50;
     this.inst.count = 0;
+    this.inst.visible = false;
     this.inst.setColorAt(0, new THREE.Color());
     this.inst.instanceColor.setUsage(THREE.DynamicDrawUsage);
     this.inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -201,11 +205,15 @@ export class HpBars {
   }
 
   end() {
-    this.inst.count = this.n;
-    this.inst.instanceMatrix.needsUpdate = true;
-    this.inst.instanceColor.needsUpdate = true;
-    this.aHp.needsUpdate = true;
-    this.aMeta.needsUpdate = true;
+    const count = this.n;
+    this.inst.count = count;
+    this.inst.visible = count > 0;
+    if (count > 0) {
+      this.inst.instanceMatrix.needsUpdate = true;
+      this.inst.instanceColor.needsUpdate = true;
+      this.aHp.needsUpdate = true;
+      this.aMeta.needsUpdate = true;
+    }
   }
 
   dispose() {

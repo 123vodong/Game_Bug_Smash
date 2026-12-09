@@ -621,23 +621,24 @@ function evalLocomotion(p, rig, s, speed, yawVel, slowMult, rm) {
   }
 }
 
-function evalBasicAttack(p, rig, s, castPeak) {
+function evalBasicAttack(p, rig, s, castPeak, rm = false) {
   const prog = clamp(s.actionT / Math.max(0.05, s.actionDur), 0, 1);
-  // Universal 3-beat timing curve: Beat A (0..0.28), Beat B (0.28..0.52), Beat C (0.52..1.0)
+  // Snappy post-trigger 3-beat timing curve: 0..12% anticipation, 12..38% strike/recoil, 38..100% follow-through
   let wind = 0;
   let strike = 0;
-  if (prog < 0.28) {
-    wind = easeInQuad(prog / 0.28);
-  } else if (prog < 0.52) {
-    const u = (prog - 0.28) / 0.24;
+  if (prog < 0.12) {
+    wind = easeInQuad(prog / 0.12);
+  } else if (prog < 0.38) {
+    const u = (prog - 0.12) / 0.26;
     const e = easeOutQuart(u);
     wind = 1 - e;
     strike = e;
   } else {
-    const u = (prog - 0.52) / 0.48;
+    const u = (prog - 0.38) / 0.62;
     strike = 1 - easeInOutSine(u);
   }
 
+  const kickAmp = rm ? 0.35 : 1.0;
   const fam = s.actionKind;
   if (fam === 'MELEE_CLEAVE') {
     p.torsoY = -0.78 * wind + 0.72 * strike;
@@ -647,12 +648,14 @@ function evalBasicAttack(p, rig, s, castPeak) {
     p.forearmRX = -0.55 * wind - 0.12 * strike;
     p.armLX = -1.25 * wind + 0.35 * strike;
     p.hipsY += 0.07 * Math.sin(prog * PI);
+    p.hipsZ += (-0.08 * wind + 0.28 * strike) * kickAmp;
     p.propRx = 0.65 * strike;
     p.accentMult = 1.0 + (castPeak - 1.0) * 0.45 * strike;
   } else if (fam === 'MELEE_JAB') {
     const rightLead = s.jabAlt >= 0;
     p.torsoY = (rightLead ? 1 : -1) * (-0.42 * wind + 0.48 * strike);
     p.torsoX = 0.20 * strike;
+    p.hipsZ += (-0.06 * wind + 0.24 * strike) * kickAmp;
     if (rightLead) {
       p.armRX = 0.35 * wind - 1.62 * strike;
       p.forearmRX = -0.85 * wind - 0.08 * strike;
@@ -670,6 +673,7 @@ function evalBasicAttack(p, rig, s, castPeak) {
     p.forearmRX = -0.35 * wind;
     p.torsoX = -0.18 * wind + 0.32 * strike;
     p.hipsY += 0.09 * wind - 0.08 * strike;
+    p.hipsZ += (-0.10 * wind + 0.30 * strike) * kickAmp;
     p.propRx = 0.85 * strike;
     p.accentMult = 1.0 + (castPeak - 1.0) * 0.50 * strike;
   } else if (fam === 'RANGED_WAND_CAST') {
@@ -678,6 +682,7 @@ function evalBasicAttack(p, rig, s, castPeak) {
     p.forearmRX = -0.75 * wind - 0.12 * strike;
     p.armLX = -0.45 - 0.65 * strike;
     p.armLZ = 0.26 * strike;
+    p.hipsZ += (0.04 * wind - 0.18 * strike) * kickAmp;
     p.propRx = 0.32 * strike;
     p.accentMult = 1.0 + (castPeak - 1.0) * 0.55 * strike;
   } else if (fam === 'RANGED_RIFLE_SNAP') {
@@ -690,6 +695,7 @@ function evalBasicAttack(p, rig, s, castPeak) {
     p.armLY = -0.38;
     p.forearmLX = -0.30;
     p.torsoX = -0.10 * strike;
+    p.hipsZ += (0.03 * wind - 0.20 * strike) * kickAmp;
     p.propPy = -0.14 * strike;
     p.accentMult = 1.0 + (castPeak - 1.0) * 0.55 * strike;
   } else {
@@ -698,6 +704,7 @@ function evalBasicAttack(p, rig, s, castPeak) {
       p.torsoX = 0.18 * wind - 0.14 * strike;
       p.armRX = 0.45 * wind - 1.45 * strike;
       p.armLX = 0.30 * wind - 1.05 * strike;
+      p.hipsZ += (0.04 * wind - 0.18 * strike) * kickAmp;
       p.propRx = -0.40 * strike;
     } else {
       p.torsoY = -0.95 * wind + 0.95 * strike;
@@ -705,13 +712,14 @@ function evalBasicAttack(p, rig, s, castPeak) {
       p.armRX = -1.10;
       p.armRY = -0.65 * wind + 0.80 * strike;
       p.armLX = -0.85;
+      p.hipsZ += (-0.08 * wind + 0.28 * strike) * kickAmp;
       p.propRy = 0.75 * strike;
     }
     p.accentMult = 1.0 + (castPeak - 1.0) * 0.45 * strike;
   }
 }
 
-function evalCastSkill(p, rig, s, castPeak, rm) {
+function evalCastSkill(p, rig, s, castPeak, rm, isMoving = false) {
   const prog = clamp(s.actionT / Math.max(0.05, s.actionDur), 0, 1);
   const k = s.actionKind;
 
@@ -720,27 +728,27 @@ function evalCastSkill(p, rig, s, castPeak, rm) {
   if (k === 'cast_slam') {
     if (prog < 0.22) {
       const u = easeInQuad(prog / 0.22);
-      p.hipsY = -0.10 * u;
+      p.hipsY += -0.10 * u;
       p.armRX = -2.70 * u;
       p.armLX = -1.40 * u;
       p.torsoX = -0.14 * u;
     } else if (prog < 0.42) {
       const u = (prog - 0.22) / 0.20;
-      p.hipsY = -0.10 + 0.36 * Math.sin(u * PI * 0.5);
+      p.hipsY += -0.10 + 0.36 * Math.sin(u * PI * 0.5);
       p.armRX = -2.70;
       p.armLX = -1.40;
       p.torsoX = -0.18;
       p.accentMult = 1.0 + (castPeak - 1.0) * 0.45 * u;
     } else if (prog < 0.62) {
       const u = easeOutQuart((prog - 0.42) / 0.20);
-      p.hipsY = 0.26 * (1 - u) - 0.11 * u;
+      p.hipsY += 0.26 * (1 - u) - 0.11 * u;
       p.armRX = -2.70 + 3.55 * u;
       p.armLX = -1.40 + 1.85 * u;
       p.torsoX = -0.18 + 0.56 * u;
       p.propRx = 0.95 * u;
       p.accentMult = castPeak;
     } else if (prog < 0.80) {
-      p.hipsY = -0.11;
+      p.hipsY += -0.11;
       p.armRX = 0.85;
       p.armLX = 0.45;
       p.torsoX = 0.38;
@@ -748,13 +756,13 @@ function evalCastSkill(p, rig, s, castPeak, rm) {
       p.accentMult = 1.0 + (castPeak - 1.0) * 0.55;
     } else {
       const u = easeInOutSine((prog - 0.80) / 0.20);
-      p.hipsY = -0.11 * (1 - u);
+      p.hipsY += -0.11 * (1 - u);
       p.armRX = 0.85 * (1 - u);
       p.armLX = 0.45 * (1 - u);
       p.torsoX = 0.38 * (1 - u);
       p.propRx = 0.95 * (1 - u);
     }
-    pinFeetForHipDrop(p, rig.K);
+    if (!isMoving) pinFeetForHipDrop(p, rig.K);
   } else if (k === 'cast_thrust') {
     if (prog < 0.35) {
       const u = easeInQuad(prog / 0.35);
@@ -856,7 +864,7 @@ function evalCastSkill(p, rig, s, castPeak, rm) {
       p.forearmLX = -0.70 * u;
       p.forearmRX = -0.70 * u;
       p.headX = -0.16 * u;
-      p.hipsY = 0.06 * u + vib;
+      p.hipsY += 0.06 * u + vib;
       p.sx = 1.0 - 0.06 * u;
       p.sy = 1.0 - 0.04 * u;
       p.sz = 1.0 - 0.06 * u;
@@ -868,7 +876,7 @@ function evalCastSkill(p, rig, s, castPeak, rm) {
       p.armLZ = 0.45 * u;
       p.armRZ = -0.45 * u;
       p.torsoX = -0.14 * u;
-      p.hipsY = 0.08;
+      p.hipsY += 0.08;
       p.propPy = 0.14 * u;
       p.accentMult = castPeak;
     } else {
@@ -878,7 +886,7 @@ function evalCastSkill(p, rig, s, castPeak, rm) {
       p.armLZ = 0.45 * (1 - u);
       p.armRZ = -0.45 * (1 - u);
       p.torsoX = -0.14 * (1 - u);
-      p.hipsY = 0.08 * (1 - u);
+      p.hipsY += 0.08 * (1 - u);
       p.accentMult = 1.0 + (castPeak - 1.0) * (1 - u);
     }
   }
@@ -991,7 +999,7 @@ function evalStanceSwap(p, rig, s, castPeak) {
     rig._pendingStance = null;
   }
   p.torsoY = prog * PI * 2;
-  p.hipsY = 0.08 * env;
+  p.hipsY += 0.08 * env;
   p.armRX = -1.25 * env;
   p.armLX = -1.05 * env;
   p.propRx = PI * prog;
@@ -1263,20 +1271,22 @@ export function updateProcAnim(rig, dt, speed = 0, dead = false, ctx = null) {
       evalShowcase(tgt, rig, s, castPeak);
       tau = TAU_COMBAT;
     } else if (s.actionType === 'stance') {
+      if (isMoving) {
+        evalLocomotion(tgt, rig, s, speed, yawVel, slowMult, rm);
+      }
       evalStanceSwap(tgt, rig, s, castPeak);
       tau = TAU_COMBAT;
     } else if (s.actionType === 'cast') {
-      if (isMoving && (s.actionKind === 'cast_thrust' || s.actionKind === 'cast_channel')) {
+      if (isMoving && s.actionKind !== 'cast_dash') {
         evalLocomotion(tgt, rig, s, speed, yawVel, slowMult, rm);
       }
-      evalCastSkill(tgt, rig, s, castPeak, rm);
+      evalCastSkill(tgt, rig, s, castPeak, rm, isMoving);
       tau = TAU_COMBAT;
     } else if (s.actionType === 'attack') {
-      const rangedAtk = s.actionKind === 'RANGED_WAND_CAST' || s.actionKind === 'RANGED_RIFLE_SNAP';
-      if (isMoving && rangedAtk) {
+      if (isMoving) {
         evalLocomotion(tgt, rig, s, speed, yawVel, slowMult, rm);
       }
-      evalBasicAttack(tgt, rig, s, castPeak);
+      evalBasicAttack(tgt, rig, s, castPeak, rm);
       tau = TAU_COMBAT;
     } else if (recall) {
       if (!paused) s.recallT += safeDt;
