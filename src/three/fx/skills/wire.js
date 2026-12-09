@@ -101,7 +101,7 @@ const _impOpts = {
   chroma: 0,
   impactFrame: 0,
   impactDur: 0.05,
-  impactMode: 5,
+  impactMode: 4,
   impactAngle: 0,
   heatHaze: 0,
   bubbleDistort: 0,
@@ -121,7 +121,7 @@ function clearImpactOpts() {
   _impOpts.chroma = 0;
   _impOpts.impactFrame = 0;
   _impOpts.impactDur = 0.05;
-  _impOpts.impactMode = 5;
+  _impOpts.impactMode = 4;
   _impOpts.impactAngle = 0;
   _impOpts.heatHaze = 0;
   _impOpts.bubbleDistort = 0;
@@ -318,11 +318,13 @@ function spawnAnkleSlowTicks(k, victimId, wxFallback, wzFallback) {
   const dur = 1.0;
   k.spawnEffect({
     dur,
-    buildupEnd: 0.03,
-    telegraphEnd: 0.03,
-    holdStart: 0.03,
-    holdEnd: 0.06,
-    climaxEnd: 0.14,
+    instant: true,
+    kind: 'hit',
+    buildupEnd: 0,
+    telegraphEnd: 0,
+    holdStart: 0,
+    holdEnd: 0,
+    climaxEnd: 0.11,
     sustainEnd: 0.80,
     hdrPeak: 1.9,
     onInit(ctx) {
@@ -398,11 +400,13 @@ function spawnPlaceholderCage(k, victimId, wxFallback, wzFallback, polySec, pal)
 
   const handle = k.spawnEffect({
     dur,
-    buildupEnd: 0.02,
-    telegraphEnd: 0.02,
-    holdStart: 0.02,
-    holdEnd: 0.04,
-    climaxEnd: 0.10,
+    instant: true,
+    kind: 'hit',
+    buildupEnd: 0,
+    telegraphEnd: 0,
+    holdStart: 0,
+    holdEnd: 0,
+    climaxEnd: 0.08,
     sustainEnd,
     hdrPeak: p.hdr,
     onInit(ctx) {
@@ -836,11 +840,14 @@ const atk = {
 
     k.spawnEffect({
       dur: 0.22,
-      buildupEnd: 0.01,
-      telegraphEnd: 0.01,
-      holdStart: 0.01,
-      holdEnd: 0.025,
-      climaxEnd: 0.08,
+      priority: 0,
+      instant: true,
+      kind: 'hit',
+      buildupEnd: 0,
+      telegraphEnd: 0,
+      holdStart: 0,
+      holdEnd: 0,
+      climaxEnd: 0.07,
       sustainEnd: 0.12,
       hdrPeak: PAL.aa.hdr,
       onInit(ctx) {
@@ -2242,7 +2249,7 @@ function spawnLoFiFilterCage(k, wx, wz, radiusWorld, delaySec, sid) {
         _impOpts.colorWash = 0.14;
         _impOpts.impactFrame = 0.35;
         _impOpts.impactDur = 0.036; // 2-frame wireframe-inversion flash
-        _impOpts.impactMode = 5;
+        _impOpts.impactMode = 4;
         k.impactPost(_impOpts);
         k.bloomPulse(0.48, 0.16);
         k.lightWorld(d.wx, 1.15, d.wz, PAL.e.hexMid, 11.0, 0.30);
@@ -2594,7 +2601,7 @@ function spawnFinalMockupDrop(k, ox, oz, ang, lenWorld, widthWorld, delaySec, si
         _impOpts.chroma = 0.20;
         _impOpts.impactFrame = 0.55; // high-contrast blueprint accent (auto-disabled under reducedMotion)
         _impOpts.impactDur = 0.054;  // 3-frame blueprint-inversion flash
-        _impOpts.impactMode = 5;
+        _impOpts.impactMode = 4;
         k.impactPost(_impOpts);
         k.bloomPulse(0.55, 0.22);
         k.shake(0.18);

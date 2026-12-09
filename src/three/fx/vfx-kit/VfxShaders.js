@@ -7,6 +7,74 @@
 
 import * as THREE from 'three';
 
+export const RELATION_NEUTRAL = -1;
+export const RELATION_ALLY = 0;
+export const RELATION_ENEMY = 1;
+export const RELATION_SELF = 2;
+
+export function normalizeTeamRelation(val) {
+  if (val === undefined || val === null || val === '') return RELATION_NEUTRAL;
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val) || val < 0) return RELATION_NEUTRAL;
+    if (val < 0.5) return RELATION_ALLY;
+    if (val < 1.5) return RELATION_ENEMY;
+    return RELATION_SELF;
+  }
+  const s = String(val).toLowerCase();
+  if (s === 'ally' || s === 'friendly' || s === 'team') return RELATION_ALLY;
+  if (s === 'enemy' || s === 'hostile' || s === 'foe') return RELATION_ENEMY;
+  if (s === 'self' || s === 'local' || s === 'player') return RELATION_SELF;
+  return RELATION_NEUTRAL;
+}
+
+export function isColorblindActive() {
+  return typeof document !== 'undefined'
+    && !!(document.body && document.body.classList.contains('bs-colorblind'));
+}
+
+export function makeTeamUniforms(opts) {
+  const rel = opts ? normalizeTeamRelation(opts.teamRelation !== undefined ? opts.teamRelation : opts.relation) : RELATION_NEUTRAL;
+  return {
+    uTeamRelation: { value: rel },
+    uColorblind: { value: isColorblindActive() ? 1.0 : 0.0 },
+  };
+}
+
+export const TEAM_RELATION_GLSL = /* glsl */ `
+  uniform float uTeamRelation;
+  uniform float uColorblind;
+
+  vec3 getTeamBezelColor(float rel, float cb) {
+    if (rel > 0.5 && rel < 1.5) {
+      // Enemy danger bezel: crimson #ff2e4c (standard) or vivid amber #ffaa00 (colorblind)
+      return mix(vec3(1.0, 0.180, 0.298), vec3(1.0, 0.667, 0.0), step(0.5, cb));
+    }
+    if (rel >= 1.5) {
+      // Self bezel: bright cyan-mint #3ef0d8 (standard) or sky #56ccff (colorblind)
+      return mix(vec3(0.243, 0.941, 0.847), vec3(0.337, 0.800, 1.0), step(0.5, cb));
+    }
+    // Ally bezel: muted cyan/teal #28c4d4 (standard) or soft blue #48b4ff (colorblind)
+    return mix(vec3(0.157, 0.769, 0.831), vec3(0.282, 0.706, 1.0), step(0.5, cb));
+  }
+`;
+
+export const SOFT_CLAMP_HDR_GLSL = /* glsl */ `
+  // Smooth Reinhard-knee HDR clamp keeping fragment luminance <= maxLum (default 2.15)
+  // so 5+ overlapping additive VFX never whiteout into an opaque screen glare.
+  vec3 softClampHdr(vec3 c, float maxLum) {
+    vec3 safe = max(c, vec3(0.0));
+    float peak = max(safe.r, max(safe.g, safe.b));
+    float lum = dot(safe, vec3(0.2126, 0.7152, 0.0722));
+    float metric = max(lum, peak * 0.85);
+    float knee = maxLum * 0.70;
+    if (metric <= knee) return safe;
+    float over = metric - knee;
+    float span = max(0.0001, maxLum - knee);
+    float compressed = knee + span * (over / (over + span));
+    return safe * (compressed / max(0.0001, metric));
+  }
+`;
+
 export const DEPTH_FADE_GLSL = /* glsl */ `
   uniform sampler2D tDepth;
   uniform vec2 uResolution;
@@ -72,6 +140,8 @@ export function createGroundVortexMaterial(
     serration = 0.22,
     hdrBoost = 1.25,
     additive = false,
+    teamRelation = undefined,
+    relation = undefined,
   } = {},
 ) {
   return new THREE.ShaderMaterial({
@@ -81,6 +151,7 @@ export function createGroundVortexMaterial(
     side: THREE.DoubleSide,
     blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
     uniforms: {
+      ...makeTeamUniforms({ teamRelation, relation }),
       uNoise: { value: noiseTex },
       uFlow: { value: flowTex || noiseTex },
       uUseFlow: { value: flowTex ? 1.0 : 0.0 },
@@ -109,6 +180,8 @@ export function createGroundVortexMaterial(
     `,
     fragmentShader: /* glsl */ `
       precision highp float;
+      ${TEAM_RELATION_GLSL}
+      ${SOFT_CLAMP_HDR_GLSL}
       uniform sampler2D uNoise;
       uniform sampler2D uFlow;
       uniform float uUseFlow;
@@ -169,7 +242,19 @@ export function createGroundVortexMaterial(
         col = mix(col, uColorHot * uHdrBoost, smoothstep(0.78, 0.96, energy));
         col += uColorHot * erodeEdge * uHdrBoost * 0.85;
 
-        float alpha = clamp(mask * uOpacity, 0.0, 1.0);
+        float teamAlphaMul = 1.0;
+        if (uTeamRelation >= -0.5) {
+          float isAlly = step(uTeamRelation, 0.5);
+          float isEnemy = step(0.5, uTeamRelation) * step(uTeamRelation, 1.5);
+          vec3 bezelCol = getTeamBezelColor(uTeamRelation, uColorblind);
+          float outerBezel = (1.0 - smoothstep(0.025, 0.065, abs(rad - (uFades.y - 0.04)))) * (1.0 - smoothstep(0.75, 0.98, uDissolve));
+          col = mix(col, bezelCol * (isEnemy > 0.5 ? 1.32 : 1.02), outerBezel * (isEnemy > 0.5 ? 0.92 : 0.78));
+          mask = max(mask, outerBezel * (isEnemy > 0.5 ? 0.95 : 0.68));
+          teamAlphaMul = mix(1.0, 0.58, isAlly * (1.0 - outerBezel));
+        }
+
+        col = softClampHdr(col, 2.15);
+        float alpha = clamp(mask * uOpacity * teamAlphaMul, 0.0, 1.0);
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(col, alpha);
       }
@@ -183,12 +268,16 @@ export function createGroundVortexMaterial(
 export function createEnergyRibbonMaterial(
   noiseTex,
   {
+    depthShared = null,
+    softRange = 0.22,
     colorOuter = '#0a5e78',
     colorMid = '#22e4c8',
     colorHot = '#f4ffea',
     scrollSpeed = 2.4,
     hdrBoost = 1.45,
     additive = true,
+    teamRelation = undefined,
+    relation = undefined,
   } = {},
 ) {
   return new THREE.ShaderMaterial({
@@ -198,10 +287,13 @@ export function createEnergyRibbonMaterial(
     side: THREE.DoubleSide,
     blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
     uniforms: {
+      ...makeDepthUniforms(depthShared),
+      ...makeTeamUniforms({ teamRelation, relation }),
       uNoise: { value: noiseTex },
       uTime: { value: 0 },
       uOpacity: { value: 1 },
       uDissolve: { value: 0 },
+      uSoftRange: { value: softRange },
       uScrollSpeed: { value: scrollSpeed },
       uHdrBoost: { value: hdrBoost },
       uColorOuter: { value: new THREE.Color(colorOuter) },
@@ -210,23 +302,31 @@ export function createEnergyRibbonMaterial(
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
+      varying float vWorldY;
       void main() {
         vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldY = wp.y;
+        gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: /* glsl */ `
       precision highp float;
+      ${DEPTH_FADE_GLSL}
+      ${TEAM_RELATION_GLSL}
+      ${SOFT_CLAMP_HDR_GLSL}
       uniform sampler2D uNoise;
       uniform float uTime;
       uniform float uOpacity;
       uniform float uDissolve;
+      uniform float uSoftRange;
       uniform float uScrollSpeed;
       uniform float uHdrBoost;
       uniform vec3 uColorOuter;
       uniform vec3 uColorMid;
       uniform vec3 uColorHot;
       varying vec2 vUv;
+      varying float vWorldY;
 
       void main() {
         if (uOpacity <= 0.001) discard;
@@ -240,10 +340,27 @@ export function createEnergyRibbonMaterial(
         float energy = clamp((coreBand * 0.72 + n.g * 0.35 + n.b * 0.25) * endFade, 0.0, 1.0);
         float mask = smoothstep(uDissolve, uDissolve + 0.18, energy);
 
+        // Smooth depth-soft edge fade when WebGL2 DepthTexture is active; analytic ground/edge feather fallback otherwise
+        float analyticFeather = smoothstep(0.0, 0.16, crossCenter) * smoothstep(-0.52, -0.32, vWorldY);
+        float edgeSoft = uHasDepth > 0.5
+          ? (0.18 + 0.82 * smoothstep(0.0, max(0.01, uSoftRange), getSceneDepthDiff())) * smoothstep(0.0, 0.10, crossCenter)
+          : analyticFeather;
+
         vec3 col = mix(uColorOuter, uColorMid, smoothstep(0.18, 0.56, energy));
         col = mix(col, uColorHot * uHdrBoost, smoothstep(0.56, 0.88, energy));
 
-        float alpha = clamp(mask * uOpacity, 0.0, 1.0);
+        float teamAlphaMul = 1.0;
+        if (uTeamRelation >= -0.5) {
+          float isAlly = step(uTeamRelation, 0.5);
+          float isEnemy = step(0.5, uTeamRelation) * step(uTeamRelation, 1.5);
+          vec3 bezelCol = getTeamBezelColor(uTeamRelation, uColorblind);
+          float outerEdge = (1.0 - smoothstep(0.12, 0.42, crossCenter)) * endFade;
+          col = mix(col, bezelCol * (isEnemy > 0.5 ? 1.28 : 1.0), outerEdge * 0.55);
+          teamAlphaMul = mix(1.0, 0.78, isAlly);
+        }
+
+        col = softClampHdr(col, 2.15);
+        float alpha = clamp(mask * edgeSoft * uOpacity * teamAlphaMul, 0.0, 1.0);
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(col, alpha);
       }
@@ -264,6 +381,8 @@ export function createEnergyDomeMaterial(
     fresnelPower = 2.4,
     contactWidth = 0.65,
     hdrBoost = 1.5,
+    teamRelation = undefined,
+    relation = undefined,
   } = {},
 ) {
   return new THREE.ShaderMaterial({
@@ -274,6 +393,7 @@ export function createEnergyDomeMaterial(
     blending: THREE.NormalBlending,
     uniforms: {
       ...makeDepthUniforms(depthShared),
+      ...makeTeamUniforms({ teamRelation, relation }),
       uNoise: { value: noiseTex },
       uTime: { value: 0 },
       uOpacity: { value: 1 },
@@ -300,6 +420,8 @@ export function createEnergyDomeMaterial(
     fragmentShader: /* glsl */ `
       precision highp float;
       ${DEPTH_FADE_GLSL}
+      ${TEAM_RELATION_GLSL}
+      ${SOFT_CLAMP_HDR_GLSL}
       uniform sampler2D uNoise;
       uniform float uTime;
       uniform float uOpacity;
@@ -338,7 +460,18 @@ export function createEnergyDomeMaterial(
         vec3 col = mix(uColorBase, uColorRim * 1.25, clamp(fresnel + caustics * 0.45, 0.0, 1.0));
         col += uColorHot * (seam * 1.35 + fresnel * caustics * 0.65 + erodeEdge * 0.9) * uHdrBoost;
 
-        float alpha = clamp((0.18 + fresnel * 0.68 + caustics * 0.22 + seam * 0.7) * erodeMask * uOpacity, 0.0, 1.0);
+        float teamAlphaMul = 1.0;
+        if (uTeamRelation >= -0.5) {
+          float isAlly = step(uTeamRelation, 0.5);
+          float isEnemy = step(0.5, uTeamRelation) * step(uTeamRelation, 1.5);
+          vec3 bezelCol = getTeamBezelColor(uTeamRelation, uColorblind);
+          float rimMask = clamp(max(seam, fresnel * 0.75), 0.0, 1.0);
+          col = mix(col, bezelCol * (isEnemy > 0.5 ? 1.35 : 1.02), rimMask * (isEnemy > 0.5 ? 0.75 : 0.55));
+          teamAlphaMul = mix(1.0, 0.62, isAlly * (1.0 - rimMask));
+        }
+
+        col = softClampHdr(col, 2.15);
+        float alpha = clamp((0.18 + fresnel * 0.68 + caustics * 0.22 + seam * 0.7) * erodeMask * uOpacity * teamAlphaMul, 0.0, 1.0);
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(col, alpha);
       }
@@ -374,14 +507,18 @@ export function createSoftSmokeMaterial(
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
+      varying float vWorldY;
       void main() {
         vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldY = wp.y;
+        gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: /* glsl */ `
       precision highp float;
       ${DEPTH_FADE_GLSL}
+      ${SOFT_CLAMP_HDR_GLSL}
       uniform sampler2D uSmoke;
       uniform float uOpacity;
       uniform float uDissolve;
@@ -389,15 +526,21 @@ export function createSoftSmokeMaterial(
       uniform vec3 uColorShadow;
       uniform vec3 uColorLit;
       varying vec2 vUv;
+      varying float vWorldY;
 
       void main() {
         if (uOpacity <= 0.001) discard;
         vec4 s = texture2D(uSmoke, vUv);
         float shape = smoothstep(uDissolve, uDissolve + 0.24, s.a);
-        float softFade = smoothstep(0.0, max(0.01, uSoftRange), getSceneDepthDiff());
+        float edgeFeather = 1.0 - smoothstep(0.68, 0.98, length((vUv - 0.5) * 2.0));
+        // WebGL2 depth-soft intersection fade when depth pre-pass is active; smooth ground-feather fallback when off
+        float groundFallback = smoothstep(-0.36, 0.22, vWorldY) * (0.35 + 0.65 * edgeFeather);
+        float softFade = uHasDepth > 0.5
+          ? smoothstep(0.0, max(0.01, uSoftRange), getSceneDepthDiff()) * (0.55 + 0.45 * edgeFeather)
+          : groundFallback;
         float alpha = clamp(shape * softFade * uOpacity, 0.0, 1.0);
         if (alpha < 0.01) discard;
-        vec3 col = mix(uColorShadow, uColorLit, smoothstep(0.22, 0.78, s.r));
+        vec3 col = softClampHdr(mix(uColorShadow, uColorLit, smoothstep(0.22, 0.78, s.r)), 2.15);
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -414,6 +557,8 @@ export function createSdfSigilMaterial({
   primaryColor = '#24e8d0',
   secondaryColor = '#6898ff',
   spinDir = 1.0,
+  teamRelation = undefined,
+  relation = undefined,
 } = {}) {
   return new THREE.ShaderMaterial({
     transparent: true,
@@ -422,6 +567,7 @@ export function createSdfSigilMaterial({
     side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending,
     uniforms: {
+      ...makeTeamUniforms({ teamRelation, relation }),
       uTime: { value: 0 },
       uIntensity: { value: 1 },
       uStyle: { value: style },
@@ -439,6 +585,8 @@ export function createSdfSigilMaterial({
     `,
     fragmentShader: /* glsl */ `
       precision highp float;
+      ${TEAM_RELATION_GLSL}
+      ${SOFT_CLAMP_HDR_GLSL}
       uniform float uTime;
       uniform float uIntensity;
       uniform float uStyle;
@@ -523,9 +671,20 @@ export function createSdfSigilMaterial({
         float edgeFade = 1.0 - smoothstep(0.92, 1.0, r);
         vec3 col = uPrimaryColor * line * 1.2 + uSecondaryColor * accent * 1.3 +
                    uCoreColor * max(line, accent) * 0.45;
-        float alpha = clamp((line + accent) * edgeFade * uIntensity, 0.0, 1.0);
+        float teamScale = 1.0;
+        float bezel = 0.0;
+        if (uTeamRelation >= -0.5) {
+          float isAlly = step(uTeamRelation, 0.5);
+          float isEnemy = step(0.5, uTeamRelation) * step(uTeamRelation, 1.5);
+          vec3 bezelCol = getTeamBezelColor(uTeamRelation, uColorblind);
+          bezel = glowLine(r - 0.92, 26.0);
+          col = mix(col * mix(1.0, 0.62, isAlly), bezelCol * (isEnemy > 0.5 ? 1.35 : 1.0), clamp(bezel * 0.92, 0.0, 1.0));
+          teamScale = mix(1.0, 0.65, isAlly * (1.0 - bezel));
+        }
+        col = softClampHdr(col * uIntensity, 2.15);
+        float alpha = clamp((line + accent + bezel * 0.9) * edgeFade * uIntensity * teamScale, 0.0, 1.0);
         if (alpha < 0.01) discard;
-        gl_FragColor = vec4(col * uIntensity, alpha);
+        gl_FragColor = vec4(col, alpha);
       }
     `,
   });
@@ -555,6 +714,8 @@ export function createVolumetricBeamMaterial(arg0, arg1) {
     hdrBoost = 1.85,
     contactWidth = 0.55,
     additive = true,
+    teamRelation = undefined,
+    relation = undefined,
   } = opts;
 
   return new THREE.ShaderMaterial({
@@ -565,6 +726,7 @@ export function createVolumetricBeamMaterial(arg0, arg1) {
     blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
     uniforms: {
       ...makeDepthUniforms(depthShared),
+      ...makeTeamUniforms({ teamRelation, relation }),
       uNoise: { value: noiseTex },
       uHasNoise: { value: noiseTex ? 1.0 : 0.0 },
       uTime: { value: 0 },
@@ -593,6 +755,8 @@ export function createVolumetricBeamMaterial(arg0, arg1) {
     fragmentShader: /* glsl */ `
       precision highp float;
       ${DEPTH_FADE_GLSL}
+      ${TEAM_RELATION_GLSL}
+      ${SOFT_CLAMP_HDR_GLSL}
       uniform sampler2D uNoise;
       uniform float uHasNoise;
       uniform float uTime;
@@ -645,7 +809,17 @@ export function createVolumetricBeamMaterial(arg0, arg1) {
         col = mix(col, uColorCore * uHdrBoost, smoothstep(0.54, 0.88, coreSpine * tipMask + nVal * 0.22));
         col += uColorCore * (contactFlare * 0.85 + erodeEdge * 0.95) * uHdrBoost;
 
-        float alpha = clamp(erodeMask * uOpacity, 0.0, 1.0);
+        float teamAlphaMul = 1.0;
+        if (uTeamRelation >= -0.5) {
+          float isAlly = step(uTeamRelation, 0.5);
+          float isEnemy = step(0.5, uTeamRelation) * step(uTeamRelation, 1.5);
+          vec3 bezelCol = getTeamBezelColor(uTeamRelation, uColorblind);
+          col = mix(col, bezelCol * (isEnemy > 0.5 ? 1.35 : 1.02), rimSheath * (isEnemy > 0.5 ? 0.65 : 0.45));
+          teamAlphaMul = mix(1.0, 0.78, isAlly);
+        }
+
+        col = softClampHdr(col, 2.15);
+        float alpha = clamp(erodeMask * uOpacity * teamAlphaMul, 0.0, 1.0);
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(col, alpha);
       }
@@ -679,6 +853,8 @@ export function createStylizedSolidMaterial(arg0, arg1) {
     contactWidth = 0.55,
     hdrBoost = 1.6,
     additive = false,
+    teamRelation = undefined,
+    relation = undefined,
   } = opts;
 
   return new THREE.ShaderMaterial({
@@ -689,6 +865,7 @@ export function createStylizedSolidMaterial(arg0, arg1) {
     blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
     uniforms: {
       ...makeDepthUniforms(depthShared),
+      ...makeTeamUniforms({ teamRelation, relation }),
       uNoise: { value: noiseTex },
       uHasNoise: { value: noiseTex ? 1.0 : 0.0 },
       uTime: { value: 0 },
@@ -716,6 +893,8 @@ export function createStylizedSolidMaterial(arg0, arg1) {
     fragmentShader: /* glsl */ `
       precision highp float;
       ${DEPTH_FADE_GLSL}
+      ${TEAM_RELATION_GLSL}
+      ${SOFT_CLAMP_HDR_GLSL}
       uniform sampler2D uNoise;
       uniform float uHasNoise;
       uniform float uTime;
@@ -767,7 +946,18 @@ export function createStylizedSolidMaterial(arg0, arg1) {
         col = mix(col, uColorMid * 1.25, caustic * 0.35);
         col += uColorCore * (fresnel * 0.95 + contactRim * 1.15 + erodeEdge * 1.45) * uHdrBoost;
 
-        float alpha = clamp(dissolveMask * uOpacity, 0.0, 1.0);
+        float teamAlphaMul = 1.0;
+        if (uTeamRelation >= -0.5) {
+          float isAlly = step(uTeamRelation, 0.5);
+          float isEnemy = step(0.5, uTeamRelation) * step(uTeamRelation, 1.5);
+          vec3 bezelCol = getTeamBezelColor(uTeamRelation, uColorblind);
+          float edgeMask = clamp(max(fresnel, contactRim), 0.0, 1.0);
+          col = mix(col, bezelCol * (isEnemy > 0.5 ? 1.32 : 1.0), edgeMask * 0.55);
+          teamAlphaMul = mix(1.0, 0.82, isAlly);
+        }
+
+        col = softClampHdr(col, 2.15);
+        float alpha = clamp(dissolveMask * uOpacity * teamAlphaMul, 0.0, 1.0);
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(col, alpha);
       }
@@ -829,6 +1019,7 @@ export function createScorchDecalMaterial(
     `,
     fragmentShader: /* glsl */ `
       precision highp float;
+      ${SOFT_CLAMP_HDR_GLSL}
       uniform sampler2D uNoise;
       uniform float uHasNoise;
       uniform float uTime;
@@ -903,7 +1094,7 @@ export function createScorchDecalMaterial(
         vec3 charredCol = vec3(0.035, 0.045, 0.06);
         vec3 rimTint = mix(charredCol, vGlow.rgb * 0.22, outerRim * 0.5);
         vec3 emberCol = vGlow.rgb * seamMask * emberPower * (uLow > 0.5 ? 0.95 : 1.32);
-        vec3 finalCol = rimTint + emberCol;
+        vec3 finalCol = softClampHdr(rimTint + emberCol, 2.15);
 
         float alpha = clamp((scorchCore * 0.84 + seamMask * 0.52 * (0.4 + 0.6 * coolPhase)) * erodeMask * baseOp, 0.0, 0.94);
         if (alpha < 0.008) discard;
