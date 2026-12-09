@@ -249,6 +249,45 @@
 @media (max-height: 460px), (pointer: coarse) { .aug-t { font-size: 18px; } .aug-s { margin: 2px 0 6px; } .aug-card { width: 200px; } .aug-pick { min-height: 0; padding: 6px; gap: 3px; } .aug-pick .ico { font-size: 26px; } .aug-pick .ico .bsi-aug, .aug-pick .ico svg { width: 38px !important; height: 38px !important; } .aug-pick .nm { font-size: 14px; } .aug-pick .ds { font-size: 11px; } .aug-cards { gap: 8px; } }
 
 .bsx-end { position: absolute; inset: 0; z-index: 110; display: grid; place-items: center; background: rgba(4,7,14,.82); overflow: auto; animation: bsh-fadein .4s both; } .bsx-end.min { display: none; }
+#bsh-root .bsx-end-restore {
+  position: fixed;
+  left: 50%;
+  top: calc(84px + var(--sa-t, 0px));
+  transform: translateX(-50%);
+  z-index: 112;
+  min-height: 40px;
+  padding: 8px 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font: 800 12px/1 Consolas, "Courier New", monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #1b1300;
+  background: linear-gradient(180deg, #ffe799, #d4a138);
+  border: 1.5px solid #fff7d6;
+  border-radius: 999px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.78), 0 0 18px rgba(240, 213, 138, 0.45);
+  cursor: pointer;
+  pointer-events: auto;
+  white-space: nowrap;
+  transition: filter 0.14s ease, transform 0.12s ease;
+}
+#bsh-root .bsx-end-restore:hover {
+  filter: brightness(1.1);
+  transform: translateX(-50%) translateY(-1px);
+}
+#bsh-root .bsx-end-restore:active {
+  transform: translateX(-50%) translateY(0);
+}
+@media (max-height: 460px), (max-width: 520px) {
+  #bsh-root .bsx-end-restore {
+    top: calc(58px + var(--sa-t, 0px));
+    padding: 7px 14px;
+    font-size: 11px;
+  }
+}
 .end-box { width: min(900px, 98vw); padding: 14px 18px; text-align: center; background: rgba(8,12,24,.97); border: 3px solid #7ed957; border-radius: 10px; } .end-box.lose { border-color: #ff6b6b; }
 .end-t { font: 700 40px "Segoe UI", sans-serif; color: #7ed957; text-shadow: 0 3px 0 #000; animation: bsx-pop .35s cubic-bezier(.3,1.5,.5,1) both; } @keyframes bsx-pop { from { opacity: 0; transform: scale(.6); } to { opacity: 1; transform: none; } } .end-box.lose .end-t { color: #ff6b6b; }
 .end-s { margin-top: 4px; font-size: 13px; color: #cfd8e8; } .end-mvp { margin: 8px auto; display: inline-block; padding: 4px 14px; font-size: 14px; color: #ffd23f; border: 1.5px solid #ffd23f; border-radius: 14px; background: #2a2208; }
@@ -326,8 +365,8 @@ body.bs-low-fx #bsh-root *::after,
   position: fixed;
   left: 0;
   top: 0;
-  width: 192px;
-  height: 192px;
+  width: 216px;
+  height: 216px;
   transform: translate(-50%, -50%);
   pointer-events: none;
   z-index: 95;
@@ -759,6 +798,47 @@ body.bs-low-fx #bsh-root *::after,
   align-items: center;
   gap: 4px;
 }
+#bsh-root .bsh-spec-top .ep-seg.ci-up {
+  color: #ffb74d;
+  font-weight: 800;
+}
+#bsh-root .bsh-spec-top .ep-seg.ci-soon {
+  color: #ffd180;
+}
+#bsh-root .bsh-spec-top .sp-sprints {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  pointer-events: auto;
+}
+#bsh-root .bsh-spec-top .sp-pip {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  transform: rotate(45deg);
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(142, 163, 176, 0.36);
+  border-radius: 1px;
+  transition: background-color 0.2s ease, box-shadow 0.2s ease;
+}
+#bsh-root .bsh-spec-top .sp-pip.on {
+  background: #ffd700;
+  border-color: #fff6cc;
+  box-shadow: 0 0 6px rgba(255, 215, 0, 0.78);
+}
+#bsh-root .bsh-spec-top .sp-soul-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 5px;
+  border-radius: 2px;
+  font: 800 9px/1.2 Consolas, monospace;
+  letter-spacing: 0.08em;
+  color: #1c1200;
+  background: linear-gradient(180deg, #fff1a8, #f5b841);
+  border: 1px solid #fff8d6;
+  box-shadow: 0 0 8px rgba(255, 215, 0, 0.65);
+}
 
 #bsh-root .bsh-spec-side {
   position: absolute;
@@ -922,7 +1002,13 @@ body.bs-low-fx #bsh-root *::after,
 }
 #bsh-root .bsh-spec-card.blue .sc-hp > i.fill { background: linear-gradient(90deg, #2594d6, #52d2ff); }
 #bsh-root .bsh-spec-card.red .sc-hp > i.fill { background: linear-gradient(90deg, #c73232, #ff6464); }
-#bsh-root .bsh-spec-card .sc-hp > i.sh { background: rgba(232, 244, 255, 0.9); }
+#bsh-root .bsh-spec-card .sc-hp > i.sh { background: linear-gradient(180deg, rgba(244, 250, 255, 0.94), rgba(154, 214, 236, 0.88)); }
+#bsh-root .bsh-spec-card .sc-hp > i.sh.ovf {
+  background:
+    repeating-linear-gradient(125deg, rgba(255, 255, 255, 0.34) 0 4px, transparent 4px 8px),
+    linear-gradient(180deg, rgba(236, 248, 255, 0.95), rgba(122, 206, 234, 0.88));
+  box-shadow: -1px 0 4px rgba(10, 200, 185, 0.65);
+}
 #bsh-root .bsh-spec-card .sc-mp > i.fill { background: #3b82f6; }
 #bsh-root .bsh-spec-card .sc-sub {
   font-size: 9.5px;
@@ -1138,6 +1224,9 @@ body.bs-low-fx #bsh-root *::after,
   #bsh-root .bsh-spec-top { min-width: 94vw; padding: 5px 8px; gap: 6px; }
   #bsh-root .bsh-spec-top .sp-team b,
   #bsh-root .bsh-spec-top .sp-stat { display: none; }
+  #bsh-root .bsh-spec-top .sp-sprints { gap: 3px; }
+  #bsh-root .bsh-spec-top .sp-pip { width: 5px; height: 5px; }
+  #bsh-root .bsh-spec-top .sp-soul-badge { font-size: 8px; padding: 0 3px; }
   #bsh-root .bsh-spec-side { width: 148px; top: calc(74px + var(--sa-t, 0px)); gap: 4px; }
   #bsh-root .bsh-spec-card { grid-template-columns: 14px 28px minmax(0, 1fr); gap: 5px; padding: 4px 5px; }
   #bsh-root .bsh-spec-card .sc-ico { width: 28px; height: 28px; }
