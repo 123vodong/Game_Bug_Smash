@@ -682,9 +682,9 @@ try {
     assert.ok(golden, 'Golden Bug spawned for contest test');
     golden.hp = Math.round(golden.maxHp * 0.65);
     redChamp.x = golden.x + 180; redChamp.y = golden.y;
-    // Place 2 blue allies within contest rally reach so team has vision and numbers
-    blueJg.x = golden.x - 240; blueJg.y = golden.y; blueJg.hp = blueJg.maxHp;
-    nearDef.x = golden.x - 500; nearDef.y = golden.y; nearDef.hp = nearDef.maxHp;
+    // Place 2 blue allies at the open NE pit mouth / river so team has clear wall-LoS vision and numbers
+    blueJg.x = golden.x + 120; blueJg.y = golden.y - 200; blueJg.hp = blueJg.maxHp;
+    nearDef.x = golden.x + 260; nearDef.y = golden.y - 380; nearDef.hp = nearDef.maxHp;
     rMac.bots.plans.blue.epic = null;
     rMac.bots.plans.blue.epicCooldownUntil = fakeNow + 20000;
     rMac._updateBushes();
