@@ -71,21 +71,18 @@ const HEAD = { hook: ['sparkGold', null, 1], sniperCharge: ['vfCharged', 'col', 
 const SPELL = { flash: [['burstBlue', 220, 550, 0xffe066, '0'], ['burstBlue', 260, 600, 0xffffff, '1']], heal: [['ringGreen', 330, 800, null, '0'], ['impactLeaf', 240, 700, null, '0']],
   ghost: [['impactAir', 260, 600, 0x39c2ff, '0'], ['ringBlue', 280, 700, null, '0']], barrier: [['vfElectricShield', 280, 900, 0xbfe6ff, '0']],
   ignite: [['burstFire', 260, 700, null, '1'], ['crosshair', 240, 600, 0xff7a1a, '1']], smite: [['bloodSlash', 260, 500, 0xff3b8a, '1'], ['burstBlood', 230, 600, null, '1']] };
-const HOT = ['ringBlue', 'ringGold', 'ringGreen', 'ringOrange', 'ringPurple', 'ringWhite', 'burstBlue', 'burstOrange', 'burstGreen', 'burstWhite', 'burstFire', 'impactAir', 'impactGold', 'impactLeaf', 'sparkGold', 'vfSmallHit', 'vfPuffStars', 'fireball'];
-const ATK_SHEETS = ['bloodSlash', 'vfCharged', 'vfPixelFire', 'crosshair', 'impactGold', 'impactLeaf', 'impactWater', 'burstOrange', 'burstFire', 'burstBlue', 'burstBlood', 'vfSmallHit', 'fireball', 'waterDots', 'sparkGold', 'ringBlue', 'ringPurple', 'ringOrange'];
+// Only preload the lean set of flipbook sheets actually used by non-champion unit/tower/boss impacts.
+// Upgraded 3D champion skills run purely on procedural vfx-kit geometry/shaders; legacy sheets stay lazy.
+const UNIT_HIT_SHEETS = [
+  'vfCharged', 'fireball', 'burstBlue', 'burstFire', 'burstOrange',
+  'waterDots', 'ringPurple', 'sparkGold', 'burstBlood', 'ringOrange',
+];
 
-export function createSprites({ THREE, scene, S = 0.01, lite = true, ent, pos, source }) {
+export function createSprites({ THREE, scene, S = 0.01, lite = true, ent, pos, source, isUpgraded = null }) {
   const cap = lite ? 24 : 40;
   const fb = createFlipbooks(THREE, scene, { cap, S });
-  fb.preload(HOT);
-  // warm the rest of the sheets shortly after start so the first cast of a skill is not invisible while its sheet loads
-  const rest = new Set(); const addK = (a) => a.forEach((l) => rest.add(l[0]));
-  for (const k of Object.values(FBX)) for (const v of Object.values(k)) addK(v);
-  for (const v of Object.values(EXTRA)) addK(v); for (const v of Object.values(MUZZLE)) addK(v); for (const v of Object.values(HEAD)) rest.add(v[0]); for (const v of Object.values(AREA)) rest.add(v[0]);
-  for (const v of Object.values(SPELL)) addK(v); for (const v of Object.values(SIG)) v.forEach((s) => rest.add(s)); rest.add('vfBigHit');
-  for (const s of ATK_SHEETS) rest.add(s);
-  const warm = setTimeout(() => fb.preload([...rest]), 800);
-  // the LOCAL champion's sheets load as soon as it is known (first cast must show); everything else stays lazy/warm
+  fb.preload(UNIT_HIT_SHEETS);
+  // Load legacy sheets for the local champion ONLY if any of its skills are not yet on the upgraded 3D VFX kit.
   let localDone = false, now = 0;
   const recentBuff = new Map();
   function addSpecSheets(ks, sk) {
@@ -113,7 +110,19 @@ export function createSprites({ THREE, scene, S = 0.01, lite = true, ent, pos, s
     }
     fb.preload([...ks]);
   }
-  function update(dt) { now += dt; if (!localDone) { const me = ent(source && source.localId); if (me && me.champ) { localDone = true; preloadChamp(me.champ); } } fb.update(dt); }
+  function update(dt) {
+    now += dt;
+    if (!localDone) {
+      const me = ent(source && source.localId);
+      if (me && me.champ) {
+        localDone = true;
+        const needsLegacy = typeof isUpgraded !== 'function'
+          || ['q', 'w', 'e', 'r'].some((sl) => !isUpgraded(me.champ, sl));
+        if (needsLegacy) preloadChamp(me.champ);
+      }
+    }
+    fb.update(dt);
+  }
   const skillOf = (m) => {
     const c = m && m.sid ? ent(m.sid) : null;
     const def = c && c.champ ? CHAMPIONS[c.champ] : null;
@@ -241,5 +250,8 @@ export function createSprites({ THREE, scene, S = 0.01, lite = true, ent, pos, s
     if (fb.count >= cap - reserve) return null;
     return fb.flip(sheetName, { x: wx, y: wz, z: ground ? 0.06 : z, size, color, dur, flat: !!ground, rot, alpha, add });
   }
-  return { cast, head, hit, play, update, get count() { return fb.count; }, dispose() { clearTimeout(warm); fb.dispose(); } };
+  function warmup(gl, cam, sc) {
+    if (fb && typeof fb.warmup === 'function') fb.warmup(gl, cam, sc);
+  }
+  return { cast, head, hit, play, update, warmup, get count() { return fb.count; }, dispose() { fb.dispose(); } };
 }

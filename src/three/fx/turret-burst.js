@@ -123,7 +123,7 @@ function buildHeatsinkFinGeo() {
 }
 
 // A short mechanical breakup, centred on the turret rather than the caster.
-export function createTurretBurst(scene) {
+export function createTurretBurst(scene, { groundY = null } = {}) {
   const root = new T.Group();
   root.name = 'turret-bursts';
   scene.add(root);
@@ -179,7 +179,10 @@ export function createTurretBurst(scene) {
     item.age = 0;
     item.range = message.r * 0.01;
     item.heat = T.MathUtils.clamp((message.turretHeat || 0) / 100, 0, 1);
-    item.body.position.set(message.x * 0.01, 0, message.y * 0.01);
+    const wx = message.x * 0.01;
+    const wz = message.y * 0.01;
+    const gy = typeof groundY === 'function' ? groundY(wx, wz) : 0;
+    item.body.position.set(wx, Number.isFinite(gy) ? gy : 0, wz);
     item.body.rotation.y = (message.x + message.y) * 0.016;
     item.wave.material.color.copy(_coolWave).lerp(_hotWave, item.heat);
     item.waveInner.material.color.copy(_coolInner).lerp(_hotInner, item.heat);
@@ -261,10 +264,28 @@ export function createTurretBurst(scene) {
     }
   }
 
+  function warmup(gl, cam, sc) {
+    if (!gl || typeof gl.compile !== 'function' || !cam) return;
+    if (active.length === 0 && free.length === 0) free.push(make());
+    const item = free.length > 0 ? free[0] : null;
+    if (!item) return;
+    item.body.position.set(0, -1000, 0);
+    item.wave.visible = true;
+    item.waveInner.visible = true;
+    item.core.visible = true;
+    for (let i = 0; i < item.arcs.length; i++) item.arcs[i].visible = true;
+    for (let i = 0; i < item.debris.length; i++) item.debris[i].visible = true;
+    root.add(item.body);
+    try { gl.compile(root, cam, sc || scene); } catch (_) { /* ignore */ }
+    root.remove(item.body);
+    item.body.position.set(0, 0, 0);
+  }
+
   return {
     add,
     update,
     setQuality,
+    warmup,
     get count() { return active.length; },
     dispose() {
       scene.remove(root);

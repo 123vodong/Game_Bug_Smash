@@ -136,9 +136,14 @@ function createLocalCache(THREE) {
   };
 }
 
-export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = false, cache = null }) {
+export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = false, cache = null, groundY = null, relationOf = null }) {
   let lite = Boolean(isLite);
   let disposed = false;
+  const gyAt = (wx, wz) => {
+    if (typeof groundY !== 'function') return 0;
+    const h = groundY(wx, wz);
+    return Number.isFinite(h) ? h : 0;
+  };
 
   const ownCache = !cache;
   const resCache = cache || createLocalCache(THREE);
@@ -772,10 +777,11 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
 
     const wx = m.x * S;
     const wz = m.y * S;
+    const gy = gyAt(wx, wz);
     const radius = Math.max(0.35, (rec.r || m.r || 70) * S);
 
     rec.col = cfg.color;
-    group.position.set(wx, 0, wz);
+    group.position.set(wx, gy, wz);
     group.visible = true;
 
     // Reset transforms & materials
@@ -800,6 +806,7 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
     st.rec = rec;
     st.wx = wx;
     st.wz = wz;
+    st.gy = gy;
     st.radius = radius;
     st.phase = (rec.born || 0) * 3.17 + (m.x * 0.013 + m.y * 0.017);
     st.teleColor = cfg.teleColor;
@@ -809,7 +816,8 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
 
     if (tg) {
       rec.tid = 'o:' + m.oid;
-      tg.tele({ x: m.x, y: m.y, mode: 1, a: radius, ext: radius * 1.1, color: cfg.teleColor, life: rec.life, tid: rec.tid });
+      const rel = typeof relationOf === 'function' ? relationOf(rec.sid, rec.team) : undefined;
+      tg.tele({ x: m.x, y: m.y, mode: 1, a: radius, ext: radius * 1.1, color: cfg.teleColor, life: rec.life, tid: rec.tid, relation: rel, teamRelation: rel });
     }
 
     if (subtype === 'nit') {
@@ -932,7 +940,8 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
       }
     } else if (!rec.tid && tg && rec.left > 0.1) {
       rec.tid = 'o:' + rec.oid;
-      tg.tele({ x: rec.x, y: rec.y, mode: 1, a: st.radius, ext: st.radius * 1.1, color: st.teleColor, life: rec.left, tid: rec.tid });
+      const rel = typeof relationOf === 'function' ? relationOf(rec.sid, rec.team) : undefined;
+      tg.tele({ x: rec.x, y: rec.y, mode: 1, a: st.radius, ext: st.radius * 1.1, color: st.teleColor, life: rec.left, tid: rec.tid, relation: rel, teamRelation: rel });
     }
   }
 
@@ -995,5 +1004,24 @@ export function createTrapPinBuilders({ THREE, root, sh, SH, tg, S, isLite = fal
     if (ownCache) resCache.dispose();
   }
 
-  return { supports, build, update, setStealthHidden, release, setLite, dispose };
+  function prepareWarmup() {
+    if (disposed) return () => {};
+    const staged = [];
+    for (const k in pools) {
+      const p = pools[k];
+      const g = p.get();
+      g.position.set(0, -1000, 0);
+      g.visible = true;
+      staged.push([p, g]);
+    }
+    return () => {
+      for (let i = 0; i < staged.length; i++) {
+        const [p, g] = staged[i];
+        g.position.set(0, 0, 0);
+        p.put(g);
+      }
+    };
+  }
+
+  return { supports, build, update, setStealthHidden, release, prepareWarmup, setLite, dispose };
 }
