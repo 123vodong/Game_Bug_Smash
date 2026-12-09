@@ -12,6 +12,7 @@ import { SKILL_IDS } from '../../data/skills.js';
 import { BUGS } from '../../data/bugs.js';
 import { AudioManager } from '../../core/AudioManager.js';
 import { SaveManager } from '../../core/SaveManager.js';
+import { installWebShortcutGuard } from '../../core/WebShortcutGuard.js';
 
 const BUG_PX = 0.72, HUNTER_W = 0.95, HUNTER_H = 1.05;
 const CURSOR = `url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'><circle cx='14' cy='14' r='9' fill='none' stroke='%23ff4a4a' stroke-width='2.2'/><path d='M14 2v6M14 20v6M2 14h6M20 14h6' stroke='%23ff4a4a' stroke-width='2.2' stroke-linecap='round'/><circle cx='14' cy='14' r='2' fill='%23ff4a4a'/></svg>") 14 14, crosshair`;
@@ -379,6 +380,7 @@ export async function createHuntView({ canvas, sim, hooks = {}, quality }) {
     }
   };
   addEventListener('keydown', key);
+  const webGuard = installWebShortcutGuard({ isMatchActive: () => !stopped && !ended });
 
   function toggleGuide() {
     if (ended || stopped || perkOpen) return;
@@ -751,6 +753,7 @@ export async function createHuntView({ canvas, sim, hooks = {}, quality }) {
   function start() { last = performance.now(); raf = requestAnimationFrame(frame); tryA(() => { AudioManager.setMuted(SaveManager.isMuted()); }); return api; }
   function stop() {
     if (stopped) return; stopped = true; cancelAnimationFrame(raf); clearTimeout(endTimer); off.forEach((f) => f());
+    try { webGuard.dispose(); } catch (_) { /* ignore */ }
     removeEventListener('keydown', key); removeEventListener('resize', onResize);
     canvas.removeEventListener('pointerdown', down); canvas.removeEventListener('pointermove', move); canvas.removeEventListener('pointerup', up); canvas.removeEventListener('pointercancel', up); canvas.removeEventListener('lostpointercapture', up);
     canvas.removeEventListener('webglcontextlost', onContextLost, false);

@@ -17,6 +17,7 @@ import { createExtras } from './extras.js';
 import { createTooltip, skillCardHtml, spellCardHtml, champCardHtml, esc } from './tooltip.js';
 import { AudioManager } from '../../core/AudioManager.js';
 import { SaveManager } from '../../core/SaveManager.js';
+import { toggleGameFullscreen, isFullscreenActive } from '../../core/WebShortcutGuard.js';
 import { clearMatch } from '../../core/Identity.js';
 import { t, onLangChange } from '../../core/I18n.js';
 import { createShop, statIconHtml, hudIconHtml, itemIconHtml, teamIconHtml, shopItemCardHtml, iconHtml } from './shop.js';
@@ -452,7 +453,7 @@ export function createHud({ source, project, mode, opts = {} }) {
       o.sub = el(s, 'div', 'bsh-sub bsh-mono');
       o.up = el(s, 'button', 'bsh-up', hudIconHtml('upArrow', 13, '#0a1016'));
       o.up.hidden = true;
-      o.up.title = `Level up ${k.toUpperCase()}`;
+      o.up.title = `Level up ${k.toUpperCase()} (Shift+${k.toUpperCase()} / Ctrl+${k.toUpperCase()} in Fullscreen)`;
       o.up.onclick = () => { if (opts.input) opts.input.upgrade(k); else { try { source.send('upgrade', { slot: k }); } catch (_) { /* closed */ } } };
     }
     slots[k] = o;
@@ -530,6 +531,20 @@ export function createHud({ source, project, mode, opts = {} }) {
   }
   const bScaleUp = el(scaleBox, 'button', 'bsh-scb', '+'); bScaleUp.title = 'Increase HUD size';
   const bScaleDn = el(scaleBox, 'button', 'bsh-scb', '-'); bScaleDn.title = 'Decrease HUD size';
+  const FS_SVG = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5H13.5V6M13.5 10V13.5H10M6 13.5H2.5V10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const FS_EXIT_SVG = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true"><path d="M6 2.5V6H2.5M10 2.5V6H13.5M13.5 10H10V13.5M2.5 10H6V13.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const bFs = el(scaleBox, 'button', 'bsh-scb bsh-fs-btn', FS_SVG);
+  bFs.type = 'button';
+  bFs.setAttribute('aria-label', 'Toggle Fullscreen');
+  const syncFsBtn = () => {
+    const fs = isFullscreenActive();
+    bFs.innerHTML = fs ? FS_EXIT_SVG : FS_SVG;
+    bFs.classList.toggle('on', fs);
+    bFs.title = fs
+      ? 'Exit Fullscreen (Ctrl+W is locked for W level-up while Fullscreen)'
+      : 'Fullscreen (F11) - captures Ctrl+W so it levels up W instead of closing tab';
+  };
+  syncFsBtn();
   const bHelp = el(scaleBox, 'button', 'bsh-scb bsh-help-btn', '?');
   bHelp.type = 'button';
   bHelp.dataset.act = 'controls-help';
@@ -558,6 +573,7 @@ export function createHud({ source, project, mode, opts = {} }) {
         rows: [
           ['R-Click', 'Move / Attack Target'],
           ['Q W E R', 'Cast Champion Skills'],
+          ['Shift / Ctrl + QWER', 'Level Up Skill (Ctrl+W in Fullscreen)'],
           ['D / F', 'Summoner Spells'],
           ['A / Space', 'Attack-Move / Nearest'],
           ['S', 'Stop Current Action'],
@@ -595,6 +611,7 @@ export function createHud({ source, project, mode, opts = {} }) {
           ['Y', 'Toggle Camera Lock'],
           ['Space', 'Center Camera'],
           ['M', 'Mute All Audio'],
+          ['F11', 'Fullscreen (Locks Ctrl+W)'],
           ['? / F1', 'Controls Cheatsheet'],
           ['Esc', 'Pause & Settings'],
         ],
@@ -674,6 +691,14 @@ export function createHud({ source, project, mode, opts = {} }) {
   };
   bScaleUp.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); setUserScale(0.1); });
   bScaleDn.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); setUserScale(-0.1); });
+  bFs.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    AudioManager.uiClick?.();
+    toggleGameFullscreen().then(syncFsBtn);
+  });
+  document.addEventListener('fullscreenchange', syncFsBtn);
+  document.addEventListener('webkitfullscreenchange', syncFsBtn);
   bEmote.addEventListener('pointerdown', (e) => {
     e.preventDefault(); e.stopPropagation();
     const nowMs = Date.now();
@@ -1235,8 +1260,10 @@ export function createHud({ source, project, mode, opts = {} }) {
     }
     setText(hpTxt, `${Math.round(hp)} / ${Math.round(maxHp)}${sh > 0 ? ` (+${Math.round(sh)})` : ''}`);
 
-    const liveW = hpBar.clientWidth;
-    if (liveW > 0) hpBarW = liveW;
+    if (!hpBarW) {
+      const liveW = hpBar.clientWidth;
+      if (liveW > 0) hpBarW = liveW;
+    }
     const bw = hpBarW || 420;
     if (hpTicks._tw !== bw || hpTicks._tm !== maxHp) {
       hpTicks._tw = bw;
@@ -1292,7 +1319,7 @@ export function createHud({ source, project, mode, opts = {} }) {
     const gVal = me.gold | 0;
     if (prevGoldVal !== gVal) {
       prevGoldVal = gVal;
-      setHtml(goldEl, `${statIconHtml('gold', 16, '#f0d58a')}<span class="bsh-mono">${gVal}</span>`);
+      setHtml(goldEl, `${hudIconHtml('shop', 13, '#f0d58a')}<span class="bsh-mono">${gVal}</span><kbd class="bsh-shop-kbd">P</kbd>`);
     }
     const canShopOn = !!ctx.canShop;
     if (goldEl._shop !== canShopOn) { goldEl._shop = canShopOn; goldEl.classList.toggle('shop', canShopOn); }
@@ -1539,6 +1566,8 @@ export function createHud({ source, project, mode, opts = {} }) {
       if (disposed) return;
       disposed = true;
       removeEventListener('keydown', onHelpKey, true);
+      document.removeEventListener('fullscreenchange', syncFsBtn);
+      document.removeEventListener('webkitfullscreenchange', syncFsBtn);
       helpEl.remove();
       if (hpBarObs) { try { hpBarObs.disconnect(); } catch (_) { /* ignore */ } hpBarObs = null; }
       document.body.classList.remove('bsx-shop-open');

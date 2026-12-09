@@ -4,6 +4,7 @@
 import { WORLD_W, WORLD_H } from './source.js';
 import { AudioManager } from '../../core/AudioManager.js';
 import { SaveManager } from '../../core/SaveManager.js';
+import { installWebShortcutGuard } from '../../core/WebShortcutGuard.js';
 
 const MOVE_SPEED = 240;            // px/s, mirrors server client speed (MultiPlayScene MOVE_SPEED)
 const SMASH_REACH = 96;            // mirrors server SMASH_RADIUS
@@ -151,6 +152,7 @@ export function createArenaInput({ canvas, source, view, hudRoot, onMenu = null,
   canvas.addEventListener('pointerup', onUp); canvas.addEventListener('pointercancel', onUp);
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   window.addEventListener('keydown', onKeyDown); window.addEventListener('keyup', onKeyUp);
+  const webGuard = installWebShortcutGuard({ isMatchActive: () => !dead });
   canvas.style.touchAction = 'none';
 
   // touch joystick visuals (created lazily, DOM)
@@ -211,6 +213,7 @@ export function createArenaInput({ canvas, source, view, hudRoot, onMenu = null,
     get pos() { return pos; },
     dispose() {
       dead = true; offs.forEach((f) => f());
+      try { webGuard.dispose(); } catch (_) { /* ignore */ }
       canvas.removeEventListener('pointerdown', onDown); canvas.removeEventListener('pointermove', onMove);
       canvas.removeEventListener('pointerup', onUp); canvas.removeEventListener('pointercancel', onUp);
       window.removeEventListener('keydown', onKeyDown); window.removeEventListener('keyup', onKeyUp);

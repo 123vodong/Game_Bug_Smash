@@ -7,7 +7,7 @@ import { resolveSkill, nextStance } from '../../../shared/moba/champions.js';
 import { ULT_UNLOCK_LEVEL } from '../../../shared/moba/rules.js';
 import { spellCooldownMs } from '../../../shared/moba/spells.js';
 import { t, tText } from '../../core/I18n.js';
-import { skillIconHtml } from './skill-icons.js';
+import { skillIconHtml, getSkillSvg } from './skill-icons.js';
 import { spellIconRichHtml } from './augment-spell-icons.js';
 import { champCrestSvg } from './select-icons.js';
 import { itemIconHtml, statIconHtml, hudIconHtml } from './shop.js';
@@ -126,6 +126,20 @@ export function skillMechanics(sk, def) {
   return L;
 }
 
+const _tipSvgImgCache = new Map();
+function tipSvgImg(key, rawSvg, size, cls) {
+  const ck = `${key}:${size}`;
+  let out = _tipSvgImgCache.get(ck);
+  if (out === undefined) {
+    const raw = String(rawSvg || '');
+    const withNs = /\bxmlns=/i.test(raw) ? raw : raw.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+    const uri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(withNs)}`;
+    out = `<span class="bsi ${cls}" style="width:${size}px;height:${size}px"><img src="${uri}" width="${size}" height="${size}" alt="" draggable="false"></span>`;
+    _tipSvgImgCache.set(ck, out);
+  }
+  return out;
+}
+
 export function skillCardHtml(def, slot, stance, me) {
   const sk = resolveSkill(def, slot, stance);
   if (!sk) return '';
@@ -137,7 +151,9 @@ export function skillCardHtml(def, slot, stance, me) {
   const mech = skillMechanics(sk, def);
   const ultBadge = slot === 'r' ? `<span class="sk-badge">Lv ${ULT_UNLOCK_LEVEL}+</span>` : '';
   const stBadge = isVariant ? `<span class="sk-badge st">${esc(stance)}</span>` : '';
-  const icon = `<span class="e">${skillIconHtml(cid, slot, sk, 36, stance)}</span>`;
+  const rawSkSvg = getSkillSvg(cid, slot, stance);
+  const skArt = rawSkSvg ? tipSvgImg(`sk:${cid}:${slot}:${stance || ''}`, rawSkSvg, 36, 'bsi-skill') : skillIconHtml(cid, slot, sk, 36, stance);
+  const icon = `<span class="e">${skArt}</span>`;
   return `<div class="ic-h">${icon}<div><div class="ic-n">${esc(sk.name || '')} <span class="sk-badge">[${esc(slot.toUpperCase())}]</span>${ultBadge}${stBadge}</div><div class="sk-meta">${sk.mana || 0} mana · ${sk.cd || 0}s CD${esc(range)}${esc(nextSt)}</div></div></div>`
     + (desc ? `<div class="sk-desc">${esc(desc)}</div>` : '')
     + (mech.length ? `<div class="sk-mech">${mech.map((m) => `<div>${esc(m)}</div>`).join('')}</div>` : '');
@@ -172,7 +188,8 @@ export function champCardHtml(def, me) {
   const stats = [
     ['HP', hp], ['AD', ad], ['AP', ap], ['Armor', ar], ['AS', as], ['Range', rg], ['MS', ms],
   ].map(([k, v]) => `<span class="st"><b>${esc(v)}</b> ${k}</span>`).join('');
-  return `<div class="ic-h"><span class="e">${champCrestSvg(def.id, 36)}</span><div><div class="ic-n">${esc(def.name || '')} ${def.title ? `<span class="sk-badge st">${esc(def.title)}</span>` : ''}</div><div class="sk-meta">${esc(def.role || '')}</div></div></div>`
+  const crestArt = tipSvgImg(`ch:${def.id}`, champCrestSvg(def.id, 36), 36, 'bsi-crest');
+  return `<div class="ic-h"><span class="e">${crestArt}</span><div><div class="ic-n">${esc(def.name || '')} ${def.title ? `<span class="sk-badge st">${esc(def.title)}</span>` : ''}</div><div class="sk-meta">${esc(def.role || '')}</div></div></div>`
     + (def.blurb ? `<div class="sk-desc">${esc(def.blurb)}</div>` : '')
     + (kitParts.length ? `<div class="sk-mech">${kitParts.map((p) => `<div>- ${esc(p)}</div>`).join('')}</div>` : '')
     + `<div class="ic-st">${stats}</div>`;
@@ -206,26 +223,65 @@ export function itemCardHtml(id, items, gold, boughtAt, now) {
 }
 
 export function createTooltip(root) {
-  const tip = document.createElement('div'); tip.className = 'bsx-tip'; tip.hidden = true; root.appendChild(tip);
-  let sig = '';
+  const tip = document.createElement('div');
+  tip.className = 'bsx-tip';
+  tip.style.visibility = 'hidden';
+  tip.style.opacity = '0';
+  root.appendChild(tip);
+  let visible = false, sig = '', lastAnchor = null, lastColor = '', lastAbove = false;
+  const sizeCache = new Map();
+  const onResize = () => { sizeCache.clear(); };
+  window.addEventListener('resize', onResize);
   return {
     show(html, anchor, opts = {}) {
       if (!html || !anchor) return;
-      if (html !== sig) { sig = html; tip.innerHTML = html; }
-      tip.style.borderColor = opts.color || '#ffd23f';
-      tip.hidden = false;
-      const r = anchor.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight, W = window.innerWidth, H = window.innerHeight;
-      let x, y;
-      if (opts.above || r.top > H * 0.55) {
-        x = Math.max(6, Math.min(W - w - 6, r.left + r.width / 2 - w / 2));
-        y = Math.max(6, r.top - h - 10);
-      } else {
-        x = r.right + 8; if (x + w > W - 6) x = Math.max(6, r.left - w - 8);
-        y = Math.min(Math.max(6, r.top), H - h - 6);
+      const color = opts.color || '#ffd23f';
+      const above = !!opts.above;
+      if (visible && html === sig && anchor === lastAnchor && color === lastColor && above === lastAbove) return;
+      // Measure anchor BEFORE mutating tip DOM so we read from a clean layout tree.
+      const r = anchor.getBoundingClientRect();
+      const W = window.innerWidth, H = window.innerHeight;
+      const htmlChanged = html !== sig;
+      if (htmlChanged) { sig = html; tip.innerHTML = html; }
+      if (color !== lastColor) { lastColor = color; tip.style.borderColor = color; }
+      let dims = sizeCache.get(html);
+      if (!dims) {
+        dims = { w: tip.offsetWidth, h: tip.offsetHeight };
+        if (dims.w > 0 && dims.h > 0) {
+          if (sizeCache.size >= 64) sizeCache.clear();
+          sizeCache.set(html, dims);
+        }
       }
-      tip.style.left = `${Math.round(x)}px`; tip.style.top = `${Math.round(y)}px`;
+      const tipW = dims.w, tipH = dims.h;
+      lastAnchor = anchor;
+      lastAbove = above;
+      let x, y;
+      if (above || r.top > H * 0.55) {
+        x = Math.max(6, Math.min(W - tipW - 6, r.left + r.width / 2 - tipW / 2));
+        y = Math.max(6, r.top - tipH - 10);
+      } else {
+        x = r.right + 8; if (x + tipW > W - 6) x = Math.max(6, r.left - tipW - 8);
+        y = Math.min(Math.max(6, r.top), H - tipH - 6);
+      }
+      tip.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+      if (!visible) {
+        visible = true;
+        tip.style.visibility = 'visible';
+        tip.style.opacity = '1';
+      }
     },
-    hide() { if (!tip.hidden) tip.hidden = true; },
-    dispose() { tip.remove(); },
+    hide() {
+      lastAnchor = null;
+      if (visible) {
+        visible = false;
+        tip.style.visibility = 'hidden';
+        tip.style.opacity = '0';
+      }
+    },
+    dispose() {
+      window.removeEventListener('resize', onResize);
+      sizeCache.clear();
+      tip.remove();
+    },
   };
 }

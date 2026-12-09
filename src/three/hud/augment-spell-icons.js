@@ -3,22 +3,21 @@
 // zero SVG filter tags, and zero raw Unicode emojis.
 // Author: Duke Nguyen <duc.nguyen@onethesis.com>
 
-const _resizeCache = new Map();
+const _svgUriCache = new Map();
+const _iconHtmlCache = new Map();
 
-function resizeSvgCached(group, key, rawSvg, size) {
-  const s = Math.max(10, Math.round(Number(size) || 28));
-  const ck = `${group}:${key}:${s}`;
-  let out = _resizeCache.get(ck);
-  if (out === undefined) {
-    out = String(rawSvg || '').replace(/<svg\b([^>]*)>/i, (_, attrs) => {
-      let a = attrs;
-      a = /\bwidth="[^"]*"/i.test(a) ? a.replace(/\bwidth="[^"]*"/i, `width="${s}"`) : `${a} width="${s}"`;
-      a = /\bheight="[^"]*"/i.test(a) ? a.replace(/\bheight="[^"]*"/i, `height="${s}"`) : `${a} height="${s}"`;
-      return `<svg${a}>`;
-    });
-    _resizeCache.set(ck, out);
+function svgDataUriCached(group, key, rawSvg) {
+  const ck = `${group}:${key}`;
+  let uri = _svgUriCache.get(ck);
+  if (uri === undefined) {
+    const raw = String(rawSvg || '');
+    const withNs = /\bxmlns=/i.test(raw)
+      ? raw
+      : raw.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+    uri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(withNs)}`;
+    _svgUriCache.set(ck, uri);
   }
-  return out;
+  return uri;
 }
 
 function synergyPip(synergy) {
@@ -1389,15 +1388,27 @@ export function getSpellSvg(spellId) {
 export function augmentIconHtml(augId, size = 48) {
   const s = Math.max(10, Math.round(Number(size) || 48));
   const key = hasAugmentIcon(augId) ? augId : '_fallback';
-  const raw = key === '_fallback' ? AUGMENT_FALLBACK_SVG : AUGMENT_ICONS[key];
-  const svg = resizeSvgCached('aug', key, raw, s);
-  return `<span class="bsi bsi-aug" style="width:${s}px;height:${s}px">${svg}</span>`;
+  const ck = `aug:${key}:${s}`;
+  let out = _iconHtmlCache.get(ck);
+  if (out === undefined) {
+    const raw = key === '_fallback' ? AUGMENT_FALLBACK_SVG : AUGMENT_ICONS[key];
+    const uri = svgDataUriCached('aug', key, raw);
+    out = `<span class="bsi bsi-aug" style="width:${s}px;height:${s}px"><img src="${uri}" width="${s}" height="${s}" alt="" draggable="false"></span>`;
+    _iconHtmlCache.set(ck, out);
+  }
+  return out;
 }
 
 export function spellIconRichHtml(spellId, size = 28) {
   const s = Math.max(10, Math.round(Number(size) || 28));
   const key = hasSpellIcon(spellId) ? spellId : '_fallback';
-  const raw = key === '_fallback' ? SPELL_FALLBACK_SVG : SPELL_ICONS_FULL[key];
-  const svg = resizeSvgCached('sp', key, raw, s);
-  return `<span class="bsi bsi-spell bs-sp-ic" style="width:${s}px;height:${s}px;display:inline-flex;align-items:center;justify-content:center;line-height:0;flex-shrink:0">${svg}</span>`;
+  const ck = `sp:${key}:${s}`;
+  let out = _iconHtmlCache.get(ck);
+  if (out === undefined) {
+    const raw = key === '_fallback' ? SPELL_FALLBACK_SVG : SPELL_ICONS_FULL[key];
+    const uri = svgDataUriCached('sp', key, raw);
+    out = `<span class="bsi bsi-spell bs-sp-ic" style="width:${s}px;height:${s}px;display:inline-flex;align-items:center;justify-content:center;line-height:0;flex-shrink:0"><img src="${uri}" width="${s}" height="${s}" alt="" draggable="false"></span>`;
+    _iconHtmlCache.set(ck, out);
+  }
+  return out;
 }

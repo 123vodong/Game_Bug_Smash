@@ -202,9 +202,9 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
   canvas.addEventListener('webglcontextlost', onContextLost, false);
   canvas.addEventListener('webglcontextrestored', onContextRestored, false);
 
-  const sz = { w: 1, h: 1 }; // cached CSS size (updated in resize only: getBoundingClientRect forces layout)
+  const sz = { w: 1, h: 1, left: 0, top: 0 }; // cached CSS rect (updated in resize only: getBoundingClientRect forces layout)
   const size = () => sz;
-  const measure = () => { const r = canvas.getBoundingClientRect(); sz.w = Math.max(1, Math.round(r.width || canvas.clientWidth || innerWidth)); sz.h = Math.max(1, Math.round(r.height || canvas.clientHeight || innerHeight)); };
+  const measure = () => { const r = canvas.getBoundingClientRect(); sz.left = r.left || 0; sz.top = r.top || 0; sz.w = Math.max(1, Math.round(r.width || canvas.clientWidth || innerWidth)); sz.h = Math.max(1, Math.round(r.height || canvas.clientHeight || innerHeight)); };
 
   // 2-pass WebGL2 FloatType DepthTexture with 1x1 dummy fallback so shaders never bind null
   const isWebGL2 = !!(gl.capabilities && gl.capabilities.isWebGL2);
@@ -610,8 +610,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     return { x: px, y: py, visible: vis };
   };
   const pick = (sx, sy) => {
-    const r = canvas.getBoundingClientRect();
-    ndc.set(((sx - r.left) / (r.width || 1)) * 2 - 1, -((sy - r.top) / (r.height || 1)) * 2 + 1);
+    ndc.set(((sx - sz.left) / (sz.w || 1)) * 2 - 1, -((sy - sz.top) / (sz.h || 1)) * 2 + 1);
     ray.setFromCamera(ndc, camBox.camera);
     if (!ray.ray.intersectPlane(plane, hit)) return { ground: null, unitId: null };
     const ground = { x: hit.x / S, y: hit.z / S };
@@ -1070,6 +1069,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     const { input, hud, units } = mods;
     if (input && hud) {
       input.isBlocked = () => { const a = document.activeElement; return !!(a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA')) || !!(hud.scoreboardOpen && hud.scoreboardOpen()); }; // shop/info panels do not block hotkeys (P / C / Esc must be able to close them)
+      input.isHoverBlocked = () => !!(hud.panelOpen && hud.panelOpen()) || !!(hud.scoreboardOpen && hud.scoreboardOpen()) || !!(hud.isPauseOpen && hud.isPauseOpen());
       input.hooks.toast = (m, color, iconKey) => hud.toast && hud.toast(m, color, iconKey);
       input.hooks.scoreboard = (on) => hud.setScoreboard && hud.setScoreboard(on);
       input.hooks.escape = () => {
