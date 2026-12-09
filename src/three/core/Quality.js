@@ -95,6 +95,13 @@ export function qualityFromUrl() {
 
 export const SHADOW_SIZE = { off: 0, low: 512, medium: 1024, high: 2048 };
 
+const WARMUP_SEC = 3.0;
+const COOLDOWN_SEC = 4.0;
+const TRIGGER_SEC = 1.5;
+const CLAMP_FRAME_MS = 80;
+const OUTLIER_IGNORE_MS = 120;
+const OUTLIER_STREAK_LIMIT = 3;
+
 export class Quality {
   // opts: {level:'low'|'med'|'high', auto:boolean, onChange(settings, note), limitMs:number}
   constructor({ level = qualityFromUrl(), auto = true, onChange = null, limitMs = IS_MOBILE ? 30 : 26 } = {}) {
@@ -105,22 +112,34 @@ export class Quality {
     this.onChange = onChange;
     this.warm = 0;
     this.autoStep = 0;
+    this.cooldown = 0;
     this.avgMs = 16;
+    this._outlierStreak = 0;
     this.note = '';
+  }
+
+  resetPacing(graceSec = 0) {
+    this.warm = graceSec > 0 ? Math.max(0, WARMUP_SEC - graceSec) : 0;
+    this.autoStep = 0;
+    this.cooldown = 0;
+    this.avgMs = 16;
+    this._outlierStreak = 0;
   }
 
   set(level) {
     if (!PRESETS[level]) return;
     this.level = level;
     this.settings = { ...PRESETS[level] };
-    this.warm = 0;
-    this.autoStep = 0;
+    this.resetPacing();
     this._emit('manual');
   }
 
   patch(p) {
     Object.assign(this.settings, p);
     this.auto = false;
+    this.autoStep = 0;
+    this.cooldown = 0;
+    this._outlierStreak = 0;
     this._emit('manual');
   }
 
@@ -129,15 +148,46 @@ export class Quality {
     if (this.onChange) this.onChange(this.settings, note);
   }
 
-  // update(dtSec, frameMs): call each frame. Avg > limitMs for 1 s (after 1.5 s warm-up) steps down once. Never raises.
-  // Progression: 1. depthPass off -> 2. impactMode full->lite->off -> 3. bloom/composer off -> 4. shadow high->medium->low->off -> 5. low tier (lite/IBL/LOD/VFX caps) -> 6. pr down to floor.
+  // update(dtSec, frameMs): call each frame. Sustained avgMs > limitMs for 1.5 s (after 3 s warm-up
+  // and 4 s post-step cooldown) steps down once. Never raises, and NEVER flips shader-recompiling
+  // defines mid-match (gl.shadowMap.enabled, scene.environment=null, lite swap, composer toggle,
+  // vfxLights PointLight visibility, or lodMode='low'). Full variant switches happen on init/manual only.
+  // Shader-invariant progression:
+  //   1. depthPass off (uniform toggle)
+  //   2. high-DPI pr trim (>1.2 -> 1.15)
+  //   3. bloom off + impactMode full->lite
+  //   4. impactMode off + HDR MSAA 2x->0x (keeps composer renderTarget active)
+  //   5. shadow high->medium->low + shadowEvery cadence up to 8 + lodMode high->med + motes off
+  //   6. VFX pool caps + envIntensity->0 (keeps scene.environment & vfxLights intact)
+  //   7. smooth pr reduction down to floor
   update(dtSec, frameMs) {
-    this.avgMs = this.avgMs * 0.9 + frameMs * 0.1;
-    this.warm += dtSec;
-    if (!this.auto || this.warm < 1.5) return false;
-    if (this.avgMs > this.limitMs) this.autoStep += dtSec;
-    else this.autoStep = Math.max(0, this.autoStep - dtSec);
-    if (this.autoStep < 1) return false;
+    const safeDt = Number.isFinite(dtSec) && dtSec > 0 ? Math.min(dtSec, 0.1) : 0;
+    if (!Number.isFinite(frameMs) || frameMs <= 0) return false;
+
+    if (frameMs > OUTLIER_IGNORE_MS) {
+      this._outlierStreak += 1;
+      if (this._outlierStreak < OUTLIER_STREAK_LIMIT) {
+        // Ignore isolated GC / tab-switch / warmup hitches so one spike cannot trigger cascading downgrades.
+        return false;
+      }
+    } else {
+      this._outlierStreak = 0;
+    }
+
+    const clampedMs = Math.min(frameMs, CLAMP_FRAME_MS);
+    this.avgMs = this.avgMs * 0.9 + clampedMs * 0.1;
+    this.warm += safeDt;
+
+    if (this.cooldown > 0) {
+      this.cooldown = Math.max(0, this.cooldown - safeDt);
+      this.autoStep = 0;
+      return false;
+    }
+    if (!this.auto || this.warm < WARMUP_SEC) return false;
+
+    if (this.avgMs > this.limitMs) this.autoStep += safeDt;
+    else this.autoStep = Math.max(0, this.autoStep - safeDt * 1.5);
+    if (this.autoStep < TRIGGER_SEC) return false;
     this.autoStep = 0;
 
     const s = this.settings;
@@ -145,46 +195,52 @@ export class Quality {
 
     if (s.depthPass) {
       s.depthPass = false;
-    } else if (s.impactMode === 'full') {
-      s.impactMode = 'lite';
-    } else if (s.impactMode === 'lite') {
-      s.impactMode = 'off';
+    } else if (s.pr > 1.2) {
+      s.pr = Math.max(1.15, Math.round((s.pr - 0.25) * 100) / 100);
     } else if (s.bloom) {
       s.bloom = false;
-    } else if (s.composer) {
-      s.composer = false;
+      if (s.impactMode === 'full') s.impactMode = 'lite';
+    } else if (s.impactMode !== 'off' || (s.composer && (s.msaa || 0) > 0)) {
+      s.impactMode = 'off';
       s.msaa = 0;
     } else if (s.shadow === 'high') {
       s.shadow = 'medium';
-      s.shadowEvery = 2;
+      s.shadowEvery = Math.max(s.shadowEvery || 0, 3);
     } else if (s.shadow === 'medium') {
       s.shadow = 'low';
-      s.shadowEvery = 3;
-    } else if (s.shadow === 'low') {
-      s.shadow = 'off';
-      s.shadowEvery = 0;
+      s.shadowEvery = Math.max(s.shadowEvery || 0, 4);
       s.ambientMotes = false;
-    } else if (!s.lite) {
-      s.lite = true;
-      s.ibl = false;
+      if (s.lodMode === 'high') s.lodMode = 'med';
+    } else if (s.shadow !== 'off' && (s.shadowEvery || 0) < 8) {
+      s.shadowEvery = 8;
+      s.ambientMotes = false;
+      if (s.lodMode === 'high') s.lodMode = 'med';
+    } else if (
+      s.particles > 450 ||
+      s.maxActiveVfx > 12 ||
+      s.flips > 16 ||
+      s.teles > 12 ||
+      (s.envIntensity || 0) > 0 ||
+      s.ambientMotes
+    ) {
+      s.particles = Math.min(s.particles || 450, 450);
+      s.flips = Math.min(s.flips || 16, 16);
+      s.teles = Math.min(s.teles || 12, 12);
+      s.maxActiveVfx = Math.min(s.maxActiveVfx || 12, 12);
       s.envIntensity = 0;
       s.ambientMotes = false;
-      s.lodMode = 'low';
-      s.fogDensity = PRESETS.low.fogDensity;
-      s.exposure = PRESETS.low.exposure;
-      s.particles = Math.min(s.particles || PRESETS.low.particles, PRESETS.low.particles);
-      s.flips = Math.min(s.flips || PRESETS.low.flips, PRESETS.low.flips);
-      s.teles = Math.min(s.teles || PRESETS.low.teles, PRESETS.low.teles);
-      s.vfxLights = 0;
-      s.maxActiveVfx = Math.min(s.maxActiveVfx || PRESETS.low.maxActiveVfx, PRESETS.low.maxActiveVfx);
-      if (s.pr > PRESETS.low.pr) s.pr = PRESETS.low.pr;
+      if (s.lodMode === 'high') s.lodMode = 'med';
     } else if (s.pr > prFloor + 0.001) {
-      const step = s.pr > 1.0 ? 0.2 : 0.12;
+      const step = s.pr > 1.0 ? 0.15 : 0.12;
       s.pr = Math.max(prFloor, Math.round((s.pr - step) * 100) / 100);
     } else {
       return false;
     }
 
+    // Reset EMA below threshold and enforce cooldown so one slowdown never cascades through multiple steps.
+    this.avgMs = this.limitMs * 0.85;
+    this.cooldown = COOLDOWN_SEC;
+    this._outlierStreak = 0;
     this._emit('auto-reduced');
     return true;
   }
