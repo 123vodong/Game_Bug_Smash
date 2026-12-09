@@ -87,7 +87,8 @@ export function createKit(b) {
 
   /** Samples deterministic terrain elevation at world (wx, wz), clamped for river/pit floor alignment. */
   k.groundYWorld = (wx, wz, offset = 0) => {
-    const h = terrainHeight(fin(wx) ? wx : 0, fin(wz) ? wz : 0);
+    const world = typeof b.getWorld === 'function' ? b.getWorld() : (b.world || (b.source && b.source.world) || null);
+    const h = terrainHeight(fin(wx) ? wx : 0, fin(wz) ? wz : 0, world);
     const base = fin(h) ? (h < -0.42 ? -0.42 : h) : 0;
     return base + (fin(offset) ? offset : 0);
   };
@@ -180,6 +181,7 @@ export function createKit(b) {
    * with ZERO wrapper object or per-frame closure allocations. */
   k.spawnEffect = (spec) => {
     if (!b.vfxPool || !spec) return null;
+    const hasExplicitRel = spec.teamRelation !== undefined || spec.relation !== undefined;
     if (typeof b.getFxScope === 'function') {
       const sc = b.getFxScope();
       _scopeArg.local = !!(sc && sc.local);
@@ -188,9 +190,27 @@ export function createKit(b) {
       _scopeArg.y = sc && fin(sc.y) ? sc.y : 0;
       _scopeArg.run = typeof b.withFxScope === 'function' ? b.withFxScope : null;
       _scopeArg.priority = _scopeArg.ult ? P_ULT : P_SKILL;
-      _scopeArg.relation = sc && sc.relation !== undefined
-        ? sc.relation
-        : (_scopeArg.local ? RELATION_SELF : undefined);
+      let rel;
+      if (hasExplicitRel) {
+        rel = spec.teamRelation !== undefined ? spec.teamRelation : spec.relation;
+      } else if (typeof b.getRelation === 'function' && (spec.sid !== undefined || spec.team !== undefined)) {
+        rel = b.getRelation(spec.sid, spec.team);
+      } else if (sc && sc.relation !== undefined) {
+        rel = sc.relation;
+      } else if (_scopeArg.local) {
+        rel = RELATION_SELF;
+      }
+      _scopeArg.relation = rel;
+      return b.vfxPool.spawnEffect(spec, _scopeArg);
+    }
+    if (!hasExplicitRel && typeof b.getRelation === 'function' && (spec.sid !== undefined || spec.team !== undefined)) {
+      _scopeArg.local = false;
+      _scopeArg.ult = false;
+      _scopeArg.x = 0;
+      _scopeArg.y = 0;
+      _scopeArg.run = typeof b.withFxScope === 'function' ? b.withFxScope : null;
+      _scopeArg.priority = P_SKILL;
+      _scopeArg.relation = b.getRelation(spec.sid, spec.team);
       return b.vfxPool.spawnEffect(spec, _scopeArg);
     }
     return b.vfxPool.spawnEffect(spec);
@@ -260,8 +280,8 @@ export function createKit(b) {
           return b.tg.tele(opts);
         }
         let rel;
-        if (typeof b.getRelation === 'function' && opts.sid !== undefined) {
-          rel = b.getRelation(opts.sid);
+        if (typeof b.getRelation === 'function' && (opts.sid !== undefined || opts.team !== undefined)) {
+          rel = b.getRelation(opts.sid, opts.team);
         } else if (typeof b.getFxScope === 'function') {
           const sc = b.getFxScope();
           if (sc && sc.relation !== undefined) rel = sc.relation;
@@ -281,6 +301,7 @@ export function createKit(b) {
         _teleArg.onEnd = opts.onEnd;
         _teleArg.follow = opts.follow;
         _teleArg.tid = opts.tid;
+        _teleArg.relation = rel;
         _teleArg.teamRelation = rel;
         return b.tg.tele(_teleArg);
       },

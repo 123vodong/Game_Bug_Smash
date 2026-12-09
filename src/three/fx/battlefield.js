@@ -857,8 +857,12 @@ export function createBattlefieldFx({
     const count = coinCountFor(m.n, m.src);
     const wx = m.x * S;
     const wz = m.y * S;
-    const dx = (rec.x - m.x) * S;
-    const dz = (rec.y - m.y) * S;
+    const startGy = sampleGroundY(wx, wz);
+    const endWx = rec.x * S;
+    const endWz = rec.y * S;
+    const endGy = sampleGroundY(endWx, endWz);
+    const dx = endWx - wx;
+    const dz = endWz - wz;
     const dLen = Math.hypot(dx, dz) || 1;
     // Perpendicular horizontal vector for graceful fanning
     const px = -dz / dLen;
@@ -875,11 +879,11 @@ export function createBattlefieldFx({
       slot.delay = i * 0.045;
       slot.dur = 0.44 + i * 0.035;
       slot.sx = wx + randRange(-0.18, 0.18);
-      slot.sy = 0.48 + randRange(0, 0.16);
+      slot.sy = startGy + 0.48 + randRange(0, 0.16);
       slot.sz = wz + randRange(-0.18, 0.18);
-      slot.ex = rec.x * S;
-      slot.ey = 0.85;
-      slot.ez = rec.y * S;
+      slot.ex = endWx;
+      slot.ey = endGy + 0.85;
+      slot.ez = endWz;
       slot.apex = (reducedMotion ? 0.95 : 1.45) + randRange(0, 0.55);
       slot.latX = px * spread * latAmp;
       slot.latZ = pz * spread * latAmp;
@@ -924,8 +928,8 @@ export function createBattlefieldFx({
           s.ez = _coinEnd.z;
         } else if (fin(rec.x, rec.y)) {
           s.ex = rec.x * S;
-          s.ey = 0.85;
           s.ez = rec.y * S;
+          s.ey = sampleGroundY(s.ex, s.ez) + 0.85;
         }
       }
 
@@ -935,7 +939,7 @@ export function createBattlefieldFx({
         coinMesh.setMatrixAt(i, _zeroMat);
         dirty = true;
         if (sh && SH && SH.FLASH !== undefined) {
-          sh.add({ type: SH.FLASH, x: s.ex, y: s.ez, z: s.ey, sx: 0.55, dur: 0.16, color: 0xfff3a8, alpha: 0.9, prio: 0 });
+          sh.add({ type: SH.FLASH, x: s.ex, y: s.ez, z: s.ey, sx: 0.55, dur: 0.16, color: 0xfff3a8, alpha: 0.9, prio: 0, absY: true });
         }
         if (parts) {
           for (let k = 0; k < 3; k += 1) {

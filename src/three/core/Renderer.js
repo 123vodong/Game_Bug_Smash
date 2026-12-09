@@ -749,18 +749,129 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     if (mods.fx && typeof mods.fx.preloadSkills === 'function') {
       tasks.push(mods.fx.preloadSkills(missing));
     }
+    if (bootReady && mods.fx && typeof mods.fx.queueMatchWarmup === 'function') {
+      mods.fx.queueMatchWarmup(missing);
+    }
     if (!tasks.length) return null;
     const p = Promise.all(tasks);
     p.then(() => { if (!disposed) depthLayersDirty = true; }).catch(() => {});
     return p;
   }
 
-  // Scratch fullscreen quad for pre-compiling EffectComposer post-pass materials cleanly at boot/manual switch.
+  // Scratch warmup scenes for pre-compiling EffectComposer passes, depth pre-pass variants,
+  // and WebGLShadowMap depth permutations (Mesh / InstancedMesh / InstancedMesh+instanceColor / DoubleSide).
   const warmupQuadGeo = new THREE.PlaneGeometry(2, 2);
   const warmupQuadMesh = new THREE.Mesh(warmupQuadGeo, depthPrepassMat);
   const warmupQuadScene = new THREE.Scene();
   warmupQuadScene.add(warmupQuadMesh);
   const warmupQuadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+  const _warmWhiteCol = new THREE.Color(1, 1, 1);
+  const _warmClearCol = new THREE.Color();
+  const warmupDepthScene = new THREE.Scene();
+  const warmupDepthMesh = new THREE.Mesh(warmupQuadGeo, depthPrepassMat);
+  warmupDepthMesh.frustumCulled = false;
+  const warmupDepthInstMesh = new THREE.InstancedMesh(warmupQuadGeo, depthPrepassMat, 1);
+  warmupDepthInstMesh.frustumCulled = false;
+  const warmupDepthInstColMesh = new THREE.InstancedMesh(warmupQuadGeo, depthPrepassMat, 1);
+  warmupDepthInstColMesh.frustumCulled = false;
+  warmupDepthInstColMesh.setColorAt(0, _warmWhiteCol);
+  warmupDepthScene.add(warmupDepthMesh, warmupDepthInstMesh, warmupDepthInstColMesh);
+
+  const warmupShadowMatFront = new THREE.MeshBasicMaterial({ side: THREE.FrontSide });
+  const warmupShadowMatDouble = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+  const warmupShadowScene = new THREE.Scene();
+  const warmupShadowMeshFront = new THREE.Mesh(warmupQuadGeo, warmupShadowMatFront);
+  const warmupShadowMeshDouble = new THREE.Mesh(warmupQuadGeo, warmupShadowMatDouble);
+  const warmupShadowInstFront = new THREE.InstancedMesh(warmupQuadGeo, warmupShadowMatFront, 1);
+  const warmupShadowInstColFront = new THREE.InstancedMesh(warmupQuadGeo, warmupShadowMatFront, 1);
+  warmupShadowInstColFront.setColorAt(0, _warmWhiteCol);
+  const warmupShadowInstColDouble = new THREE.InstancedMesh(warmupQuadGeo, warmupShadowMatDouble, 1);
+  warmupShadowInstColDouble.setColorAt(0, _warmWhiteCol);
+  const warmupShadowMeshes = [
+    warmupShadowMeshFront,
+    warmupShadowMeshDouble,
+    warmupShadowInstFront,
+    warmupShadowInstColFront,
+    warmupShadowInstColDouble,
+  ];
+  for (let i = 0; i < warmupShadowMeshes.length; i++) {
+    warmupShadowMeshes[i].castShadow = true;
+    warmupShadowMeshes[i].frustumCulled = false;
+    warmupShadowScene.add(warmupShadowMeshes[i]);
+  }
+  const warmupInstMeshes = [
+    warmupDepthInstMesh,
+    warmupDepthInstColMesh,
+    warmupShadowInstFront,
+    warmupShadowInstColFront,
+    warmupShadowInstColDouble,
+  ];
+
+  const _warmCtx = { state: null, srvNow: 0, dtSec: 0, t: 0, camera: null, clock };
+  const _warmShadowLights = [];
+  let structuresWarmed = false;
+
+  const collectActiveMatchChamps = (st) => {
+    const out = [];
+    if (!st) return out;
+    const seen = new Set();
+    const add = (c) => {
+      if (!c || !c.champ || seen.has(c.champ)) return;
+      seen.add(c.champ);
+      out.push(c.champ);
+    };
+    if (st.champions && typeof st.champions.forEach === 'function') st.champions.forEach(add);
+    if (st.scores && typeof st.scores.forEach === 'function') st.scores.forEach(add);
+    return out;
+  };
+
+  // Run initial units.sync() + 1-shot dormant structure ring/beam/dome instantiation before gl.compile(scene, cam)
+  // so ChampView matPbr, HpBars, ChampIcons, instanced batches, and structure shaders are all in the scene graph.
+  const warmInitialUnitsAndStructures = (st, forceStructures = false) => {
+    if (disposed || !st || !modulesReady || !camBox || !camBox.camera) return;
+    try { camBox.update(0, 0); } catch (_) { /* ignore */ }
+    _warmCtx.state = st;
+    _warmCtx.srvNow = source && typeof source.srvNow === 'function' ? source.srvNow() : Date.now();
+    _warmCtx.dtSec = 0;
+    _warmCtx.t = clock.t / 1000;
+    _warmCtx.camera = camBox.camera;
+    _warmCtx.clock = clock;
+    if (mods.world && typeof mods.world.update === 'function') {
+      try { mods.world.update(_warmCtx); } catch (_) { /* ignore */ }
+    }
+    if (mods.units && typeof mods.units.sync === 'function') {
+      const myId = source ? source.localId : null;
+      const me = myId && st.champions && typeof st.champions.get === 'function' ? st.champions.get(myId) : null;
+      if ((!structuresWarmed || forceStructures) && me && Number.isFinite(me.x) && Number.isFinite(me.y)) {
+        const wuStructs = new Map();
+        wuStructs.set('__wu_tower', {
+          id: '__wu_tower',
+          kind: 'tower',
+          team: me.team === 'red' ? 'blue' : 'red',
+          x: me.x + 120,
+          y: me.y,
+          hp: 3000,
+          maxHp: 3000,
+          alive: true,
+          invulnerable: true,
+          targetId: myId,
+        });
+        try {
+          mods.units.sync({
+            phase: st.phase,
+            startedAt: st.startedAt,
+            objectivesJson: st.objectivesJson,
+            champions: st.champions,
+            units: st.units,
+            structures: wuStructs,
+          }, 0, 0, null, null);
+          structuresWarmed = true;
+        } catch (_) { /* ignore */ }
+      }
+      try { mods.units.sync(st, 0, 0, null, _warmCtx); } catch (_) { /* ignore */ }
+    }
+  };
 
   const compilePassMaterial = (mat, target) => {
     if (!mat || disposed || !gl || typeof gl.compile !== 'function') return;
@@ -796,11 +907,18 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
     // Match the exact color render target used on Frame 1 so toneMapping and outputColorSpace defines hit the cache.
     const warmupTarget = (pipeline.useComposer && composer && composer.writeBuffer) ? composer.writeBuffer : null;
     try {
+      const initSt = source && typeof source.state === 'function' ? source.state() : null;
+      if (initSt && !disposed) {
+        warmInitialUnitsAndStructures(initSt, lastWarmupKey !== '');
+        syncAllDepthLayers();
+      }
+      if (disposed) return;
+
       depthShared.tDepth.value = dummyDepthTex;
       gl.setRenderTarget(warmupTarget);
 
       let compiledFullScene = false;
-      // 1. Warm pooled/lazy VFX shaders together with the full scene (world.root + opaqueGroup + vfxRootGroup).
+      // 1. Warm universal + match-scoped VFX shaders together with the full scene (world + units + structures + vfx).
       // Passing scene directly whenever a subtree holds lights prevents Three.js r160 gl.compile(sub, cam, scene)
       // from pushing scene lights twice (which doubled NUM_POINT_LIGHTS and missed the Frame 1 program cache).
       if (mods.fx && typeof mods.fx.warmup === 'function' && typeof gl.compile === 'function') {
@@ -821,6 +939,7 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
           vfxRootGroup,
           light: isLight,
           force: lastWarmupKey !== '',
+          champs: collectActiveMatchChamps(initSt),
           timeoutMs: isLight ? 350 : 1200,
         });
       }
@@ -833,10 +952,43 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       }
       if (disposed) return;
 
-      // 3. Warm depth pre-pass and active EffectComposer post-processing passes cleanly.
-      if (pipeline.depthEnabled && depthTarget) {
-        compilePassMaterial(depthPrepassMat, depthTarget);
+      // 3. Warm depth pre-pass across all 3 geometry permutations (Mesh, InstancedMesh, InstancedMesh + instanceColor).
+      if (pipeline.depthEnabled && depthTarget && typeof gl.compile === 'function') {
+        gl.setRenderTarget(depthTarget);
+        gl.compile(warmupDepthScene, warmupQuadCam);
       }
+
+      // 4. Pre-compile WebGLShadowMap depth pass across all 5 shadow-caster permutations so first wave entry
+      // into the sun frustum never compiles RGBADepthPacking shaders mid-combat.
+      if (gl.shadowMap.enabled && typeof gl.shadowMap.render === 'function') {
+        _warmShadowLights.length = 0;
+        scene.traverseVisible((o) => {
+          if (o.isLight && o.castShadow) _warmShadowLights.push(o);
+        });
+        if (_warmShadowLights.length > 0) {
+          const prevAuto = gl.shadowMap.autoUpdate;
+          const prevClearAlpha = typeof gl.getClearAlpha === 'function' ? gl.getClearAlpha() : 1;
+          if (typeof gl.getClearColor === 'function') gl.getClearColor(_warmClearCol);
+          for (let i = 0; i < _warmShadowLights.length; i++) {
+            const l = _warmShadowLights[i];
+            l.updateMatrixWorld(true);
+            if (l.target && typeof l.target.updateMatrixWorld === 'function') l.target.updateMatrixWorld(true);
+          }
+          warmupShadowScene.updateMatrixWorld(true);
+          gl.shadowMap.needsUpdate = true;
+          try {
+            gl.shadowMap.render(_warmShadowLights, warmupShadowScene, camBox.camera);
+          } catch (_) { /* ignore */ } finally {
+            _warmShadowLights.length = 0;
+            gl.shadowMap.autoUpdate = prevAuto;
+            gl.shadowMap.needsUpdate = true;
+            shadowFrame = 0;
+            if (typeof gl.setClearColor === 'function') gl.setClearColor(_warmClearCol, prevClearAlpha);
+          }
+        }
+      }
+
+      // 5. Warm active EffectComposer post-processing passes cleanly.
       if (pipeline.useComposer && composer) {
         if (bloomPass) {
           compilePassMaterial(bloomPass.materialHighPassFilter, warmupTarget);
@@ -1926,8 +2078,38 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
         gl.render(scene, camBox.camera);
       }
 
+      const renderMs = performance.now() - t0;
+      const frameBudgetMs = Math.max(dtMs || 0, renderMs);
       if (!pausedForScreenshot && bootReady && !warmupInFlight) {
-        quality.update(dtS, Math.max(dtMs || 0, performance.now() - t0)); // raw frame interval, filtered & clamped inside Quality
+        quality.update(dtS, frameBudgetMs); // raw frame interval, filtered & clamped inside Quality
+      }
+
+      // Idle-frame drip warmup (<= 1 queued match deployed-object pool per idle frame: CPU < 14ms, RAF < 22ms).
+      if (
+        !pausedForScreenshot &&
+        bootReady &&
+        !warmupInFlight &&
+        !contextLost &&
+        renderMs < 14 &&
+        (dtMs || 0) < 22 &&
+        mods.fx &&
+        mods.fx.hasPendingWarmup &&
+        typeof mods.fx.dripWarmup === 'function' &&
+        typeof gl.compile === 'function'
+      ) {
+        const prevTarget = typeof gl.getRenderTarget === 'function' ? gl.getRenderTarget() : null;
+        const prevDepthTex = depthShared.tDepth.value;
+        const warmupTarget = (pipeline.useComposer && composer && composer.writeBuffer) ? composer.writeBuffer : null;
+        try {
+          depthShared.tDepth.value = dummyDepthTex;
+          gl.setRenderTarget(warmupTarget);
+          mods.fx.dripWarmup(gl, camBox.camera, scene, renderMs);
+        } catch (_) { /* ignore */ } finally {
+          depthShared.tDepth.value = prevDepthTex || (depthTarget ? depthTarget.depthTexture : dummyDepthTex);
+          if (!disposed) {
+            try { gl.setRenderTarget(prevTarget); } catch (_) { /* ignore */ }
+          }
+        }
       }
     },
     pick, project,
@@ -1953,6 +2135,9 @@ export function createRenderer({ canvas, source, mode = 'team', opts = {} }) {
       disposeComposer();
       disposeDepthTarget();
       warmupQuadMesh.material = depthPrepassMat;
+      for (let i = 0; i < warmupInstMeshes.length; i++) warmupInstMeshes[i].dispose();
+      warmupShadowMatFront.dispose();
+      warmupShadowMatDouble.dispose();
       warmupQuadGeo.dispose();
       depthPrepassMat.dispose();
       dummyDepthTex.dispose();
