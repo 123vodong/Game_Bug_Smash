@@ -43,7 +43,6 @@ const tr = (key, fallback, vars) => {
 const TOUCH_PING_CANCEL_PX = 128;
 const TOUCH_OBJ_SCAN_PAD_PX = 320;
 const VOL_PREVIEW_THROTTLE_MS = 180;
-const MINIMAP_BASE_PX = 160;
 const MINIMAP_SCALE_MIN = 0.85;
 const MINIMAP_SCALE_MAX = 1.5;
 
@@ -481,18 +480,7 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
   function applyMinimapScale(scale) {
     const clamped = clampMinimapScale(scale);
     if (root) {
-      root.style.setProperty('--mm-scale', String(clamped));
-      const mmBox = root.querySelector('.bsh-mmbox');
-      if (mmBox) {
-        if (!root.classList.contains('bsh-compact') && clamped !== 1) {
-          const px = Math.round(MINIMAP_BASE_PX * clamped);
-          mmBox.style.width = `${px}px`;
-          mmBox.style.height = `${px}px`;
-        } else {
-          mmBox.style.width = '';
-          mmBox.style.height = '';
-        }
-      }
+      root.style.setProperty('--mm-scale', clamped.toFixed(2));
     }
     if (typeof opts.setMinimapScale === 'function') opts.setMinimapScale(clamped);
     return clamped;
@@ -633,6 +621,13 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
     if (notifySim) send('resetDps', {});
   }
 
+  function syncSandboxLayout() {
+    if (!sbx || !root) return;
+    const rectH = typeof sbx.getBoundingClientRect === 'function' ? sbx.getBoundingClientRect().height : 0;
+    const h = Math.ceil(rectH || sbx.offsetHeight || 0);
+    if (h > 0) root.style.setProperty('--sbx-h', `${h}px`);
+  }
+
   function syncSandboxUi() {
     if (!sbx) return;
     setText(sbxTitle, t('prac.status'));
@@ -672,6 +667,7 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
         sbxBtns.towers.classList.toggle('on', inv);
       }
     }
+    syncSandboxLayout();
   }
   if (sandbox) {
     root.classList.add('bsx-sandbox');
@@ -684,6 +680,7 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
       sbxCollapsed = !sbxCollapsed;
       sbx.classList.toggle('is-collapsed', sbxCollapsed);
       setText(togBtn, sbxCollapsed ? 'TOOLS' : 'HIDE');
+      syncSandboxLayout();
     };
     const row1 = el(sbx, 'div', 'bsx-sbx-row');
     const row2 = el(sbx, 'div', 'bsx-sbx-row bsx-sbx-row2');
@@ -797,6 +794,16 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
       if (typeof offDps === 'function') cleanup.push(offDps);
     }
     syncSandboxUi();
+    if (typeof window !== 'undefined') {
+      on(window, 'resize', syncSandboxLayout);
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(syncSandboxLayout);
+    }
+    if (typeof ResizeObserver === 'function') {
+      const sbxObs = new ResizeObserver(syncSandboxLayout);
+      sbxObs.observe(sbx);
+      cleanup.push(() => sbxObs.disconnect());
+    }
+    cleanup.push(() => root.style.removeProperty('--sbx-h'));
   }
 
   // ---------- Tabbed Cyber-IDE Pause & Settings Modal ----------

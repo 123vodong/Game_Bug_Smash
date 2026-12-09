@@ -297,11 +297,13 @@ export function createHud({ source, project, mode, opts = {} }) {
   for (let i = 0; i < 4; i++) {
     const btn = el(
       allyRail, 'button', 'bsh-ally-card',
-      `<div class="ar-port">`
-      + `<span class="ar-crest"></span>`
-      + `<i class="ar-r locked"></i>`
-      + `<span class="ar-lv bsh-mono">1</span>`
+      `<div class="ar-top">`
       + `<span class="ar-key bsh-mono">${ALLY_KEYS[i]}</span>`
+      + `<i class="ar-r locked"></i>`
+      + `</div>`
+      + `<div class="ar-port">`
+      + `<span class="ar-crest"></span>`
+      + `<span class="ar-lv bsh-mono">1</span>`
       + `<span class="ar-dead bsh-mono" hidden></span>`
       + `</div>`
       + `<div class="ar-hp"><i class="ar-hpf"></i><i class="ar-shf"></i></div>`
@@ -370,14 +372,15 @@ export function createHud({ source, project, mode, opts = {} }) {
       return;
     }
     const present = new Set();
+    const list = [];
     st.champions.forEach((c, id) => {
-      if (id === myId || c.team !== myTeam) return;
+      if (!c || id === myId || c.team !== myTeam) return;
       present.add(id);
-      if (!allyOrder.includes(id)) allyOrder.push(id);
+      list.push({ id, slot: Number.isFinite(c.slot) ? c.slot : 99 });
     });
-    for (let i = allyOrder.length - 1; i >= 0; i--) {
-      if (!present.has(allyOrder[i])) allyOrder.splice(i, 1);
-    }
+    list.sort((a, b) => (a.slot - b.slot) || String(a.id).localeCompare(String(b.id)));
+    allyOrder.length = 0;
+    for (let i = 0; i < list.length; i++) allyOrder.push(list[i].id);
     const count = Math.min(4, allyOrder.length);
     setHidden(allyRail, count === 0);
     mmBox.classList.toggle('has-ally-rail', count > 0);

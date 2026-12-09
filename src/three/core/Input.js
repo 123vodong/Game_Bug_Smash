@@ -41,6 +41,7 @@ const TARGET_CAST_SLACK = R.TARGET_CAST_SLACK ?? 30;
 const RANGE_SLACK = R.RANGE_SLACK ?? 12;
 const AIM_DRAG_PX = 14;        // touch: finger travel from a skill button before it counts as a drag-aim
 const PING_DEADZONE_PX = 26;   // radial ping wheel deadzone radius (CSS px)
+const PING_CANCEL_PX = 136;    // radial ping wheel outer cancel ring radius (CSS px, matches pingwheel.js)
 const CHAMP_PICK_RADIUS = 95;  // fallback champion pick radius when Target Champions Only filters out minions/towers
 const EMOTE_CLIENT_THROTTLE_MS = 3500; // client-side throttle matching server 4s emote rate limit
 const OBJECTIVE_SCAN_PAD_PX = 320;
@@ -55,12 +56,14 @@ const approach = (dt, k) => 1 - Math.exp(-dt * k);
 
 function resolvePingKindFallback(dx, dy) {
   const dist = Math.hypot(dx, dy);
+  if (dist >= PING_CANCEL_PX) return 'cancel';
   if (dist < PING_DEADZONE_PX) return 'default';
-  const adx = Math.abs(dx);
-  const ady = Math.abs(dy);
-  if (dy < 0 && ady >= adx) return 'danger';
-  if (dx > 0 && adx >= ady) return 'omw';
-  if (dy > 0 && ady >= adx) return 'assist';
+  const deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+  if (deg >= -120 && deg < -60) return 'danger';
+  if (deg >= -60 && deg < 0) return 'push';
+  if (deg >= 0 && deg < 60) return 'omw';
+  if (deg >= 60 && deg < 120) return 'assist';
+  if (deg >= 120 && deg < 180) return 'vision';
   return 'missing';
 }
 

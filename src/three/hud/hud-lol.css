@@ -291,7 +291,7 @@
   box-shadow: inset 0 0 14px rgba(0, 0, 0, 0.85);
 }
 #bsh-root .bsh-mmbox.has-ally-rail .bsh-mm-tip {
-  bottom: calc(100% + 98px);
+  bottom: calc(100% + 114px);
 }
 #bsh-root .bsh-left { left: calc(10px + var(--sa-l)); top: calc(36px + var(--sa-t) + 148px * var(--hs)); width: calc(220px * var(--hs)); z-index: 52; }
 #bsh-root .bsh-target {
@@ -480,14 +480,29 @@ body.bs-reduced-motion #bsh-root .bsh-sbox.bsh-ult-ready { animation: none; }
   box-shadow: 0 0 5px rgba(240, 213, 138, 0.72);
 }
 
-#bsh-root .bsh-sub { height: 0; overflow: visible; position: absolute; left: 0; right: 0; top: -15px; font-size: 10.5px; color: var(--cyan); }
-#bsh-root .bsh-up {
+#bsh-root .bsh-sub {
+  position: absolute;
+  left: -4px;
+  right: -4px;
   top: -13px;
-  left: auto;
-  right: -6px;
+  height: 12px;
+  line-height: 11px;
+  overflow: visible;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  pointer-events: none;
+  color: var(--cyan);
+  text-shadow: 0 1px 2px #000;
+}
+#bsh-root .bsh-up {
+  top: -35px;
+  left: 0;
+  right: 0;
+  margin: 0 auto;
   transform: none;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 19px;
   display: grid;
   place-items: center;
   border-radius: 3px;
@@ -496,6 +511,7 @@ body.bs-reduced-motion #bsh-root .bsh-sbox.bsh-ult-ready { animation: none; }
   box-shadow: 0 0 10px 2px rgba(240, 213, 138, 0.72);
   animation: bsh-glow 0.8s infinite alternate;
   will-change: transform;
+  z-index: 4;
 }
 @keyframes bsh-glow {
   from { transform: scale(1); }
@@ -760,8 +776,8 @@ body.bs-story-dlg-open #bsh-root .bsh-kit,
 body.bs-story-dlg-open #bsh-root .bsh-ccrow,
 body.bs-story-dlg-open #bsh-root .bsh-scale { display: none !important; }
 #bsh-root.bsx-sandbox .bsh-tip { display: none !important; }
-#bsh-root.bsx-sandbox .bsh-target { top: calc(136px + var(--sa-t)); }
-#bsh-root.bsx-sandbox .bsh-left { top: calc(256px + var(--sa-t)); }
+#bsh-root.bsx-sandbox .bsh-target { top: calc(36px + var(--sa-t) + var(--sbx-h, 142px) + 8px); }
+#bsh-root.bsx-sandbox .bsh-left { top: calc(36px + var(--sa-t) + var(--sbx-h, 142px) + 124px); }
 
 #bsh-root .bsh-death {
   inset: auto;
@@ -905,6 +921,8 @@ body.bs-story-dlg-open #bsh-root .bsh-scale { display: none !important; }
 #bsh-root.bsh-compact:not(.bsx-touch) .bsh-sbox .cd { font-size: 16px; }
 #bsh-root.bsh-compact:not(.bsx-touch) .bsh-pips { height: 6px; margin-top: 2px; gap: 2px; }
 #bsh-root.bsh-compact:not(.bsx-touch) .bsh-pips .pip { width: 6px; height: 3px; }
+#bsh-root.bsh-compact:not(.bsx-touch) .bsh-sub { top: -12px; font-size: 9px; }
+#bsh-root.bsh-compact:not(.bsx-touch) .bsh-up { top: -32px; width: 20px; height: 17px; }
 #bsh-root.bsh-compact:not(.bsx-touch) .bsh-bar { height: 18px; }
 #bsh-root.bsh-compact:not(.bsx-touch) .bsh-bar > b { font-size: 11px; line-height: 16px; }
 #bsh-root.bsh-compact:not(.bsx-touch) .bsh-bar.mp { height: 13px; }
@@ -915,7 +933,7 @@ body.bs-story-dlg-open #bsh-root .bsh-scale { display: none !important; }
 #bsh-root.bsh-compact .bsh-mmbox { right: auto; bottom: auto; left: calc(8px + var(--sa-l)); top: calc(36px + var(--sa-t)); width: 120px; height: 120px; }
 #bsh-root.bsh-compact .bsh-left { left: calc(8px + var(--sa-l)); top: calc(164px + var(--sa-t)); width: calc(150px * var(--hs)); }
 #bsh-root.bsh-compact .bsh-target { left: calc(136px + var(--sa-l)); top: calc(36px + var(--sa-t)); width: calc(200px * var(--hs)); }
-#bsh-root.bsh-compact.bsx-sandbox .bsh-target { left: calc(136px + var(--sa-l)); top: calc(108px + var(--sa-t)); }
+#bsh-root.bsh-compact.bsx-sandbox .bsh-target { left: calc(136px + var(--sa-l)); top: calc(36px + var(--sa-t) + var(--sbx-h, 142px) + 8px); }
 #bsh-root.bsh-compact .bsh-chat { bottom: calc(180px + var(--sa-b)); width: 30vw; }
 #bsh-root.bsh-compact .bsh-ccrow { bottom: calc(130px * var(--hs) + var(--sa-b)); }
 #bsh-root.bsh-compact .bsh-kit { bottom: calc(166px * var(--hs) + var(--sa-b)); }
@@ -2079,7 +2097,7 @@ body.bs-reduced-motion #bsh-root .bsx-it.can-full {
 #bsh-root .bsx-qbar {
   position: absolute;
   left: 50%;
-  bottom: calc(174px * var(--hs, 1) + var(--sa-b));
+  bottom: calc(182px * var(--hs, 1) + var(--sa-b));
   transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
@@ -4462,9 +4480,9 @@ body.bs-colorblind #bsh-root .bsh-hidepill {
   position: absolute;
   right: 0;
   bottom: calc(100% + 31px);
-  width: max(100%, 168px);
+  width: max(100%, 184px);
   display: grid;
-  grid-template-columns: repeat(4, minmax(36px, 1fr));
+  grid-template-columns: repeat(4, minmax(40px, 1fr));
   gap: 4px;
   pointer-events: auto;
   z-index: 57;
@@ -4478,7 +4496,7 @@ body.bs-colorblind #bsh-root .bsh-hidepill {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   padding: 3px;
   background: var(--panel-bg);
   border: 1px solid rgba(72, 114, 132, 0.62);
@@ -4500,6 +4518,14 @@ body.bs-colorblind #bsh-root .bsh-hidepill {
   border-top-color: rgba(255, 94, 94, 0.65);
   background: rgba(14, 10, 16, 0.92);
 }
+#bsh-root .bsh-ally-card .ar-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 10px;
+  padding: 0 1px;
+}
 #bsh-root .bsh-ally-card .ar-port {
   position: relative;
   width: 100%;
@@ -4509,29 +4535,28 @@ body.bs-colorblind #bsh-root .bsh-hidepill {
   background: var(--ink-0);
   border: 1px solid rgba(72, 114, 132, 0.42);
   border-radius: 3px;
-  overflow: hidden;
+  overflow: visible;
 }
 #bsh-root .bsh-ally-card .ar-crest {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   width: 100%;
   height: 100%;
+  padding-top: 1px;
 }
 #bsh-root .bsh-ally-card .ar-crest svg {
-  width: 86%;
-  height: 86%;
+  width: 82%;
+  height: 82%;
   display: block;
 }
 #bsh-root .bsh-ally-card.dead .ar-crest {
   filter: grayscale(0.95) brightness(0.42);
 }
 #bsh-root .bsh-ally-card .ar-r {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  width: 8px;
-  height: 8px;
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: rgba(10, 18, 28, 0.92);
   border: 1.5px solid rgba(142, 163, 176, 0.55);
@@ -4548,29 +4573,28 @@ body.bs-colorblind #bsh-root .bsh-hidepill {
 }
 #bsh-root .bsh-ally-card .ar-lv {
   position: absolute;
-  right: 1px;
-  bottom: 1px;
-  padding: 0 3px;
-  font-size: 8.5px;
+  right: -2px;
+  bottom: -2px;
+  min-width: 13px;
+  height: 12px;
+  padding: 0 2.5px;
+  text-align: center;
+  font-size: 8px;
   font-weight: 800;
-  line-height: 1.2;
+  line-height: 10px;
   color: var(--gold-hi);
-  background: rgba(6, 11, 18, 0.92);
-  border: 1px solid rgba(200, 155, 60, 0.55);
-  border-radius: 2px;
+  background: rgba(6, 11, 18, 0.96);
+  border: 1px solid rgba(200, 155, 60, 0.72);
+  border-radius: 3px;
   font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  z-index: 2;
 }
 #bsh-root .bsh-ally-card .ar-key {
-  position: absolute;
-  left: 1px;
-  top: 1px;
-  padding: 0 2px;
-  font-size: 7.5px;
-  font-weight: 700;
-  line-height: 1.2;
-  color: rgba(210, 226, 236, 0.78);
-  background: rgba(6, 11, 18, 0.82);
-  border-radius: 2px;
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 1;
+  color: rgba(210, 226, 236, 0.86);
 }
 #bsh-root .bsh-ally-card .ar-dead {
   position: absolute;
@@ -4581,8 +4605,10 @@ body.bs-colorblind #bsh-root .bsh-hidepill {
   font-weight: 900;
   color: #ffb8b8;
   background: rgba(46, 8, 14, 0.62);
+  border-radius: 2px;
   text-shadow: 0 1px 3px #000;
   font-variant-numeric: tabular-nums;
+  z-index: 3;
 }
 #bsh-root .bsh-ally-card .ar-hp {
   position: relative;
