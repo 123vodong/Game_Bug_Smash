@@ -215,10 +215,12 @@
   border-radius: 2px;
 }
 .bsh-np .chip em { display: inline-flex; font-style: normal; }
-.bsh-np .chip b { font: 700 9.5px/1 Consolas, monospace; }
+.bsh-np .chip b { font: 800 9.5px/1 Consolas, monospace; color: #f3f7fa; letter-spacing: 0.02em; }
+.bsh-np .chip b[hidden] { display: none !important; }
 
 /* Minion / camp / structure / epic nameplates */
-.bsh-np.small { flex-direction: column; align-items: center; gap: 1px; }
+.bsh-np.small { flex-direction: column; align-items: center; gap: 1px; transition: opacity 0.14s ease; }
+.bsh-np.small.occluded { opacity: 0.32; }
 .bsh-np.small .hb { width: 46px; height: 5px; box-shadow: none; }
 .bsh-np.small.foe { --bc: var(--hp-enemy); }
 .bsh-np.small.ally { --bc: var(--hp-ally); }
@@ -266,13 +268,13 @@
 #bsh-root .bsh-buff .bf-seg { display: inline-flex; align-items: center; gap: 4px; }
 
 /* ======================= Minimap & Spatial Anchors ======================= */
-/* Minimap stays at fixed medium tactical size; HUD +/- must not resize it. */
+/* Minimap uses its own SaveManager minimapScale (--mm-scale: 0.85..1.5); HUD +/- does not resize it. */
 #bsh-root .bsh-mmbox {
   position: absolute;
   right: calc(8px + var(--sa-r));
   bottom: calc(6px + var(--sa-b));
-  width: 160px;
-  height: 160px;
+  width: calc(160px * var(--mm-scale, 1));
+  height: calc(160px * var(--mm-scale, 1));
   padding: 4px;
   background: var(--panel-bg);
   border: 1px solid var(--line);
@@ -288,11 +290,15 @@
   background: var(--ink-0);
   box-shadow: inset 0 0 14px rgba(0, 0, 0, 0.85);
 }
-#bsh-root .bsh-left { left: calc(10px + var(--sa-l)); top: calc(36px + var(--sa-t) + 96px * var(--hs)); width: calc(220px * var(--hs)); z-index: 52; }
+#bsh-root .bsh-mmbox.has-ally-rail .bsh-mm-tip {
+  bottom: calc(100% + 98px);
+}
+#bsh-root .bsh-left { left: calc(10px + var(--sa-l)); top: calc(36px + var(--sa-t) + 148px * var(--hs)); width: calc(220px * var(--hs)); z-index: 52; }
 #bsh-root .bsh-target {
   left: calc(10px + var(--sa-l));
   top: calc(36px + var(--sa-t));
-  width: calc(230px * var(--hs));
+  width: calc(266px * var(--hs));
+  padding: 7px 9px;
   background: var(--panel-bg);
   border: 1px solid var(--gold);
   border-radius: 4px;
@@ -758,21 +764,129 @@ body.bs-story-dlg-open #bsh-root .bsh-scale { display: none !important; }
 #bsh-root.bsx-sandbox .bsh-left { top: calc(256px + var(--sa-t)); }
 
 #bsh-root .bsh-death {
-  inset: 0;
-  top: 0;
-  transform: none;
+  inset: auto;
+  left: 50%;
+  top: calc(84px * var(--hs) + var(--sa-t));
+  transform: translateX(-50%);
+  width: auto;
+  max-width: min(560px, 94vw);
   padding: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
-  background: rgba(9, 15, 23, 0.72);
-  z-index: 51;
+  background: transparent;
+  pointer-events: none;
+  z-index: 59;
 }
-#bsh-root .bsh-death .dt { display: inline-flex; align-items: center; gap: 8px; font-size: 24px; font-weight: 800; letter-spacing: 0.08em; color: var(--enemy); }
-#bsh-root .bsh-death .dc { font-size: 38px; font-weight: 800; }
-#bsh-root .bsh-death .dh { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--gold-hi); }
+#bsh-root.bsx-dead .bsh-banner {
+  top: calc(144px * var(--hs) + var(--sa-t));
+}
+#bsh-root.bsx-dead::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 47;
+  background: radial-gradient(
+    ellipse at 50% 50%,
+    transparent 60%,
+    rgba(118, 14, 24, 0.24) 88%,
+    rgba(6, 10, 16, 0.44) 100%
+  );
+}
+#bsh-root .bsh-death-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 7px 12px;
+  background: linear-gradient(160deg, rgba(24, 12, 18, 0.90), rgba(6, 11, 18, 0.94));
+  border: 1px solid rgba(255, 94, 94, 0.72);
+  border-top: 2px solid var(--enemy);
+  border-radius: 4px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 138, 138, 0.18);
+  backdrop-filter: blur(4px);
+  pointer-events: auto;
+}
+#bsh-root .bsh-death-bar .db-l {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+#bsh-root .bsh-death-bar .db-txt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  gap: 2px;
+}
+#bsh-root .bsh-death .dt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  color: #ff7a7a;
+  animation: none;
+}
+#bsh-root .bsh-death .dh {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 0;
+  font-size: 10.5px;
+  color: var(--gold-hi);
+  animation: none;
+}
+#bsh-root .bsh-death-bar .db-r {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+#bsh-root .bsh-death .dc {
+  margin-top: 0;
+  min-width: 44px;
+  padding: 3px 8px;
+  font-size: 19px;
+  font-weight: 900;
+  line-height: 1.1;
+  color: #ffffff;
+  background: rgba(120, 18, 28, 0.62);
+  border: 1px solid rgba(255, 94, 94, 0.72);
+  border-radius: 3px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  animation: none;
+}
+#bsh-root .bsh-death-bar .db-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 3px 9px;
+  font: 800 10.5px/1 Consolas, "Courier New", monospace;
+  letter-spacing: 0.06em;
+  color: var(--text-main);
+  background: rgba(12, 24, 36, 0.94);
+  border: 1px solid var(--gold);
+  border-radius: 3px;
+}
+#bsh-root .bsh-death-bar .db-btn:hover {
+  border-color: var(--gold-hi);
+  background: rgba(24, 42, 58, 0.96);
+}
+#bsh-root .bsh-death-bar .db-recap-btn {
+  border-color: rgba(255, 94, 94, 0.72);
+  color: #ffd0d0;
+}
+#bsh-root .bsh-death-bar .db-recap-btn.on {
+  background: rgba(88, 18, 28, 0.9);
+  border-color: #ff6b6b;
+  color: #ffffff;
+}
 
 /* ======================= Compact (Mobile Touch / Narrow Viewport) ======================= */
 #bsh-root.bsh-compact .bsh-panel { width: 590px; height: 122px; grid-template-columns: 76px 1fr 118px; gap: 8px; padding: 6px 8px; }
@@ -4339,4 +4453,550 @@ body.bs-colorblind #bsh-root .bsh-hidepill {
     left: calc(122px + var(--sa-l));
     top: calc(28px + var(--sa-t));
   }
+}
+
+/* ======================= Combat HUD Overhaul: Ally Rail, Aggro Pill, Target Frame, Recap, Killfeed ======================= */
+
+/* Live 4-Teammate Ally Status Rail (above desktop minimap) */
+#bsh-root .bsh-ally-rail {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 31px);
+  width: max(100%, 168px);
+  display: grid;
+  grid-template-columns: repeat(4, minmax(36px, 1fr));
+  gap: 4px;
+  pointer-events: auto;
+  z-index: 57;
+}
+#bsh-root.bsh-compact .bsh-ally-rail,
+#bsh-root.bsh-mode-story .bsh-ally-rail,
+#bsh-root.bsh-is-spectator .bsh-ally-rail {
+  display: none !important;
+}
+#bsh-root .bsh-ally-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 3px;
+  background: var(--panel-bg);
+  border: 1px solid rgba(72, 114, 132, 0.62);
+  border-top: 2px solid var(--ally);
+  border-radius: 4px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.72);
+  cursor: pointer;
+  pointer-events: auto;
+  color: var(--text-main);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease;
+}
+#bsh-root .bsh-ally-card:hover,
+#bsh-root .bsh-ally-card.peeking {
+  border-color: var(--cyan);
+  box-shadow: 0 0 11px rgba(10, 200, 185, 0.45), 0 4px 14px rgba(0, 0, 0, 0.78);
+  transform: translateY(-1px);
+}
+#bsh-root .bsh-ally-card.dead {
+  border-top-color: rgba(255, 94, 94, 0.65);
+  background: rgba(14, 10, 16, 0.92);
+}
+#bsh-root .bsh-ally-card .ar-port {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  display: grid;
+  place-items: center;
+  background: var(--ink-0);
+  border: 1px solid rgba(72, 114, 132, 0.42);
+  border-radius: 3px;
+  overflow: hidden;
+}
+#bsh-root .bsh-ally-card .ar-crest {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+}
+#bsh-root .bsh-ally-card .ar-crest svg {
+  width: 86%;
+  height: 86%;
+  display: block;
+}
+#bsh-root .bsh-ally-card.dead .ar-crest {
+  filter: grayscale(0.95) brightness(0.42);
+}
+#bsh-root .bsh-ally-card .ar-r {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(10, 18, 28, 0.92);
+  border: 1.5px solid rgba(142, 163, 176, 0.55);
+  box-shadow: 0 0 3px rgba(0, 0, 0, 0.9);
+}
+#bsh-root .bsh-ally-card .ar-r.ready {
+  background: #52e07a;
+  border-color: #d9ffe5;
+  box-shadow: 0 0 7px rgba(82, 224, 122, 0.95);
+}
+#bsh-root .bsh-ally-card .ar-r.cd {
+  background: rgba(48, 34, 16, 0.85);
+  border-color: rgba(240, 213, 138, 0.5);
+}
+#bsh-root .bsh-ally-card .ar-lv {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  padding: 0 3px;
+  font-size: 8.5px;
+  font-weight: 800;
+  line-height: 1.2;
+  color: var(--gold-hi);
+  background: rgba(6, 11, 18, 0.92);
+  border: 1px solid rgba(200, 155, 60, 0.55);
+  border-radius: 2px;
+  font-variant-numeric: tabular-nums;
+}
+#bsh-root .bsh-ally-card .ar-key {
+  position: absolute;
+  left: 1px;
+  top: 1px;
+  padding: 0 2px;
+  font-size: 7.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: rgba(210, 226, 236, 0.78);
+  background: rgba(6, 11, 18, 0.82);
+  border-radius: 2px;
+}
+#bsh-root .bsh-ally-card .ar-dead {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 900;
+  color: #ffb8b8;
+  background: rgba(46, 8, 14, 0.62);
+  text-shadow: 0 1px 3px #000;
+  font-variant-numeric: tabular-nums;
+}
+#bsh-root .bsh-ally-card .ar-hp {
+  position: relative;
+  height: 5px;
+  background: rgba(4, 8, 14, 0.94);
+  border: 1px solid #04080e;
+  border-radius: 1px;
+  overflow: hidden;
+}
+#bsh-root .bsh-ally-card .ar-hpf {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 100%;
+  background: linear-gradient(180deg, #6ef28f, #2ea84f);
+}
+#bsh-root .bsh-ally-card .ar-shf {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  background: rgba(226, 244, 255, 0.92);
+}
+#bsh-root .bsh-ally-card .ar-shf.ovf {
+  background: linear-gradient(180deg, rgba(242, 250, 255, 0.96), rgba(122, 206, 234, 0.88));
+}
+#bsh-root .bsh-ally-card .ar-mp {
+  position: relative;
+  height: 2.5px;
+  background: rgba(4, 8, 14, 0.92);
+  border-radius: 1px;
+  overflow: hidden;
+}
+#bsh-root .bsh-ally-card .ar-mp > i {
+  display: block;
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #3b82f6, #79bfff);
+}
+body.bs-colorblind #bsh-root .bsh-ally-card .ar-hpf {
+  background: linear-gradient(180deg, #86d3ff, #3b9ee2);
+}
+body.bs-colorblind #bsh-root .bsh-ally-card .ar-r.ready {
+  background: #f0e442;
+  border-color: #ffffff;
+  box-shadow: 0 0 7px rgba(240, 228, 66, 0.92);
+}
+
+/* Non-Blocking Independent Collapsible Death Recap & 25s Post-Respawn LAST RECAP Pill */
+#bsh-root .bsh-recap {
+  position: absolute;
+  left: 50%;
+  bottom: calc(168px * var(--hs) + var(--sa-b));
+  transform: translateX(-50%);
+  width: min(520px, 92vw);
+  margin-top: 0;
+  background: linear-gradient(160deg, rgba(10, 19, 29, 0.93), rgba(5, 10, 16, 0.96));
+  backdrop-filter: blur(4px);
+  z-index: 59;
+}
+#bsh-root .bsh-recap.post-respawn {
+  left: calc(12px + var(--sa-l));
+  bottom: calc(48px + var(--sa-b));
+  transform: none;
+  width: min(460px, 88vw);
+}
+#bsh-root .bsh-recap .bsh-recap-body {
+  max-height: min(250px, 34vh);
+}
+#bsh-root.bsx-shop-open .bsh-recap,
+#bsh-root.bsx-shop-open .bsh-last-recap-pill {
+  display: none !important;
+}
+#bsh-root .bsh-last-recap-pill {
+  position: absolute;
+  left: calc(12px + var(--sa-l));
+  bottom: calc(14px + var(--sa-b));
+  display: inline-flex;
+  align-items: center;
+  background: linear-gradient(160deg, rgba(24, 14, 20, 0.92), rgba(7, 13, 21, 0.96));
+  border: 1px solid rgba(255, 94, 94, 0.68);
+  border-radius: 4px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.72);
+  overflow: hidden;
+  z-index: 58;
+}
+#bsh-root .bsh-last-recap-pill.open {
+  border-color: var(--gold-hi);
+  box-shadow: 0 0 12px rgba(240, 213, 138, 0.35), 0 6px 20px rgba(0, 0, 0, 0.76);
+}
+#bsh-root .bsh-last-recap-pill .lrp-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  background: transparent;
+  border: 0;
+  color: #ffe2e2;
+  font: 800 10.5px/1 Consolas, "Courier New", monospace;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+}
+#bsh-root .bsh-last-recap-pill .lrp-btn:hover {
+  background: rgba(255, 94, 94, 0.16);
+  color: #ffffff;
+}
+#bsh-root .bsh-last-recap-pill .lrp-tm {
+  color: var(--text-dim);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+#bsh-root .bsh-last-recap-pill .lrp-x {
+  display: inline-grid;
+  place-items: center;
+  padding: 5px 7px;
+  background: rgba(6, 11, 18, 0.55);
+  border: 0;
+  border-left: 1px solid rgba(72, 114, 132, 0.42);
+  cursor: pointer;
+}
+#bsh-root .bsh-last-recap-pill .lrp-x:hover {
+  background: rgba(255, 94, 94, 0.22);
+}
+
+/* High-Contrast Pulsing Tower / Core Aggro Lock-On Warning Pill */
+#bsh-root .bsh-aggro-pill {
+  position: absolute;
+  left: 50%;
+  top: calc(82px * var(--hs) + var(--sa-t));
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 14px;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #fff2f2;
+  background: linear-gradient(180deg, rgba(142, 16, 28, 0.94), rgba(50, 8, 14, 0.96));
+  border: 1.5px solid #ff4d5e;
+  border-radius: 3px;
+  box-shadow: 0 0 18px rgba(255, 59, 78, 0.65), 0 4px 16px rgba(0, 0, 0, 0.8);
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 61;
+  animation: bsh-aggro-pulse 0.62s ease-in-out infinite alternate;
+}
+#bsh-root .bsh-aggro-pill.is-core {
+  border-color: #ffd23f;
+  background: linear-gradient(180deg, rgba(164, 24, 30, 0.96), rgba(66, 18, 10, 0.97));
+  box-shadow: 0 0 22px rgba(255, 196, 64, 0.72), 0 4px 18px rgba(0, 0, 0, 0.82);
+}
+@keyframes bsh-aggro-pulse {
+  0% { opacity: 0.82; box-shadow: 0 0 10px rgba(255, 59, 78, 0.45), 0 4px 14px rgba(0, 0, 0, 0.75); }
+  100% { opacity: 1; box-shadow: 0 0 24px rgba(255, 59, 78, 0.92), 0 4px 18px rgba(0, 0, 0, 0.85); }
+}
+body.bs-colorblind #bsh-root .bsh-aggro-pill {
+  border-color: #ff9f1c;
+  color: #fff8e6;
+  background: linear-gradient(180deg, rgba(154, 72, 6, 0.95), rgba(58, 24, 4, 0.97));
+}
+body.bs-reduced-motion #bsh-root .bsh-aggro-pill,
+body.bs-low-fx #bsh-root .bsh-aggro-pill,
+#bsh-root.bsh-low-fx .bsh-aggro-pill {
+  animation: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  #bsh-root .bsh-aggro-pill { animation: none !important; }
+}
+
+/* Target Inspection Frame Upgrade (Crest, Overflow Shield, MR, Items, CC/Buff Badges) */
+#bsh-root .bsh-target .tg-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#bsh-root .bsh-target .tg-ico {
+  position: relative;
+  flex: 0 0 38px;
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  background: var(--ink-0);
+  border: 1.5px solid var(--ally);
+  border-radius: 4px;
+  overflow: hidden;
+  box-shadow: inset 0 0 8px rgba(0, 0, 0, 0.75);
+}
+#bsh-root .bsh-target.enemy .tg-ico { border-color: var(--enemy); }
+#bsh-root .bsh-target.neutral .tg-ico { border-color: var(--hp-neutral); }
+#bsh-root .bsh-target .tg-ic-in {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+#bsh-root .bsh-target .tg-lv {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  padding: 0 3px;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1.25;
+  color: var(--gold-hi);
+  background: rgba(6, 11, 18, 0.94);
+  border-top: 1px solid rgba(200, 155, 60, 0.65);
+  border-left: 1px solid rgba(200, 155, 60, 0.65);
+  border-top-left-radius: 3px;
+  font-variant-numeric: tabular-nums;
+}
+#bsh-root .bsh-target .tg-meta {
+  flex: 1;
+  min-width: 0;
+}
+#bsh-root .bsh-target .tt {
+  gap: 6px;
+}
+#bsh-root .bsh-target .tn {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#bsh-root .bsh-target .ts {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+#bsh-root .bsh-target .tb {
+  margin-top: 4px;
+  overflow: hidden;
+}
+#bsh-root .bsh-target .tb > i.sh-f {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  background: linear-gradient(180deg, rgba(244, 250, 255, 0.94), rgba(154, 214, 236, 0.88));
+}
+#bsh-root .bsh-target .tb > i.sh-f.ovf {
+  background:
+    repeating-linear-gradient(125deg, rgba(255, 255, 255, 0.3) 0 4px, transparent 4px 8px),
+    linear-gradient(180deg, rgba(236, 248, 255, 0.94), rgba(122, 206, 234, 0.86));
+}
+#bsh-root .bsh-target .tx {
+  margin-top: 5px;
+  font-size: 10.5px;
+  color: #cfdce8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#bsh-root .bsh-target .tg-items {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 5px;
+}
+#bsh-root .bsh-target .tg-it {
+  width: 22px;
+  height: 22px;
+  display: inline-grid;
+  place-items: center;
+  background: var(--ink-0);
+  border: 1px solid rgba(200, 155, 60, 0.52);
+  border-radius: 3px;
+  overflow: hidden;
+  pointer-events: auto;
+}
+#bsh-root .bsh-target .tg-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 5px;
+}
+#bsh-root .bsh-target .tg-b {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: var(--bc, #f0d58a);
+  background: rgba(6, 11, 18, 0.92);
+  border: 1px solid color-mix(in srgb, var(--bc, #f0d58a) 68%, transparent);
+  border-radius: 2px;
+}
+
+/* Killfeed Crest Cards & Team Border Accents */
+#bsh-root .bsh-feed > div.feed-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px 3px 6px;
+  background: linear-gradient(90deg, rgba(10, 20, 30, 0.94), rgba(6, 11, 18, 0.92));
+  border: 1px solid var(--steel-line);
+  border-left: 3px solid var(--fc-accent, var(--steel-line));
+  border-radius: 3px;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.65);
+  text-align: left;
+}
+#bsh-root .bsh-feed > div.feed-sys {
+  border-left: 2.5px solid var(--fc-accent, var(--steel-line));
+  padding: 2px 7px;
+}
+#bsh-root .bsh-feed > div.team-blue { --fc-accent: var(--ally); }
+#bsh-root .bsh-feed > div.team-red { --fc-accent: var(--enemy); }
+#bsh-root .bsh-feed > div.mine {
+  background: linear-gradient(90deg, rgba(56, 42, 12, 0.94), rgba(14, 22, 32, 0.94));
+  border-color: var(--gold-hi);
+}
+#bsh-root .bsh-feed .fc-crest {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 1px;
+  border-radius: 3px;
+  background: var(--ink-0);
+  border: 1px solid var(--steel-line);
+  flex-shrink: 0;
+}
+#bsh-root .bsh-feed .fc-crest.foe-blue { border-color: var(--ally); }
+#bsh-root .bsh-feed .fc-crest.foe-red { border-color: var(--enemy); }
+#bsh-root .bsh-feed .fc-crest.victim {
+  opacity: 0.78;
+  filter: saturate(0.55) contrast(0.95);
+}
+#bsh-root .bsh-feed .fc-nm {
+  max-width: 92px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+#bsh-root .bsh-feed .fc-nm.foe-blue { color: var(--ally); }
+#bsh-root .bsh-feed .fc-nm.foe-red { color: var(--enemy); }
+#bsh-root .bsh-feed .fc-nm.victim { opacity: 0.88; }
+#bsh-root .bsh-feed .fc-ic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+#bsh-root .bsh-feed .fc-exec-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #ffb347;
+}
+#bsh-root .bsh-feed .fc-txt {
+  font-size: 11.5px;
+  line-height: 1.2;
+}
+
+/* Compact / Mobile responsiveness for new Death Banner, Recap, Aggro Pill, Target & Killfeed */
+#bsh-root.bsh-compact .bsh-death {
+  top: calc(56px + var(--sa-t));
+  max-width: calc(100vw - 14px);
+}
+#bsh-root.bsh-compact .bsh-death-bar {
+  gap: 8px;
+  padding: 5px 8px;
+}
+#bsh-root.bsh-compact .bsh-death .dh { display: none; }
+#bsh-root.bsh-compact .bsh-death .dt { font-size: 11.5px; }
+#bsh-root.bsh-compact .bsh-death .dc { font-size: 15px; padding: 2px 6px; min-width: 36px; }
+#bsh-root.bsh-compact .bsh-recap,
+#bsh-root.bsh-compact .bsh-recap.post-respawn {
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(130px + var(--sa-b));
+  width: calc(100vw - 14px);
+}
+#bsh-root.bsh-compact.bsx-touch .bsh-recap,
+#bsh-root.bsh-compact.bsx-touch .bsh-recap.post-respawn {
+  bottom: calc(250px + var(--sa-b));
+}
+#bsh-root.bsh-compact .bsh-last-recap-pill {
+  left: 50%;
+  top: calc(56px + var(--sa-t));
+  bottom: auto;
+  transform: translateX(-50%);
+}
+#bsh-root.bsh-compact .bsh-aggro-pill {
+  top: calc(56px + var(--sa-t));
+  font-size: 10.5px;
+  padding: 3px 10px;
+}
+#bsh-root.bsh-compact .bsh-target .tg-ico {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+}
+#bsh-root.bsh-compact .bsh-target .tg-ico svg {
+  width: 24px;
+  height: 24px;
+}
+#bsh-root.bsh-compact .bsh-feed .fc-crest {
+  width: 18px;
+  height: 18px;
+}
+#bsh-root.bsh-compact .bsh-feed .fc-crest svg {
+  width: 15px;
+  height: 15px;
+}
+#bsh-root.bsh-compact .bsh-feed .fc-nm {
+  max-width: 64px;
+  font-size: 10.5px;
 }

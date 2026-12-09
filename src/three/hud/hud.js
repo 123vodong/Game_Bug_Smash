@@ -42,9 +42,47 @@ function resolveLowFx(settings) {
 
 const SLOTS = ['q', 'w', 'e', 'r'];
 const SPELL_SLOTS = ['d', 'f'];
+const ALLY_KEYS = ['F2', 'F3', 'F4', 'F5'];
 const hex = (n) => '#' + ((n >>> 0) & 0xffffff).toString(16).padStart(6, '0');
 const fmtTime = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const toArr = (a) => (!a ? [] : Array.isArray(a) ? a : Array.from(a));
+
+function fmtKeyCode(code) {
+  if (!code) return '-';
+  if (code.startsWith('Key') && code.length === 4) return code.slice(3);
+  if (code.startsWith('Digit') && code.length === 6) return code.slice(5);
+  const map = {
+    Space: 'SPACE',
+    Backquote: '~ / `',
+    Minus: '-',
+    Equal: '=',
+    BracketLeft: '[',
+    BracketRight: ']',
+    Backslash: '\\',
+    Semicolon: ';',
+    Quote: "'",
+    Comma: ',',
+    Period: '.',
+    Slash: '/',
+    ShiftLeft: 'L-SHIFT',
+    ShiftRight: 'R-SHIFT',
+    ControlLeft: 'L-CTRL',
+    ControlRight: 'R-CTRL',
+    AltLeft: 'L-ALT',
+    AltRight: 'R-ALT',
+    CapsLock: 'CAPS',
+    ArrowUp: 'UP',
+    ArrowDown: 'DOWN',
+    ArrowLeft: 'LEFT',
+    ArrowRight: 'RIGHT',
+  };
+  return map[code] || String(code).toUpperCase();
+}
+
+function clampMinimapScale(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(0.85, Math.min(1.5, n)) : 1.0;
+}
 const CSS_URL = new URL('./hud.css', import.meta.url).href;
 const CSS2_URL = new URL('./hud-lol.css', import.meta.url).href;
 const CC_ICONS_MAX = 4;
@@ -183,11 +221,18 @@ export function createHud({ source, project, mode, opts = {} }) {
   const isStory = mode === 'story';
   if (isStory) root.classList.add('bsh-mode-story');
 
-  // ---- low-HP (<25%) combat edge vignette ----
+  // ---- low-HP (<25%) combat edge vignette & Tower Aggro warning pill ----
   const lowHpVig = el(root, 'div', 'bsh-lowhp');
   lowHpVig.setAttribute('aria-hidden', 'true');
   let lowHpOn = false, lowHpCrit = false, lowHpPulseAt = 0;
-  const prefersReducedMotion = () => !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  const aggroPill = el(
+    root, 'div', 'bsh-aggro-pill bsh-stroke bsh-mono',
+    `${hudIconHtml('tower', 14, '#ff5e5e')}<span class="ag-tx">FIREWALL LOCK-ON</span>${hudIconHtml('warn', 14, '#ffcf40')}`,
+  );
+  aggroPill.hidden = true;
+  const aggroTxt = aggroPill.querySelector('.ag-tx');
+  let towerAggroOn = false, towerAtkUntil = 0, towerAtkStructId = '', towerAtkKind = 'tower';
 
   // ---- top bar ----
   const top = el(root, 'div', 'bsh-top bsh-stroke');
@@ -210,6 +255,235 @@ export function createHud({ source, project, mode, opts = {} }) {
     getVisionCanvas: opts.getVisionCanvas || null,
     hooks: opts.input ? { onTap: (x, y) => opts.input.minimapTap(x, y), onView: (x, y, ph) => opts.input.minimapView(x, y, ph) } : null,
   });
+
+  // ---- Live 4-Teammate Ally Status Rail (anchored above minimap, click/F2-F5 to pan) ----
+  const allyRail = el(mmBox, 'div', 'bsh-ally-rail bsh-pop');
+  allyRail.hidden = true;
+  const allyCards = [];
+  const allyOrder = [];
+  let allyPeekId = null, allyPeekTimer = 0, allyPeekDownAt = 0, allyPeekSource = '';
+
+  const clearAllyPeekTimer = () => {
+    if (allyPeekTimer) { clearTimeout(allyPeekTimer); allyPeekTimer = 0; }
+  };
+  const endAllyPeek = () => {
+    clearAllyPeekTimer();
+    if (!allyPeekId) return;
+    allyPeekId = null;
+    allyPeekSource = '';
+    for (let i = 0; i < allyCards.length; i++) {
+      allyCards[i]._peeking = false;
+      allyCards[i].el.classList.remove('peeking');
+    }
+    if (opts.camera && typeof opts.camera.endPeek === 'function') opts.camera.endPeek();
+    else if (opts.input && typeof opts.input.minimapView === 'function') opts.input.minimapView(0, 0, 'up');
+  };
+  const panToAllyById = (id) => {
+    const st = source && typeof source.state === 'function' ? source.state() : null;
+    const ch = st && st.champions && st.champions.get ? st.champions.get(id) : null;
+    if (!ch || !Number.isFinite(ch.x) || !Number.isFinite(ch.y)) return false;
+    if (opts.camera && typeof opts.camera.panTo === 'function') opts.camera.panTo(ch.x, ch.y);
+    else if (opts.input && typeof opts.input.minimapView === 'function') opts.input.minimapView(ch.x, ch.y, 'down');
+    return true;
+  };
+  const setPeekingCard = (id) => {
+    for (let i = 0; i < allyCards.length; i++) {
+      const on = !!id && allyCards[i].id === id;
+      allyCards[i]._peeking = on;
+      allyCards[i].el.classList.toggle('peeking', on);
+    }
+  };
+
+  for (let i = 0; i < 4; i++) {
+    const btn = el(
+      allyRail, 'button', 'bsh-ally-card',
+      `<div class="ar-port">`
+      + `<span class="ar-crest"></span>`
+      + `<i class="ar-r locked"></i>`
+      + `<span class="ar-lv bsh-mono">1</span>`
+      + `<span class="ar-key bsh-mono">${ALLY_KEYS[i]}</span>`
+      + `<span class="ar-dead bsh-mono" hidden></span>`
+      + `</div>`
+      + `<div class="ar-hp"><i class="ar-hpf"></i><i class="ar-shf"></i></div>`
+      + `<div class="ar-mp" hidden><i></i></div>`,
+    );
+    btn.type = 'button';
+    btn.hidden = true;
+    const card = {
+      el: btn,
+      id: '',
+      champ: '',
+      crest: btn.querySelector('.ar-crest'),
+      rPip: btn.querySelector('.ar-r'),
+      lv: btn.querySelector('.ar-lv'),
+      deadOv: btn.querySelector('.ar-dead'),
+      hpFill: btn.querySelector('.ar-hpf'),
+      shFill: btn.querySelector('.ar-shf'),
+      mpWrap: btn.querySelector('.ar-mp'),
+      mpFill: btn.querySelector('.ar-mp > i'),
+      _rCls: 'ar-r locked',
+      _dead: false,
+      _ovf: false,
+      _tt: '',
+    };
+    btn.addEventListener('pointerdown', (e) => {
+      if (e.button === 2 || !card.id) return;
+      e.preventDefault();
+      e.stopPropagation();
+      clearAllyPeekTimer();
+      try { btn.setPointerCapture(e.pointerId); } catch (_) { /* ok */ }
+      allyPeekId = card.id;
+      allyPeekSource = 'mouse';
+      allyPeekDownAt = performance.now();
+      setPeekingCard(card.id);
+      panToAllyById(card.id);
+      AudioManager.uiClick?.();
+    });
+    const onCardUp = () => {
+      if (!allyPeekId || allyPeekSource !== 'mouse') return;
+      if (opts.camera && opts.camera.locked === false) {
+        endAllyPeek();
+        return;
+      }
+      const heldMs = performance.now() - allyPeekDownAt;
+      if (heldMs >= 240) {
+        endAllyPeek();
+        return;
+      }
+      clearAllyPeekTimer();
+      allyPeekTimer = setTimeout(() => {
+        allyPeekTimer = 0;
+        endAllyPeek();
+      }, 1350);
+    };
+    btn.addEventListener('pointerup', onCardUp);
+    btn.addEventListener('pointercancel', onCardUp);
+    allyCards.push(card);
+  }
+
+  function updateAllyRail(st, myId, myTeam, srvNow, phase, isSpec) {
+    const show = !isStory && !isSpec && phase === 'playing' && !!myTeam && !!st && !!st.champions;
+    if (!show) {
+      setHidden(allyRail, true);
+      mmBox.classList.remove('has-ally-rail');
+      if (allyPeekId) endAllyPeek();
+      return;
+    }
+    const present = new Set();
+    st.champions.forEach((c, id) => {
+      if (id === myId || c.team !== myTeam) return;
+      present.add(id);
+      if (!allyOrder.includes(id)) allyOrder.push(id);
+    });
+    for (let i = allyOrder.length - 1; i >= 0; i--) {
+      if (!present.has(allyOrder[i])) allyOrder.splice(i, 1);
+    }
+    const count = Math.min(4, allyOrder.length);
+    setHidden(allyRail, count === 0);
+    mmBox.classList.toggle('has-ally-rail', count > 0);
+    if (count === 0) {
+      if (allyPeekId) endAllyPeek();
+      return;
+    }
+
+    for (let i = 0; i < 4; i++) {
+      const card = allyCards[i];
+      const id = i < count ? allyOrder[i] : '';
+      const c = id ? st.champions.get(id) : null;
+      if (!c) {
+        card.id = '';
+        setHidden(card.el, true);
+        continue;
+      }
+      card.id = id;
+      setHidden(card.el, false);
+      if (card.champ !== (c.champ || '')) {
+        card.champ = c.champ || '';
+        setHtml(card.crest, champCrestSvg(card.champ, 28));
+      }
+      setText(card.lv, String(c.level | 0));
+
+      const isDead = !!c.dead;
+      if (card._dead !== isDead) {
+        card._dead = isDead;
+        card.el.classList.toggle('dead', isDead);
+      }
+      if (isDead) {
+        const rem = Math.max(0, (c.respawnAt || 0) - srvNow);
+        setText(card.deadOv, rem > 0 ? `${Math.ceil(rem / 1000)}s` : '...');
+        setHidden(card.deadOv, false);
+      } else {
+        setHidden(card.deadOv, true);
+      }
+
+      const maxHp = Math.max(1, c.maxHp || 1);
+      const hp = isDead ? 0 : Math.max(0, c.hp || 0);
+      const sh = isDead ? 0 : Math.max(0, c.shield || 0);
+      const hpF = Math.min(1, hp / maxHp);
+      setStyle(card.hpFill, 'width', `${(hpF * 100).toFixed(1)}%`);
+      if (sh > 0) {
+        const shF = Math.min(1, sh / maxHp);
+        const ovf = hpF + shF > 1;
+        if (card._ovf !== ovf) { card._ovf = ovf; card.shFill.classList.toggle('ovf', ovf); }
+        if (ovf) {
+          setStyle(card.shFill, 'left', 'auto');
+          setStyle(card.shFill, 'right', '0px');
+        } else {
+          setStyle(card.shFill, 'right', 'auto');
+          setStyle(card.shFill, 'left', `${(hpF * 100).toFixed(1)}%`);
+        }
+        setStyle(card.shFill, 'width', `${(shF * 100).toFixed(1)}%`);
+      } else {
+        if (card._ovf) { card._ovf = false; card.shFill.classList.remove('ovf'); }
+        setStyle(card.shFill, 'width', '0%');
+      }
+
+      const hasMp = (c.maxMana || 0) > 0;
+      setHidden(card.mpWrap, !hasMp);
+      if (hasMp) {
+        const mpF = isDead ? 0 : Math.max(0, Math.min(1, (c.mana || 0) / c.maxMana));
+        setStyle(card.mpFill, 'width', `${(mpF * 100).toFixed(1)}%`);
+      }
+
+      const rankR = c.ranks ? (c.ranks.r || 0) : (Number.isFinite(c.rankR) ? c.rankR : ((c.level || 1) >= ULT_UNLOCK_LEVEL ? 1 : 0));
+      const ultUnlocked = (c.level || 1) >= ULT_UNLOCK_LEVEL && rankR > 0;
+      const ultCdLeft = (c.cdR || 0) > srvNow ? (c.cdR - srvNow) : 0;
+      const rCls = !ultUnlocked ? 'ar-r locked' : (ultCdLeft <= 0 && !isDead ? 'ar-r ready' : 'ar-r cd');
+      if (card._rCls !== rCls) {
+        card._rCls = rCls;
+        card.rPip.className = rCls;
+      }
+
+      const def = CHAMPIONS[c.champ];
+      const nm = c.name || (def && def.name) || 'Teammate';
+      const rTxt = !ultUnlocked ? 'R Locked' : (ultCdLeft > 0 ? `R ${Math.ceil(ultCdLeft / 1000)}s` : 'R Ready');
+      const tt = `${nm} (Lv.${c.level | 0}) · ${Math.round(hp)}/${Math.round(maxHp)} HP · ${rTxt} · Click / ${ALLY_KEYS[i]} to view`;
+      if (card._tt !== tt) {
+        card._tt = tt;
+        card.el.title = tt;
+      }
+      const camFollowId = opts.camera && typeof opts.camera.getFollowId === 'function' ? opts.camera.getFollowId() : null;
+      const isActiveView = allyPeekId === id || (camFollowId != null && camFollowId === id);
+      if (card._peeking !== isActiveView) {
+        card._peeking = isActiveView;
+        card.el.classList.toggle('peeking', isActiveView);
+      }
+    }
+
+    if (allyPeekId) {
+      if (!present.has(allyPeekId)) endAllyPeek();
+      else panToAllyById(allyPeekId);
+    }
+  }
+
+  // Input.js owns F2-F5 ally hotkeys; hud.js only cancels an active mouse-click peek on Space/Z/Y
+  const onAllyKeyDown = (e) => {
+    if (disposed || e.repeat || !allyPeekId) return;
+    const tag = e.target && e.target.tagName;
+    if (tag && /^(INPUT|TEXTAREA)$/.test(tag)) return;
+    if (e.code === 'Space' || e.code === 'KeyZ' || e.code === 'KeyY') endAllyPeek();
+  };
+  addEventListener('keydown', onAllyKeyDown);
   const feeds = createFeed({ source, root, left, onBannerShow: opts.onBannerShow || null });
   const target = createTarget({ parent: root });
   const pingWheel = createPingWheel({ root });
@@ -220,21 +494,51 @@ export function createHud({ source, project, mode, opts = {} }) {
   const hidePill = el(root, 'div', 'bsh-hidepill bsh-stroke'); hidePill.hidden = true;
   const recallBox = el(root, 'div', 'bsh-recall bsh-stroke', '<span class="rc-txt"></span><i></i>'); recallBox.hidden = true;
   const recallTxt = recallBox.firstChild, recallFill = recallBox.lastChild;
+  // ---- Non-blocking top-center respawn banner + independent collapsible Death Recap & 25s LAST RECAP pill ----
   const death = el(
     root, 'div', 'bsh-death bsh-stroke',
-    `<div class="dt">${hudIconHtml('skull', 24, '#ff5e5e')}<span>YOU WERE PUSHED TO PRODUCTION</span></div>`
-    + `<div class="dc"></div>`
-    + `<div class="dh bsh-mono">${hudIconHtml('shop', 15, '#f0d58a')}<span>The shop is open while you are dead. Spend while you wait.</span></div>`,
+    `<div class="bsh-death-bar bsh-pop">`
+    + `<div class="db-l">${hudIconHtml('skull', 20, '#ff5e5e')}`
+    + `<div class="db-txt"><div class="dt">PUSHED TO PRODUCTION</div>`
+    + `<div class="dh bsh-mono">${hudIconHtml('shop', 12, '#f0d58a')}<span>Shop open while respawning · battlefield remains visible</span></div></div></div>`
+    + `<div class="db-r"><div class="dc bsh-mono"></div>`
+    + `<button type="button" class="bsh-btn db-btn" data-da="shop">${hudIconHtml('shop', 12, '#f0d58a')}<span>SHOP</span></button>`
+    + `<button type="button" class="bsh-btn db-btn db-recap-btn" data-da="recap" hidden>${hudIconHtml('stackTrace', 12, '#ff8a8a')}<span>RECAP</span></button>`
+    + `</div></div>`,
   );
   death.hidden = true;
   const deathC = death.querySelector('.dc');
+  const deathRecapBtn = death.querySelector('.db-recap-btn');
+  death.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-da]');
+    if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    AudioManager.uiClick?.();
+    if (btn.dataset.da === 'shop') {
+      if (extras && typeof extras.toggleShop === 'function') extras.toggleShop();
+    } else if (btn.dataset.da === 'recap') {
+      recapCollapsed = !recapCollapsed;
+      syncRecapVisibility(Date.now());
+    }
+  });
 
-  // ---- Collapsible Cyber-IDE Death Recap Stack Trace Card ----
-  const recapEl = el(death, 'div', 'bsh-recap bsh-pop');
+  // ---- Collapsible Cyber-IDE Death Recap Stack Trace Card (mounted on root so it works post-respawn) ----
+  const recapEl = el(root, 'div', 'bsh-recap bsh-pop');
   recapEl.hidden = true;
+  const lastRecapPill = el(
+    root, 'div', 'bsh-last-recap-pill bsh-pop bsh-mono',
+    `<button type="button" class="lrp-btn" data-lrp="toggle">${hudIconHtml('stackTrace', 13, '#ff8a8a')}<span>LAST RECAP</span><span class="lrp-tm"></span></button>`
+    + `<button type="button" class="lrp-x" data-lrp="dismiss" aria-label="Dismiss last death recap">${hudIconHtml('close', 11, '#8ea3b0')}</button>`,
+  );
+  lastRecapPill.hidden = true;
+  const lastRecapTm = lastRecapPill.querySelector('.lrp-tm');
   let recapCollapsed = innerWidth < 768;
   let cachedRecap = null;
+  let recapExpiresAt = 0;
+  let recapPostOpen = false;
   let prevMeDead = false;
+  let lastPhase = '';
 
   function recapSourceIcon(src) {
     if (src.champ && CHAMPIONS[src.champ]) return champCrestSvg(src.champ, 26);
@@ -273,10 +577,37 @@ export function createHud({ source, project, mode, opts = {} }) {
     return trRecap(fullKey, fb[fullKey] || fb['recap.reason.burst']);
   }
 
+  function syncRecapVisibility(nowMs) {
+    const isSpec = !!(source && source.isSpectator);
+    const hasRecap = !!(cachedRecap && Number(cachedRecap.totalDmg) > 0 && lastPhase === 'playing' && !isSpec);
+    const deadNow = prevMeDead && lastPhase === 'playing' && !isSpec;
+    const showCard = hasRecap && (deadNow || (recapPostOpen && recapExpiresAt > nowMs));
+    const showPill = hasRecap && !deadNow && recapExpiresAt > nowMs;
+    setHidden(recapEl, !showCard);
+    recapEl.classList.toggle('post-respawn', !deadNow && recapPostOpen);
+    recapEl.classList.toggle('collapsed', deadNow ? recapCollapsed : false);
+    const btn = recapEl.querySelector('.rcp-toggle');
+    if (btn) {
+      const collapsedNow = deadNow ? recapCollapsed : false;
+      btn.textContent = !deadNow ? '[ X ]' : (collapsedNow ? '[ + ]' : '[ - ]');
+      btn.setAttribute('aria-expanded', String(!collapsedNow));
+    }
+    setHidden(deathRecapBtn, !hasRecap);
+    deathRecapBtn.classList.toggle('on', deadNow && !recapCollapsed);
+    setHidden(lastRecapPill, !showPill);
+    lastRecapPill.classList.toggle('open', showPill && recapPostOpen);
+    if (showPill) {
+      const remSec = Math.max(1, Math.ceil((recapExpiresAt - nowMs) / 1000));
+      setText(lastRecapTm, `${remSec}s`);
+    }
+  }
+
   function renderRecap() {
     if (!cachedRecap || !(Number(cachedRecap.totalDmg) > 0)) {
       recapEl.hidden = true;
       recapEl.innerHTML = '';
+      setHidden(lastRecapPill, true);
+      setHidden(deathRecapBtn, true);
       return;
     }
     recapEl.hidden = false;
@@ -376,6 +707,7 @@ export function createHud({ source, project, mode, opts = {} }) {
       + `<div class="rcp-frames">${framesHtml}</div>`
       + footerHtml
       + `</div>`;
+    syncRecapVisibility(Date.now());
   }
 
   recapEl.addEventListener('click', (e) => {
@@ -392,14 +724,28 @@ export function createHud({ source, project, mode, opts = {} }) {
     if (!tgl) return;
     e.preventDefault();
     e.stopPropagation();
-    recapCollapsed = !recapCollapsed;
     AudioManager.uiClick?.();
-    recapEl.classList.toggle('collapsed', recapCollapsed);
-    const btn = recapEl.querySelector('.rcp-toggle');
-    if (btn) {
-      btn.textContent = recapCollapsed ? '[ + ]' : '[ - ]';
-      btn.setAttribute('aria-expanded', String(!recapCollapsed));
+    if (prevMeDead) recapCollapsed = !recapCollapsed;
+    else recapPostOpen = false;
+    syncRecapVisibility(Date.now());
+  });
+
+  lastRecapPill.addEventListener('click', (e) => {
+    const act = e.target.closest('[data-lrp]');
+    if (!act) return;
+    e.preventDefault();
+    e.stopPropagation();
+    AudioManager.uiClick?.();
+    if (act.dataset.lrp === 'dismiss') {
+      cachedRecap = null;
+      recapExpiresAt = 0;
+      recapPostOpen = false;
+      renderRecap();
+      return;
     }
+    recapPostOpen = !recapPostOpen;
+    if (recapPostOpen) recapCollapsed = false;
+    syncRecapVisibility(Date.now());
   });
 
   // ---- bottom 3-column tactical action deck ----
@@ -496,9 +842,9 @@ export function createHud({ source, project, mode, opts = {} }) {
   }
   setQuality(opts.quality || (opts.getQuality ? opts.getQuality() : null));
   const SCALE_KEY = 'bugsmash.hud.scale';
-  // Start at the smallest supported HUD size. The minimap has its own fixed
-  // medium-size CSS token and deliberately does not use this scale.
-  let userScale = 0.7;
+  // Comfortable desktop default (0.9 >= 1200px wide), compact on narrow screens;
+  // user-saved scale preferences remain respected. Minimap uses its own --mm-scale setting.
+  let userScale = innerWidth >= 1200 ? 0.9 : 0.7;
   try { const sv = parseFloat(localStorage.getItem(SCALE_KEY)); if (Number.isFinite(sv)) userScale = Math.max(0.7, Math.min(1.25, sv)); } catch (_) { /* ignore */ }
 
   // CRITICAL: Preserve exact desktop vs touch separation (touchscreen desktop PCs stay desktop!).
@@ -565,6 +911,11 @@ export function createHud({ source, project, mode, opts = {} }) {
   helpEl.setAttribute('aria-label', 'Controls Cheatsheet');
 
   function renderHelpModal() {
+    const kb = SaveManager.getKeybinds ? SaveManager.getKeybinds() : {};
+    const cfg = SaveManager.getSettings ? SaveManager.getSettings() : {};
+    const k = (act, fb = '-') => fmtKeyCode(kb[act] || fb);
+    const kQ = k('q', 'KeyQ'), kW = k('w', 'KeyW'), kE = k('e', 'KeyE'), kR = k('r', 'KeyR');
+    const tcMode = cfg && cfg.targetChampsMode === 'toggle' ? 'Toggle' : 'Hold';
     const sections = [
       {
         title: trH('ctrl.combat', 'COMBAT & SKILLS'),
@@ -572,11 +923,12 @@ export function createHud({ source, project, mode, opts = {} }) {
         col: '#ff6b6b',
         rows: [
           ['R-Click', 'Move / Attack Target'],
-          ['Q W E R', 'Cast Champion Skills'],
-          ['Shift / Ctrl + QWER', 'Level Up Skill (Ctrl+W in Fullscreen)'],
-          ['D / F', 'Summoner Spells'],
-          ['A / Space', 'Attack-Move / Nearest'],
-          ['S', 'Stop Current Action'],
+          [`${kQ} ${kW} ${kE} ${kR}`, 'Cast Champion Skills'],
+          [`Shift / Ctrl + ${kQ}${kW}${kE}${kR}`, `Level Up Skill (Ctrl+${kW} in Fullscreen)`],
+          [`${k('d', 'KeyD')} / ${k('f', 'KeyF')}`, 'Summoner Spells'],
+          [`${k('attackMove', 'KeyA')} / ${k('attackNearest', 'Space')}`, 'Attack-Move / Attack Nearest'],
+          [k('targetChamps', 'Backquote'), `Target Champions Only (${tcMode})`],
+          [k('stop', 'KeyS'), 'Stop Current Action'],
         ],
       },
       {
@@ -584,11 +936,11 @@ export function createHud({ source, project, mode, opts = {} }) {
         icon: 'shop',
         col: '#f0d58a',
         rows: [
-          ['P', 'Open Office Shop'],
-          ['1 - 6', 'Use Active Item'],
-          ['B', 'Recall to Base'],
-          ['4', 'Place CCTV Ward'],
-          ['C', 'Champion Telemetry'],
+          [k('shop', 'KeyP'), 'Open Office Shop'],
+          [k('itemActive', 'Digit1'), 'Use Active Item'],
+          [k('ward', 'Digit4'), 'Place CCTV Ward'],
+          [k('recall', 'KeyB'), 'Recall to Base'],
+          [k('info', 'KeyC'), 'Champion Telemetry'],
         ],
       },
       {
@@ -596,11 +948,12 @@ export function createHud({ source, project, mode, opts = {} }) {
         icon: 'chat',
         col: '#0ac8b9',
         rows: [
-          ['G (Hold)', 'Tactical Ping Wheel'],
-          ['T', 'Emote Wheel / Story Talk'],
+          [`${k('ping', 'KeyG')} / Alt + Drag`, 'Tactical Ping Wheel'],
+          [`${k('emote', 'KeyT')} (Hold)`, 'Emote Wheel / Story Talk'],
           ['Ctrl + 6', 'Flash Mastery Crest'],
           ['Enter', 'Team Chat'],
           ['Tab', 'Standup Scoreboard'],
+          ['F9 / F10', 'Rollback Vote (Yes / No)'],
         ],
       },
       {
@@ -608,12 +961,12 @@ export function createHud({ source, project, mode, opts = {} }) {
         icon: 'camera',
         col: '#7ec8ff',
         rows: [
-          ['Y', 'Toggle Camera Lock'],
-          ['Space', 'Center Camera'],
+          [k('camLock', 'KeyY'), 'Toggle Camera Lock'],
+          ['Space / Z', 'Center Camera on Self'],
+          ['F2 - F5 / Click Rail', 'View Teammate Camera'],
           ['M', 'Mute All Audio'],
           ['F11', 'Fullscreen (Locks Ctrl+W)'],
-          ['? / F1', 'Controls Cheatsheet'],
-          ['Esc', 'Pause & Settings'],
+          ['? / F1 / Esc', 'Cheatsheet / Pause & Settings'],
         ],
       },
     ];
@@ -674,12 +1027,14 @@ export function createHud({ source, project, mode, opts = {} }) {
   };
   addEventListener('keydown', onHelpKey, true);
 
-  // Sync persisted colorblind & reduced-motion body classes on boot & live settings updates
+  // Sync persisted colorblind, reduced-motion, minimap scale & live cheatsheet keybinds
   const syncColorblind = (s) => {
     try {
       const cfg = s || SaveManager.getSettings();
       document.body.classList.toggle('bs-colorblind', !!(cfg && cfg.colorblind));
       document.body.classList.toggle('bs-reduced-motion', !!(cfg && cfg.reducedMotion));
+      rootEl.style.setProperty('--mm-scale', clampMinimapScale(cfg && cfg.minimapScale).toFixed(2));
+      if (helpOpen) renderHelpModal();
     } catch (_) { /* ignore */ }
   };
   syncColorblind(null);
@@ -933,25 +1288,41 @@ export function createHud({ source, project, mode, opts = {} }) {
   goldEl.style.pointerEvents = 'auto'; goldEl.style.cursor = 'pointer'; goldEl.title = 'Open Shop (P)';
   goldEl.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); AudioManager.uiClick?.(); extras.toggleShop(); });
 
-  // Gold pop pool (world-anchored at spawn, clean monospace gold text)
-  const goldPool = []; let goldI = 0;
-  for (let i = 0; i < 8; i++) goldPool.push(el(root, 'div', 'bsh-gold bsh-stroke bsh-mono'));
   const offs = [
     onLangChange(() => { lobbySig = ''; tooltip.hide(); if (helpOpen) renderHelpModal(); if (cachedRecap) renderRecap(); }),
     SaveManager.onSettingsChange(syncColorblind),
   ];
   const sub = (type, fn) => { const o = source.on(type, (m) => { if (disposed) return; fn(m); }); if (typeof o === 'function') offs.push(o); };
-  sub('gold', (m) => {
-    if (lowFx || !m || !Number.isFinite(m.n) || !Number.isFinite(m.x) || !Number.isFinite(m.y)) return;
-    const p = project ? project(m.x, m.y) : null; if (!p || !p.visible) return;
-    const d = goldPool[goldI++ % goldPool.length];
-    d.textContent = `+${Math.round(m.n)}g`;
-    d.style.left = `${p.x}px`; d.style.top = `${p.y}px`;
-    d.classList.remove('go'); void d.offsetWidth; d.classList.add('go');
+  sub('atk', (arr) => {
+    if (!Array.isArray(arr) || !source || source.isSpectator) return;
+    const myId = source.localId;
+    if (!myId) return;
+    const st = typeof source.state === 'function' ? source.state() : null;
+    const structs = st && st.structures;
+    if (!structs || !structs.get) return;
+    const meCh = st.champions && st.champions.get ? st.champions.get(myId) : null;
+    const myTeam = meCh && meCh.team;
+    for (let i = 0; i < arr.length; i++) {
+      const a = arr[i];
+      if (!a || !a.f) continue;
+      const s = structs.get(a.f);
+      if (!s || s.alive === false || (s.kind !== 'tower' && s.kind !== 'core')) continue;
+      if (myTeam && s.team === myTeam) continue;
+      if (a.t === myId) {
+        towerAtkUntil = Date.now() + 1450;
+        towerAtkStructId = a.f;
+        towerAtkKind = s.kind;
+      } else if (a.f === towerAtkStructId) {
+        towerAtkUntil = 0;
+        towerAtkStructId = '';
+      }
+    }
   });
   sub('deathRecap', (m) => {
     if (!m || typeof m !== 'object' || (source && source.isSpectator)) return;
     cachedRecap = m;
+    recapExpiresAt = 0;
+    recapPostOpen = false;
     renderRecap();
   });
   sub('emote', (m) => {
@@ -959,16 +1330,21 @@ export function createHud({ source, project, mode, opts = {} }) {
     emoteCdUntil = Date.now() + EMOTE_COOLDOWN_MS;
   });
   sub('banDeny', (m) => {
+    const msg = m?.reason === 'team_duplicate' ? 'Already banned by a teammate'
+      : (m?.reason === 'phase' ? 'Ban phase has ended' : 'Ban denied');
     if (cs && typeof cs.onBanDeny === 'function') cs.onBanDeny(m);
-    else if (cs && typeof cs.showError === 'function') cs.showError(m?.reason === 'team_duplicate' ? 'Already banned by a teammate' : 'Ban denied');
+    else if (cs && typeof cs.showError === 'function') cs.showError(msg);
+    else if (cs && typeof cs.flash === 'function') cs.flash(msg, true);
+    else feeds.toast(msg, '#ff5e5e', 'warn');
   });
   sub('pickDeny', (m) => {
+    const msg = m?.reason === 'banned' ? 'That champion was banned'
+      : (m?.reason === 'enemy_locked' ? 'Locked by enemy team (Draft mode)'
+        : (m?.reason === 'team_duplicate' ? 'Already picked by a teammate' : 'Champion unavailable'));
     if (cs && typeof cs.onPickDeny === 'function') cs.onPickDeny(m);
-    else if (cs && typeof cs.showError === 'function') {
-      const msg = m?.reason === 'banned' ? 'That champion was banned'
-        : (m?.reason === 'enemy_locked' ? 'Locked by enemy team (Draft mode)' : 'Champion unavailable');
-      cs.showError(msg);
-    }
+    else if (cs && typeof cs.showError === 'function') cs.showError(msg);
+    else if (cs && typeof cs.flash === 'function') cs.flash(msg, true);
+    else feeds.toast(msg, '#ff5e5e', 'warn');
   });
 
   // ---- per-update state ----
@@ -1350,8 +1726,15 @@ export function createHud({ source, project, mode, opts = {} }) {
     }
 
     const isDead = !!me.dead;
-    if (prevMeDead && !isDead) {
+    const nowMs = ctx.now || Date.now();
+    if (prevMeDead && !isDead && cachedRecap) {
+      recapExpiresAt = nowMs + 25000;
+      recapPostOpen = false;
+    }
+    if (!isDead && cachedRecap && recapExpiresAt > 0 && nowMs >= recapExpiresAt) {
       cachedRecap = null;
+      recapExpiresAt = 0;
+      recapPostOpen = false;
       renderRecap();
     }
     prevMeDead = isDead;
@@ -1361,8 +1744,9 @@ export function createHud({ source, project, mode, opts = {} }) {
     setHidden(death, !dead);
     if (dead) {
       const l = Math.max(0, (me.respawnAt || 0) - srvNow);
-      setText(deathC, l > 0 ? `Respawning in ${Math.ceil(l / 1000)} s` : 'Respawning...');
+      setText(deathC, l > 0 ? `${Math.ceil(l / 1000)}s` : '...');
     }
+    syncRecapVisibility(nowMs);
 
     const hid = me.inBush && !me.dead && ctx.phase === 'playing' ? (ctx.hidden || 'hidden') : (ctx.hidden && !me.dead && ctx.phase === 'playing' ? ctx.hidden : null);
     setHidden(hidePill, !hid);
@@ -1465,26 +1849,33 @@ export function createHud({ source, project, mode, opts = {} }) {
     }
 
     const isSpec = !!(source && source.isSpectator);
+    lastPhase = phase || '';
     root.classList.toggle('bsh-is-spectator', isSpec);
     if (phase !== 'playing' && cachedRecap) {
       cachedRecap = null;
+      recapExpiresAt = 0;
+      recapPostOpen = false;
       renderRecap();
     }
     spectatorHud.update(st, srvNow, phase);
 
     if (now >= mmAt) { mmAt = now + (lowFx ? 160 : 100); mm.draw(st, myId, ctx.mePos || null, ctx.view || null); }
+    updateAllyRail(st, myId, myTeam, srvNow, phase, isSpec);
     const selId = ctx.selectedId || (me && me.targetId) || null;
-    target.update(st, selId, myTeam);
+    target.update(st, selId, myTeam, srvNow);
     if (isSpec) {
       setHidden(top, isStory || phase === 'playing' || phase === 'ended');
       setHidden(panel, true);
       setHidden(recallBox, true);
       root.classList.remove('bsx-dead');
       setHidden(death, true);
+      setHidden(recapEl, true);
+      setHidden(lastRecapPill, true);
       setHidden(hidePill, true);
       setHidden(kit, true);
       setHidden(ccRow, true);
       setHidden(champOnlyPill, true);
+      if (towerAggroOn) { towerAggroOn = false; towerAtkUntil = 0; setHidden(aggroPill, true); }
       if (lowHpOn) { lowHpOn = false; lowHpCrit = false; lowHpVig.classList.remove('on', 'crit'); }
       if (targetChampsOnly && extras && typeof extras.setTargetChampsOnly === 'function') extras.setTargetChampsOnly(false);
       tooltip.hide();
@@ -1502,15 +1893,52 @@ export function createHud({ source, project, mode, opts = {} }) {
         const isCrit = isLow && hpFrac < 0.14;
         if (isLow !== lowHpOn) { lowHpOn = isLow; lowHpVig.classList.toggle('on', isLow); }
         if (isCrit !== lowHpCrit) { lowHpCrit = isCrit; lowHpVig.classList.toggle('crit', isCrit); }
-        if (isLow && now >= lowHpPulseAt && !prefersReducedMotion()) {
+        if (isLow && now >= lowHpPulseAt) {
           lowHpPulseAt = now + (isCrit ? 1150 : 1650);
-          AudioManager.lowHpPulse?.();
+          AudioManager.lowHpPulse?.(isCrit ? 1.0 : 0.55);
+        }
+
+        // Tower / Core Aggro Lock-On detection (offline s.targetId + online atk-batch fallback)
+        let lockedByTower = false;
+        let lockedKind = 'tower';
+        if (phase === 'playing' && !me.dead && st.structures) {
+          st.structures.forEach((s) => {
+            if (lockedByTower || s.alive === false || s.team === myTeam) return;
+            if ((s.kind === 'tower' || s.kind === 'core') && s.targetId === myId) {
+              lockedByTower = true;
+              lockedKind = s.kind;
+            }
+          });
+          if (!lockedByTower && towerAtkUntil > now && towerAtkStructId && st.structures.get) {
+            const trS = st.structures.get(towerAtkStructId);
+            const rng = trS && trS.kind === 'core' ? 640 : 600;
+            if (trS && trS.alive !== false && trS.team !== myTeam && Math.hypot((me.x || 0) - trS.x, (me.y || 0) - trS.y) <= rng + 120) {
+              lockedByTower = true;
+              lockedKind = trS.kind || towerAtkKind;
+            } else {
+              towerAtkUntil = 0;
+              towerAtkStructId = '';
+            }
+          }
+        } else {
+          towerAtkUntil = 0;
+          towerAtkStructId = '';
+        }
+        if (lockedByTower && !towerAggroOn) AudioManager.towerAggro?.();
+        towerAggroOn = lockedByTower;
+        setHidden(aggroPill, !lockedByTower);
+        if (lockedByTower) {
+          setText(aggroTxt, lockedKind === 'core' ? 'CORE LOCK-ON' : 'FIREWALL LOCK-ON');
+          aggroPill.classList.toggle('is-core', lockedKind === 'core');
         }
       } else {
         setHidden(recallBox, true);
         root.classList.remove('bsx-dead');
         setHidden(death, true);
+        setHidden(recapEl, true);
+        setHidden(lastRecapPill, true);
         setHidden(hidePill, true);
+        if (towerAggroOn) { towerAggroOn = false; towerAtkUntil = 0; setHidden(aggroPill, true); }
         if (wasVisible) tooltip.hide();
         if (lowHpOn) { lowHpOn = false; lowHpCrit = false; lowHpVig.classList.remove('on', 'crit'); }
       }
@@ -1565,10 +1993,16 @@ export function createHud({ source, project, mode, opts = {} }) {
     dispose() {
       if (disposed) return;
       disposed = true;
+      clearAllyPeekTimer();
+      removeEventListener('keydown', onAllyKeyDown);
       removeEventListener('keydown', onHelpKey, true);
       document.removeEventListener('fullscreenchange', syncFsBtn);
       document.removeEventListener('webkitfullscreenchange', syncFsBtn);
       helpEl.remove();
+      aggroPill.remove();
+      lastRecapPill.remove();
+      recapEl.remove();
+      allyRail.remove();
       if (hpBarObs) { try { hpBarObs.disconnect(); } catch (_) { /* ignore */ } hpBarObs = null; }
       document.body.classList.remove('bsx-shop-open');
       offs.forEach((o) => { try { o(); } catch (_) { /* ignore */ } });

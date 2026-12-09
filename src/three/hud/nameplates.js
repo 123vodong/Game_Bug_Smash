@@ -4,7 +4,7 @@
 // deterministic z-ordering, and single-pass champion separation. Zero raw emojis.
 // Author: Duke Nguyen <duc.nguyen@onethesis.com>
 import { CHAMPIONS, parseCcTags, parseKitTags, CC_TYPES } from '../../../shared/moba/champions.js';
-import { RECALL_MS, INHIBITOR, parseInhibitorRespawns, parseBounties } from '../../../shared/moba/rules.js';
+import { RECALL_MS, INHIBITOR, MINIONS, parseInhibitorRespawns, parseBounties } from '../../../shared/moba/rules.js';
 import { hatById } from '../../data/cosmetics.js';
 import { t as trI18n } from '../../core/I18n.js';
 import { hudIconHtml, iconHtml } from './shop.js';
@@ -223,6 +223,7 @@ export function createNameplates({ source, project, root }) {
     const el = mk(layer, 'div', 'bsh-np');
     const p = {
       el, kind, id: '', cls: '', x: 0, y: 0, sx: 0, sy: 0, offPx: 0, prio: 0, zIndex: 60,
+      plateH: 52, isFullMinion: false, _occ: false,
       hpLag: 1, init: false, seen: 0, ent: null, isMyChamp: false, isUnit: false,
       worldY: 1.15, wx: 0, wy: 0, hasWPos: false,
     };
@@ -308,6 +309,8 @@ export function createNameplates({ source, project, root }) {
     plates.delete(id);
     p.ent = null;
     p.hasWPos = false;
+    p.isFullMinion = false;
+    if (p._occ) { p._occ = false; p.el.classList.remove('occluded'); }
     sHid(p.el, true);
     free.push(p);
   }
@@ -326,7 +329,8 @@ export function createNameplates({ source, project, root }) {
       p._ry = ry;
       p.el.style.transform = `translate3d(${rx.toFixed(1)}px,${ry.toFixed(1)}px,0) translate(-50%,-100%)`;
     }
-    if (p._z !== zIndex) { p._z = zIndex; p.el.style.zIndex = String(zIndex); }
+    const effZ = (p.kind === 'small' && p._occ) ? 22 : zIndex;
+    if (p._z !== effZ) { p._z = effZ; p.el.style.zIndex = String(effZ); }
     sHid(p.el, false);
   };
 
@@ -370,6 +374,25 @@ export function createNameplates({ source, project, root }) {
 
   const visibleChamps = [];
   const minionQueue = [];
+  const superMinions = [];
+
+  function effMinionArmor(e, k) {
+    let armor = Number.isFinite(e.armor) ? Math.max(0, e.armor) : Math.max(0, (MINIONS[k] && MINIONS[k].armor) || 0);
+    if (k !== 'super' && MINIONS[k] && superMinions.length > 0) {
+      const auraR = (MINIONS.super && MINIONS.super.auraRadius) || 500;
+      const auraR2 = auraR * auraR;
+      for (let i = 0; i < superMinions.length; i++) {
+        const sm = superMinions[i];
+        if (sm.team !== e.team) continue;
+        const dx = sm.x - e.x, dy = sm.y - e.y;
+        if (dx * dx + dy * dy <= auraR2) {
+          armor += (MINIONS.super && MINIONS.super.auraArmor) || 20;
+          break;
+        }
+      }
+    }
+    return armor;
+  }
 
   function champPlate(c, id, myId, myTeam, srvNow, nowMs, tick, bountiesMap) {
     const sx = (id === myId && mePos) ? mePos.x : c.x;
@@ -456,7 +479,7 @@ export function createNameplates({ source, project, root }) {
 
     applyTicks(p.ticks, 114, mhp);
 
-    const showMp = (me || ally) && c.maxMana > 0;
+    const showMp = (c.maxMana || 0) > 0;
     sHid(p.mb, !showMp);
     if (showMp) sPct(p.mp, 'width', frac(c.mana || 0, c.maxMana));
 
@@ -499,14 +522,18 @@ export function createNameplates({ source, project, root }) {
 
     // Compact secondary status chips (max 5, zero raw emojis)
     let n = 0;
-    const add = (iconKey, label, until, accent) => {
+    const add = (iconKey, label, until, accent, badgeText = '') => {
       if (n >= MAX_CHIPS) return;
       const ch = p.chips[n++];
       sHid(ch, false);
       const ik = `${iconKey}|${accent || ''}`;
       if (ch._ik !== ik) { ch._ik = ik; sHtml(ch.firstChild, statusGlyph(iconKey, accent || '')); }
       if (ch._tt !== label) { ch._tt = label; ch.title = label; }
-      sText(ch.lastChild, until > 0 ? (until >= 1000 ? String(Math.ceil(until / 1000)) : (until / 1000).toFixed(1)) : '');
+      const txt = badgeText
+        ? String(badgeText)
+        : (until > 0 ? (until >= 1000 ? String(Math.ceil(until / 1000)) : (until / 1000).toFixed(1)) : '');
+      sText(ch.lastChild, txt);
+      sHid(ch.lastChild, !txt);
       sSty(ch, 'border-color', accent || '');
       sSty(ch, 'color', accent || '');
     };
@@ -525,21 +552,21 @@ export function createNameplates({ source, project, root }) {
         if (tags.indexOf(k) >= 0) add(BUFF_META[k][0], BUFF_META[k][1], 0, BUFF_META[k][2]);
       }
       if (kt) {
-        if (kt.bleed) add('bleed', `Bleed x${kt.bleed}`, 0, '#ff5a5a');
+        if (kt.bleed) add('bleed', `Bleed x${kt.bleed}`, 0, '#ff5a5a', `x${kt.bleed}`);
         if (kt.tracked) add('spotted', 'Tracked', 0, '#ff8a1f');
-        if (kt.budget && +kt.budget >= 0) add('budget', `Budget ${kt.budget}%`, 0, '#f4e04d');
-        if (kt.growth && +kt.growth > 0) add('growth', `Growth ${kt.growth}`, 0, '#5fd35f');
-        if (kt.cv && +kt.cv > 0) add('cv', `CV x${kt.cv}`, 0, '#ff7eb6');
-        if (kt.dashchain) add('dashchain', `Chain ${kt.dashchain}`, 0, '#1fb5a8');
-        if (kt.crunch && +kt.crunch > 0) add('crunch', `Crunch ${kt.crunch}/3`, 0, '#9b6bff');
+        if (kt.budget && +kt.budget >= 0) add('budget', `Budget ${kt.budget}%`, 0, '#f4e04d', `${kt.budget}%`);
+        if (kt.growth && +kt.growth > 0) add('growth', `Growth ${kt.growth}`, 0, '#5fd35f', `x${kt.growth}`);
+        if (kt.cv && +kt.cv > 0) add('cv', `CV x${kt.cv}`, 0, '#ff7eb6', `x${kt.cv}`);
+        if (kt.dashchain) add('dashchain', `Chain ${kt.dashchain}`, 0, '#1fb5a8', `x${kt.dashchain}`);
+        if (kt.crunch && +kt.crunch > 0) add('crunch', `Crunch ${kt.crunch}/3`, 0, '#9b6bff', `${kt.crunch}/3`);
         if (kt.tumble) add('tumble', 'Tumble ready', 0, '#9b6bff');
-        if (kt.charge) add('charge', 'Unstoppable', 0, '#ff5252');
+        if (kt.charge) add('charge', 'Unstoppable', 0, '#ff5252', 'CC-');
         if (kt.ricochet) add('ricochet', 'Ricochet', 0, '#ff4f8b');
         if (kt.arena) add('arena', 'Duel ring', 0, '#4a7bd0');
         if (kt.attach) add('attach', 'Riding a host', 0, '#b39ddb');
         if (kt.hosted) add('attach', 'Hosting Aide', 0, '#b39ddb');
-        if (kt.grapple) add('grapple', `Grapple x${kt.grapple}`, 0, '#f2a900');
-        if (kt.live) add('live', 'LIVE', 0, '#ff2d2d');
+        if (kt.grapple) add('grapple', `Grapple x${kt.grapple}`, 0, '#f2a900', `x${kt.grapple}`);
+        if (kt.live) add('live', 'LIVE', 0, '#ff2d2d', 'LIVE');
       }
     }
     if (c.stealthed) add('bush', 'Hidden', 0, '#52e07a');
@@ -554,6 +581,8 @@ export function createNameplates({ source, project, root }) {
       sPct(p.csf, 'width', Math.max(0, 1 - l / RECALL_MS));
       sText(p.cst, `Recall ${(l / 1000).toFixed(1)}s`);
     }
+
+    p.plateH = (showMp ? 52 : 46) + (activeHardCc ? 22 : 0) + (n > 0 ? 15 : 0) + (rec ? 13 : 0);
 
     const yTie = Math.max(0, Math.min(40, Math.round(pr.y * 0.04)));
     const prio = me ? 300 : rel === 'foe' ? 220 + yTie : 190 + yTie;
@@ -586,8 +615,15 @@ export function createNameplates({ source, project, root }) {
     const isEpic = k === 'deadline' || k === 'golden' || k === 'herald';
     const big = isStruct || isEpic || k === 'big' || k === 'dummy' || k === 'super' || k === 'siege_bot';
     const rel = e.team === 'neutral' || !e.team ? 'neu' : e.team === myTeam ? 'ally' : 'foe';
-    const lastHit = !isStruct && e.team !== myTeam && (k === 'melee' || k === 'ranged' || k === 'siege' || k === 'super') && myAd > 0 && e.hp > 0 && e.hp <= myAd;
-    sCls(p.el, `bsh-np small ${rel}${big ? ' big' : ''}${isEpic ? ' epic' : ''}${isStruct ? ' struct' : ''}${lastHit ? ' exec' : ''}`);
+    const isLaneMinion = !isStruct && (k === 'melee' || k === 'ranged' || k === 'siege' || k === 'super');
+    const effAa = (isLaneMinion && e.team !== myTeam && myAd > 0)
+      ? (myAd * 100) / (100 + effMinionArmor(e, k))
+      : 0;
+    const lastHit = isLaneMinion && e.team !== myTeam && effAa > 0 && e.hp > 0 && e.hp <= effAa;
+    const baseCls = `bsh-np small ${rel}${big ? ' big' : ''}${isEpic ? ' epic' : ''}${isStruct ? ' struct' : ''}${lastHit ? ' exec' : ''}`;
+    const wantCls = p._occ ? `${baseCls} occluded` : baseCls;
+    sCls(p.el, wantCls);
+    p.isFullMinion = isLaneMinion && !big && !lastHit && (e.hp || 0) >= (e.maxHp || 1) * 0.995;
 
     if (isStruct) {
       if (p._dumSig) { p._dumSig = ''; p.nt._h = undefined; }
@@ -702,26 +738,67 @@ export function createNameplates({ source, project, root }) {
   }
 
   function separateChampions() {
-    if (visibleChamps.length < 2) return;
-    visibleChamps.sort((a, b) => b.prio - a.prio);
-    for (let i = 1; i < visibleChamps.length; i++) {
-      const cur = visibleChamps[i];
-      let lift = 0;
-      for (let j = 0; j < i; j++) {
-        const hi = visibleChamps[j];
-        if (Math.abs(cur.sx - hi.sx) < 124) {
-          const dy = Math.abs((cur.sy - lift) - hi.sy);
-          if (dy < 34) lift = Math.min(36, lift + (34 - dy));
+    if (visibleChamps.length >= 2) {
+      visibleChamps.sort((a, b) => b.prio - a.prio);
+      for (let i = 1; i < visibleChamps.length; i++) {
+        const cur = visibleChamps[i];
+        const origSy = cur.sy;
+        const minSy = origSy - 120;
+        const curH = cur.plateH || 52;
+        for (let pass = 0; pass < 4; pass++) {
+          let moved = false;
+          for (let j = 0; j < i; j++) {
+            const hi = visibleChamps[j];
+            if (Math.abs(cur.sx - hi.sx) >= 138) continue;
+            const hiH = hi.plateH || 52;
+            const hiTop = hi.sy - hiH;
+            const curTop = cur.sy - curH;
+            if (cur.sy > hiTop - 3 && hi.sy > curTop - 3) {
+              const targetSy = Math.max(minSy, hiTop - 4);
+              if (targetSy < cur.sy - 0.5) {
+                cur.sy = targetSy;
+                moved = true;
+              }
+            }
+          }
+          if (!moved || cur.sy <= minSy + 0.5) break;
+        }
+        if (origSy - cur.sy > 0.5) {
+          cur.y = cur.sy;
+          const rx = Math.round(cur.sx * 5) * 0.2;
+          const ry = Math.round(cur.sy * 5) * 0.2;
+          if (cur._rx !== rx || cur._ry !== ry) {
+            cur._rx = rx;
+            cur._ry = ry;
+            cur.el.style.transform = `translate3d(${rx.toFixed(1)}px,${ry.toFixed(1)}px,0) translate(-50%,-100%)`;
+          }
         }
       }
-      if (lift > 0.5) {
-        const rx = Math.round(cur.sx * 5) * 0.2;
-        const ry = Math.round((cur.sy - lift) * 5) * 0.2;
-        if (cur._rx !== rx || cur._ry !== ry) {
-          cur._rx = rx;
-          cur._ry = ry;
-          cur.el.style.transform = `translate3d(${rx.toFixed(1)}px,${ry.toFixed(1)}px,0) translate(-50%,-100%)`;
+    }
+
+    // Subtly dim and lower z-index of full-HP normal minions overlapping champion plates
+    for (const p of plates.values()) {
+      if (p.kind !== 'small' || p.el.hidden) continue;
+      let occ = false;
+      if (p.isFullMinion && visibleChamps.length > 0) {
+        for (let i = 0; i < visibleChamps.length; i++) {
+          const ch = visibleChamps[i];
+          const chH = ch.plateH || 52;
+          if (Math.abs(p.sx - ch.sx) < 96 && p.sy >= ch.sy - chH - 8 && p.sy <= ch.sy + 14) {
+            occ = true;
+            break;
+          }
         }
+      }
+      if (p._occ !== occ) {
+        p._occ = occ;
+        p.el.classList.toggle('occluded', occ);
+        p.el._c = p.el.className;
+      }
+      const wantZ = occ ? 22 : p.zIndex;
+      if (p._z !== wantZ) {
+        p._z = wantZ;
+        p.el.style.zIndex = String(wantZ);
       }
     }
   }
@@ -758,6 +835,12 @@ export function createNameplates({ source, project, root }) {
     const bountiesMap = parseBounties(st.objectivesJson);
 
     visibleChamps.length = 0;
+    superMinions.length = 0;
+    if (st.units) {
+      st.units.forEach((u) => {
+        if (u.alive !== false && u.kind === 'super') superMinions.push(u);
+      });
+    }
     if (st.champions) {
       st.champions.forEach((c, key) => {
         const id = c.id || key;
@@ -766,7 +849,6 @@ export function createNameplates({ source, project, root }) {
         champPlate(c, id, myId, myTeam, srvNow, nowMs, tick, bountiesMap);
       });
     }
-    separateChampions();
 
     if (st.structures) {
       st.structures.forEach((s, key) => {
@@ -784,6 +866,7 @@ export function createNameplates({ source, project, root }) {
 
     if (st.units) {
       minionQueue.length = 0;
+      superMinions.length = 0;
       const cx = vw * 0.5, cy = vh * 0.5;
       st.units.forEach((u, key) => {
         if (u.alive === false || u.kind === 'pet' || u.kind === 'ward' || !(u.maxHp > 0)) return;
@@ -808,7 +891,8 @@ export function createNameplates({ source, project, root }) {
         const mhp = u.maxHp || 1;
         const hp = u.hp || 0;
         const damaged = hp < mhp;
-        const lastHit = isFoe && myAd > 0 && hp > 0 && hp <= myAd;
+        const effAa = isFoe && myAd > 0 ? (myAd * 100) / (100 + effMinionArmor(u, k)) : 0;
+        const lastHit = isFoe && effAa > 0 && hp > 0 && hp <= effAa;
         const score = (lastHit ? 140 : 0)
           + (isFoe && damaged ? 100 : 0)
           + (isFoe ? 60 : 0)
@@ -828,6 +912,7 @@ export function createNameplates({ source, project, root }) {
       }
     }
     for (const [id, p] of plates) if (p.seen !== tick) release(id);
+    separateChampions();
   }
 
   function syncFrame(stArg, predPos, nowPerfMs, dtSec = 0.016) {
@@ -890,6 +975,7 @@ export function createNameplates({ source, project, root }) {
       plates.clear();
       free.length = 0;
       minionQueue.length = 0;
+      superMinions.length = 0;
       objHeat.clear();
       ccFxByChamp.clear();
     },
