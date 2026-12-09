@@ -169,7 +169,7 @@ async function runMatch(source, { Renderer, mode = 'team' }, onStop, matchOpts =
       },
     },
   });
-  window.__three = { renderer, source };
+  window.__three = Object.assign(window.__three || {}, { renderer, source });
   let raf = 0, last = performance.now(), dead = false;
   // Run at native display refresh rate across all quality tiers; clamp dt to avoid tab-switch spikes.
   const loop = (now) => {
