@@ -39,9 +39,23 @@ export function disposeProc() {
   disposeArchetypeCache();
 }
 
+export const BAYER_DITHER_GLSL = `#include <clipping_planes_fragment>
+if (uFade < 0.995) {
+  vec2 _dp = floor(mod(gl_FragCoord.xy, 4.0));
+  int _dx = int(_dp.x);
+  int _dy = int(_dp.y);
+  float _b0 = (_dx == 0) ? 0.0 : (_dx == 1) ? 8.0 : (_dx == 2) ? 2.0 : 10.0;
+  float _b1 = (_dx == 0) ? 12.0 : (_dx == 1) ? 4.0 : (_dx == 2) ? 14.0 : 6.0;
+  float _b2 = (_dx == 0) ? 3.0 : (_dx == 1) ? 11.0 : (_dx == 2) ? 1.0 : 9.0;
+  float _b3 = (_dx == 0) ? 15.0 : (_dx == 1) ? 7.0 : (_dx == 2) ? 13.0 : 5.0;
+  float _bayer = ((_dy == 0) ? _b0 : (_dy == 1) ? _b1 : (_dy == 2) ? _b2 : _b3) + 0.5;
+  if (uFade * 16.0 < _bayer) discard;
+}`;
+
 function injectPbrCore(shader, pbrUniforms) {
   shader.uniforms.uAccentColor = pbrUniforms.uAccentColor;
   shader.uniforms.uAccentEmissive = pbrUniforms.uAccentEmissive;
+  shader.uniforms.uFade = pbrUniforms.uFade;
   if (!shader.vertexShader.includes('attribute vec3 aPbr')) {
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -57,8 +71,9 @@ function injectPbrCore(shader, pbrUniforms) {
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        '#include <common>\nvarying vec3 vPbr;\nuniform vec3 uAccentColor;\nuniform float uAccentEmissive;'
+        '#include <common>\nvarying vec3 vPbr;\nuniform vec3 uAccentColor;\nuniform float uAccentEmissive;\nuniform float uFade;'
       )
+      .replace('#include <clipping_planes_fragment>', BAYER_DITHER_GLSL)
       .replace(
         '#include <roughnessmap_fragment>',
         '#include <roughnessmap_fragment>\nroughnessFactor = vPbr.x;'
@@ -72,6 +87,20 @@ function injectPbrCore(shader, pbrUniforms) {
         '#include <emissivemap_fragment>\ntotalEmissiveRadiance += uAccentColor * (vPbr.z * uAccentEmissive);'
       );
   }
+}
+
+function applyLiteFadePatch(mat, fadeUniform) {
+  if (!mat || !mat.isMeshLambertMaterial) return mat;
+  mat.customProgramCacheKey = () => 'bs-champ-lite-fade-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uFade = fadeUniform;
+    if (!shader.fragmentShader.includes('uniform float uFade;')) {
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform float uFade;')
+        .replace('#include <clipping_planes_fragment>', BAYER_DITHER_GLSL);
+    }
+  };
+  return mat;
 }
 
 function injectRimCore(shader, rimUniforms) {
@@ -109,11 +138,13 @@ export function applyPbrRimPatch(mat, uniforms) {
     uAccentEmissive: src.uAccentEmissive || { value: 0.72 },
     uRimColor: src.uRimColor || { value: new THREE.Color(0xffffff) },
     uRimIntensity: src.uRimIntensity || { value: 0.0 },
+    uFade: src.uFade || { value: 1.0 },
   };
   mat.userData.pbrUniforms = pbrUniforms;
   mat.userData.rimUniforms = {
     uRimColor: pbrUniforms.uRimColor,
     uRimIntensity: pbrUniforms.uRimIntensity,
+    uFade: pbrUniforms.uFade,
   };
   mat.userData.hasBuiltInRim = true;
 
@@ -131,11 +162,11 @@ export function applyPbrRimPatch(mat, uniforms) {
   const composedKey = () => {
     if (extKeyFn) {
       const k = extKeyFn();
-      if (k && k !== 'bs-champ-rim-v1' && k !== 'bs-champ-pbr-rim-v1') {
-        return `bs-champ-pbr-rim-v1:${k}`;
+      if (k && k !== 'bs-champ-rim-v1' && k !== 'bs-champ-rim-v2' && k !== 'bs-champ-pbr-rim-v1' && k !== 'bs-champ-pbr-rim-v2') {
+        return `bs-champ-pbr-rim-v2:${k}`;
       }
     }
-    return 'bs-champ-pbr-rim-v1';
+    return 'bs-champ-pbr-rim-v2';
   };
 
   Object.defineProperty(mat, 'onBeforeCompile', {
@@ -212,6 +243,7 @@ export class ProcRig {
       uAccentEmissive: { value: this._emissiveIdle },
       uRimColor: { value: new THREE.Color(0xffffff) },
       uRimIntensity: { value: 0.0 },
+      uFade: { value: 1.0 },
     };
 
     this.matPbr = new THREE.MeshStandardMaterial({
@@ -228,6 +260,8 @@ export class ProcRig {
       vertexColors: true,
       emissive: new THREE.Color(0x000000),
     });
+    applyLiteFadePatch(this.matLite, this._pbrUniforms.uFade);
+    this.matLite.userData.rimUniforms = this.rimUniforms;
 
     // Backward-compat material references; matAccent proxies per-vertex accent uniforms cleanly
     const pbrU = this._pbrUniforms;
@@ -480,6 +514,12 @@ export class ProcRig {
     }
     if (Number.isFinite(intensity)) {
       ru.uRimIntensity.value = Math.max(0, intensity);
+    }
+  }
+
+  setFade(alpha = 1) {
+    if (this._pbrUniforms && this._pbrUniforms.uFade) {
+      this._pbrUniforms.uFade.value = THREE.MathUtils.clamp(alpha, 0, 1);
     }
   }
 

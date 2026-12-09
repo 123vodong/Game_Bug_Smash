@@ -5,9 +5,10 @@
 import * as THREE from 'three';
 import { CHAMPIONS, parseKitTags } from '../../../shared/moba/champions.js';
 import { HATS } from '../../data/cosmetics.js';
-import { S, TEAM_COL } from '../world/ground.js';
+import { S } from '../world/ground.js';
+import { paint, merge, isColorblindMode, getTeamPalette } from './geo.js';
 import { gearGeometryPBR, gearMaterials } from './gear.js';
-import { ProcRig, getChampionProfile, disposeProc } from './proc.js';
+import { ProcRig, getChampionProfile, disposeProc, BAYER_DITHER_GLSL } from './proc.js';
 
 // Lazy-load bespoke sculpted champion profiles across Batches 1-6 on demand.
 export const CHAMP_BATCH = Object.freeze({
@@ -310,9 +311,36 @@ let _shadowGeo = null;
 let _shadowTex = null;
 let _ringGeo = null;
 
+function resolveRoleHex(rel, cb = isColorblindMode()) {
+  const pal = getTeamPalette(cb);
+  if (rel === 'local') return pal.local;
+  if (rel === 'enemy') return pal.enemy;
+  if (rel === 'ally') return pal.ally;
+  return pal.neutral;
+}
+
 function getSharedRingGeo() {
   if (!_ringGeo) {
-    _ringGeo = new THREE.RingGeometry(0.34, 0.42, 32).rotateX(-Math.PI / 2);
+    const backRing = paint(new THREE.RingGeometry(0.30, 0.46, 32).rotateX(-Math.PI / 2), 0x101824);
+    const coreRing = paint(new THREE.RingGeometry(0.335, 0.425, 32).rotateX(-Math.PI / 2).translate(0, 0.002, 0), 0xffffff);
+
+    const chevDarkShape = new THREE.Shape();
+    chevDarkShape.moveTo(0, -0.595);
+    chevDarkShape.lineTo(0.145, -0.405);
+    chevDarkShape.lineTo(0, -0.452);
+    chevDarkShape.lineTo(-0.145, -0.405);
+    chevDarkShape.closePath();
+    const chevDark = paint(new THREE.ShapeGeometry(chevDarkShape).rotateX(-Math.PI / 2), 0x101824);
+
+    const chevLitShape = new THREE.Shape();
+    chevLitShape.moveTo(0, -0.565);
+    chevLitShape.lineTo(0.108, -0.422);
+    chevLitShape.lineTo(0, -0.458);
+    chevLitShape.lineTo(-0.108, -0.422);
+    chevLitShape.closePath();
+    const chevLit = paint(new THREE.ShapeGeometry(chevLitShape).rotateX(-Math.PI / 2).translate(0, 0.002, 0), 0xffffff);
+
+    _ringGeo = merge([backRing, chevDark, coreRing, chevLit]);
   }
   return _ringGeo;
 }
@@ -457,28 +485,33 @@ function computeLocalTip(obj, out, fallbackX = 0, fallbackY = 0, fallbackZ = 0.5
  * Shares built-in ProcRig rimUniforms when present (preserving aPbr shaders) and skips MeshLambertMaterial / lite.
  */
 function patchChampRim(mat, rimUniforms, isLite = false) {
-  if (!mat || mat.isMeshLambertMaterial || !mat.isMeshStandardMaterial) return false;
+  if (!mat) return false;
   if (mat.userData && mat.userData.rimUniforms) {
     const builtIn = mat.userData.rimUniforms;
     if (builtIn.uRimColor) rimUniforms.uRimColor = builtIn.uRimColor;
     else builtIn.uRimColor = rimUniforms.uRimColor;
     if (builtIn.uRimIntensity) rimUniforms.uRimIntensity = builtIn.uRimIntensity;
     else builtIn.uRimIntensity = rimUniforms.uRimIntensity;
+    if (builtIn.uFade) rimUniforms.uFade = builtIn.uFade;
+    else builtIn.uFade = rimUniforms.uFade;
     mat.userData._bsRimBound = true;
     return false;
   }
+  if (mat.isMeshLambertMaterial || !mat.isMeshStandardMaterial) return false;
   if (isLite || (mat.userData && mat.userData._bsRimBound)) return false;
   mat.userData = mat.userData || {};
   mat.userData._bsRimBound = true;
-  mat.customProgramCacheKey = () => 'bs-champ-rim-v1';
+  mat.customProgramCacheKey = () => 'bs-champ-rim-v2';
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uRimColor = rimUniforms.uRimColor;
     shader.uniforms.uRimIntensity = rimUniforms.uRimIntensity;
+    shader.uniforms.uFade = rimUniforms.uFade;
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        '#include <common>\nuniform vec3 uRimColor;\nuniform float uRimIntensity;'
+        '#include <common>\nuniform vec3 uRimColor;\nuniform float uRimIntensity;\nuniform float uFade;'
       )
+      .replace('#include <clipping_planes_fragment>', BAYER_DITHER_GLSL)
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
@@ -561,15 +594,17 @@ export class ChampView {
     this.model = null;
     this.sockets = null;
 
-    this._rimUniforms = {
-      uRimColor: { value: new THREE.Color(0x45c8ff) },
-      uRimIntensity: { value: 0.0 },
-    };
-    this._baseRimCol = new THREE.Color(c.team === 'red' ? 0xff3b52 : (c.team === 'blue' ? 0x45c8ff : 0xffd23f));
-    this._baseRimInt = c.team === 'red' ? 0.22 : 0.16;
-    this._pulseRimCol = new THREE.Color(0xffffff);
+    this._cb = isColorblindMode();
     this._relRole = c.team === 'red' ? 'enemy' : 'ally';
     this._targeted = false;
+    this._rimUniforms = {
+      uRimColor: { value: new THREE.Color(resolveRoleHex(this._relRole, this._cb)) },
+      uRimIntensity: { value: 0.0 },
+      uFade: { value: 1.0 },
+    };
+    this._baseRimCol = new THREE.Color(resolveRoleHex(this._relRole, this._cb));
+    this._baseRimInt = this._relRole === 'enemy' ? 0.22 : 0.16;
+    this._pulseRimCol = new THREE.Color(0xffffff);
     this.rimT = 0;
     this.rimDur = 0;
     this.rimPeak = 0;
@@ -585,7 +620,10 @@ export class ChampView {
     this.cur = null;
     this.busy = 0;
     this.dead = false;
+    this._deadElapsed = 0;
     this.flashT = 0;
+    this._flinchGateT = 0;
+    this._as = (Number.isFinite(c.as) && c.as > 0) ? c.as : ((def && def.base && def.base.as) || 0.75);
     this.atkRecoil = 0;
     this._recoilDur = 0.16;
     this._recoilStr = 0;
@@ -602,6 +640,7 @@ export class ChampView {
     this._stanceKey = 'default';
     this._stanceInited = false;
     this._stanceCol = 0;
+    this._hoverRel = '';
     this._hoverCol = 0;
     this._lastHp = Number.isFinite(c.hp) ? c.hp : -1;
 
@@ -633,15 +672,16 @@ export class ChampView {
     // Build initial ProcRig (bespoke sculpted profile if loaded, else fallback archetype rig).
     this._mountRig();
 
-    // Grounded soft contact shadow disc at y = 0.012 + team identification ring at y = 0.03.
+    // Grounded soft contact shadow disc at y = 0.012 + directional relative team ring at y = 0.03.
     const shTex = getSharedShadowTex();
+    this._baseShadowOpacity = shTex ? 0.72 : 0.32;
     this.shadowDisc = new THREE.Mesh(
       getSharedShadowGeo(),
       new THREE.MeshBasicMaterial({
         map: shTex,
         color: 0x060a12,
         transparent: true,
-        opacity: shTex ? 0.72 : 0.32,
+        opacity: this._baseShadowOpacity,
         depthWrite: false,
         toneMapped: false,
       })
@@ -654,15 +694,20 @@ export class ChampView {
     this.ring = new THREE.Mesh(
       getSharedRingGeo(),
       new THREE.MeshBasicMaterial({
-        color: TEAM_COL[c.team] || TEAM_COL.neutral,
+        color: resolveRoleHex(this._relRole, this._cb),
+        vertexColors: true,
         transparent: true,
-        opacity: 0.9,
+        opacity: initLite ? 0.98 : 0.90,
+        side: THREE.DoubleSide,
         depthWrite: false,
         toneMapped: false,
       })
     );
     this.ring.position.y = 0.03;
+    this.ring.rotation.y = this.yaw;
+    this.ring.renderOrder = 3;
     this.root.add(this.ring);
+    this._syncRingStyle();
 
     this.play('Idle', 0);
 
@@ -795,28 +840,25 @@ export class ChampView {
     if (this._disposed) return false;
     const prevRimColHex = this._rimUniforms.uRimColor.value.getHex();
     const prevRimInt = this._rimUniforms.uRimIntensity.value;
+    const prevFade = this._alpha;
     const prevMode = (this.rig && this.rig.mode) || (this.dead ? 'Death_A' : (this.moving ? 'Running_A' : 'Idle'));
 
     this._teardownRig();
     this._rimUniforms = {
       uRimColor: { value: new THREE.Color(prevRimColHex) },
       uRimIntensity: { value: prevRimInt },
+      uFade: { value: prevFade },
     };
     this._mountRig();
     this._rimUniforms.uRimColor.value.setHex(prevRimColHex);
     this._rimUniforms.uRimIntensity.value = prevRimInt;
+    this._applyFade(prevFade);
 
     if (this._stanceInited && this.rig) {
       this.rig.setStance(this._stanceKey, { flourish: false });
     }
-    if (this._alpha < 1) {
-      for (let i = 0; i < this.mats.length; i++) {
-        const m = this.mats[i];
-        m.transparent = true;
-        m.opacity = this._alpha;
-        m.depthWrite = false;
-        m.needsUpdate = true;
-      }
+    if (this.dead) {
+      this._setShadowCasting(false);
     }
     if (this.flashT <= 0) {
       this._applyBaseEmissive();
@@ -918,10 +960,12 @@ export class ChampView {
         }
       }
     }
-    this._setShadowCasting(!next);
+    this._setShadowCasting(!next && !this.dead);
     if (this.shadowDisc) {
       this.shadowDisc.visible = !next && !this.dead;
     }
+    this._syncRingStyle();
+    this._applyFade(this._alpha);
   }
 
   setReducedMotion(bool) {
@@ -982,43 +1026,65 @@ export class ChampView {
     this.propMesh.rotation.set(rx, ry, rz);
   }
 
-  flash() {
-    this.flashT = 0.14;
-    if (this.rig && !this.dead && !this._culled) {
-      this.rig.triggerFlinch(0.65);
+  _tryFlinch(intensity) {
+    if (this._flinchGateT > 0 || !this.rig || this.dead || this._culled) return;
+    this._flinchGateT = 0.08;
+    this.rig.triggerFlinch(intensity);
+  }
+
+  _applyFade(alpha) {
+    const clamped = THREE.MathUtils.clamp(alpha, 0, 1);
+    this._alpha = clamped;
+    if (this._rimUniforms && this._rimUniforms.uFade) {
+      this._rimUniforms.uFade.value = clamped;
+    }
+    if (this.rig && typeof this.rig.setFade === 'function') {
+      this.rig.setFade(clamped);
     }
   }
 
+  _syncRingStyle() {
+    if (!this.ring || !this.ring.material) return;
+    const roleHex = resolveRoleHex(this._relRole, this._cb);
+    this.ring.material.color.setHex(roleHex);
+    this.ring.material.opacity = this._lite ? 0.98 : (this._relRole === 'local' ? 0.95 : 0.90);
+    const sc = this._relRole === 'local' ? (this._lite ? 1.12 : 1.07) : (this._lite ? 1.06 : 1.0);
+    this.ring.scale.setScalar(sc);
+  }
+
+  flash() {
+    this.flashT = 0.14;
+    this._tryFlinch(0.65);
+  }
+
   _computeBaseRim() {
+    const pal = getTeamPalette(this._cb);
     if (this._hoverCol || this._targeted) {
-      const colHex = this._hoverCol || (this._relRole === 'enemy' ? 0xff4a4a : this._relRole === 'ally' ? 0x5fe36a : this._relRole === 'local' ? 0x39e8ff : 0xffd23f);
+      const colHex = this._hoverCol || resolveRoleHex(this._relRole, this._cb);
       this._baseRimCol.setHex(colHex);
       this._baseRimInt = 0.58;
       return;
     }
     if (this._ghosted) {
       // Un-dimmed violet cloak silhouette rim while stealthed/untargetable
-      this._baseRimCol.setHex(0xa78bfa);
+      this._baseRimCol.setHex(pal.stealth);
       this._baseRimInt = 0.66;
       return;
     }
     if (this._bushHidden) {
-      // Un-dimmed emerald silhouette rim while concealed inside friendly bush
-      this._baseRimCol.setHex(0x34d399);
+      // Un-dimmed bush silhouette rim while concealed inside friendly bush
+      this._baseRimCol.setHex(pal.bush);
       this._baseRimInt = 0.56;
       return;
     }
+    this._baseRimCol.setHex(resolveRoleHex(this._relRole, this._cb));
     if (this._relRole === 'local') {
-      this._baseRimCol.setHex(0x39e8ff);
       this._baseRimInt = 0.26;
     } else if (this._relRole === 'enemy') {
-      this._baseRimCol.setHex(0xff3b52);
       this._baseRimInt = 0.22;
     } else if (this._relRole === 'ally') {
-      this._baseRimCol.setHex(0x45c8ff);
-      this._baseRimInt = 0.16;
+      this._baseRimInt = 0.18;
     } else {
-      this._baseRimCol.setHex(0xffd23f);
       this._baseRimInt = 0.18;
     }
   }
@@ -1029,7 +1095,7 @@ export class ChampView {
       this._rimUniforms.uRimIntensity.value = 0;
       return;
     }
-    // Keep emerald bush & violet stealth Fresnel rims un-dimmed even while translucent
+    // Keep bush & stealth Fresnel rims un-dimmed even while screen-door faded
     const baseInt = (this._ghosted || this._bushHidden) ? this._baseRimInt : (this._baseRimInt * this._alpha);
     const pulseInt = (this.rimT > 0 && this.rimDur > 0)
       ? this.rimPeak * (this.rimT / this.rimDur) * (this.rimT / this.rimDur)
@@ -1044,14 +1110,21 @@ export class ChampView {
     }
   }
 
-  setSilhouetteRole(rel, targeted = false) {
+  setSilhouetteRole(rel, targeted = false, colorblind = isColorblindMode()) {
     const nextRel = rel || 'ally';
     const nextTgt = !!targeted;
-    if (nextRel === this._relRole && nextTgt === this._targeted) return;
+    const nextCb = !!colorblind;
+    if (nextRel === this._relRole && nextTgt === this._targeted && nextCb === this._cb) return;
     this._relRole = nextRel;
     this._targeted = nextTgt;
+    this._cb = nextCb;
+    if (this._hoverRel) {
+      this._hoverCol = resolveRoleHex(this._hoverRel, this._cb);
+    }
+    this._syncRingStyle();
     this._computeBaseRim();
     this._syncRimUniforms();
+    if (this._hoverRel && this.flashT <= 0) this._applyBaseEmissive();
   }
 
   pulseRim(colorHex, intensity = 1.4, durationSec = 0.35) {
@@ -1127,21 +1200,22 @@ export class ChampView {
     return ok;
   }
 
-  attack(tx, ty) {
+  attack(tx, ty, attackSpeed) {
     if (this.dead) return;
     if (Number.isFinite(tx) && Number.isFinite(ty)) {
       this.faceYaw = Math.atan2(tx - this.px, ty - this.py);
     }
     if (this._culled) return;
+    const as = (Number.isFinite(attackSpeed) && attackSpeed > 0) ? attackSpeed : (this._as || 0.75);
+    const dur = THREE.MathUtils.clamp(0.48 / Math.max(0.5, as), 0.18, 0.38);
     const wStyle = WEAPON_STYLE[this.champ] || (this.ranged ? 'channel' : 'chop');
     if (this.rig) {
-      this.rig.triggerAttack(null, 0.34);
-      this.busy = 0.34;
+      this.rig.triggerAttack(null, dur);
+      this.busy = dur;
     }
-    this._triggerPropAnim(wStyle, 0.32);
-    this.atkRecoil = 0.16;
-    this._recoilDur = 0.16;
-    this._recoilStr = 0;
+    this._triggerPropAnim(wStyle, dur);
+    // Root forward/back kick is driven in-phase by proc-anim (hipsZ); clear any stale recoil offset.
+    this.atkRecoil = 0;
     this._recoilMode = 0;
   }
 
@@ -1173,26 +1247,33 @@ export class ChampView {
   }
 
   setHover(rel) {
-    const col = rel === 'enemy' ? 0xff4a4a : rel === 'ally' ? 0x5fe36a : rel === 'neutral' ? 0xffd23f : 0;
-    if (col === this._hoverCol) return;
+    const nextRel = rel || '';
+    const col = nextRel ? resolveRoleHex(nextRel, this._cb) : 0;
+    if (nextRel === this._hoverRel && col === this._hoverCol) return;
+    this._hoverRel = nextRel;
     this._hoverCol = col;
     this._computeBaseRim();
     this._syncRimUniforms();
     if (this.flashT <= 0) this._applyBaseEmissive();
   }
 
-  update(c, dt, srvNowArg) {
+  update(c, dt, srvNowArg, overrideX, overrideY) {
     if (!this._hasCustomProfile && getChampionProfile(this.champ)) {
       this.rebuildRig();
     }
-    const dx = c.x - this.px;
-    const dy = c.y - this.py;
+    if (Number.isFinite(c.as) && c.as > 0) this._as = c.as;
+    if (this._flinchGateT > 0) this._flinchGateT = Math.max(0, this._flinchGateT - dt);
+
+    const cx = Number.isFinite(overrideX) ? overrideX : c.x;
+    const cy = Number.isFinite(overrideY) ? overrideY : c.y;
+    const dx = cx - this.px;
+    const dy = cy - this.py;
     const d = Math.hypot(dx, dy);
     const tele = d > TELEPORT_PX;
     const v = dt > 0 && !tele ? d / dt : 0;
     this.speed += (v - this.speed) * Math.min(1, dt * 12);
-    this.px = c.x;
-    this.py = c.y;
+    this.px = cx;
+    this.py = cy;
 
     if (d > 1.5 && !tele) this.faceYaw = Math.atan2(dx, dy);
     const prevYaw = this.yaw;
@@ -1206,8 +1287,9 @@ export class ChampView {
     const yawVel = dt > 1e-4 ? THREE.MathUtils.clamp(yawDelta / dt, -12, 12) : 0;
 
     // Ground-pinned root at y = 0.
-    this.root.position.set(c.x * S, 0, c.y * S);
+    this.root.position.set(cx * S, 0, cy * S);
     this.model.rotation.y = this.yaw;
+    if (this.ring) this.ring.rotation.y = this.yaw;
 
     // Off-screen culled fast path: keep position/yaw/sockets accurate and skip rig animation math.
     if (this._culled) {
@@ -1219,6 +1301,7 @@ export class ChampView {
     // Death / Respawn transitions.
     if (c.dead && !this.dead) {
       this.dead = true;
+      this._deadElapsed = 0;
       this.atkRecoil = 0;
       this._recoilMode = 0;
       this.rimT = 0;
@@ -1226,45 +1309,64 @@ export class ChampView {
       this.rimPeak = 0;
       this._rimUniforms.uRimIntensity.value = 0;
       this._lastHp = 0;
+      this._setShadowCasting(false);
       this.play('Death_A', 0.1, { once: true });
     } else if (!c.dead && this.dead) {
       this.dead = false;
+      this._deadElapsed = 0;
       this.cur = null;
       this.busy = 0;
       this.atkRecoil = 0;
       this._recoilMode = 0;
       this._lastHp = Number.isFinite(c.hp) ? c.hp : -1;
+      this.model.position.y = 0;
+      this.model.visible = true;
+      this._setShadowCasting(!this._lite);
       this.play('Idle', 0.2);
+      if (this.rig) {
+        this.rig.triggerShowcase('entrance', 0.42);
+      }
     }
 
-    // HP drop hit-flinch detection (zero allocations).
+    // Dissolve & sink dead champion corpses after 1.5s to keep 5v5 ground readable and shadow-free.
+    let corpseFade = 1;
+    if (this.dead) {
+      this._deadElapsed += dt;
+      if (this._deadElapsed > 1.5) {
+        const dp = THREE.MathUtils.clamp((this._deadElapsed - 1.5) / 0.8, 0, 1);
+        this.model.position.y = -dp * 0.45;
+        corpseFade = 1 - dp;
+        this.model.visible = dp < 0.98;
+      } else {
+        this.model.position.y = 0;
+        this.model.visible = true;
+      }
+    } else if (!this.model.visible || this.model.position.y !== 0) {
+      this.model.position.y = 0;
+      this.model.visible = true;
+    }
+
+    // HP drop hit-flinch detection (zero allocations, deduplicated via 0.08s gate).
     if (!this.dead && Number.isFinite(c.hp)) {
       if (this._lastHp > 0 && c.hp < this._lastHp) {
         const maxHp = c.maxHp > 0 ? c.maxHp : 500;
         const dropFrac = (this._lastHp - c.hp) / maxHp;
-        if (dropFrac >= 0.015 && this.rig) {
-          this.rig.triggerFlinch(THREE.MathUtils.clamp(0.45 + dropFrac * 4.5, 0.45, 1.6));
+        if (dropFrac >= 0.015) {
+          this._tryFlinch(THREE.MathUtils.clamp(0.45 + dropFrac * 4.5, 0.45, 1.6));
         }
       }
       this._lastHp = c.hp;
     }
 
-    // Cast / attack lunge recoil offset.
-    if (this.atkRecoil > 0 && !this.dead) {
+    // Skill cast lunge/recoil offset (basic attacks are driven in-phase by proc-anim hipsZ).
+    if (this.atkRecoil > 0 && this._recoilMode === 1 && !this.dead) {
       this.atkRecoil = Math.max(0, this.atkRecoil - dt);
-      const dur = this._recoilDur > 0 ? this._recoilDur : 0.16;
-      let k;
-      if (this._recoilMode === 1) {
-        const p = 1 - this.atkRecoil / dur;
-        const dir = this.ranged ? -1 : 1;
-        if (p < 0.38) {
-          k = -Math.sin((p / 0.38) * Math.PI) * 0.24 * this._recoilStr * dir;
-        } else {
-          k = Math.sin(((p - 0.38) / 0.62) * Math.PI) * 0.34 * this._recoilStr * dir;
-        }
-      } else {
-        k = Math.sin((this.atkRecoil / dur) * Math.PI) * (this.ranged ? -0.14 : 0.22);
-      }
+      const dur = this._recoilDur > 0 ? this._recoilDur : 0.24;
+      const p = 1 - this.atkRecoil / dur;
+      const dir = this.ranged ? -1 : 1;
+      const k = p < 0.38
+        ? -Math.sin((p / 0.38) * Math.PI) * 0.24 * this._recoilStr * dir
+        : Math.sin(((p - 0.38) / 0.62) * Math.PI) * 0.34 * this._recoilStr * dir;
       this.model.position.x = Math.sin(this.yaw) * k;
       this.model.position.z = Math.cos(this.yaw) * k;
     } else if (this.model.position.x !== 0 || this.model.position.z !== 0) {
@@ -1357,12 +1459,12 @@ export class ChampView {
     animCtx.reducedMotion = this._reducedMotion;
     animCtx.paused = dt <= 0 || inStasis;
 
-    if (this.rig) {
+    if (this.rig && this.model.visible) {
       this.rig.update(dt, this.speed, this.dead, animCtx);
     }
     if (!inStasis) this._stepPropAnim(dt);
 
-    // Stealth / untargetable / friendly bush translucency + un-dimmed Fresnel silhouette rim.
+    // Stealth / untargetable / friendly bush / corpse dissolve via uniform-driven Bayer dither (zero shader recompile!).
     const st = src && src.state && src.state();
     const me = st && st.champions && st.champions.get && st.champions.get(src.localId);
     const isOwnTeam = !me || c.team === me.team;
@@ -1373,16 +1475,19 @@ export class ChampView {
       this._bushHidden = bushHidden;
       this._computeBaseRim();
     }
-    const wantA = ghosted ? 0.38 : bushHidden ? 0.48 : 1;
-    if (wantA !== this._alpha) {
-      this._alpha = wantA;
-      for (let i = 0; i < this.mats.length; i++) {
-        const m = this.mats[i];
-        m.transparent = wantA < 1;
-        m.opacity = wantA;
-        m.depthWrite = wantA >= 1;
-        m.needsUpdate = true;
-      }
+    const wantA = this.dead ? corpseFade : (ghosted ? 0.38 : bushHidden ? 0.48 : 1);
+    if (Math.abs(wantA - this._alpha) > 0.002) {
+      this._applyFade(wantA);
+    }
+
+    // Scale and fade contact shadow disc inversely with knockup / airborne hips.position.y.
+    if (this.shadowDisc && this.shadowDisc.visible) {
+      const airY = (this.rig && this.rig.hips) ? Math.max(0, this.rig.hips.position.y) : 0;
+      const shScale = THREE.MathUtils.clamp(1.0 - airY * 0.45, 0.45, 1.0);
+      this.shadowDisc.scale.setScalar(shScale);
+      this.shadowDisc.material.opacity = this._baseShadowOpacity
+        * THREE.MathUtils.clamp(1.0 - airY * 0.65, 0.22, 1.0)
+        * (0.35 + 0.65 * this._alpha);
     }
 
     // Optional store cosmetic hat override (only when player explicitly equips a non-default store hat).

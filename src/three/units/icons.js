@@ -334,6 +334,8 @@ export class ChampIcons {
           vec4 t = texture2D(uTex, vUv);
           if (t.a < 0.04) discard;
           gl_FragColor = t;
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
         }`,
     });
 
@@ -341,6 +343,7 @@ export class ChampIcons {
     this.inst.frustumCulled = false;
     this.inst.renderOrder = 51;
     this.inst.count = 0;
+    this.inst.visible = false;
     this.inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     scene.add(this.inst);
     this._m = new THREE.Matrix4();
@@ -368,9 +371,13 @@ export class ChampIcons {
   }
 
   end() {
-    this.inst.count = this.n;
-    this.inst.instanceMatrix.needsUpdate = true;
-    this.aCell.needsUpdate = true;
+    const count = this.n;
+    this.inst.count = count;
+    this.inst.visible = count > 0;
+    if (count > 0) {
+      this.inst.instanceMatrix.needsUpdate = true;
+      this.aCell.needsUpdate = true;
+    }
   }
 
   dispose() {

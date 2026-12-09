@@ -2,7 +2,7 @@
 // Author: Duke Nguyen (duc.nguyen@onethesis.com)
 import * as THREE from 'three';
 import {
-  paint, bakeAO, merge, bx, sp, ell, cyl, cone, torus, oct, chamferBox, limb, jointLeg, legs6, FX, CLOCK_Y, patchFx,
+  paint, bakeAO, merge, bx, sp, ell, cyl, cone, torus, oct, chamferBox, limb, jointLeg, legs6, FX, CLOCK_Y, patchFx, patchLiteFx,
 } from './geo.js';
 import { minionGeos, towerGeos, buildCIRunnerGeometry, buildSiegeBotGeometry } from './bugs.js';
 
@@ -13,7 +13,7 @@ const COPPER = 0xb87344;
 
 function makeCompanionLiteMat(material) {
   if (!material || !material.isMeshStandardMaterial) return material;
-  return new THREE.MeshLambertMaterial({
+  const lite = new THREE.MeshLambertMaterial({
     vertexColors: !!material.vertexColors,
     emissive: material.emissive ? material.emissive.clone() : new THREE.Color(0x000000),
     emissiveIntensity: material.emissiveIntensity != null ? material.emissiveIntensity : 1,
@@ -23,6 +23,10 @@ function makeCompanionLiteMat(material) {
     blending: material.blending !== undefined ? material.blending : THREE.NormalBlending,
     toneMapped: material.toneMapped !== undefined ? material.toneMapped : true,
   });
+  if (material.userData && material.userData._hasFlashShader) {
+    patchLiteFx(lite);
+  }
+  return lite;
 }
 
 export class Batch {
@@ -33,6 +37,10 @@ export class Batch {
     this._lite = false;
     this.stdMat = material;
     this.liteMat = liteMaterial || makeCompanionLiteMat(material);
+    this._hasFlashShader = !!(material && material.userData && material.userData._hasFlashShader);
+    this.aFlash = new THREE.InstancedBufferAttribute(new Float32Array(max), 1);
+    this.aFlash.setUsage(THREE.DynamicDrawUsage);
+    geometry.setAttribute('aFlash', this.aFlash);
     this.inst = new THREE.InstancedMesh(geometry, this.stdMat, max);
     this.mesh = this.inst;
     this.inst.count = 0;
@@ -81,7 +89,9 @@ export class Batch {
     this._m.compose(this._p.set(x, y, z), this._q, this._s.set(sx, sy, sz));
     this.inst.setMatrixAt(i, this._m);
     this._c.set(color);
-    if (flash > 0) this._c.lerp(WHITE, Math.min(1, flash));
+    const fl = flash > 0 ? (flash > 1 ? 1 : flash) : 0;
+    this.aFlash.array[i] = fl;
+    if (fl > 0 && !this._hasFlashShader) this._c.lerp(WHITE, fl);
     this.inst.setColorAt(i, this._c);
   }
 
@@ -92,6 +102,7 @@ export class Batch {
     if (count > 0) {
       this.mesh.instanceMatrix.needsUpdate = true;
       if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+      if (this.aFlash) this.aFlash.needsUpdate = true;
     }
   }
 
