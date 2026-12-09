@@ -139,6 +139,8 @@ const CAST_BUFFER_MS = 180;
 const FEEDER_GOLD_DEFAULT = [300, 260, 220, 170, 130, 100];
 const WARD_KILL_GOLD = 30;
 const WARD_KILL_XP = 30;
+const WALL_LOS_SKIP_D2 = 140 * 140; // point-blank skip matching vision.js & TeamRoom.js
+const WALL_LOS_R = 0.01;            // > 0 required by shared/moba/nav.js segWallBlocked() for poly/rect walls
 const byDiag = (a, b) => (a.x + a.y) - (b.x + b.y);
 function visionRadii() {
   const vr = R.VISION_RADIUS;
@@ -1730,6 +1732,12 @@ export class OfflineSim {
     const rTower2 = vr.tower * vr.tower;
     const rInhib2 = vr.inhib * vr.inhib;
     const rCore2 = vr.core * vr.core;
+    const rTowerBush = R.TOWER?.range || 600;
+    const rCoreBush = R.CORE?.range || rTowerBush;
+    const rInhibBush = R.INHIBITOR?.sightRadius || vr.inhib;
+    const rTowerBush2 = rTowerBush * rTowerBush;
+    const rCoreBush2 = rCoreBush * rCoreBush;
+    const rInhibBush2 = rInhibBush * rInhibBush;
 
     const vbB = this._visBuckets.blue;
     const vbR = this._visBuckets.red;
@@ -1757,6 +1765,7 @@ export class OfflineSim {
     for (const s of st.structures.values()) {
       if (!s.alive) continue;
       s._sr2 = s.kind === 'inhibitor' ? rInhib2 : s.kind === 'core' ? rCore2 : rTower2;
+      s._bushSr2 = s.kind === 'inhibitor' ? rInhibBush2 : s.kind === 'core' ? rCoreBush2 : rTowerBush2;
       if (s.team === 'blue') vbB.structs.push(s);
       else if (s.team === 'red') vbR.structs.push(s);
     }
@@ -1803,7 +1812,30 @@ export class OfflineSim {
     }
   }
 
-  /** Compute visibility for one team using pre-bucketed vision sources and spatial grid. */
+  /** Fast solid-wall line-of-sight check matching vision.js and TeamRoom.canSee(). */
+  _hasWallLoS(ax, ay, bx, by, d2) {
+    if (d2 < WALL_LOS_SKIP_D2 || !this.nav) return true;
+    if (this.nav.segmentClear(ax, ay, bx, by, WALL_LOS_R)) return true;
+    // Fast exit for 100% of walkable gameplay positions (both endpoints outside walls).
+    const aIn = this.nav.isBlocked(ax, ay, WALL_LOS_R);
+    const bIn = this.nav.isBlocked(bx, by, WALL_LOS_R);
+    if (!aIn && !bIn) return false;
+    // Endpoint slightly embedded inside a wall edge: allow sight out of / into its front face,
+    // while still blocking if any intervening wall separates the two endpoints.
+    const steps = Math.max(2, Math.ceil(Math.sqrt(d2) / 12));
+    const dx = bx - ax, dy = by - ay;
+    let phase = aIn ? 0 : 1;
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const blk = this.nav.isBlocked(ax + dx * t, ay + dy * t, WALL_LOS_R);
+      if (phase === 0) { if (!blk) phase = 1; }
+      else if (phase === 1) { if (blk) { if (!bIn) return false; phase = 2; } }
+      else if (!blk) return false;
+    }
+    return true;
+  }
+
+  /** Compute visibility for one team using pre-bucketed vision sources, spatial grid, and solid-wall LoS. */
   _computeTeamCanSee(e, team, now = this.t, vr = visionRadii()) {
     if (!e || e.team === team || isStruct(e)) return true;
     if ((e._revealUntil || 0) > now) return true;
@@ -1816,10 +1848,12 @@ export class OfflineSim {
       for (let i = 0; i < champs.length; i++) {
         const c = champs[i];
         const dx = c.x - ex, dy = c.y - ey;
-        if (dx * dx + dy * dy <= STEALTH_DETECT2) return true;
+        const d2 = dx * dx + dy * dy;
+        if (d2 <= STEALTH_DETECT2 && this._hasWallLoS(c.x, c.y, ex, ey, d2)) return true;
       }
       return false;
     }
+    // Airborne Scout Drones see over solid walls and into bushes (matching vision.js occlude=false).
     const drones = vb.drones;
     for (let i = 0; i < drones.length; i++) {
       const u = drones[i];
@@ -1829,31 +1863,46 @@ export class OfflineSim {
     }
     const rChamp2 = vr.champ * vr.champ;
     const rWard2 = vr.ward * vr.ward;
+    const wards = vb.wards;
+    const structs = vb.structs;
     const bush = e._bush || '';
-    let inSight = false;
-    let sameBush = !bush;
+    if (bush) {
+      // Concealed inside a bush: requires same-bush champion/ward (skips wall-block) or clear-LoS structure bush sight.
+      for (let i = 0; i < champs.length; i++) {
+        if (champs[i]._bush === bush) return true;
+      }
+      for (let i = 0; i < wards.length; i++) {
+        const w = wards[i];
+        if (w._bush === bush) {
+          const dx = w.x - ex, dy = w.y - ey;
+          if (dx * dx + dy * dy <= rWard2) return true;
+        }
+      }
+      for (let i = 0; i < structs.length; i++) {
+        const s = structs[i];
+        const dx = s.x - ex, dy = s.y - ey;
+        const d2 = dx * dx + dy * dy;
+        if (d2 <= s._bushSr2 && this._hasWallLoS(s.x, s.y, ex, ey, d2)) return true;
+      }
+      return false;
+    }
     for (let i = 0; i < champs.length; i++) {
       const c = champs[i];
-      if (bush && c._bush === bush) sameBush = true;
-      if (!inSight) {
-        const dx = c.x - ex, dy = c.y - ey;
-        if (dx * dx + dy * dy <= rChamp2) inSight = true;
-      }
-      if (inSight && sameBush) return true;
+      const dx = c.x - ex, dy = c.y - ey;
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= rChamp2 && this._hasWallLoS(c.x, c.y, ex, ey, d2)) return true;
     }
-    const wards = vb.wards;
     for (let i = 0; i < wards.length; i++) {
       const w = wards[i];
-      if (bush && w._bush === bush) sameBush = true;
       const dx = w.x - ex, dy = w.y - ey;
-      if (dx * dx + dy * dy <= rWard2 && sameBush) return true;
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= rWard2 && this._hasWallLoS(w.x, w.y, ex, ey, d2)) return true;
     }
-    if (!sameBush) return false;
-    const structs = vb.structs;
     for (let i = 0; i < structs.length; i++) {
       const s = structs[i];
       const dx = s.x - ex, dy = s.y - ey;
-      if (dx * dx + dy * dy <= s._sr2) return true;
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= s._sr2 && this._hasWallLoS(s.x, s.y, ex, ey, d2)) return true;
     }
     const mg = vb.gridObj;
     if (mg && mg.cols > 0) {
@@ -1874,7 +1923,8 @@ export class OfflineSim {
           for (let i = 0; i < cell.length; i++) {
             const u = cell[i];
             const dx = u.x - ex, dy = u.y - ey;
-            if (dx * dx + dy * dy <= rMin2) return true;
+            const d2 = dx * dx + dy * dy;
+            if (d2 <= rMin2 && this._hasWallLoS(u.x, u.y, ex, ey, d2)) return true;
           }
         }
       }
@@ -3808,9 +3858,14 @@ export class OfflineSim {
       const epicObj = this._epicObjectiveFor(c);
       if (epicObj) {
         if (epicObj.kind === 'attack') {
-          c._order = { type: 'attack', id: epicObj.unit.id };
-          c.targetId = epicObj.unit.id;
-          if (dist(c, epicObj.unit) <= c.range + 360 && Math.random() < cfg.offlineCastProb) this._botCast(c, epicObj.unit);
+          if (this._hiddenFrom(epicObj.unit, c.team)) {
+            c._order = { type: 'move', x: epicObj.unit.x, y: epicObj.unit.y };
+            c.targetId = '';
+          } else {
+            c._order = { type: 'attack', id: epicObj.unit.id };
+            c.targetId = epicObj.unit.id;
+            if (dist(c, epicObj.unit) <= c.range + 360 && Math.random() < cfg.offlineCastProb) this._botCast(c, epicObj.unit);
+          }
           return;
         }
         if (dist(c, epicObj.pos) > 140) {
@@ -3853,7 +3908,7 @@ export class OfflineSim {
         }
         const nextCamp = this._nextJungleCamp(c);
         if (nextCamp && nextCamp.unit) {
-          if (dist(c, nextCamp.unit) <= c.range + 420) {
+          if (dist(c, nextCamp.unit) <= c.range + 420 && !this._hiddenFrom(nextCamp.unit, c.team)) {
             c._order = { type: 'attack', id: nextCamp.unit.id };
             c.targetId = nextCamp.unit.id;
             if (Math.random() < cfg.offlineCastProb) this._botCast(c, nextCamp.unit);
@@ -3957,10 +4012,10 @@ export class OfflineSim {
     const shred = (target.champ && (target._auditUntil || 0) > this.t) ? 0.15 : 0;
     const pen = src?.champ ? (isMagic ? (src._mrPen || 0) : (src._armorPen || 0)) : 0;
     let dmg = trueDmg ? raw : R.damageAfterResist(raw, resist, shred, pen);
-    if (!trueDmg && R.MINIONS[target.kind] && this._hasDeadlineAuraNear(target)) {
-      dmg /= (1 + deadlineBuffCfg().minionResistPct);
-    }
     const baseAfterResist = dmg;
+    if (!trueDmg && R.MINIONS[target.kind] && target.kind !== 'siege_bot' && this._hasDeadlineAuraNear(target)) {
+      dmg *= 1 - deadlineBuffCfg().minionResistPct;
+    }
     let didCrit = false;
     let isCrit3 = false;
     // Backdoor Protection, Deadline Siege Bonus & Crunch Time parity with TeamRoom
@@ -4902,7 +4957,9 @@ export class OfflineSim {
     const tx = Number.isFinite(m?.x) ? m.x : c.x, ty = Number.isFinite(m?.y) ? m.y : c.y;
     const dx = tx - c.x, dy = ty - c.y, d = Math.hypot(dx, dy) || 1;
     const r = Math.min(d, R.WARD.castRange);
-    const pos = this.world.clampToMap(c.x + (dx / d) * r, c.y + (dy / d) * r);
+    const rawPos = this.world.clampToMap(c.x + (dx / d) * r, c.y + (dy / d) * r);
+    const free = this.nav ? this.nav.nearestFree(rawPos.x, rawPos.y, 14) : rawPos;
+    const pos = this.world.clampToMap(free.x, free.y, 16);
     const liveWards = [];
     this.state.units.forEach((u) => { if (u.alive && u.kind === 'ward' && u.owner === c.id) liveWards.push(u); });
     if (liveWards.length >= R.WARD.maxActivePerPlayer) {

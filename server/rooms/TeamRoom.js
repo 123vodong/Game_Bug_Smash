@@ -60,7 +60,7 @@ import {
   isDraftMode, normalizeDraftMode, normalizeRoleTag, roleTagToLane, laneToRoleTag,
 } from '../../shared/moba/rules.js';
 import { recordDamageLedger, recordCcLedger, buildDeathRecap } from '../../shared/moba/recap.js';
-import { clipMove } from '../../shared/moba/nav.js';
+import { clipMove, isBlocked, segmentClear } from '../../shared/moba/nav.js';
 import {
   FOUNTAIN, STRUCTURES, STRUCTURE_RADIUS, unlockedBy, CAMPS as CAMP_SPOTS, EPIC_SPOTS,
   CHAMP_RADIUS, MINION_RADIUS, clampToMap,
@@ -4628,7 +4628,7 @@ export class TeamRoom extends Room {
       dmg = damageAfterResist(dmg, resist, shred, pen);
     }
     const baseAfterResist = dmg;
-    if (t.etype === 'unit' && t.utype === 'minion' && t.kind !== 'siege_bot' && this._hasDeadlineAuraNear(t, now)) {
+    if (!trueDmg && t.etype === 'unit' && t.utype === 'minion' && t.kind !== 'siege_bot' && this._hasDeadlineAuraNear(t, now)) {
       dmg *= 1 - (EPICS.deadline.buff?.minionResistPct || 0.4);
     }
     if (t.etype === 'struct') {
@@ -5238,7 +5238,8 @@ export class TeamRoom extends Room {
     const ax = Number.isFinite(msg.x) ? msg.x : ch.x, ay = Number.isFinite(msg.y) ? msg.y : ch.y;
     const d = Math.hypot(ax - ch.x, ay - ch.y);
     const ratio = d > WARD.castRange ? WARD.castRange / d : 1;
-    const pos = clampToMap(ch.x + (ax - ch.x) * ratio, ch.y + (ay - ch.y) * ratio, 16);
+    const rawPos = clampToMap(ch.x + (ax - ch.x) * ratio, ch.y + (ay - ch.y) * ratio, 16);
+    const pos = freeSpot(rawPos.x, rawPos.y, 14);
     ch._wardCd = now + WARD.cdMs;
     this._clearUndo(ch);
     const id = 'u' + (this._nextUnitId++);
@@ -6184,9 +6185,11 @@ export class TeamRoom extends Room {
   // ───────────────────────── authoritative sight-radius FoW + bush vision (StateView) ─────────────────────────
   /**
    * Can `team` see entity `e`? Own team / structures / dead / spectators: always.
-   * Stealth requires proximity <= 280px or active reveal. Bushes hide unless shared,
-   * revealed, or scanned by a same-bush ward / drone / siege bot / nearby structure.
-   * Open-ground entities require at least one live `team` vision source within VISION_RADIUS.
+   * Stealth requires proximity <= 280px (with wall LoS) or active reveal. Bushes hide unless shared,
+   * revealed, or scanned by a same-bush ward / airborne drone / clear-LoS siege bot or structure.
+   * Open-ground entities require at least one live `team` vision source within VISION_RADIUS and
+   * clear solid-wall line of sight (skipping wall-block for airborne Scout Drones, active reveal,
+   * sameBush, or point-blank < 140px, matching vision.js & OfflineSim.js).
    */
   canSee(team, e, now = Date.now()) {
     if (!e || e.team === team || e.etype === 'struct' || team === 'all') return true;
@@ -6199,7 +6202,8 @@ export class TeamRoom extends Room {
         const c = chs[i];
         if (!c.dead) {
           const dx = c.x - e.x, dy = c.y - e.y;
-          if (dx * dx + dy * dy <= r2) return true;
+          const d2 = dx * dx + dy * dy;
+          if (d2 <= r2 && hasWallLoS(c.x, c.y, e.x, e.y, d2)) return true;
         }
       }
       return false;
@@ -6233,7 +6237,8 @@ export class TeamRoom extends Room {
         } else if (u.kind === 'siege_bot') {
           const sr = u.sightRadius || VISION_RADIUS.minion;
           const dx = u.x - ex, dy = u.y - ey;
-          if (dx * dx + dy * dy <= sr * sr) return true;
+          const d2 = dx * dx + dy * dy;
+          if (d2 <= sr * sr && hasWallLoS(u.x, u.y, ex, ey, d2)) return true;
         }
       }
       // Mid-tick scout drones not yet collected by _updateBushes().
@@ -6253,19 +6258,21 @@ export class TeamRoom extends Room {
         if (!s.alive) continue;
         const lim = vs.bushSr + er;
         const dx = s.x - ex, dy = s.y - ey;
-        if (dx * dx + dy * dy <= lim * lim) return true;
+        const d2 = dx * dx + dy * dy;
+        if (d2 <= lim * lim && hasWallLoS(s.x, s.y, ex, ey, d2)) return true;
       }
       return false;
     }
 
-    // 2) Open ground (or bush-revealed): authoritative per-team sight-radius Fog of War.
+    // 2) Open ground (or bush-revealed): authoritative per-team sight-radius + solid-wall LoS Fog of War.
     const champLim = VISION_RADIUS.champ + er;
     const champLim2 = champLim * champLim;
     for (let i = 0; i < chs.length; i++) {
       const c = chs[i];
       if (!c.dead) {
         const dx = c.x - ex, dy = c.y - ey;
-        if (dx * dx + dy * dy <= champLim2) return true;
+        const d2 = dx * dx + dy * dy;
+        if (d2 <= champLim2 && (revealed || hasWallLoS(c.x, c.y, ex, ey, d2))) return true;
       }
       if (c._drone) {
         const d = this.units.get(c._drone);
@@ -6282,14 +6289,16 @@ export class TeamRoom extends Room {
       if (!s.alive) continue;
       const lim = vs.sr + er;
       const dx = s.x - ex, dy = s.y - ey;
-      if (dx * dx + dy * dy <= lim * lim) return true;
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= lim * lim && (revealed || hasWallLoS(s.x, s.y, ex, ey, d2))) return true;
     }
     for (let i = 0; i < vis.length; i++) {
       const u = vis[i];
       if (!u.alive) continue;
       const sr = (u.utype === 'ward' ? VISION_RADIUS.ward : (u.sightRadius || VISION_RADIUS.minion)) + er;
       const dx = u.x - ex, dy = u.y - ey;
-      if (dx * dx + dy * dy <= sr * sr) return true;
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= sr * sr && (u.drone || revealed || hasWallLoS(u.x, u.y, ex, ey, d2))) return true;
     }
     const mins = this._visMinions[team] || [];
     const minLim = VISION_RADIUS.minion + er;
@@ -6298,7 +6307,8 @@ export class TeamRoom extends Room {
       const m = mins[i];
       if (!m.alive) continue;
       const dx = m.x - ex, dy = m.y - ey;
-      if (dx * dx + dy * dy <= minLim2) return true;
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= minLim2 && (revealed || hasWallLoS(m.x, m.y, ex, ey, d2))) return true;
     }
     return false;
   }
@@ -6406,6 +6416,31 @@ export class TeamRoom extends Room {
 // Separation sweep order: x + y is invariant under the blue↔red map mirror (x ↔ y), so both
 // teams' crowds are processed in mirrored order (sorting by x alone was team-asymmetric).
 const byDiag = (a, b) => (a.x + a.y) - (b.x + b.y);
+
+// Fast solid-wall line-of-sight helper matching vision.js & OfflineSim.js (skip < 140px point-blank).
+const WALL_LOS_SKIP_D2 = 140 * 140;
+const WALL_LOS_R = 0.01;
+function hasWallLoS(ax, ay, bx, by, d2) {
+  if (d2 < WALL_LOS_SKIP_D2) return true;
+  if (segmentClear(ax, ay, bx, by, WALL_LOS_R)) return true;
+  // Fast exit for 100% of walkable gameplay positions (both endpoints outside walls).
+  const aIn = isBlocked(ax, ay, WALL_LOS_R);
+  const bIn = isBlocked(bx, by, WALL_LOS_R);
+  if (!aIn && !bIn) return false;
+  // Endpoint slightly embedded inside a wall edge: allow sight out of / into its front face,
+  // while still blocking if any intervening wall separates the two endpoints.
+  const steps = Math.max(2, Math.ceil(Math.sqrt(d2) / 12));
+  const dx = bx - ax, dy = by - ay;
+  let phase = aIn ? 0 : 1;
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const blk = isBlocked(ax + dx * t, ay + dy * t, WALL_LOS_R);
+    if (phase === 0) { if (!blk) phase = 1; }
+    else if (phase === 1) { if (blk) { if (!bIn) return false; phase = 2; } }
+    else if (!blk) return false;
+  }
+  return true;
+}
 
 // Minion target priority classes (higher wins).
 const PRIORITY = { unit: 3, champ: 2, struct: 1 };
