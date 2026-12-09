@@ -5,6 +5,8 @@
 import { ServerClock } from './Clock.js';
 
 const TIME_SYNC_MS = 10000;
+const OFFLINE_STEP_MS = 50; // 20 Hz fixed gameplay tick (matches server TICK_MS)
+const OFFLINE_MAX_STEPS = 3; // cap catch-up steps per frame so tab-switch never spirals
 class Base {
   constructor() { this._h = new Map(); this._disposed = false; this.world = null; this.localId = ''; this.isSpectator = false; }
   on(type, fn) {
@@ -26,12 +28,49 @@ class Base {
 
 export class OfflineSource extends Base {
   constructor(sim) {
-    super(); this.kind = 'offline'; this.sim = sim; this.localId = sim.localId || 'me'; this.world = sim.world;
+    super();
+    this.kind = 'offline';
+    this.sim = sim;
+    this.localId = sim.localId || 'me';
+    this.world = sim.world;
+    this._accMs = 0;
   }
   state() { const s = this.sim; return s.state.phase === 'ended' ? s.state : s.clientState; }
   send(type, msg = {}) { if (!this._disposed) this.sim.receive(type, msg); }
-  update(dtMs) { if (!this._disposed) this.sim.update(dtMs); }
-  srvNow() { return Date.now(); }
+  update(dtMs) {
+    if (this._disposed || !this.sim) return;
+    const clamped = Math.min(OFFLINE_STEP_MS * OFFLINE_MAX_STEPS, Math.max(0, Number(dtMs) || 0));
+    // Standard OfflineSim owns its fixed 20 Hz accumulator + champion interpolation directly.
+    if (this.sim._fixedUpdateFn && this.sim.update === this.sim._fixedUpdateFn) {
+      this.sim.update(clamped);
+      return;
+    }
+    // Subclasses overriding update() (e.g. StorySim) use the fixed 20 Hz accumulator here.
+    if (this.sim.state && this.sim.state.phase === 'lobby') {
+      const nextT = (Number.isFinite(this.sim.t) ? this.sim.t : Date.now()) + clamped;
+      this.sim.update(clamped, nextT);
+      return;
+    }
+    this._accMs = Math.min(this._accMs + clamped, OFFLINE_STEP_MS * OFFLINE_MAX_STEPS);
+    let steps = 0;
+    while (this._accMs >= OFFLINE_STEP_MS && steps < OFFLINE_MAX_STEPS) {
+      this._accMs -= OFFLINE_STEP_MS;
+      if (typeof this.sim._restoreSimChamps === 'function') this.sim._restoreSimChamps();
+      const nextT = (Number.isFinite(this.sim.t) ? this.sim.t : Date.now()) + OFFLINE_STEP_MS;
+      this.sim.update(OFFLINE_STEP_MS, nextT);
+      if (typeof this.sim._commitSimChamps === 'function') this.sim._commitSimChamps();
+      steps++;
+    }
+    if (typeof this.sim._interpolateChamps === 'function') {
+      this.sim._interpolateChamps(this._accMs / OFFLINE_STEP_MS);
+    }
+  }
+  srvNow() {
+    if (!this.sim || !Number.isFinite(this.sim.t)) return Date.now();
+    const hasOwnAcc = !!(this.sim._fixedUpdateFn && this.sim.update === this.sim._fixedUpdateFn);
+    const acc = hasOwnAcc ? (this.sim._accMs || 0) : (this._accMs || 0);
+    return Math.round(this.sim.t + acc);
+  }
   debug(cmd, a, b) { return this.sim.debug?.(cmd, a, b); }
   dispose() { this._disposed = true; this._h.clear(); }
 }
