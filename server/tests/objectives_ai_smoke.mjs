@@ -118,19 +118,19 @@ try {
     assert.equal(s0.hasSoul, false);
 
     const s1 = sprintBonusesFor(1);
-    assert.equal(s1.asPct, 0.04);
-    assert.equal(s1.hastePct, 0.04);
+    assert.equal(s1.asPct, 0.06);
+    assert.equal(s1.hastePct, 0.06);
     assert.equal(s1.adPct, 0);
     assert.equal(s1.hasSoul, false);
 
     const s2 = sprintBonusesFor(2);
-    assert.equal(s2.adPct, 0.05);
-    assert.equal(s2.apPct, 0.05);
+    assert.equal(s2.adPct, 0.08);
+    assert.equal(s2.apPct, 0.08);
     assert.equal(s2.armorPct, 0);
 
     const s3 = sprintBonusesFor(3);
-    assert.equal(s3.armorPct, 0.06);
-    assert.equal(s3.mrPct, 0.06);
+    assert.equal(s3.armorPct, 0.10);
+    assert.equal(s3.mrPct, 0.10);
     assert.equal(s3.oocHpRegenPerSec, 0);
     assert.equal(s3.hasSoul, false);
 

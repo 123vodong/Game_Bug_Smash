@@ -47,11 +47,25 @@ export function levelForXp(xp) {
 export const START_GOLD = 500;
 export const PASSIVE_GOLD_PER_SEC = 2.4;    // starts at 0:30
 export const PASSIVE_GOLD_DELAY_MS = 30000;
-export const KILL_GOLD = 300;               // champion kill
+export const KILL_GOLD = 300;               // champion kill (0-death streak base)
+export const FEEDER_KILL_GOLD = [300, 260, 220, 170, 130, 100]; // gold decay on consecutive deaths without kill/assist
+/** Base champion kill gold after consecutive-death decay (resets on kill or assist). */
+export function killBaseGold(deathStreak) {
+  const d = Math.max(0, Math.floor(deathStreak || 0));
+  return FEEDER_KILL_GOLD[Math.min(FEEDER_KILL_GOLD.length - 1, d)];
+}
 export const ASSIST_GOLD = 150;             // split between assisters
 export const FIRST_BLOOD_BONUS = 100;
 export const SHUTDOWN_BOUNTY_MIN_STREAK = 3;
 export const SHUTDOWN_BOUNTY_CAP = 700;
+export const OBJECTIVE_BOUNTY_DEFICIT = 3500; // team gold deficit threshold to activate objective bounties
+export const OBJECTIVE_BOUNTY_TOWER = 150;    // bonus gold per member on tower destruction while trailing
+export const OBJECTIVE_BOUNTY_EPIC = 200;     // bonus gold per member on epic kill while trailing
+/** Comeback objective bounty per team member when trailing by >= OBJECTIVE_BOUNTY_DEFICIT. */
+export function teamObjectiveBountyGold(kind, teamGold, enemyGold) {
+  if ((enemyGold || 0) - (teamGold || 0) < OBJECTIVE_BOUNTY_DEFICIT) return 0;
+  return kind === 'epic' ? OBJECTIVE_BOUNTY_EPIC : OBJECTIVE_BOUNTY_TOWER;
+}
 
 /**
  * Shutdown bonus gold awarded on top of KILL_GOLD (300g) when ending a champion's
@@ -80,6 +94,13 @@ export const ASSIST_WINDOW_MS = 10000;      // damage within this window = assis
 export const XP_SHARE_RADIUS = 1300;        // champions this close to a dying unit share its XP
 export const KILL_XP_BASE = 140;            // + 30 × victim level
 export const KILL_XP_PER_VICTIM_LEVEL = 30;
+export const CATCHUP_XP_PER_LEVEL = 0.15;   // +15% kill XP per level behind victim
+export const CATCHUP_XP_CAP = 0.60;         // capped at +60%
+/** Catch-up kill XP multiplier for an earner trailing the victim's level. */
+export function catchupKillXpMul(earnerLevel, victimLevel) {
+  const behind = Math.max(0, Math.floor(victimLevel || 1) - Math.floor(earnerLevel || 1));
+  return 1 + Math.min(CATCHUP_XP_CAP, behind * CATCHUP_XP_PER_LEVEL);
+}
 
 // ── Death / respawn / base ──
 export function respawnMs(level) { return Math.round((5 + 1.6 * level) * 1000); } // L1 6.6 s … L12 24 s
@@ -133,12 +154,22 @@ export function applyHardCcDuration(target, baseMs, now) {
   }
   return dur;
 }
-export const WARD = { durationMs: 45000, cdMs: 90000, sightRadius: 750, castRange: 550, maxActivePerPlayer: 2 };
+export const VISION_RADIUS = {
+  champ: 1150,
+  tower: 850,
+  inhib: 750,
+  core: 1050,
+  minion: 650,
+  ward: 750,
+};
+export const WARD = { durationMs: 45000, cdMs: 90000, sightRadius: VISION_RADIUS.ward, castRange: 550, maxActivePerPlayer: 2, hp: 3, gold: 30, xp: 30 };
 export const OUT_OF_COMBAT_MS = 6000;       // regen boost after this long without damage
 export const HP_REGEN_PCT_PER_SEC = 0.006;  // × max HP / s (×4 out of combat)
 export const MANA_REGEN_PCT_PER_SEC = 0.012;
 export const MOVE_ORDER_RATE_MS = 50;       // min interval between accepted `order`s
-export const CAST_RATE_MS = 120;            // min interval between accepted `cast`s (any slot)
+export const CAST_RATE_MS = 50;             // min interval between accepted `cast`s (1 tick so combos never stall)
+export const TARGET_CAST_SLACK = 30;        // extra slack for point-and-click target skills (shared by server & client)
+export const ATTACK_MOVE_CHAMP_BIAS = 35;   // px priority bias for enemy champions over minions on attack-move
 
 // ── Minions — each team ships a squad of office robots at the other's server ──
 // v2: robots instead of bugs. `sprite` keys are procedural textures made by the
@@ -252,7 +283,7 @@ export const CAMP_LEASH_RADIUS = 620;       // monsters reset if pulled further 
 export const EPICS = {
   golden: {
     sprite: 'bug-ladybug', tint: 0xffd700, hp: 2600, dmg: 40, atkMs: 1300, size: 80,
-    firstSpawnMs: 180000, respawnMs: 180000, teamGold: 200, xp: 300,
+    firstSpawnMs: 180000, respawnMs: 150000, teamGold: 200, xp: 300,
     pit: 'golden',
     title: "THE CEO'S GOLDEN BUG",
     reward: '+200 team gold + 1 Sprint Stack (4 = Release Soul)',
@@ -273,9 +304,22 @@ export const EPICS = {
     firstSpawnMs: 780000,    // 13:00 match time (replaces CI Runner in upper pit)
     respawnMs: 240000, teamGold: 100, xp: 400,
     pit: 'deadline',
-    buff: { id: 'deadline', ms: 90000, structDmgPct: 0.2, minionBuffPct: 0.4 },
+    buff: {
+      id: 'deadline',
+      ms: 90000,
+      structDmgPct: 0.2,
+      minionBuffPct: 0.4,
+      bonusAd: 25,
+      bonusAp: 40,
+      recallMs: 2000,
+      minionAuraRadius: 900,
+      minionDmgPct: 0.4,
+      minionResistPct: 0.4,
+      minionRangeBonus: 150,
+      lostOnDeath: true,
+    },
     title: 'THE DEADLINE',
-    reward: '+20% structure dmg + empowered waves for 90s',
+    reward: '+25 AD, +40 AP, 2.0s Recall & empowered nearby siege minions for 90s (lost on death)',
   },
 };
 
@@ -307,9 +351,9 @@ export const CI_BOT = {
 // -- Golden Bug Sprint Stacks & Release Soul --
 export const SPRINT_MAX_STACKS = 4;
 export const SPRINT_TIERS = [
-  { stack: 1, id: 'build_speed',     name: 'Build Speed',     short: '+4% AS / +4% CDR',      asPct: 0.04, hastePct: 0.04 },
-  { stack: 2, id: 'cloud_scale',     name: 'Cloud Scale',     short: '+5% AD / +5% AP',       adPct: 0.05, apPct: 0.05 },
-  { stack: 3, id: 'firewall_harden', name: 'Firewall Harden', short: '+6% Armor / +6% MR',    armorPct: 0.06, mrPct: 0.06 },
+  { stack: 1, id: 'build_speed',     name: 'Build Speed',     short: '+6% AS / +6% CDR',      asPct: 0.06, hastePct: 0.06 },
+  { stack: 2, id: 'cloud_scale',     name: 'Cloud Scale',     short: '+8% AD / +8% AP',       adPct: 0.08, apPct: 0.08 },
+  { stack: 3, id: 'firewall_harden', name: 'Firewall Harden', short: '+10% Armor / +10% MR',  armorPct: 0.10, mrPct: 0.10 },
   { stack: 4, id: 'hotfix_regen',    name: 'Hotfix Regen',    short: '+1.2% Max HP / 5s OOC', oocHpRegenPer5s: 0.012 },
 ];
 export const RELEASE_SOUL = {
@@ -447,7 +491,7 @@ export const ROOM_MAX_HUMANS = 10;           // custom rooms: up to 10 humans (5
 export const ROOM_MAX_SPECTATORS = 4;        // custom rooms: up to 4 spectators
 
 // ── Tactical pings, death recap, match telemetry & attack-move ──
-export const PING_KINDS = ['default', 'danger', 'missing', 'omw', 'assist'];
+export const PING_KINDS = ['default', 'danger', 'missing', 'omw', 'assist', 'vision', 'push'];
 export const PING_BUCKET_MAX = 4;            // burst capacity
 export const PING_REFILL_MS = 1500;          // 1 token per 1.5 s (4 per 6.0 s)
 export const PING_LOCKOUT_MS = 1500;         // mute lockout after hitting 0

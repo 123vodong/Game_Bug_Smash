@@ -30,12 +30,12 @@
 // snipe, gank or avoid goes through room.canSee(team, e), so an enemy hiding in a bush
 // is invisible to bot decisions too (no wallhack bots).
 import {
-  TOWER, ULT_UNLOCK_LEVEL, WARD, EPICS, BACKDOOR_RADIUS,
+  TOWER, ULT_UNLOCK_LEVEL, WARD, EPICS, BACKDOOR_RADIUS, ATK_PROJ_SPEED, MINIONS,
   damageAfterArmor, scaledAmount, parseObjectivesState, parseDraftJson, roleTagToLane,
 } from '../../../shared/moba/rules.js';
 import { FOUNTAIN, CHAMP_RADIUS, EPIC_SPOTS, clampToMap, nearestLane } from '../../../shared/moba/map.js';
 import { clipMove, segmentClear, nearestFree } from '../../../shared/moba/nav.js';
-import { ITEMS, buyBlocker } from '../../../shared/moba/items.js';
+import { ITEMS, buyBlocker, ownedActiveItem, recipePlan } from '../../../shared/moba/items.js';
 import { SPELLS } from '../../../shared/moba/spells.js';
 import { classifySkill } from './SkillEngine.js';
 import { b2Casts, cvWalk } from './BotsB2.js';
@@ -488,6 +488,8 @@ export class MobaBots {
   _think(b, ch, now) {
     const room = this.room;
     if (ch.dead) { this._shop(b, ch); return; }
+    // Allow git_revert Cleanse active item even when polymorphed or hard-CC'd.
+    if (this._tryCleanseActive(b, ch, now)) return;
     if (now < (ch.polyUntil || 0)) { b.lastMode = 'poly'; this._move(b, ch, FOUNTAIN[ch.team].x, FOUNTAIN[ch.team].y); return; } // batch 1: wireframed, no casts or attacks: walk home slowly
     const inBase = room.inFountain(ch);
     if (inBase) this._shop(b, ch);
@@ -499,6 +501,7 @@ export class MobaBots {
       return;
     }
     const ctx = this._sense(ch, now);
+    this._activeItemUse(b, ch, ctx, now);
     this._kitCasts(b, ch, ctx, now); // v6 kit systems (stances, objects, rewinds, reload, serve ...)
     if (this._batch1Casts(b, ch, ctx, now)) return; // batch 1 champion rules
     this._supportCasts(b, ch, ctx, now);
@@ -666,6 +669,9 @@ export class MobaBots {
     if (ctx.hp < this.k.fightMinHp) return null;
     const reach = Math.max(ch.range + 320, 760);
     const alliesNear = ctx.allyChamps.filter((a) => a.d < 900).length;
+    const myArchetype = ch.def?.role || '';
+    const isDiver = myArchetype === 'Assassin' || myArchetype === 'Fighter' || b.role === 'jungle';
+    const isPeeler = b.role === 'support' || myArchetype === 'Support' || myArchetype === 'Tank';
     let best = null, bestScore = -Infinity;
     for (const { e, d } of ctx.enemyChamps) {
       if (d > reach) continue;
@@ -684,7 +690,23 @@ export class MobaBots {
       let ok = killable || ratio >= 1.1 - b.aggro * 0.35;
       if (!killable && alliesNear === 0) ok = ok && hpAdv >= 0.02 - b.aggro * 0.2; // solo trades need an HP lead
       if (!ok) continue;
-      const score = (killable ? 3 : 0) + (1 - hpPct(e)) * 2 - d / 900 - (e.isBot ? 0 : 0.15); // no human focus
+      let roleBonus = 0;
+      if (isDiver) {
+        const erole = e.def?.role || '';
+        const squishyCarry = erole === 'Marksman' || erole === 'Mage' || e.role === 'bot' || e.role === 'mid'
+          || (e.maxHp < 1850 && ((e.ad || 0) >= 85 || (e.ap || 0) >= 100));
+        if (squishyCarry) roleBonus += 1.2;
+      } else if (isPeeler) {
+        for (let i = 0; i < ctx.allyChamps.length; i++) {
+          const al = ctx.allyChamps[i].e;
+          const arole = al.def?.role || '';
+          if ((al.role === 'bot' || al.role === 'mid' || arole === 'Marksman' || arole === 'Mage') && dist(e, al) <= 450) {
+            roleBonus += 1.5;
+            break;
+          }
+        }
+      }
+      const score = (killable ? 3 : 0) + (1 - hpPct(e)) * 2 + roleBonus - d / 900 - (e.isBot ? 0 : 0.15); // no human focus
       if (score > bestScore) { bestScore = score; best = e; }
     }
     if (best && this._enemyTowerAt(best.x, best.y, ch.team, 80)) b.diveUntil = now + 2500;
@@ -692,8 +714,41 @@ export class MobaBots {
   }
 
   _engage(b, ch, foe, ctx, now) {
+    this._activeItemUse(b, ch, ctx, now);
     this._offensiveCasts(b, ch, foe, ctx, now);
     this._spellOffense(b, ch, foe, ctx, now);
+    // Ranged kiting & orb-walking: step back/sideways between autos when enemies encroach inside 72% range.
+    if (ch.def.ranged && !ch._atkWindup && now < (ch.atkReadyAt || 0) - 120 && now >= (b.dodgeUntil || 0)) {
+      const d = dist(ch, foe);
+      if (d < ch.range * 0.72) {
+        const safe = this._safeSpot(ch);
+        const away = this._awayFrom(ch, foe, 220);
+        const sdx = safe.x - ch.x, sdy = safe.y - ch.y, sd = Math.hypot(sdx, sdy) || 1;
+        const adx = away[0] - ch.x, ady = away[1] - ch.y, ad = Math.hypot(adx, ady) || 1;
+        // Blend away-from-threat + toward-safety + slight perpendicular strafe.
+        const perpX = -(ady / ad) * b.side * 0.28, perpY = (adx / ad) * b.side * 0.28;
+        let bx = (adx / ad) * 0.55 + (sdx / sd) * 0.45 + perpX;
+        let by = (ady / ad) * 0.55 + (sdy / sd) * 0.45 + perpY;
+        const bl = Math.hypot(bx, by) || 1;
+        const step = Math.min(220, Math.max(110, ch.range * 0.78 - d + 70));
+        const cand = clampToMap(ch.x + (bx / bl) * step, ch.y + (by / bl) * step, CHAMP_RADIUS);
+        const clip = clipMove(ch.x, ch.y, cand.x, cand.y, CHAMP_RADIUS);
+        if (Math.hypot(clip.x - ch.x, clip.y - ch.y) >= 45 && !this._enemyTowerAt(clip.x, clip.y, ch.team, 20)) {
+          this._move(b, ch, clip.x, clip.y);
+          return;
+        }
+      } else if (d > ch.range * 0.90 && d < ch.range + 220 && hpPct(foe) < 0.35 && ctx.hp > 0.45 && !this._enemyTowerAt(foe.x, foe.y, ch.team, 40)) {
+        // Forward orb-walk between autos when chasing a fleeing low-HP target.
+        const fdx = foe.x - ch.x, fdy = foe.y - ch.y, fd = Math.hypot(fdx, fdy) || 1;
+        const step = Math.min(160, d - ch.range * 0.75);
+        const cand = clampToMap(ch.x + (fdx / fd) * step, ch.y + (fdy / fd) * step, CHAMP_RADIUS);
+        const clip = clipMove(ch.x, ch.y, cand.x, cand.y, CHAMP_RADIUS);
+        if (!this._enemyTowerAt(clip.x, clip.y, ch.team, 20)) {
+          this._move(b, ch, clip.x, clip.y);
+          return;
+        }
+      }
+    }
     this._attack(b, ch, foe.id);
   }
 
@@ -734,10 +789,20 @@ export class MobaBots {
     const prob = this.k.castProb ?? (0.5 + b.skill * 0.45);
     if (Math.random() > prob) return; // hesitate based on difficulty
     const d = dist(ch, foe);
-    for (const slot of ['r', 'q', 'e', 'w']) {
+    // Setup/CC/marks before R unless target is already low/killable (execute window).
+    const killable = hpPct(foe) <= 0.35 || foe.hp <= this._burst(ch, foe, now) * 0.95;
+    const order = killable ? ['r', 'q', 'e', 'w'] : ['q', 'e', 'w', 'r'];
+    const maxChain = (this.skillLevel === 'advanced' || this.skillLevel === 'expert') ? 2 : 1;
+    let castCount = 0;
+    for (let i = 0; i < order.length; i++) {
+      const slot = order[i];
       const k = this._sk(b, slot);
       if (!k || !this._ready(ch, slot, now)) continue;
-      if (this._tryOffensive(b, ch, slot, k.spec, k.cls, foe, d, ctx, now)) return;
+      const ok = this._tryOffensive(b, ch, slot, k.spec, k.cls, foe, d, ctx, now);
+      if (ok || (castCount > 0 && ch._bufferedCast?.slot === slot)) {
+        castCount++;
+        if (castCount >= maxChain) return;
+      }
     }
   }
 
@@ -1539,25 +1604,112 @@ export class MobaBots {
     return ok;
   }
 
+  /** Trigger git_revert Cleanse immediately when hard-CC'd near enemies or an enemy tower. */
+  _tryCleanseActive(b, ch, now) {
+    if (this.k.spellUse === false || ch.dead) return false;
+    const it = ownedActiveItem(ch.items);
+    if (!it || it.active?.id !== 'cleanse' || (ch._activeCd || 0) > now) return false;
+    if (now < (ch.airUntil || 0) || now < (ch.suppressUntil || 0)) return false;
+    const hardCc = now < ch.stunnedUntil || now < ch.rootedUntil || now < (ch.polyUntil || 0)
+      || now < (ch.fearUntil || 0) || now < (ch.charmUntil || 0) || now < (ch.tauntUntil || 0);
+    if (!hardCc) return false;
+    const danger = !!this._towerShootingMe(ch) || !!this._nearestEnemyChamp(ch, 850);
+    if (!danger) return false;
+    return !!this.room._doUseActive(b.sid);
+  }
+
+  /** Use active items: git_revert (cleanse on hard CC), freeze_frame (stasis <30% HP under focus), shadow_proxy (retreat/dive). */
+  _activeItemUse(b, ch, ctx, now) {
+    if (this.k.spellUse === false || ch.dead) return false;
+    const it = ownedActiveItem(ch.items);
+    if (!it || !it.active || (ch._activeCd || 0) > now) return false;
+    const actId = it.active.id;
+    if (actId === 'cleanse') return this._tryCleanseActive(b, ch, now);
+    if (now < ch.stunnedUntil || now < (ch.airUntil || 0) || now < (ch.suppressUntil || 0)) return false;
+    const shooter = this._towerShootingMe(ch);
+    const nearEnemy = ctx.enemyChamps.some((e) => e.d < 750);
+    if (actId === 'stasis') {
+      if (ctx.hp < 0.30 && (nearEnemy || shooter) && (now - b.hurtAt < 900 || shooter)) {
+        return !!this.room._doUseActive(b.sid);
+      }
+      return false;
+    }
+    if (actId === 'veil') {
+      const retreating = ctx.hp < 0.40 && (nearEnemy || shooter);
+      const role = ch.def?.role || '';
+      const foe0 = ctx.enemyChamps[0];
+      const diving = (role === 'Assassin' || b.role === 'jungle')
+        && ctx.hp > 0.55 && foe0 && foe0.d > 220 && foe0.d < 650 && !this._enemyTowerAt(foe0.e.x, foe0.e.y, ch.team, 40);
+      if (retreating || diving) return !!this.room._doUseActive(b.sid);
+    }
+    return false;
+  }
+
   /**
-   * Next item of the champion's build. Easy bots wait for the next one in order (gold piles up while
-   * they save for a 3000-gold core item); normal / hard ones buy the first build item they can afford.
+   * Pick 1 adaptive counter-build flex item based on enemy team profile once the bot has core items:
+   *  - heavy heal -> grievous_linter (for AD builds)
+   *  - heavy armor -> armor_shredder (for AD builds)
+   *  - heavy AP -> vpn_hoodie
+   */
+  _counterFlexItem(ch) {
+    if (!this.k.shopAny) return null;
+    const ownedCore = ch.items.filter((id) => id && ITEMS[id]?.tier === 'core').length;
+    if (ownedCore < 2) return null;
+    let apScore = 0, adScore = 0;
+    for (const id of ch.def.build || []) {
+      const s = ITEMS[id]?.stats;
+      if (!s) continue;
+      if (s.ap || s.apPct) apScore += (s.ap || 0) + (s.apPct ? 50 : 0);
+      if (s.ad || s.as) adScore += (s.ad || 0) + (s.as ? 30 : 0);
+    }
+    const isAd = adScore >= apScore;
+    let enemyHealers = 0, enemyTanks = 0, enemyAp = 0;
+    const healChamps = new Set(['ops', 'barista', 'aide', 'closer', 'growth', 'hr']);
+    for (const e of this.room.champs.values()) {
+      if (e.team === ch.team) continue;
+      const hasHealKit = healChamps.has(e.champ) || (e.lifesteal || 0) >= 0.10
+        || e.items.some((id) => id === 'gauntlet' || id === 'letter_opener' || id === 'midnight_oil');
+      if (hasHealKit) enemyHealers++;
+      if ((e.armor || 0) >= 95 || e.def?.role === 'Tank' || e.items.some((id) => id === 'server_rack' || id === 'thornmail_rack')) enemyTanks++;
+      if ((e.ap || 0) >= 110 || e.def?.role === 'Mage' || e.items.some((id) => id === 'stackoverflow' || id === 'headphones')) enemyAp++;
+    }
+    const candidates = [];
+    if (isAd && enemyHealers >= 2) candidates.push('grievous_linter');
+    if (isAd && enemyTanks >= 2) candidates.push('armor_shredder');
+    if (enemyAp >= 2) candidates.push('vpn_hoodie');
+    for (let i = 0; i < candidates.length; i++) {
+      const id = candidates[i];
+      if (!ITEMS[id] || ch.items.includes(id) || buyBlocker(ch.items, id)) continue;
+      return id;
+    }
+    return null;
+  }
+
+  /**
+   * Next item of the champion's build (with 1 adaptive flex slot on standard/advanced/expert).
+   * Easy bots wait for the next one in order; normal / hard ones buy the first build item they can afford.
    */
   _nextItem(ch) {
+    const baseBuild = ch.def.build || [];
+    const flex = this._counterFlexItem(ch);
+    const build = flex && !baseBuild.includes(flex)
+      ? [...baseBuild.slice(0, 3), flex, ...baseBuild.slice(3)]
+      : baseBuild;
     let first = null;
-    for (const id of ch.def.build || []) {
+    for (const id of build) {
       if (!ITEMS[id] || ch.items.includes(id)) continue;
       if (buyBlocker(ch.items, id)) continue;
       if (!this.k.shopAny) return id;
       if (!first) first = id;
-      if (ch.gold >= ITEMS[id].cost) return id;
+      const cost = recipePlan(ch.items, id).cost;
+      if (ch.gold >= cost) return id;
     }
     return first;
   }
 
   _shop(b, ch) {
     const next = this._nextItem(ch);
-    if (next && ch.gold >= ITEMS[next].cost) this.room._doBuy(b.sid, { item: next });
+    if (next && ch.gold >= recipePlan(ch.items, next).cost) this.room._doBuy(b.sid, { item: next });
   }
 
   // ───────────────────────── objectives ─────────────────────────
@@ -1585,9 +1737,13 @@ export class MobaBots {
         const needAllies = plan.epic === 'herald' ? HERALD_MIN_ALLIES : EPIC_MIN_ALLIES;
         const go = near >= Math.min(needAllies, alive) || u.hp < u.maxHp * 0.85 || u.target || (plan.epicContest && near >= 2);
         if (go) {
-          this._attack(b, ch, u.id);
-          this._farmCasts(b, ch, u, ctx, now, 0.2);
-          if (u.kind === 'deadline' || u.kind === 'herald' || hpPct(u) < 0.5) this._offensiveCastsOnUnit(b, ch, u, now);
+          if (!room.canSee(ch.team, u, now)) {
+            this._move(b, ch, u.x, u.y);
+          } else {
+            this._attack(b, ch, u.id);
+            this._farmCasts(b, ch, u, ctx, now, 0.2);
+            if (u.kind === 'deadline' || u.kind === 'herald' || hpPct(u) < 0.5) this._offensiveCastsOnUnit(b, ch, u, now);
+          }
         } else {
           // Stage just outside its reach on our side of the river (closer when actively contesting).
           const home = FOUNTAIN[ch.team];
@@ -1806,26 +1962,47 @@ export class MobaBots {
     this._move(b, ch, pos.x + b.side * 40, pos.y - b.side * 40);
   }
 
-  /** Enemy minion that will be last-hittable soon (HP within this skill level's reach of one auto). */
+  /** Effective basic-attack damage against minion `e`, accounting for armor (e.g. Super Minion 80 armor + aura). */
+  _effMinionAutoDmg(ch, e) {
+    let armor = e.armor || 0;
+    if (e.kind !== 'super' && e.kind !== 'siege_bot' && this.room._hasAlliedSuperNear?.(e)) {
+      armor += MINIONS.super?.auraArmor || 20;
+    }
+    return damageAfterArmor(ch.ad, armor, ch._armorPen || 0);
+  }
+
+  /** Enemy minion that will be last-hittable soon (HP within this skill level's reach of one armor-mitigated auto). */
   _soonLastHit(ch, ctx, enemyTower, tanked) {
     let best = null;
     for (const { e, d } of ctx.enemyMinions) {
       if (d > ch.range + 420) continue;
       if (enemyTower && enemyTower.kind === 'tower' && !tanked && dist(e, enemyTower) <= TOWER.range + 40) continue;
-      if (e.hp > ch.ad * this.k.readyMul) continue;
+      const effAd = this._effMinionAutoDmg(ch, e);
+      if (e.hp > effAd * this.k.readyMul) continue;
       if (!best || e.hp < best.hp) best = e;
     }
     return best;
   }
 
-  /** Enemy minion we can kill with one auto right now (prioritizes Production Mechs & CI Siege Bots). */
+  /** Enemy minion we can kill with one auto right now (accounts for Super Minion armor + ranged projectile flight lead). */
   _lastHitTarget(ch, ctx, enemyTower, tanked) {
     let best = null;
     let bestPrio = -1;
+    const windupSec = (this.room._champWindupMs ? this.room._champWindupMs(ch) : 140) / 1000;
     for (const { e, d } of ctx.enemyMinions) {
       if (d > ch.range + 280) continue;
       if (enemyTower && enemyTower.kind === 'tower' && !tanked && dist(e, enemyTower) <= TOWER.range + 40) continue;
-      if (e.hp > ch.ad * 1.02) continue;
+      const effAd = this._effMinionAutoDmg(ch, e);
+      // Predict allied minion damage landing during AA windup + ranged projectile flight time.
+      const flightSec = ch.def.ranged ? (Math.max(0, d - e.radius) / ATK_PROJ_SPEED) : 0;
+      const leadSec = windupSec + flightSec;
+      let incomingDps = 0;
+      for (let i = 0; i < ctx.allyMinions.length; i++) {
+        const am = ctx.allyMinions[i].e;
+        if (am.target === e.id && am.atkMs > 0) incomingDps += (am.dmg || 0) / (am.atkMs / 1000);
+      }
+      const leadDmg = Math.min(effAd * 0.65, incomingDps * leadSec);
+      if (e.hp - leadDmg > effAd * 1.02) continue;
       const prio = e.kind === 'super' ? 2 : e.kind === 'siege_bot' ? 1 : 0;
       if (!best || prio > bestPrio || (prio === bestPrio && e.hp < best.hp)) {
         best = e;
@@ -1937,57 +2114,140 @@ export class MobaBots {
     return false;
   }
 
-  /** 100ms-gated perpendicular sidestep against incoming linear enemy skillshots (advanced / expert). */
+  /** 50ms-gated (advanced/expert) sidestep against incoming linear skillshots and delayed ground AoEs/shapes. */
   _checkDodge(b, ch, now) {
     if (!this.k.dodgeSkillshots || ch.dead) return false;
     if (now < ch.stunnedUntil || now < ch.rootedUntil || ch.knock || ch._charge || now < (ch.polyUntil || 0)) return false;
     if (now < (b.dodgeUntil || 0)) return true;
     if (now < (b.dodgeCdUntil || 0) || now < (b.nextDodgeCheckAt || 0)) return false;
-    b.nextDodgeCheckAt = now + 100;
-    const projs = this.room.skills?.projectiles;
-    if (!projs || !projs.length) return false;
+    b.nextDodgeCheckAt = now + ((this.skillLevel === 'advanced' || this.skillLevel === 'expert') ? 50 : 100);
+    const sk = this.room.skills;
+    if (!sk) return false;
+    const projs = sk.projectiles;
+    const zones = sk.zones;
+    const shapes = sk.shapes;
+    if ((!projs || !projs.length) && (!zones || !zones.length) && (!shapes || !shapes.length)) return false;
 
     let threat = null;
     let bestTti = Infinity;
-    for (let i = 0; i < projs.length; i++) {
-      const p = projs[i];
-      if (!p || p.team === ch.team) continue;
-      const vx = ch.x - p.x;
-      const vy = ch.y - p.y;
-      const dx = p.dx;
-      const dy = p.dy;
-      const along = vx * dx + vy * dy;
-      const maxAhead = Math.min(340, (p.left || 340) + 20);
-      if (!(along > 0 && along <= maxAhead)) continue;
-      if (p.owner && !this.room.canSee(ch.team, p.owner, now) && along > 180) continue;
-      const perp = vx * (-dy) + vy * dx;
-      const hitR = (p.half || 28) + CHAMP_RADIUS;
-      if (Math.abs(perp) > hitR + 28) continue;
-      const tti = along / Math.max(1, p.speed || 1000);
-      if (tti < bestTti) {
-        bestTti = tti;
-        threat = { p, perp, hitR };
+    // 1) Incoming linear projectiles (expanded 540px lookahead)
+    if (projs && projs.length) {
+      for (let i = 0; i < projs.length; i++) {
+        const p = projs[i];
+        if (!p || p.team === ch.team || b.seenProjs.has(p)) continue;
+        const vx = ch.x - p.x;
+        const vy = ch.y - p.y;
+        const dx = p.dx;
+        const dy = p.dy;
+        const along = vx * dx + vy * dy;
+        const maxAhead = Math.min(540, (p.left || 540) + 20);
+        if (!(along > 0 && along <= maxAhead)) continue;
+        if (p.owner && !this.room.canSee(ch.team, p.owner, now) && along > 260) continue;
+        const perp = vx * (-dy) + vy * dx;
+        const hitR = (p.half || 28) + CHAMP_RADIUS;
+        if (Math.abs(perp) > hitR + 28) continue;
+        const tti = along / Math.max(1, p.speed || 1000);
+        if (tti < bestTti) {
+          bestTti = tti;
+          threat = { kind: 'proj', obj: p, perp, hitR };
+        }
+      }
+    }
+    // 2) Delayed ground circles (telegraphed AoE zones before detonation)
+    if (zones && zones.length) {
+      for (let i = 0; i < zones.length; i++) {
+        const z = zones[i];
+        if (!z || z.team === ch.team || z.at <= now || b.seenProjs.has(z)) continue;
+        const dx = ch.x - z.x, dy = ch.y - z.y;
+        const d = Math.hypot(dx, dy);
+        const hitR = (z.r || 100) + CHAMP_RADIUS * 0.5;
+        if (d > hitR + 18) continue;
+        if (z.inner > 0 && d < z.inner - 20) continue; // safe donut center
+        const tti = (z.at - now) / 1000;
+        if (tti < bestTti) {
+          bestTti = tti;
+          threat = { kind: 'zone', obj: z, d, dx, dy, hitR };
+        }
+      }
+    }
+    // 3) Telegraphed cone / line / arc shapes before strike
+    if (shapes && shapes.length) {
+      for (let i = 0; i < shapes.length; i++) {
+        const s = shapes[i];
+        if (!s || s.team === ch.team || s.at <= now || b.seenProjs.has(s)) continue;
+        if (sk._shapeF(s, ch) < 0) continue;
+        const tti = (s.at - now) / 1000;
+        if (tti < bestTti) {
+          bestTti = tti;
+          threat = { kind: 'shape', obj: s };
+        }
       }
     }
     if (!threat) return false;
-    if (b.seenProjs.has(threat.p)) return false;
-    b.seenProjs.add(threat.p);
+    b.seenProjs.add(threat.obj);
     if (Math.random() > (this.k.dodgeProb || 0)) return false;
 
-    const prefSign = Math.abs(threat.perp) < 4 ? b.side : (threat.perp >= 0 ? 1 : -1);
-    const stepDist = threat.hitR + 68;
     const inTowerNow = !!this._enemyTowerAt(ch.x, ch.y, ch.team, 20);
-    for (const sign of [prefSign, -prefSign]) {
-      const nx = -threat.p.dy * sign;
-      const ny = threat.p.dx * sign;
+    const tryStep = (nx, ny, stepDist) => {
       const dest = clampToMap(ch.x + nx * stepDist, ch.y + ny * stepDist, CHAMP_RADIUS);
       const clip = clipMove(ch.x, ch.y, dest.x, dest.y, CHAMP_RADIUS);
-      if (Math.hypot(clip.x - ch.x, clip.y - ch.y) < stepDist * 0.55) continue;
-      if (!inTowerNow && this._enemyTowerAt(clip.x, clip.y, ch.team, 20)) continue;
+      if (Math.hypot(clip.x - ch.x, clip.y - ch.y) < stepDist * 0.5) return false;
+      if (!inTowerNow && this._enemyTowerAt(clip.x, clip.y, ch.team, 20)) return false;
       b.dodgeUntil = now + (this.k.dodgeHoldMs || 240);
       b.dodgeCdUntil = now + (this.k.dodgeCdMs || 1400);
       this._order(b, { type: 'move', x: clip.x, y: clip.y });
       return true;
+    };
+
+    if (threat.kind === 'proj') {
+      const p = threat.obj;
+      const prefSign = Math.abs(threat.perp) < 4 ? b.side : (threat.perp >= 0 ? 1 : -1);
+      const stepDist = threat.hitR + 68;
+      for (const sign of [prefSign, -prefSign]) {
+        if (tryStep(-p.dy * sign, p.dx * sign, stepDist)) return true;
+      }
+      return false;
+    }
+    if (threat.kind === 'zone') {
+      const z = threat.obj;
+      let bx, by;
+      if (threat.d > 6) {
+        bx = threat.dx / threat.d;
+        by = threat.dy / threat.d;
+      } else {
+        const home = FOUNTAIN[ch.team];
+        const hd = Math.hypot(home.x - ch.x, home.y - ch.y) || 1;
+        bx = (home.x - ch.x) / hd;
+        by = (home.y - ch.y) / hd;
+      }
+      const stepDist = Math.max(95, Math.min(260, threat.hitR - threat.d + 72));
+      const baseAng = Math.atan2(by, bx);
+      for (const off of [0, 0.78, -0.78, 1.57, -1.57]) {
+        const a = baseAng + off;
+        if (tryStep(Math.cos(a), Math.sin(a), stepDist)) return true;
+      }
+      return false;
+    }
+    // shape (line / cone / arc)
+    const s = threat.obj;
+    const vx = ch.x - s.ox, vy = ch.y - s.oy;
+    if (s.shape === 'line') {
+      const perp = vx * (-s.dy) + vy * s.dx;
+      const prefSign = Math.abs(perp) < 4 ? b.side : (perp >= 0 ? 1 : -1);
+      const stepDist = (s.spec?.width || 80) * 0.5 + CHAMP_RADIUS + 68;
+      for (const sign of [prefSign, -prefSign]) {
+        if (tryStep(-s.dy * sign, s.dx * sign, stepDist)) return true;
+      }
+      return false;
+    }
+    // cone / arc: dodge perpendicular to caster->me axis (or away from origin)
+    const vd = Math.hypot(vx, vy) || 1;
+    const ux = vx / vd, uy = vy / vd;
+    const cross = s.dx * uy - s.dy * ux;
+    const prefSign = cross >= 0 ? 1 : -1;
+    const stepDist = 140;
+    for (const [nx, ny] of [[-uy * prefSign, ux * prefSign], [uy * prefSign, -ux * prefSign], [ux, uy]]) {
+      if (tryStep(nx, ny, stepDist)) return true;
     }
     return false;
   }
@@ -2051,8 +2311,12 @@ export class MobaBots {
         if (!target || (u.target === ch.id && target.target !== ch.id) || (u.target === target.target && u.hp < target.hp)) target = u;
       }
       if (target) {
-        this._attack(b, ch, target.id);
-        if (dist(ch, target) < 700) this._farmCasts(b, ch, target, ctx, now, 0.25);
+        if (!room.canSee(ch.team, target, now)) {
+          this._move(b, ch, camp.x, camp.y);
+        } else {
+          this._attack(b, ch, target.id);
+          if (dist(ch, target) < 700) this._farmCasts(b, ch, target, ctx, now, 0.25);
+        }
         return;
       }
     }
@@ -2178,17 +2442,44 @@ export class MobaBots {
     }
     if (!carry || dist(ch, carry.c) > 4500) { this._lane(b, ch, ctx, 'bot', now); return; }
     const c = carry.c;
+    // Active peel: prioritize any enemy diving close to our carry.
+    const diver = ctx.enemyChamps.find((e) => dist(e.e, c) <= 420 && !this._spareHuman(ch, e.e, now));
+    if (diver) {
+      this._offensiveCasts(b, ch, diver.e, ctx, now);
+      if (dist(ch, diver.e) <= ch.range + 220 && !this._enemyTowerAt(diver.e.x, diver.e.y, ch.team, 40)) {
+        this._attack(b, ch, diver.e.id);
+        return;
+      }
+    }
     // Poke enemy champions that come close to the carry (mana permitting).
-    const foe = ctx.enemyChamps.find((e) => e.d < ch.range + 150 && !this._enemyTowerAt(e.e.x, e.e.y, ch.team, 60) && !this._spareHuman(ch, e.e, now));
-    if (foe && ctx.mana > 0.45) this._offensiveCasts(b, ch, foe.e, ctx, now);
+    const foe = ctx.enemyChamps.find((e) => e.d < ch.range + 180 && !this._enemyTowerAt(e.e.x, e.e.y, ch.team, 60) && !this._spareHuman(ch, e.e, now));
+    if (foe && ctx.mana > 0.35) this._offensiveCasts(b, ch, foe.e, ctx, now);
+
+    // Parallel / forward zoning stance when healthy and not outnumbered instead of hiding 170px behind ADC.
     const home = FOUNTAIN[ch.team];
-    const d = dist(c, home) || 1;
-    const x = c.x + (home.x - c.x) / d * 170 + b.side * 50;
-    const y = c.y + (home.y - c.y) / d * 170 - b.side * 50;
-    if (this._enemyTowerAt(x, y, ch.team, 40)) { this._lane(b, ch, ctx, c.role === 'bot' ? 'bot' : b.lane, now); return; }
+    const dh = dist(c, home) || 1;
+    const hux = (home.x - c.x) / dh, huy = (home.y - c.y) / dh; // vector toward own fountain
+    const fwdX = -hux, fwdY = -huy;                             // vector up-lane toward enemy
+    const perpX = -fwdY * b.side, perpY = fwdX * b.side;
+    const lp = this._localPowers(ch.team, c.x, c.y, 1100);
+    const canZone = ctx.hp > 0.55 && lp.ally >= lp.enemy * 0.85;
+    let x, y;
+    if (canZone) {
+      const tankSupport = !ch.def.ranged || ch.def.role === 'Tank';
+      const fwdOff = tankSupport ? 75 : 20;
+      const latOff = tankSupport ? 80 : 105;
+      x = c.x + fwdX * fwdOff + perpX * latOff;
+      y = c.y + fwdY * fwdOff + perpY * latOff;
+    } else {
+      x = c.x + hux * 140 + perpX * 65;
+      y = c.y + huy * 140 + perpY * 65;
+    }
+    const clamped = clampToMap(x, y, CHAMP_RADIUS);
+    x = clamped.x; y = clamped.y;
+    if (this._enemyTowerAt(x, y, ch.team, 50)) { this._lane(b, ch, ctx, c.role === 'bot' ? 'bot' : b.lane, now); return; }
     if (c.atkTarget && c.order?.type === 'attack') {
       const t = room._ent(c.atkTarget);
-      if (t && t.etype === 'champ' && dist(ch, t) < ch.range + 200) { this._attack(b, ch, t.id); return; }
+      if (t && t.etype === 'champ' && dist(ch, t) < ch.range + 220 && room.canSee(ch.team, t, now)) { this._attack(b, ch, t.id); return; }
     }
     this._move(b, ch, x, y);
   }
@@ -2271,7 +2562,7 @@ export class MobaBots {
     return best;
   }
 
-  /** [x, y] `len` px from `ch` directly away from `from` (biased home). */
+  /** [x, y] `len` px from `ch` away from `from` (biased home), probing +/-35° and +/-70° fan rays to avoid walls. */
   _awayFrom(ch, from, len) {
     const home = FOUNTAIN[ch.team];
     let dx = ch.x - from.x, dy = ch.y - from.y;
@@ -2279,9 +2570,25 @@ export class MobaBots {
     const hd = Math.hypot(home.x - ch.x, home.y - ch.y) || 1;
     dx = dx / d + (home.x - ch.x) / hd * 0.6;
     dy = dy / d + (home.y - ch.y) / hd * 0.6;
-    const n = Math.hypot(dx, dy) || 1;
-    const p = clampToMap(ch.x + dx / n * Math.max(120, len), ch.y + dy / n * Math.max(120, len));
-    return [p.x, p.y];
+    const wantLen = Math.max(120, len);
+    const baseAng = Math.atan2(dy, dx);
+    const fanAngles = [0, 0.6109, -0.6109, 1.2217, -1.2217]; // 0, +/-35 deg, +/-70 deg
+    let bestP = null;
+    let bestScore = -Infinity;
+    for (let i = 0; i < fanAngles.length; i++) {
+      const off = fanAngles[i];
+      const ang = baseAng + off;
+      const cand = clampToMap(ch.x + Math.cos(ang) * wantLen, ch.y + Math.sin(ang) * wantLen, CHAMP_RADIUS);
+      const clip = clipMove(ch.x, ch.y, cand.x, cand.y, CHAMP_RADIUS);
+      const clearFrac = Math.hypot(clip.x - ch.x, clip.y - ch.y) / wantLen;
+      const towerPen = this._enemyTowerAt(clip.x, clip.y, ch.team, 20) ? 2.0 : 0;
+      const score = clearFrac + Math.cos(off) * 0.35 - towerPen;
+      if (score > bestScore) {
+        bestScore = score;
+        bestP = clip;
+      }
+    }
+    return bestP ? [bestP.x, bestP.y] : [ch.x, ch.y];
   }
 
   // ───────────────────────── orders ─────────────────────────
@@ -2446,7 +2753,7 @@ export class MobaBots {
     if (!plan || !payload || now < (plan.pingCdUntil || 0)) return;
     const { kind, x, y } = payload;
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-    if (kind === 'assist' || kind === 'omw') {
+    if (kind === 'assist' || kind === 'omw' || kind === 'push') {
       const limit = this.skillLevel === 'standard' ? 1 : 2;
       const cands = [];
       for (const b of this.brains.values()) {

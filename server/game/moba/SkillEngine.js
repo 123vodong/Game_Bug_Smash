@@ -195,6 +195,7 @@ export class SkillEngine {
     this._trapSeq = 0;
     this.shapes = [];      // v6.1 cone / line / arc { owner, team, slot, shape, ox, oy, dx, dy, spec, amount, at, sweepMs, hit }
     this.windups = [];     // v6.1 global shots waiting for their windup { owner, slot, spec, dx, dy, amount, at }
+    this._dueBuf = [];     // reusable scratch buffer for tick() due items (zero per-tick allocations)
   }
 
   clear() { this.projectiles.length = 0; this.zones.length = 0; this.areas.length = 0; this.traps.length = 0; this.shapes.length = 0; this.windups.length = 0; this.room.roster3?.clear(); }
@@ -876,48 +877,85 @@ export class SkillEngine {
   // ───────────────────────── per tick ─────────────────────────
 
   tick(dtMs, now) {
-    // v6.1 global shots leaving their windup
+    // v6.1 global shots leaving their windup (in-place compaction, zero per-tick allocations)
     if (this.windups.length) {
-      const due = [];
-      this.windups = this.windups.filter((w) => {
+      const due = this._dueBuf;
+      due.length = 0;
+      const arr = this.windups;
+      let wIdx = 0;
+      for (let i = 0; i < arr.length; i++) {
+        const w = arr[i];
         const o = w.owner;
-        if (!this.room._isAlive(o) || this.room.cc.hardOn(o, now)) { o._castLockUntil = 0; return false; } // stunned / killed during the windup: the shot is lost
-        return w.at <= now ? (due.push(w), false) : true;
-      });
-      for (const w of due) {
+        if (!this.room._isAlive(o) || this.room.cc.hardOn(o, now)) { o._castLockUntil = 0; continue; } // stunned / killed during the windup: the shot is lost
+        if (w.at <= now) due.push(w);
+        else arr[wIdx++] = w;
+      }
+      arr.length = wIdx;
+      for (let i = 0; i < due.length; i++) {
+        const w = due[i];
         const o = w.owner;
         o._castLockUntil = 0;
         this._projectile(o, w.slot, w.spec, { x: o.x + w.dx * 100, y: o.y + w.dy * 100 }, w.amount);
       }
+      due.length = 0;
     }
-    // v6.1 cone / line / arc
-    if (this.shapes.length) this.shapes = this.shapes.filter((s) => !this._stepShape(s, now));
-    // Delayed circles
+    // v6.1 cone / line / arc (in-place compaction)
+    if (this.shapes.length) {
+      const arr = this.shapes;
+      const n = arr.length;
+      let wIdx = 0;
+      for (let i = 0; i < n; i++) {
+        const s = arr[i];
+        if (!this._stepShape(s, now)) arr[wIdx++] = s;
+      }
+      for (let i = n; i < arr.length; i++) arr[wIdx++] = arr[i];
+      arr.length = wIdx;
+    }
+    // Delayed circles (in-place compaction)
     if (this.zones.length) {
-      const due = [];
-      this.zones = this.zones.filter((z) => (z.at <= now ? (due.push(z), false) : true));
-      for (const z of due) this._resolveZone(z, now);
+      const due = this._dueBuf;
+      due.length = 0;
+      const arr = this.zones;
+      let wIdx = 0;
+      for (let i = 0; i < arr.length; i++) {
+        const z = arr[i];
+        if (z.at <= now) due.push(z);
+        else arr[wIdx++] = z;
+      }
+      arr.length = wIdx;
+      for (let i = 0; i < due.length; i++) this._resolveZone(due[i], now);
+      due.length = 0;
     }
-    // Persistent zones (v2): at most one tick per server tick, on their own cadence.
+    // Persistent zones (v2): at most one tick per server tick, on their own cadence (in-place pruning).
     if (this.areas.length) {
-      for (const a of this.areas) {
+      const arr = this.areas;
+      const n = arr.length;
+      for (let i = 0; i < n; i++) {
+        const a = arr[i];
         if (now >= a.nextAt && a.nextAt < a.until) {
           a.nextAt += a.tickMs;
           this._tickArea(a, now);
           if (this.room.state.phase !== 'playing') return;
         }
       }
-      this.areas = this.areas.filter((a) => a.nextAt < a.until);
+      let wIdx = 0;
+      for (let i = 0; i < arr.length; i++) {
+        if (arr[i].nextAt < arr[i].until) arr[wIdx++] = arr[i];
+      }
+      arr.length = wIdx;
     }
-    // Armed ground traps
+    // Armed ground traps (in-place compaction)
     if (this.traps.length) {
-      const keepTraps = [];
-      for (const tr of this.traps) {
+      const arr = this.traps;
+      const n = arr.length;
+      let wIdx = 0;
+      for (let i = 0; i < n; i++) {
+        const tr = arr[i];
         if (now >= tr.until || !this.room._isAlive(tr.owner)) {
           this.room._fx({ k: 'trapEnd', tid: tr.tid });
           continue;
         }
-        if (now < tr.armedAt) { keepTraps.push(tr); continue; }
+        if (now < tr.armedAt) { arr[wIdx++] = tr; continue; }
         let victim = null;
         for (const c of this.room.champs.values()) {
           if (!c.dead && c.team !== tr.team && Math.hypot(c.x - tr.x, c.y - tr.y) <= tr.r + c.radius * 0.5) { victim = c; break; }
@@ -932,16 +970,20 @@ export class SkillEngine {
           this.room._fx({ k: 'circle', x: round(tr.x), y: round(tr.y), r: tr.r, delay: 0, color: tr.color });
           this._applyHit(tr.owner, victim, tr.spec, tr.amount, now, tr.x, tr.y);
         } else {
-          keepTraps.push(tr);
+          arr[wIdx++] = tr;
         }
       }
-      this.traps = keepTraps;
+      for (let i = n; i < arr.length; i++) arr[wIdx++] = arr[i];
+      arr.length = wIdx;
     }
-    // Projectiles
+    // Projectiles (in-place compaction)
     if (!this.projectiles.length) return;
     const dt = dtMs / 1000;
-    const keep = [];
-    for (const p of this.projectiles) {
+    const arr = this.projectiles;
+    const n = arr.length;
+    let wIdx = 0;
+    for (let i = 0; i < n; i++) {
+      const p = arr[i];
       if (p.returning && this.room._isAlive(p.owner)) {
         const rdx = p.owner.x - p.x, rdy = p.owner.y - p.y, rd = Math.hypot(rdx, rdy);
         if (rd <= 42) continue;
@@ -969,11 +1011,12 @@ export class SkillEngine {
         p.hit.clear();
         p.left = (p.spec.range || 800) + 400;
         p.amount *= (p.spec.returnMul || 1.15);
-        keep.push(p);
+        arr[wIdx++] = p;
       } else if (!done && p.left > 0.5) {
-        keep.push(p);
+        arr[wIdx++] = p;
       }
     }
-    this.projectiles = keep;
+    for (let i = n; i < arr.length; i++) arr[wIdx++] = arr[i];
+    arr.length = wIdx;
   }
 }
