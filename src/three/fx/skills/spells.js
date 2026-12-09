@@ -25,6 +25,7 @@ import {
   easeOutExpo,
   easeOutBack,
 } from '../vfx-kit/VfxTimeline.js';
+import { P_SPELL } from '../vfx-kit/VfxPool.js';
 
 const S = 0.01;
 const TWO_PI = Math.PI * 2;
@@ -131,7 +132,7 @@ const _impOpts = {
   chroma: 0,
   impactFrame: 0,
   impactDur: 0.055,
-  impactMode: 'radial',
+  impactMode: 0,
   heatHaze: 0,
   bubbleDistort: 0,
   bubbleRadius: 0,
@@ -155,7 +156,7 @@ function resetImpOpts(wx, wy, wz, dur, washA, washB) {
   _impOpts.chroma = 0;
   _impOpts.impactFrame = 0;
   _impOpts.impactDur = 0.055;
-  _impOpts.impactMode = 'radial';
+  _impOpts.impactMode = 0;
   _impOpts.heatHaze = 0;
   _impOpts.bubbleDistort = 0;
   _impOpts.bubbleRadius = 0;
@@ -177,11 +178,12 @@ function resolveRigMetrics(k, id, fallbackX, fallbackZ) {
     k.socketPos(id, 'feet', _vA);
     k.socketPos(id, 'chest', _vB);
     k.socketPos(id, 'head', _vC);
+    const groundY = typeof k.groundYWorld === 'function' ? k.groundYWorld(_vA.x, _vA.z, 0.04) : 0.04;
     _rigOut.feetX = _vA.x;
-    _rigOut.feetY = 0.04;
+    _rigOut.feetY = groundY;
     _rigOut.feetZ = _vA.z;
     _rigOut.chestX = _vB.x;
-    _rigOut.chestY = Math.max(0.45, _vB.y);
+    _rigOut.chestY = Math.max(groundY + 0.41, _vB.y);
     _rigOut.chestZ = _vB.z;
     _rigOut.headX = _vC.x;
     _rigOut.headY = Math.max(_rigOut.chestY + 0.35, _vC.y);
@@ -189,14 +191,15 @@ function resolveRigMetrics(k, id, fallbackX, fallbackZ) {
     const hNorm = (_rigOut.headY - _rigOut.feetY) / 1.41;
     _rigOut.scale = hNorm < 0.78 ? 0.78 : hNorm > 1.38 ? 1.38 : hNorm;
   } else {
+    const groundY = typeof k.groundYWorld === 'function' ? k.groundYWorld(fallbackX, fallbackZ, 0.04) : 0.04;
     _rigOut.feetX = fallbackX;
-    _rigOut.feetY = 0.04;
+    _rigOut.feetY = groundY;
     _rigOut.feetZ = fallbackZ;
     _rigOut.chestX = fallbackX;
-    _rigOut.chestY = 0.85;
+    _rigOut.chestY = groundY + 0.81;
     _rigOut.chestZ = fallbackZ;
     _rigOut.headX = fallbackX;
-    _rigOut.headY = 1.45;
+    _rigOut.headY = groundY + 1.41;
     _rigOut.headZ = fallbackZ;
     _rigOut.scale = 1.0;
   }
@@ -309,20 +312,28 @@ const flash = {
     _impOpts.flash = 0.24;
     k.impactPost(_impOpts);
 
+    const y0 = typeof k.groundYWorld === 'function' ? k.groundYWorld(x0, z0, 0.04) : 0.04;
+    const y1 = rig.feetY;
+
     k.spawnEffect({
       dur: 0.85,
-      buildupEnd: 0.02,
-      telegraphEnd: 0.03,
-      holdStart: 0.0,
-      holdEnd: 0.035,
-      climaxEnd: 0.095,
+      priority: P_SPELL,
+      instant: true,
+      kind: 'flash',
+      buildupEnd: 0,
+      telegraphEnd: 0,
+      holdStart: 0,
+      holdEnd: 0,
+      climaxEnd: 0.09,
       sustainEnd: 0.42,
       hdrPeak: PAL.flash.hdr,
       onInit(ctx) {
         const d = ctx.data;
         d.x0 = x0;
+        d.y0 = y0;
         d.z0 = z0;
         d.x1 = x1;
+        d.y1 = y1;
         d.z1 = z1;
         d.dirX = dirX;
         d.dirZ = dirZ;
@@ -368,8 +379,8 @@ const flash = {
           core: PAL.flash.core,
           spinDir: 0.0,
         });
-        if (d.destFloor) d.destFloor.setRot(-HALF_PI, 0, yaw).setPos(x1, 0.04, z1);
-        if (d.origFloor) d.origFloor.setRot(-HALF_PI, 0, yaw).setPos(x0, 0.04, z0);
+        if (d.destFloor) d.destFloor.setRot(-HALF_PI, 0, yaw).setPos(x1, y1, z1);
+        if (d.origFloor) d.origFloor.setRot(-HALF_PI, 0, yaw).setPos(x0, y0, z0);
 
         // 3 stacked beveled Alt+Tab window thumbnail cards + 3 glowing titlebar headers
         d.cards = ctx.swarmInstanced('box', {
@@ -430,12 +441,10 @@ const flash = {
       onUpdate(t, _dt, beats, ctx) {
         const d = ctx.data;
         const sc = d.rigScale;
-        const shutterU = clamp01(t / 0.035);
-        const swapped = t >= 0.035;
 
-        // 1-frame hot window-swap flash at both endpoints (climax burst)
-        const swapSpike = t >= 0.025 && t <= 0.11
-          ? Math.exp(-Math.pow((t - 0.042) / 0.024, 2))
+        // Instantaneous Frame-0 window-swap flash at both endpoints (no pre-impact lag)
+        const swapSpike = t <= 0.095
+          ? Math.exp(-Math.pow(t / 0.032, 2))
           : 0;
         if (d.swapFlash) {
           const fs = swapSpike > 0.02 ? (1.15 + 0.95 * swapSpike) * sc : 0;
@@ -444,36 +453,30 @@ const flash = {
           d.swapFlash.setInstance(1, d.x1, d.chestY, d.z1, 0, 0, 0, fs * 1.15, fs * 1.15, fs * 1.15, PAL.flash.core, hdr);
         }
 
-        // Destination orthogonal Alt+Tab corner-bracket cage
+        // Destination orthogonal Alt+Tab corner-bracket cage (visible immediately on Frame 0)
         if (d.destCage) {
-          if (!swapped) {
-            d.destCage.setVisible(false);
-          } else {
-            const pop = easeOutBack(clamp01((t - 0.035) / 0.09));
-            const shut = 1.0 - smoothstep(0.42, 0.72, t);
-            const xz = 1.28 * sc * pop * (0.18 + 0.82 * shut);
-            const h = 1.65 * sc * pop * (0.25 + 0.75 * shut);
-            d.destCage
-              .setVisible(shut > 0.01)
-              .setPos(d.x1, 0.04, d.z1)
-              .setRot(0, d.yaw, 0)
-              .setScale(xz, h, xz)
-              .setOpacity(clamp01(shut * 1.15))
-              .setDissolve(smoothstep(0.46, 0.84, t))
-              .setHdr(lerp(1.55, PAL.flash.hdr, beats.climax))
-              .setTime(t);
-          }
+          const pop = easeOutBack(clamp01(0.32 + t / 0.085));
+          const shut = 1.0 - smoothstep(0.42, 0.72, t);
+          const xz = 1.28 * sc * pop * (0.18 + 0.82 * shut);
+          const h = 1.65 * sc * pop * (0.25 + 0.75 * shut);
+          d.destCage
+            .setVisible(shut > 0.01)
+            .setPos(d.x1, d.y1, d.z1)
+            .setRot(0, d.yaw, 0)
+            .setScale(xz, h, xz)
+            .setOpacity(clamp01(shut * 1.15))
+            .setDissolve(smoothstep(0.46, 0.84, t))
+            .setHdr(lerp(1.55, PAL.flash.hdr, beats.climax))
+            .setTime(t);
         }
 
         // Origin collapsing Alt+Tab frame
         if (d.origCage) {
-          const contract = !swapped
-            ? lerp(1.38, 0.68, easeOutQuad(shutterU))
-            : lerp(1.18, 0.35, smoothstep(0.035, 0.48, t));
+          const contract = lerp(1.22, 0.35, smoothstep(0.0, 0.45, t));
           const op = 1.0 - smoothstep(0.28, 0.62, t);
           d.origCage
             .setVisible(op > 0.01)
-            .setPos(d.x0, 0.04, d.z0)
+            .setPos(d.x0, d.y0, d.z0)
             .setRot(0, d.yaw, 0)
             .setScale(contract * sc, (1.52 * (0.4 + 0.6 * op)) * sc, contract * sc)
             .setOpacity(op)
@@ -489,8 +492,8 @@ const flash = {
           d.origFloor.setVisible(op > 0.01).setScale(s, s, 1).setOpacity(op).setTime(t);
         }
         if (d.destFloor) {
-          const op = swapped ? (1.0 - smoothstep(0.42, 0.78, t)) * (0.85 + 0.75 * swapSpike) : 0.35;
-          const s = (swapped ? lerp(1.65, 1.32, easeOutExpo(clamp01((t - 0.035) / 0.18))) : 1.15) * sc;
+          const op = (1.0 - smoothstep(0.42, 0.78, t)) * (0.85 + 0.75 * swapSpike);
+          const s = lerp(1.65, 1.32, easeOutExpo(clamp01(t / 0.18))) * sc;
           d.destFloor.setVisible(op > 0.01).setScale(s, s, 1).setOpacity(op).setTime(t);
         }
 
@@ -506,10 +509,8 @@ const flash = {
               continue;
             }
             const slotOff = i - 1; // -1, 0, +1
-            const shutterSpread = !swapped
-              ? lerp(0.55, 0.08, shutterU)
-              : lerp(0.18, 0.62, easeOutExpo(clamp01((t - 0.035) / 0.24)));
-            const fwdPush = swapped ? (i * 0.24 + smoothstep(0.035, 0.42, t) * 0.32) : 0;
+            const shutterSpread = lerp(0.18, 0.62, easeOutExpo(clamp01(t / 0.24)));
+            const fwdPush = i * 0.24 + smoothstep(0.0, 0.42, t) * 0.32;
             const px = d.x0 + d.rightX * (slotOff * shutterSpread * sc) + d.dirX * (fwdPush * sc);
             const py = d.chestY + (slotOff * 0.14 + flipU * 0.22) * sc;
             const pz = d.z0 + d.rightZ * (slotOff * shutterSpread * sc) + d.dirZ * (fwdPush * sc);
@@ -619,11 +620,13 @@ const heal = {
 
     k.spawnEffect({
       dur: 1.45,
-      buildupEnd: 0.035,
-      telegraphEnd: 0.05,
-      holdStart: 0.02,
-      holdEnd: 0.05,
-      climaxEnd: 0.15,
+      priority: P_SPELL,
+      instant: true,
+      buildupEnd: 0,
+      telegraphEnd: 0,
+      holdStart: 0,
+      holdEnd: 0,
+      climaxEnd: 0.13,
       sustainEnd: 1.00,
       hdrPeak: PAL.heal.hdr,
       onInit(ctx) {
@@ -811,18 +814,17 @@ const heal = {
           d.clinkCurls.setOrigin(d.sx, d.scy, d.sz);
         }
 
-        // Saucer crest expansion & rise
-        const popU = easeOutExpo(clamp01((t - 0.04) / 0.24));
-        const saucerOp = t < 0.05
-          ? 0.45 + 0.55 * (t / 0.05)
-          : (1.0 - smoothstep(0.95, 1.42, t));
+        // Saucer crest expansion & rise (instant Frame-0 response, grounded to terrain)
+        const popU = easeOutExpo(clamp01(t / 0.22));
+        const saucerOp = 1.0 - smoothstep(0.95, 1.42, t);
         const hdrNow = lerp(1.35, PAL.heal.hdr, beats.climax);
+        const sFeetY = sr.feetY;
 
         if (d.saucerSelf) {
           const rSelf = lerp(0.55, 1.38, popU) * d.selfScale;
           d.saucerSelf
             .setVisible(saucerOp > 0.01)
-            .setPos(d.sx, 0.04 + smoothstep(0.05, 1.0, t) * 0.12, d.sz)
+            .setPos(d.sx, sFeetY + smoothstep(0.0, 1.0, t) * 0.12, d.sz)
             .setScale(rSelf, 1.2 + 0.55 * popU, rSelf)
             .setOpacity(saucerOp)
             .setDissolve(beats.aftermath)
@@ -832,11 +834,11 @@ const heal = {
 
         // Sculpted 3D rising steam-wave bowl wrapping caster
         if (d.waveSelf) {
-          const wOp = smoothstep(0.03, 0.09, t) * (1.0 - smoothstep(0.88, 1.38, t));
+          const wOp = 1.0 - smoothstep(0.88, 1.38, t);
           const wScl = lerp(0.52, 1.08, popU) * d.selfScale;
           d.waveSelf
             .setVisible(wOp > 0.01)
-            .setPos(d.sx, 0.04, d.sz)
+            .setPos(d.sx, sFeetY, d.sz)
             .setRot(0, t * 2.8, 0)
             .setScale(wScl, wScl * (0.7 + 0.55 * popU), wScl)
             .setOpacity(wOp * 0.88)
@@ -847,11 +849,12 @@ const heal = {
 
         // Paired ally saucer + steam bowl + 420ms braided chest-to-chest ribbon
         if (d.hasAlly) {
+          const aFeetY = typeof k.groundYWorld === 'function' ? k.groundYWorld(d.ax, d.az, 0.04) : 0.04;
           if (d.saucerAlly) {
             const rAlly = lerp(0.55, 1.38, popU) * d.allyScale;
             d.saucerAlly
               .setVisible(saucerOp > 0.01)
-              .setPos(d.ax, 0.04 + smoothstep(0.05, 1.0, t) * 0.12, d.az)
+              .setPos(d.ax, aFeetY + smoothstep(0.0, 1.0, t) * 0.12, d.az)
               .setScale(rAlly, 1.2 + 0.55 * popU, rAlly)
               .setOpacity(saucerOp)
               .setDissolve(beats.aftermath)
@@ -859,11 +862,11 @@ const heal = {
               .setTime(t);
           }
           if (d.waveAlly) {
-            const wOp = smoothstep(0.03, 0.09, t) * (1.0 - smoothstep(0.88, 1.38, t));
+            const wOp = 1.0 - smoothstep(0.88, 1.38, t);
             const wScl = lerp(0.52, 1.08, popU) * d.allyScale;
             d.waveAlly
               .setVisible(wOp > 0.01)
-              .setPos(d.ax, 0.04, d.az)
+              .setPos(d.ax, aFeetY, d.az)
               .setRot(0, -t * 2.8 + 1.2, 0)
               .setScale(wScl, wScl * (0.7 + 0.55 * popU), wScl)
               .setOpacity(wOp * 0.88)
@@ -980,11 +983,13 @@ const ghost = {
 
     const handle = k.spawnEffect({
       dur: 6.50,
-      buildupEnd: 0.03,
-      telegraphEnd: 0.06,
-      holdStart: 0.015,
-      holdEnd: 0.045,
-      climaxEnd: 0.16,
+      priority: P_SPELL,
+      instant: true,
+      buildupEnd: 0,
+      telegraphEnd: 0,
+      holdStart: 0,
+      holdEnd: 0,
+      climaxEnd: 0.14,
       sustainEnd: 6.00,
       hdrPeak: PAL.ghost.hdr,
       onInit(ctx) {
@@ -1289,11 +1294,13 @@ const barrier = {
 
     const handle = k.spawnEffect({
       dur: 2.95,
-      buildupEnd: 0.03,
-      telegraphEnd: 0.045,
-      holdStart: 0.015,
-      holdEnd: 0.045,
-      climaxEnd: 0.14,
+      priority: P_SPELL,
+      instant: true,
+      buildupEnd: 0,
+      telegraphEnd: 0,
+      holdStart: 0,
+      holdEnd: 0,
+      climaxEnd: 0.12,
       sustainEnd: 2.50,
       hdrPeak: PAL.barrier.hdr,
       onInit(ctx) {
@@ -1414,8 +1421,8 @@ const barrier = {
         const shatterStart = d.breakT;
         const shatterU = clamp01((t - shatterStart) / 0.45);
         const isShattering = t >= shatterStart;
-        const lockU = easeOutBack(clamp01((t - 0.035) / 0.085));
-        const activeOp = isShattering ? (1.0 - smoothstep(0.0, 0.14, shatterU)) : smoothstep(0.02, 0.055, t);
+        const lockU = easeOutBack(clamp01(0.28 + t / 0.085));
+        const activeOp = isShattering ? (1.0 - smoothstep(0.0, 0.14, shatterU)) : 1.0;
         const hdrNow = lerp(1.55, PAL.barrier.hdr, Math.max(beats.climax, d.hitPulse));
 
         // Primary geodesic refraction dome tightly framing champion
@@ -1424,7 +1431,7 @@ const barrier = {
           const domeH = 1.62 * sc * lerp(0.75, 1.0, lockU);
           d.dome
             .setVisible(activeOp > 0.01)
-            .setPos(d.cx, 0.04, d.cz)
+            .setPos(d.cx, r.feetY, d.cz)
             .setRot(0, -t * 0.45, 0)
             .setScale(domeR, domeH, domeR)
             .setOpacity(activeOp * (0.86 + 0.14 * d.hitPulse))
@@ -1454,7 +1461,7 @@ const barrier = {
           const flS = 2.15 * sc * lerp(0.85, 1.0, lockU);
           d.floorHex
             .setVisible(flOp > 0.01)
-            .setPos(d.cx, 0.04, d.cz)
+            .setPos(d.cx, r.feetY, d.cz)
             .setScale(flS, flS, 1)
             .setOpacity(flOp)
             .setTime(t);
@@ -1625,11 +1632,13 @@ const ignite = {
 
     const handle = k.spawnEffect({
       dur: 5.55,
-      buildupEnd: 0.035,
-      telegraphEnd: 0.055,
-      holdStart: 0.02,
-      holdEnd: 0.055,
-      climaxEnd: 0.17,
+      priority: P_SPELL,
+      instant: true,
+      buildupEnd: 0,
+      telegraphEnd: 0,
+      holdStart: 0,
+      holdEnd: 0,
+      climaxEnd: 0.14,
       sustainEnd: 5.00,
       hdrPeak: PAL.ignite.hdr,
       onInit(ctx) {
@@ -1737,12 +1746,12 @@ const ignite = {
         const coolStart = d.extinguishT;
         const coolU = clamp01((t - coolStart) / 0.55);
         const isCooling = t >= coolStart;
-        const aliveOp = smoothstep(0.035, 0.085, t) * (1.0 - coolU);
+        const aliveOp = 1.0 - coolU;
 
         // Pulse brighter every 1000ms authoritative DoT tick
         const tickIdx = Math.floor(t);
         const tickFrac = t - tickIdx;
-        const tickPulse = (!isCooling && t >= 0.055) ? Math.exp(-tickFrac * 6.0) : 0;
+        const tickPulse = !isCooling ? Math.exp(-tickFrac * 6.0) : 0;
         if (dt > 0 && !isCooling && tickIdx > d.lastTickIdx && tickIdx >= 1 && tickIdx <= 4 && d.tid != null) {
           k.pulseRim(d.tid, PAL.ignite.hexMid, 1.15, 0.22);
           d.lastTickIdx = tickIdx;
@@ -1781,7 +1790,7 @@ const ignite = {
           const bs = lerp(1.95, 1.35, easeOutExpo(clamp01(t / 0.07))) * sc;
           d.lockBracket
             .setVisible(bOp > 0.01)
-            .setPos(d.tx, 0.04, d.tz)
+            .setPos(d.tx, tr.feetY, d.tz)
             .setScale(bs, bs, 1)
             .setOpacity(bOp)
             .setTime(t);
@@ -1793,7 +1802,7 @@ const ignite = {
           const vr = (0.95 + 0.18 * tickPulse) * sc;
           d.emberVortex
             .setVisible(vOp > 0.01)
-            .setPos(d.tx, 0.04, d.tz)
+            .setPos(d.tx, tr.feetY, d.tz)
             .setScale(vr, 1.0, vr)
             .setOpacity(vOp)
             .setDissolve(coolU)
@@ -1974,23 +1983,29 @@ const smite = {
     _impOpts.colorWash = 0.22;
     _impOpts.impactFrame = 0.65;
     _impOpts.impactDur = 0.055;
-    _impOpts.impactMode = 'radial';
+    _impOpts.impactMode = 0;
     k.impactPost(_impOpts);
+
+    const tFeetY = targRig.feetY;
 
     k.spawnEffect({
       dur: 1.35,
-      buildupEnd: 0.04,
-      telegraphEnd: 0.06,
-      holdStart: 0.02,
-      holdEnd: 0.06,
-      climaxEnd: 0.16,
-      sustainEnd: 0.52,
+      priority: P_SPELL,
+      instant: true,
+      kind: 'smite',
+      buildupEnd: 0,
+      telegraphEnd: 0,
+      holdStart: 0,
+      holdEnd: 0,
+      climaxEnd: 0.13,
+      sustainEnd: 0.50,
       hdrPeak: PAL.smite.hdr,
       onInit(ctx) {
         const d = ctx.data;
         d.sid = sid;
         d.tid = tid;
         d.tx = tx;
+        d.tFeetY = tFeetY;
         d.tz = tz;
         d.tChestY = tChestY;
         d.tHeadY = tHeadY;
@@ -2018,7 +2033,7 @@ const smite = {
           core: PAL.smite.core,
           spinDir: 0.0,
         });
-        if (d.feetCross) d.feetCross.setRot(-HALF_PI, 0, Math.PI * 0.25).setPos(tx, 0.04, tz);
+        if (d.feetCross) d.feetCross.setRot(-HALF_PI, 0, Math.PI * 0.25).setPos(tx, tFeetY, tz);
 
         // Beat 3-4: Colossal vertical 24fps crimson SIGKILL stepped lightning bolt + 2 side forks
         const boltPal = {
@@ -2089,7 +2104,7 @@ const smite = {
           mode: 'arc',
           origin: _origObj,
           target: _targObj,
-          delay: 0.07,
+          delay: 0.01,
           life: 0.42,
           count: k.lite ? 5 : 8,
           height: 1.05,
@@ -2110,12 +2125,12 @@ const smite = {
 
         // Beat 5: 16 seeded rising crimson-white sparks from crater
         _origObj.x = tx;
-        _origObj.y = 0.18;
+        _origObj.y = tFeetY + 0.14;
         _origObj.z = tz;
         d.sparks = ctx.burstInstanced('glint', {
           origin: _origObj,
           count: k.lite ? 10 : 16,
-          delay: 0.06,
+          delay: 0.0,
           life: 1.15,
           spreadRadius: 0.65,
           speedMin: 1.2,
@@ -2140,14 +2155,14 @@ const smite = {
           d.sz = _vA.z;
         }
 
-        const struck = t >= 0.06;
         const step24 = Math.floor(t * 24);
         const hdrNow = lerp(1.65, PAL.smite.hdr, beats.climax);
+        const fy = d.tFeetY;
 
-        // Beat 1: Head [kill -9] reticle + sky ionization
+        // Instant Frame-0 kill confirmation head reticle & floor crosshair
         if (d.headReticle) {
-          const rOp = t < 0.11 ? (1.0 - smoothstep(0.06, 0.11, t)) : 0;
-          const rs = lerp(1.55, 0.92, easeOutExpo(clamp01(t / 0.06)));
+          const rOp = t < 0.11 ? (1.0 - smoothstep(0.04, 0.11, t)) : 0;
+          const rs = lerp(1.35, 0.92, easeOutExpo(clamp01(t / 0.06)));
           d.headReticle
             .setVisible(rOp > 0.01)
             .setPos(d.tx, d.tHeadY + 0.55, d.tz)
@@ -2157,49 +2172,47 @@ const smite = {
           if (rOp > 0.01) d.headReticle.mesh.lookAt(ctx.cameraPos);
         }
 
-        // Beat 2: Floor razor crimson crosshair + X-bracket (r = 0.85 u)
+        // Floor razor crimson crosshair + X-bracket (grounded to riverbed/floor)
         if (d.feetCross) {
-          const cOp = t < 0.12 ? (1.0 - smoothstep(0.06, 0.12, t)) : 0;
-          const cs = 1.70 * lerp(1.22, 1.0, easeOutExpo(clamp01(t / 0.06)));
+          const cOp = t < 0.12 ? (1.0 - smoothstep(0.04, 0.12, t)) : 0;
+          const cs = 1.70 * lerp(1.18, 1.0, easeOutExpo(clamp01(t / 0.06)));
           d.feetCross
             .setVisible(cOp > 0.01)
-            .setPos(d.tx, 0.04, d.tz)
+            .setPos(d.tx, fy, d.tz)
             .setScale(cs, cs, 1)
             .setOpacity(cOp)
             .setTime(t);
         }
 
-        // Beat 3-4: Colossal vertical 14u SIGKILL stepped fractal bolt (24fps quantized)
+        // Frame-0 colossal vertical 14u SIGKILL stepped fractal bolt (24fps quantized)
         if (d.boltMain) {
-          const bOp = !struck
-            ? 0.45 * smoothstep(0.0, 0.04, t)
-            : (1.0 - smoothstep(0.24, 0.48, t));
+          const bOp = 1.0 - smoothstep(0.20, 0.44, t);
           if (bOp > 0.01) {
-            _vB.set(d.tx, 14.0, d.tz);
-            _vC.set(d.tx, 0.04, d.tz);
+            _vB.set(d.tx, fy + 14.0, d.tz);
+            _vC.set(d.tx, fy, d.tz);
             _arcOpts.cameraPos = ctx.cameraPos;
             _arcOpts.seed = d.boltSeed + step24 * 37;
-            _arcOpts.jitter = struck ? 0.78 : 0.22;
-            _arcOpts.widthStart = struck ? (0.48 + 0.28 * beats.climax) : 0.10;
-            _arcOpts.widthEnd = struck ? (0.32 + 0.18 * beats.climax) : 0.06;
+            _arcOpts.jitter = 0.78;
+            _arcOpts.widthStart = 0.48 + 0.28 * beats.climax;
+            _arcOpts.widthEnd = 0.32 + 0.18 * beats.climax;
             _arcOpts.archY = 0;
             d.boltMain
               .update(_vB, _vC, _arcOpts)
               .setOpacity(bOp)
-              .setDissolve(smoothstep(0.28, 0.48, t))
-              .setHdr(struck ? hdrNow : 1.5)
+              .setDissolve(smoothstep(0.24, 0.44, t))
+              .setHdr(hdrNow)
               .setTime(t);
           } else {
             d.boltMain.setVisible(false);
           }
         }
 
-        // 2 branching secondary 24fps side forks
-        const forkOp = struck ? (1.0 - smoothstep(0.20, 0.42, t)) : 0;
+        // 2 branching secondary 24fps side forks (instant Frame-0 strike)
+        const forkOp = 1.0 - smoothstep(0.18, 0.38, t);
         if (d.boltForkA) {
           if (forkOp > 0.01) {
-            _vB.set(d.tx + 0.18, 7.6, d.tz - 0.15);
-            _vC.set(d.tx + 1.05, 0.06, d.tz - 0.78);
+            _vB.set(d.tx + 0.18, fy + 7.6, d.tz - 0.15);
+            _vC.set(d.tx + 1.05, fy + 0.02, d.tz - 0.78);
             _arcOpts.cameraPos = ctx.cameraPos;
             _arcOpts.seed = d.boltSeed + step24 * 53 + 101;
             _arcOpts.jitter = 0.58;
@@ -2209,7 +2222,7 @@ const smite = {
             d.boltForkA
               .update(_vB, _vC, _arcOpts)
               .setOpacity(forkOp * 0.9)
-              .setDissolve(smoothstep(0.24, 0.42, t))
+              .setDissolve(smoothstep(0.20, 0.38, t))
               .setHdr(hdrNow)
               .setTime(t);
           } else {
@@ -2218,8 +2231,8 @@ const smite = {
         }
         if (d.boltForkB) {
           if (forkOp > 0.01) {
-            _vB.set(d.tx - 0.14, 4.8, d.tz + 0.18);
-            _vC.set(d.tx - 0.96, 0.06, d.tz + 0.88);
+            _vB.set(d.tx - 0.14, fy + 4.8, d.tz + 0.18);
+            _vC.set(d.tx - 0.96, fy + 0.02, d.tz + 0.88);
             _arcOpts.cameraPos = ctx.cameraPos;
             _arcOpts.seed = d.boltSeed + step24 * 71 + 211;
             _arcOpts.jitter = 0.52;
@@ -2229,7 +2242,7 @@ const smite = {
             d.boltForkB
               .update(_vB, _vC, _arcOpts)
               .setOpacity(forkOp * 0.85)
-              .setDissolve(smoothstep(0.24, 0.42, t))
+              .setDissolve(smoothstep(0.20, 0.38, t))
               .setHdr(hdrNow)
               .setTime(t);
           } else {
@@ -2237,15 +2250,15 @@ const smite = {
           }
         }
 
-        // Expanding floor shockwave dome at strike climax
+        // Expanding floor shockwave dome at instant Frame-0 strike climax
         if (d.shockDome) {
-          const shU = clamp01((t - 0.06) / 0.26);
-          const shOp = struck ? (1.0 - easeOutQuad(shU)) : 0;
+          const shU = clamp01(t / 0.26);
+          const shOp = 1.0 - easeOutQuad(shU);
           if (shOp > 0.01) {
-            const sr = lerp(0.35, 1.95, easeOutExpo(shU));
+            const sr = lerp(0.45, 1.95, easeOutExpo(shU));
             d.shockDome
               .setVisible(true)
-              .setPos(d.tx, 0.04, d.tz)
+              .setPos(d.tx, fy, d.tz)
               .setScale(sr, lerp(1.15, 0.35, shU), sr)
               .setOpacity(shOp * 0.9)
               .setDissolve(shU)
@@ -2258,11 +2271,11 @@ const smite = {
 
         // Beat 4-5: Smoking blood-red killed scorch crater decal eroding rim-inward
         if (d.crater) {
-          const crOp = struck ? (1.0 - smoothstep(0.95, 1.35, t)) : 0;
-          const crR = lerp(0.85, 1.55, easeOutExpo(clamp01((t - 0.06) / 0.14)));
+          const crOp = 1.0 - smoothstep(0.95, 1.35, t);
+          const crR = lerp(0.92, 1.55, easeOutExpo(clamp01(t / 0.14)));
           d.crater
             .setVisible(crOp > 0.01)
-            .setPos(d.tx, 0.04, d.tz)
+            .setPos(d.tx, fy, d.tz)
             .setScale(crR, 1.0, crR)
             .setOpacity(crOp * 0.95)
             .setDissolve(beats.aftermath)
@@ -2270,9 +2283,9 @@ const smite = {
             .setTime(t);
         }
 
-        // Beat 4-5: Terminal prompt `>_` crater glyph (3 boxes at y = 0.07)
+        // Beat 4-5: Terminal prompt `>_` crater glyph (grounded to riverbed/floor)
         if (d.prompt) {
-          const pOp = struck ? (1.0 - smoothstep(0.75, 1.25, t)) : 0;
+          const pOp = 1.0 - smoothstep(0.75, 1.25, t);
           if (pOp <= 0.01) {
             for (let i = 0; i < 3; i += 1) {
               d.prompt.setInstance(i, 0, -99, 0, 0, 0, 0, 0, 0, 0, PAL.smite.dark, 0);
@@ -2282,10 +2295,11 @@ const smite = {
             const gCol = beats.climax > 0.25 ? PAL.smite.core : PAL.smite.mid;
             const gHdr = lerp(2.2, 0.85, beats.aftermath) + beats.climax * 1.1;
             const s = pOp;
+            const py = fy + 0.03;
             // `>` upper slash, `>` lower slash, `_` blinking cursor bar
-            d.prompt.setInstance(0, d.tx - 0.26, 0.07, d.tz - 0.14, 0, 0.58, 0, 0.42 * s, 0.05, 0.10 * s, gCol, gHdr);
-            d.prompt.setInstance(1, d.tx - 0.26, 0.07, d.tz + 0.14, 0, -0.58, 0, 0.42 * s, 0.05, 0.10 * s, gCol, gHdr);
-            d.prompt.setInstance(2, d.tx + 0.24, 0.07, d.tz + 0.22, 0, 0, 0, 0.38 * s * blink, 0.05, 0.10 * s, PAL.smite.core, gHdr * blink);
+            d.prompt.setInstance(0, d.tx - 0.26, py, d.tz - 0.14, 0, 0.58, 0, 0.42 * s, 0.05, 0.10 * s, gCol, gHdr);
+            d.prompt.setInstance(1, d.tx - 0.26, py, d.tz + 0.14, 0, -0.58, 0, 0.42 * s, 0.05, 0.10 * s, gCol, gHdr);
+            d.prompt.setInstance(2, d.tx + 0.24, py, d.tz + 0.22, 0, 0, 0, 0.38 * s * blink, 0.05, 0.10 * s, PAL.smite.core, gHdr * blink);
           }
         }
 
@@ -2294,8 +2308,8 @@ const smite = {
           d.siphonBeads.setTarget(d.sx, d.sy, d.sz);
         }
         if (d.siphonTrail) {
-          const sU = clamp01((t - 0.07) / 0.38);
-          const sOp = t >= 0.07 ? (1.0 - smoothstep(0.40, 0.54, t)) : 0;
+          const sU = clamp01((t - 0.01) / 0.38);
+          const sOp = t >= 0.01 ? (1.0 - smoothstep(0.36, 0.50, t)) : 0;
           if (sOp > 0.01) {
             const scrubReset = dt === 0 || d.lastT > t;
             if (scrubReset) {
@@ -2325,7 +2339,7 @@ const smite = {
             }
             d.siphonTrail
               .setOpacity(sOp)
-              .setDissolve(smoothstep(0.38, 0.54, t))
+              .setDissolve(smoothstep(0.34, 0.50, t))
               .setHdr(2.0)
               .setTime(t);
           } else {
@@ -2333,7 +2347,7 @@ const smite = {
           }
 
           // Flash crisp emerald self-heal glint on jungler once siphon arrives
-          if (dt > 0 && !d.siphonLanded && d.lastT < 0.42 && t >= 0.42 && d.sid != null) {
+          if (dt > 0 && !d.siphonLanded && d.lastT < 0.36 && t >= 0.36 && d.sid != null) {
             d.siphonLanded = true;
             k.pulseRim(d.sid, PAL.smite.hexHeal, 1.15, 0.24);
           }
@@ -2341,13 +2355,13 @@ const smite = {
 
         // Beat 5: Thin depth-softened terminal smoke rising above crater
         if (d.smoke) {
-          const smU = clamp01((t - 0.10) / 1.25);
-          const smOp = struck ? smoothstep(0.0, 0.16, smU) * (1.0 - smoothstep(0.58, 1.0, smU)) * 0.65 : 0;
+          const smU = clamp01((t - 0.04) / 1.25);
+          const smOp = smoothstep(0.0, 0.16, smU) * (1.0 - smoothstep(0.58, 1.0, smU)) * 0.65;
           if (smOp > 0.01) {
             const smS = lerp(0.95, 2.35, smU);
             d.smoke
               .setVisible(true)
-              .setPos(d.tx, 0.35 + smU * 1.45, d.tz)
+              .setPos(d.tx, fy + 0.31 + smU * 1.45, d.tz)
               .setScale(smS, smS, 1)
               .setOpacity(smOp)
               .setDissolve(smoothstep(0.45, 1.0, smU));

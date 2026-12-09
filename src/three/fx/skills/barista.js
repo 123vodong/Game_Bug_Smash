@@ -934,11 +934,13 @@ function spawnQBlindHit(k, tid, wx, wy, wz) {
 
   k.spawnEffect({
     dur: 1.05,
-    buildupEnd: 0.01,
-    telegraphEnd: 0.01,
-    holdStart: 0.0,
-    holdEnd: 0.015,
-    climaxEnd: 0.10,
+    instant: true,
+    kind: 'hit',
+    buildupEnd: 0,
+    telegraphEnd: 0,
+    holdStart: 0,
+    holdEnd: 0,
+    climaxEnd: 0.09,
     sustainEnd: 0.88,
     hdrPeak: PAL.q.peak,
     onInit(ctx) {
@@ -1044,7 +1046,7 @@ function castQ(k, m) {
     } else if (fin(m.x, m.y)) {
       spawnQBlindHit(k, null, m.x * S, 1.25, m.y * S);
     }
-    return false;
+    return true;
   }
 
   const sid = m.sid;
@@ -1066,7 +1068,7 @@ function castQ(k, m) {
       else if (idx === 2) existing.fxData.ang2 = uAng;
       existing.fxData.centerAng = 0.5 * (existing.minA + existing.maxA);
     }
-    return false;
+    return true;
   }
 
   // Record +SHOT ingredient and refresh chest mix pips
@@ -1338,8 +1340,8 @@ function castQ(k, m) {
     },
   });
 
-  // Preserve router.js authoritative kit.line + land()
-  return false;
+  // Handled fully by the 8-mesh AAA 3-jet volley; return true so router.js does not double-render 3 legacy bolts
+  return true;
 }
 
 function landQ(k, m, x, y) {
@@ -1355,11 +1357,13 @@ function landQ(k, m, x, y) {
   const wz = y * S;
   k.spawnEffect({
     dur: 0.48,
-    buildupEnd: 0.01,
-    telegraphEnd: 0.01,
-    holdStart: 0.0,
-    holdEnd: 0.01,
-    climaxEnd: 0.08,
+    instant: true,
+    kind: 'hit',
+    buildupEnd: 0,
+    telegraphEnd: 0,
+    holdStart: 0,
+    holdEnd: 0,
+    climaxEnd: 0.07,
     sustainEnd: 0.22,
     hdrPeak: 1.8,
     onInit(ctx) {

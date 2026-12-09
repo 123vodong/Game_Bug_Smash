@@ -23,6 +23,7 @@ export function createParticles(THREE, scene, N = 2500, opts = {}) {
     uniforms: {
       uScale: { value: 600 },
       uSoftRange: { value: opts.softRange !== undefined ? opts.softRange : 0.65 },
+      uCrowdGain: { value: 1.0 },
       ...depthUniforms,
     },
     vertexShader: `attribute vec4 color; attribute float size; varying vec4 vC; uniform float uScale;
@@ -30,6 +31,7 @@ export function createParticles(THREE, scene, N = 2500, opts = {}) {
     fragmentShader: `precision highp float;
       ${DEPTH_FADE_GLSL}
       uniform float uSoftRange;
+      uniform float uCrowdGain;
       varying vec4 vC;
       void main(){
         vec2 q = gl_PointCoord - 0.5;
@@ -39,7 +41,8 @@ export function createParticles(THREE, scene, N = 2500, opts = {}) {
         float softFade = uHasDepth > 0.5 ? smoothstep(0.0, max(0.01, uSoftRange), getSceneDepthDiff()) : 1.0;
         float alpha = clamp(a * softFade * vC.a, 0.0, 1.0);
         if (alpha < 0.005) discard;
-        gl_FragColor = vec4(vC.rgb * alpha, alpha);
+        vec3 col = min(vC.rgb * alpha * uCrowdGain, vec3(1.65));
+        gl_FragColor = vec4(col, alpha);
       }`,
   });
   const points = new THREE.Points(g, mat); points.frustumCulled = false; points.renderOrder = 10; points.visible = false; scene.add(points);
@@ -74,7 +77,7 @@ export function createParticles(THREE, scene, N = 2500, opts = {}) {
     if (pn >= maxActive) return; const i = pn++;
     P.pos[i * 3] = x; P.pos[i * 3 + 1] = y; P.pos[i * 3 + 2] = z; P.vel[i * 3] = vx; P.vel[i * 3 + 1] = vy; P.vel[i * 3 + 2] = vz;
     P.life[i] = P.max[i] = life; P.size[i] = P.s0[i] = size; P.grav[i] = grav; P.drag[i] = drag;
-    const c = tmpC.set(color); P.col[i * 4] = c.r * 1.6; P.col[i * 4 + 1] = c.g * 1.6; P.col[i * 4 + 2] = c.b * 1.6; P.col[i * 4 + 3] = alpha;
+    const c = tmpC.set(color); P.col[i * 4] = c.r * 1.18; P.col[i * 4 + 1] = c.g * 1.18; P.col[i * 4 + 2] = c.b * 1.18; P.col[i * 4 + 3] = alpha;
     points.visible = true;
     dirty = true;
   }
@@ -107,6 +110,8 @@ export function createParticles(THREE, scene, N = 2500, opts = {}) {
       i++;
     }
     g.setDrawRange(0, pn);
+    const crowdT = pn > 220 ? Math.min(1, (pn - 220) / 580) : 0;
+    mat.uniforms.uCrowdGain.value = 1.0 - 0.28 * crowdT;
     if (pn === 0) {
       points.visible = false;
       dirty = false;

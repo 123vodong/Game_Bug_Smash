@@ -117,12 +117,27 @@ export function evaluateFiveBeat(t, spec, out = {}) {
   // Target crisp 50-110ms pre-impact hold dip (scaled safely for ultra-short durations)
   const defaultHoldLen = Math.min(0.10, Math.max(0.05, dur * 0.08), dur * 0.22);
 
+  // Instant / already-landed server events ('flash', 'smite', 'hit', instant: true, or holdEnd === 0)
+  // fire climax immediately on frame 0 without inserting artificial pre-impact lag.
+  const isInstantEvent = !!(
+    s.instant === true
+    || (s.holdEnd !== undefined && s.holdEnd <= 1e-4)
+    || s.kind === 'flash'
+    || s.kind === 'smite'
+    || s.kind === 'hit'
+  );
+
   let holdEnd;
   let holdStart;
   let telegraphEnd;
   let buildupEnd;
 
-  if (s.holdEnd !== undefined) {
+  if (isInstantEvent) {
+    buildupEnd = 0;
+    telegraphEnd = 0;
+    holdStart = 0;
+    holdEnd = 0;
+  } else if (s.holdEnd !== undefined) {
     holdEnd = Math.max(0, Math.min(dur, s.holdEnd));
     holdStart = s.holdStart !== undefined
       ? Math.max(0, Math.min(holdEnd, s.holdStart))
@@ -156,6 +171,7 @@ export function evaluateFiveBeat(t, spec, out = {}) {
   const clampedT = t < 0 ? 0 : t > dur ? dur : t;
   const progress = clamp01(clampedT / dur);
   const alive = t >= 0 && t < dur;
+  const instantClimax = isInstantEvent || hEnd <= 1e-4;
 
   // Beat 1: Anticipation / buildup
   let anticipation = 0;
@@ -185,9 +201,14 @@ export function evaluateFiveBeat(t, spec, out = {}) {
     holdDip = Math.sin(uHold * Math.PI);
   }
 
-  // Beat 3b: Impact climax (crisp easeOutExpo snap over 1-3 frames, then decay)
+  // Beat 3b: Impact climax (instant peak at t = 0 when holdEnd === 0, else crisp 1-3 frame snap)
   let climax = 0;
-  if (cEnd > hEnd + 1e-4 && clampedT >= hEnd && clampedT <= cEnd) {
+  if (instantClimax) {
+    const icEnd = cEnd > 1e-4 ? cEnd : Math.min(dur, defaultClimaxLen);
+    if (t >= 0 && t < dur && clampedT <= icEnd) {
+      climax = 1.0 - easeInQuad(remap(clampedT, 0, icEnd));
+    }
+  } else if (cEnd > hEnd + 1e-4 && clampedT >= hEnd && clampedT <= cEnd) {
     const uC = remap(clampedT, hEnd, cEnd);
     if (uC < 0.30) {
       climax = easeOutExpo(uC / 0.30);
@@ -201,7 +222,9 @@ export function evaluateFiveBeat(t, spec, out = {}) {
   // Beat 4: Sustained payload silhouette
   let sustain = 0;
   if (clampedT >= hEnd && clampedT < dur) {
-    const attack = cEnd > hEnd + 1e-4 ? easeOutExpo(remap(clampedT, hEnd, cEnd)) : 1.0;
+    const attack = instantClimax
+      ? 1.0
+      : (cEnd > hEnd + 1e-4 ? easeOutExpo(remap(clampedT, hEnd, cEnd)) : 1.0);
     const tail = dur > sEnd + 1e-4 ? (1.0 - smoothstep(sEnd, dur, clampedT)) : 1.0;
     sustain = clamp01(attack * tail);
   }

@@ -219,17 +219,18 @@ export const ImpactPostShader = {
 
       // 6. Bespoke 1-3 frame graphic impact frames
       if (uImpactFrame > 0.001) {
+        float safeMode = clamp(uImpactMode, 0.0, 4.0);
         float lum = dot(col, vec3(0.299, 0.587, 0.114));
-        float lines = speedLines(ang, r, floor(uImpactMode + 0.5));
+        float lines = speedLines(ang, r, floor(safeMode + 0.5));
         vec3 impactCol = col;
 
-        if (uImpactMode < 0.5) {
+        if (safeMode < 0.5) {
           // Mode 0: Shattered clockwork dial inversion
           float dial = exp(-sq((r - 0.34) * 42.0)) + exp(-sq((r - 0.44) * 34.0));
           float ticks = smoothstep(0.94, 0.99, cos(ang * 12.0)) * smoothstep(0.32, 0.36, r) * (1.0 - smoothstep(0.42, 0.46, r));
           float ink = step(0.38, 1.0 - lum);
           impactCol = mix(vec3(0.03, 0.04, 0.06), uWashColorB, ink) + uWashColorA * (dial + ticks + lines * 0.9);
-        } else if (uImpactMode < 1.5) {
+        } else if (safeMode < 1.5) {
           // Mode 1: Diagonal dimension-cut slash inversion
           float ca = cos(uImpactAngle), sa = sin(uImpactAngle);
           vec2 rot = vec2(toAspect.x * ca - toAspect.y * sa, toAspect.x * sa + toAspect.y * ca);
@@ -237,12 +238,12 @@ export const ImpactPostShader = {
           float sideInvert = step(0.0, rot.y);
           vec3 hi = mix(vec3(0.04, 0.01, 0.02), uWashColorA, step(0.32, lum));
           impactCol = mix(hi, 1.0 - hi, sideInvert * 0.78) + vec3(1.0) * cut * 1.8 + uWashColorB * lines * 0.8;
-        } else if (uImpactMode < 2.5) {
+        } else if (safeMode < 2.5) {
           // Mode 2: Pitch-black solar eclipse corona
           float sun = 1.0 - smoothstep(0.18, 0.21, r);
           float corona = exp(-sq((r - 0.22) * 18.0)) * (1.2 + lines * 2.2);
           impactCol = mix(vec3(0.02, 0.015, 0.03), uWashColorA * 1.4, corona + lines * 0.7) * (1.0 - sun);
-        } else if (uImpactMode < 3.5) {
+        } else if (safeMode < 3.5) {
           // Mode 3: Shattered Voronoi crystal fracture
           float crack = 1.0 - smoothstep(0.01, 0.06, voronoiCrack(toAspect * 6.5));
           impactCol = mix(vec3(0.03, 0.07, 0.14), uWashColorA, step(0.42, lum)) +
@@ -266,6 +267,7 @@ export const ImpactPostShader = {
 export function createImpactPostPass(aspect = 16 / 9) {
   const pass = new ShaderPass(ImpactPostShader);
   pass.uniforms.uAspect.value = aspect;
+  pass.enabled = false;
   return pass;
 }
 
@@ -349,6 +351,9 @@ export function createImpactController(pass) {
     u.uHeatHaze.value = heatVal;
     u.uBubbleDistort.value = bubbleVal;
     u.uBlackHoleMass.value = bhVal;
+    const activeSum = shockStrength + flashVal + washVal + chromaVal
+      + impactVal + heatVal + bubbleVal + bhVal;
+    pass.enabled = mode !== 'off' && activeSum > 0.0005;
   }
 
   function reset() {
@@ -362,6 +367,7 @@ export function createImpactController(pass) {
     bubbleVal = 0;
     bhVal = 0;
     resetImpactPostUniforms(pass);
+    if (pass) pass.enabled = false;
   }
 
   function setReducedMotion(flag) {
@@ -379,18 +385,16 @@ export function createImpactController(pass) {
     mode = nextMode;
     if (mode === 'off') {
       reset();
-      if (pass) pass.enabled = false;
       return;
     }
-    if (pass) pass.enabled = true;
     if (mode === 'lite') {
       impactVal = 0;
       chromaVal = 0;
       heatVal = 0;
       bubbleVal = 0;
       bhVal = 0;
-      syncUniforms();
     }
+    syncUniforms();
   }
 
   function trigger(opts = {}) {
@@ -456,8 +460,14 @@ export function createImpactController(pass) {
         if (reqImp >= impactVal) {
           impactVal = reqImp;
           impactRate = 1.0 / Math.max(0.045, Math.min(0.11, opts.impactDur || 0.075));
-          if (opts.impactMode !== undefined) u.uImpactMode.value = opts.impactMode;
-          if (opts.impactAngle !== undefined) u.uImpactAngle.value = opts.impactAngle;
+          if (Number.isFinite(opts.impactMode)) {
+            u.uImpactMode.value = Math.max(0, Math.min(4, Math.round(opts.impactMode)));
+          } else if (opts.impactMode !== undefined) {
+            u.uImpactMode.value = 0;
+          }
+          if (Number.isFinite(opts.impactAngle)) {
+            u.uImpactAngle.value = opts.impactAngle;
+          }
         }
       }
 
@@ -474,7 +484,7 @@ export function createImpactController(pass) {
         if (reqBubble > bubbleVal) {
           bubbleVal = reqBubble;
           bubbleRate = 1.0 / Math.max(0.15, baseDur);
-          if (opts.bubbleRadius > 0) u.uBubbleRadius.value = opts.bubbleRadius;
+          if (Number.isFinite(opts.bubbleRadius) && opts.bubbleRadius > 0) u.uBubbleRadius.value = opts.bubbleRadius;
         }
       }
 
@@ -483,7 +493,7 @@ export function createImpactController(pass) {
         if (reqBh > bhVal) {
           bhVal = reqBh;
           bhRate = 1.0 / Math.max(0.18, baseDur);
-          if (opts.blackHoleRadius > 0) u.uBlackHoleRadius.value = opts.blackHoleRadius;
+          if (Number.isFinite(opts.blackHoleRadius) && opts.blackHoleRadius > 0) u.uBlackHoleRadius.value = opts.blackHoleRadius;
         }
       }
     }
@@ -494,9 +504,21 @@ export function createImpactController(pass) {
   function update(dt, elapsed) {
     if (!pass || !pass.uniforms) return;
     pass.uniforms.uTime.value = elapsed || 0;
-    if (mode === 'off') return;
+    if (mode === 'off') {
+      if (pass.enabled) pass.enabled = false;
+      return;
+    }
+    const prevSum = shockStrength + flashVal + washVal + chromaVal
+      + impactVal + heatVal + bubbleVal + bhVal;
+    if (prevSum <= 0.0005) {
+      if (pass.enabled) pass.enabled = false;
+      return;
+    }
     const step = dt > 0 ? Math.min(dt, 0.1) : 0;
-    if (step <= 0) return;
+    if (step <= 0) {
+      syncUniforms();
+      return;
+    }
 
     if (shockStrength > 0) {
       shockProgress += step / Math.max(0.06, shockDur);
@@ -543,6 +565,9 @@ export function createImpactController(pass) {
 
     syncUniforms();
   }
+
+  // Start disabled until an active optical VFX impulse fires
+  syncUniforms();
 
   return {
     pass,

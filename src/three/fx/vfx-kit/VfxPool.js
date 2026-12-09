@@ -79,7 +79,42 @@ import {
   createSoftSmokeMaterial,
   createStylizedSolidMaterial,
   createVolumetricBeamMaterial,
+  isColorblindActive,
+  normalizeTeamRelation,
+  RELATION_NEUTRAL,
 } from './VfxShaders.js';
+
+// Effect priority tiers: lower tiers NEVER evict higher tiers in 5v5 teamfights.
+export const P_AA = 0;
+export const P_AMBIENT = 1;
+export const P_SKILL = 2;
+export const P_SPELL = 3;
+export const P_ULT = 4;
+export const VFX_PRIORITY = Object.freeze({
+  AA: P_AA,
+  AMBIENT: P_AMBIENT,
+  SKILL: P_SKILL,
+  SPELL: P_SPELL,
+  ULT: P_ULT,
+});
+
+const IS_MOBILE_DEVICE = typeof navigator !== 'undefined'
+  && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+
+export function normalizeVfxPriority(val, fallback = P_SKILL) {
+  if (val === undefined || val === null) return fallback;
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return fallback;
+    return Math.max(P_AA, Math.min(P_ULT, Math.round(val)));
+  }
+  const s = String(val).toLowerCase();
+  if (s === 'ult' || s === 'r' || s === 'ultimate') return P_ULT;
+  if (s === 'spell' || s === 'summoner') return P_SPELL;
+  if (s === 'skill' || s === 'q' || s === 'w' || s === 'e') return P_SKILL;
+  if (s === 'ambient' || s === 'passive' || s === 'aura') return P_AMBIENT;
+  if (s === 'aa' || s === 'basic' || s === 'atk') return P_AA;
+  return fallback;
+}
 
 // Module-level zero-allocation scratch math objects
 const _zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -103,17 +138,24 @@ function setColorUniform(u, val, fallbackHex) {
   else u.value.set(fallbackHex);
 }
 
-function applyMeshPalette(slot, pal) {
+function applyMeshPalette(slot, pal, crowdMul = 1.0, cbFlag = 0.0) {
   const u = slot.mat.uniforms;
   const p = pal || {};
   const kind = slot.kind;
+  const cm = crowdMul > 0 ? crowdMul : 1.0;
 
   if (u.uTime) u.uTime.value = 0;
-  if (u.uOpacity) u.uOpacity.value = p.opacity !== undefined ? p.opacity : 1;
+  if (u.uOpacity) u.uOpacity.value = (p.opacity !== undefined ? p.opacity : 1) * cm;
   if (u.uDissolve) u.uDissolve.value = p.dissolve !== undefined ? p.dissolve : 0;
   if (u.uErode) u.uErode.value = p.erode !== undefined ? p.erode : 0;
   if (u.uProgress) u.uProgress.value = p.progress !== undefined ? p.progress : 1;
-  if (u.uIntensity) u.uIntensity.value = p.intensity !== undefined ? p.intensity : 1;
+  if (u.uIntensity) u.uIntensity.value = (p.intensity !== undefined ? p.intensity : 1) * cm;
+  if (u.uTeamRelation) {
+    u.uTeamRelation.value = normalizeTeamRelation(
+      p.teamRelation !== undefined ? p.teamRelation : p.relation,
+    );
+  }
+  if (u.uColorblind) u.uColorblind.value = cbFlag;
 
   if (kind === 'ribbon') {
     slot.mat.blending = p.additive === false ? THREE.NormalBlending : THREE.AdditiveBlending;
@@ -121,7 +163,7 @@ function applyMeshPalette(slot, pal) {
     setColorUniform(u.uColorMid, p.mid ?? p.primary ?? p.rim, '#22e4c8');
     setColorUniform(u.uColorHot, p.hot ?? p.core, '#f4ffea');
     u.uScrollSpeed.value = p.scrollSpeed !== undefined ? p.scrollSpeed : 2.4;
-    u.uHdrBoost.value = p.hdrBoost !== undefined ? p.hdrBoost : 1.45;
+    u.uHdrBoost.value = (p.hdrBoost !== undefined ? p.hdrBoost : 1.45) * cm;
   } else if (kind === 'dome') {
     slot.mat.blending = p.additive === true ? THREE.AdditiveBlending : THREE.NormalBlending;
     setColorUniform(u.uColorBase, p.base ?? p.dark ?? p.outer, '#0b4a68');
@@ -129,7 +171,7 @@ function applyMeshPalette(slot, pal) {
     setColorUniform(u.uColorHot, p.hot ?? p.core, '#f0fff8');
     u.uFresnelPower.value = p.fresnelPower !== undefined ? p.fresnelPower : 2.4;
     u.uContactWidth.value = p.contactWidth !== undefined ? p.contactWidth : 0.65;
-    u.uHdrBoost.value = p.hdrBoost !== undefined ? p.hdrBoost : 1.5;
+    u.uHdrBoost.value = (p.hdrBoost !== undefined ? p.hdrBoost : 1.5) * cm;
   } else if (kind === 'beam') {
     slot.mat.blending = p.additive === false ? THREE.NormalBlending : THREE.AdditiveBlending;
     setColorUniform(u.uColorDark, p.dark ?? p.outer ?? p.base, '#062c44');
@@ -137,7 +179,7 @@ function applyMeshPalette(slot, pal) {
     setColorUniform(u.uColorCore, p.core ?? p.hot, '#f4ffff');
     u.uScrollSpeed.value = p.scrollSpeed !== undefined ? p.scrollSpeed : 3.8;
     u.uContactWidth.value = p.contactWidth !== undefined ? p.contactWidth : 0.55;
-    u.uHdrBoost.value = p.hdrBoost !== undefined ? p.hdrBoost : 1.85;
+    u.uHdrBoost.value = (p.hdrBoost !== undefined ? p.hdrBoost : 1.85) * cm;
   } else if (kind === 'vortex') {
     slot.mat.blending = p.additive === true ? THREE.AdditiveBlending : THREE.NormalBlending;
     setColorUniform(u.uColorOuter, p.outer ?? p.dark ?? p.base, '#064a5e');
@@ -157,7 +199,7 @@ function applyMeshPalette(slot, pal) {
       p.outerFade !== undefined ? p.outerFade : 0.96,
     );
     u.uSerration.value = p.serration !== undefined ? p.serration : 0.22;
-    u.uHdrBoost.value = p.hdrBoost !== undefined ? p.hdrBoost : 1.25;
+    u.uHdrBoost.value = (p.hdrBoost !== undefined ? p.hdrBoost : 1.25) * cm;
   } else if (kind === 'sigil') {
     slot.mat.blending = p.additive === false ? THREE.NormalBlending : THREE.AdditiveBlending;
     u.uStyle.value = p.style !== undefined ? p.style : 0;
@@ -179,7 +221,7 @@ function applyMeshPalette(slot, pal) {
     setColorUniform(u.uColorCore, p.core ?? p.hot, '#e8ffff');
     u.uFresnelPower.value = p.fresnelPower !== undefined ? p.fresnelPower : 2.2;
     u.uContactWidth.value = p.contactWidth !== undefined ? p.contactWidth : 0.55;
-    u.uHdrBoost.value = p.hdrBoost !== undefined ? p.hdrBoost : 1.6;
+    u.uHdrBoost.value = (p.hdrBoost !== undefined ? p.hdrBoost : 1.6) * cm;
   }
 }
 
@@ -193,8 +235,11 @@ function applyMeshPalette(slot, pal) {
  */
 export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {}) {
   const isLow = !!(opts.mobile || opts.lite || opts.lodMode === 'low');
+  const useMobilePools = !!(IS_MOBILE_DEVICE && (opts.mobile || opts.lite || opts.lodMode === 'low'));
   let isLowMode = isLow;
   let particleScale = isLow ? 0.35 : (opts.lodMode === 'med' ? 0.65 : 1.0);
+  let colorblindFlag = isColorblindActive() ? 1.0 : 0.0;
+  let currentCrowdMul = 1.0;
   const poolGroup = new THREE.Group();
   poolGroup.name = 'vfx-kit-pool';
   if (vfxRootGroup) vfxRootGroup.add(poolGroup);
@@ -223,11 +268,11 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
   }
 
   // ---------------------------------------------------------------------------
-  // 1. Pooled 3D Layer Meshes by Material Family
+  // 1. Pooled 3D Layer Meshes by Material Family (Desktop pools never shrink on tier drop)
   // ---------------------------------------------------------------------------
-  const meshCounts = isLow
-    ? { ribbon: 7, dome: 4, beam: 4, vortex: 4, sigil: 5, smoke: 4, solid: 6 }
-    : { ribbon: 18, dome: 8, beam: 10, vortex: 10, sigil: 12, smoke: 10, solid: 14 };
+  const meshCounts = useMobilePools
+    ? { ribbon: 10, dome: 6, beam: 6, vortex: 6, sigil: 8, smoke: 6, solid: 8 }
+    : { ribbon: 24, dome: 14, beam: 16, vortex: 16, sigil: 20, smoke: 14, solid: 20 };
 
   const defaultGeoByKind = {
     ribbon: geoLib.arcRibbon,
@@ -241,7 +286,7 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
 
   function makeMaterialForKind(kind) {
     switch (kind) {
-      case 'ribbon': return createEnergyRibbonMaterial(atlas.noise);
+      case 'ribbon': return createEnergyRibbonMaterial(atlas.noise, { depthShared });
       case 'dome': return createEnergyDomeMaterial(atlas.noise, { depthShared });
       case 'beam': return createVolumetricBeamMaterial(atlas.noise, { depthShared });
       case 'vortex': return createGroundVortexMaterial(atlas.noise, { flowTex: atlas.flowmap });
@@ -260,6 +305,7 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
   function releaseMeshSlot(slot) {
     if (!slot.inUse) return;
     slot.inUse = false;
+    slot.ownerSlot = null;
     slot.mesh.visible = false;
     activeMeshCount = Math.max(0, activeMeshCount - 1);
   }
@@ -284,6 +330,7 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
         mat,
         defaultGeo,
         inUse: false,
+        ownerSlot: null,
         handle: null,
       };
       slot.handle = {
@@ -301,8 +348,9 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
         setVisible(v) { mesh.visible = !!v; return this; },
         setOpacity(v) {
           const u = mat.uniforms;
-          if (u.uOpacity) u.uOpacity.value = v;
-          if (u.uIntensity) u.uIntensity.value = v;
+          const val = v * currentCrowdMul;
+          if (u.uOpacity) u.uOpacity.value = val;
+          if (u.uIntensity) u.uIntensity.value = val;
           return this;
         },
         setDissolve(v) {
@@ -316,14 +364,19 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
           return this;
         },
         setHdr(v) {
-          if (mat.uniforms.uHdrBoost) mat.uniforms.uHdrBoost.value = v;
+          if (mat.uniforms.uHdrBoost) mat.uniforms.uHdrBoost.value = v * currentCrowdMul;
           return this;
         },
         setTime(t) {
           if (mat.uniforms.uTime) mat.uniforms.uTime.value = t;
           return this;
         },
-        setPalette(pal) { applyMeshPalette(slot, pal); return this; },
+        setRelation(rel) {
+          if (mat.uniforms.uTeamRelation) mat.uniforms.uTeamRelation.value = normalizeTeamRelation(rel);
+          if (mat.uniforms.uColorblind) mat.uniforms.uColorblind.value = colorblindFlag;
+          return this;
+        },
+        setPalette(pal) { applyMeshPalette(slot, pal, currentCrowdMul, colorblindFlag); return this; },
         release() { releaseMeshSlot(slot); },
       };
       list[i] = slot;
@@ -332,23 +385,34 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
     meshPools[kind] = list;
   }
 
-  function borrowMesh(kind, geoKey, palette) {
+  function borrowMesh(kind, geoKey, palette, reqPriority = P_SKILL, ownerSlot = null) {
     const list = meshPools[kind];
     if (!list) return null;
-    for (let i = 0; i < list.length; i += 1) {
-      const slot = list[i];
-      if (!slot.inUse) {
-        slot.inUse = true;
-        activeMeshCount += 1;
-        slot.mesh.geometry = (geoKey && geoLib[geoKey]) ? geoLib[geoKey] : slot.defaultGeo;
-        slot.mesh.position.set(0, 0, 0);
-        slot.mesh.rotation.set(0, 0, 0);
-        slot.mesh.scale.set(1, 1, 1);
-        slot.mesh.renderOrder = 2;
-        slot.mesh.visible = true;
-        applyMeshPalette(slot, palette);
-        return slot.handle;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      for (let i = 0; i < list.length; i += 1) {
+        const slot = list[i];
+        if (!slot.inUse) {
+          slot.inUse = true;
+          slot.ownerSlot = ownerSlot;
+          activeMeshCount += 1;
+          slot.mesh.geometry = (geoKey && geoLib[geoKey]) ? geoLib[geoKey] : slot.defaultGeo;
+          slot.mesh.position.set(0, 0, 0);
+          slot.mesh.rotation.set(0, 0, 0);
+          slot.mesh.scale.set(1, 1, 1);
+          slot.mesh.renderOrder = 2;
+          slot.mesh.visible = true;
+          applyMeshPalette(slot, palette, currentCrowdMul, colorblindFlag);
+          return slot.handle;
+        }
       }
+      if (attempt === 0 && reqPriority > P_AA) {
+        const victim = findOldestActiveEffect(reqPriority - 1, kind, null, ownerSlot);
+        if (victim) {
+          releaseEffectSlot(victim);
+          continue;
+        }
+      }
+      break;
     }
     return null;
   }
@@ -356,20 +420,22 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
   // ---------------------------------------------------------------------------
   // 2. Pooled Dynamic Lightning Strips
   // ---------------------------------------------------------------------------
-  const lightningCount = isLow ? 5 : 12;
-  const lightningSegs = isLow ? 12 : 18;
+  const lightningCount = useMobilePools ? 8 : 16;
+  const lightningSegs = useMobilePools ? 12 : 18;
   const lightningPool = new Array(lightningCount);
   let activeLightningCount = 0;
 
   function releaseLightningSlot(slot) {
     if (!slot.inUse) return;
     slot.inUse = false;
+    slot.ownerSlot = null;
     slot.strip.mesh.visible = false;
     activeLightningCount = Math.max(0, activeLightningCount - 1);
   }
 
   for (let i = 0; i < lightningCount; i += 1) {
     const mat = createEnergyRibbonMaterial(atlas.noise, {
+      depthShared,
       additive: true,
       scrollSpeed: 4.5,
       hdrBoost: 2.1,
@@ -388,7 +454,7 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
       archY: 0,
     };
 
-    const slot = { kind: 'ribbon', strip, mat, inUse: false, handle: null };
+    const slot = { kind: 'ribbon', strip, mat, inUse: false, ownerSlot: null, handle: null };
     slot.handle = {
       mesh: strip.mesh,
       mat,
@@ -404,27 +470,43 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
         strip.update(start, end, tmpOpts);
         return this;
       },
-      setOpacity(v) { mat.uniforms.uOpacity.value = v; return this; },
+      setOpacity(v) { mat.uniforms.uOpacity.value = v * currentCrowdMul; return this; },
       setDissolve(v) { mat.uniforms.uDissolve.value = v; return this; },
-      setHdr(v) { mat.uniforms.uHdrBoost.value = v; return this; },
+      setHdr(v) { mat.uniforms.uHdrBoost.value = v * currentCrowdMul; return this; },
       setTime(t) { mat.uniforms.uTime.value = t; return this; },
       setVisible(v) { strip.mesh.visible = !!v; return this; },
-      setPalette(pal) { applyMeshPalette(slot, pal); return this; },
+      setRelation(rel) {
+        if (mat.uniforms.uTeamRelation) mat.uniforms.uTeamRelation.value = normalizeTeamRelation(rel);
+        if (mat.uniforms.uColorblind) mat.uniforms.uColorblind.value = colorblindFlag;
+        return this;
+      },
+      setPalette(pal) { applyMeshPalette(slot, pal, currentCrowdMul, colorblindFlag); return this; },
       release() { releaseLightningSlot(slot); },
     };
     lightningPool[i] = slot;
   }
 
-  function borrowLightning(palette) {
-    for (let i = 0; i < lightningPool.length; i += 1) {
-      const slot = lightningPool[i];
-      if (!slot.inUse) {
-        slot.inUse = true;
-        activeLightningCount += 1;
-        slot.strip.mesh.visible = false; // becomes visible on first update()
-        applyMeshPalette(slot, palette);
-        return slot.handle;
+  function borrowLightning(palette, reqPriority = P_SKILL, ownerSlot = null) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      for (let i = 0; i < lightningPool.length; i += 1) {
+        const slot = lightningPool[i];
+        if (!slot.inUse) {
+          slot.inUse = true;
+          slot.ownerSlot = ownerSlot;
+          activeLightningCount += 1;
+          slot.strip.mesh.visible = false; // becomes visible on first update()
+          applyMeshPalette(slot, palette, currentCrowdMul, colorblindFlag);
+          return slot.handle;
+        }
       }
+      if (attempt === 0 && reqPriority > P_AA) {
+        const victim = findOldestActiveEffect(reqPriority - 1, null, 'lightning', ownerSlot);
+        if (victim) {
+          releaseEffectSlot(victim);
+          continue;
+        }
+      }
+      break;
     }
     return null;
   }
@@ -432,20 +514,22 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
   // ---------------------------------------------------------------------------
   // 3. Pooled Dynamic Ribbon Trails
   // ---------------------------------------------------------------------------
-  const trailCount = isLow ? 6 : 16;
-  const trailPoints = isLow ? 12 : 18;
+  const trailCount = useMobilePools ? 10 : 20;
+  const trailPoints = useMobilePools ? 12 : 18;
   const trailPool = new Array(trailCount);
   let activeTrailCount = 0;
 
   function releaseTrailSlot(slot) {
     if (!slot.inUse) return;
     slot.inUse = false;
+    slot.ownerSlot = null;
     slot.trail.mesh.visible = false;
     activeTrailCount = Math.max(0, activeTrailCount - 1);
   }
 
   for (let i = 0; i < trailCount; i += 1) {
     const mat = createEnergyRibbonMaterial(atlas.noise, {
+      depthShared,
       additive: true,
       scrollSpeed: 2.8,
       hdrBoost: 1.7,
@@ -455,7 +539,7 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
     trail.mesh.renderOrder = 3;
     poolGroup.add(trail.mesh);
 
-    const slot = { kind: 'ribbon', trail, mat, inUse: false, handle: null };
+    const slot = { kind: 'ribbon', trail, mat, inUse: false, ownerSlot: null, handle: null };
     slot.handle = {
       mesh: trail.mesh,
       mat,
@@ -466,27 +550,43 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
         trail.mesh.visible = true;
         return this;
       },
-      setOpacity(v) { mat.uniforms.uOpacity.value = v; return this; },
+      setOpacity(v) { mat.uniforms.uOpacity.value = v * currentCrowdMul; return this; },
       setDissolve(v) { mat.uniforms.uDissolve.value = v; return this; },
-      setHdr(v) { mat.uniforms.uHdrBoost.value = v; return this; },
+      setHdr(v) { mat.uniforms.uHdrBoost.value = v * currentCrowdMul; return this; },
       setTime(t) { mat.uniforms.uTime.value = t; return this; },
       setVisible(v) { trail.mesh.visible = !!v; return this; },
-      setPalette(pal) { applyMeshPalette(slot, pal); return this; },
+      setRelation(rel) {
+        if (mat.uniforms.uTeamRelation) mat.uniforms.uTeamRelation.value = normalizeTeamRelation(rel);
+        if (mat.uniforms.uColorblind) mat.uniforms.uColorblind.value = colorblindFlag;
+        return this;
+      },
+      setPalette(pal) { applyMeshPalette(slot, pal, currentCrowdMul, colorblindFlag); return this; },
       release() { releaseTrailSlot(slot); },
     };
     trailPool[i] = slot;
   }
 
-  function borrowTrail(palette) {
-    for (let i = 0; i < trailPool.length; i += 1) {
-      const slot = trailPool[i];
-      if (!slot.inUse) {
-        slot.inUse = true;
-        activeTrailCount += 1;
-        slot.trail.mesh.visible = false;
-        applyMeshPalette(slot, palette);
-        return slot.handle;
+  function borrowTrail(palette, reqPriority = P_SKILL, ownerSlot = null) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      for (let i = 0; i < trailPool.length; i += 1) {
+        const slot = trailPool[i];
+        if (!slot.inUse) {
+          slot.inUse = true;
+          slot.ownerSlot = ownerSlot;
+          activeTrailCount += 1;
+          slot.trail.mesh.visible = false;
+          applyMeshPalette(slot, palette, currentCrowdMul, colorblindFlag);
+          return slot.handle;
+        }
       }
+      if (attempt === 0 && reqPriority > P_AA) {
+        const victim = findOldestActiveEffect(reqPriority - 1, null, 'trail', ownerSlot);
+        if (victim) {
+          releaseEffectSlot(victim);
+          continue;
+        }
+      }
+      break;
     }
     return null;
   }
@@ -495,10 +595,10 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
   // 4. Shared Instanced Burst / Swarm Banks (4 Draw Calls Total!)
   // ---------------------------------------------------------------------------
   const bankConfigs = [
-    { key: 'shard', geo: geoLib.shard, cap: isLow ? 90 : 220, billboard: false, additive: false },
-    { key: 'debris', geo: geoLib.debris, cap: isLow ? 72 : 180, billboard: false, additive: false },
-    { key: 'box', geo: geoLib.box, cap: isLow ? 90 : 220, billboard: false, additive: false },
-    { key: 'glint', geo: geoLib.plane, cap: isLow ? 100 : 260, billboard: true, additive: true },
+    { key: 'shard', geo: geoLib.shard, cap: useMobilePools ? 110 : 280, billboard: false, additive: false },
+    { key: 'debris', geo: geoLib.debris, cap: useMobilePools ? 90 : 220, billboard: false, additive: false },
+    { key: 'box', geo: geoLib.box, cap: useMobilePools ? 110 : 280, billboard: false, additive: false },
+    { key: 'glint', geo: geoLib.plane, cap: useMobilePools ? 130 : 320, billboard: true, additive: true },
   ];
 
   const banks = {};
@@ -606,8 +706,8 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
   // ---------------------------------------------------------------------------
   // 5. Pooled Deterministic Instanced Groups (Bursts & Swarms / Catenaries)
   // ---------------------------------------------------------------------------
-  const MAX_GROUPS = isLow ? 28 : 64;
-  const MAX_PER_GROUP = isLow ? 32 : 56;
+  const MAX_GROUPS = useMobilePools ? 40 : 96;
+  const MAX_PER_GROUP = useMobilePools ? 32 : 56;
   const groupPool = new Array(MAX_GROUPS);
 
   function evaluateGroup(g, t) {
@@ -660,7 +760,7 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
         _mat.compose(_pos, _quat, _scl);
         bank.mesh.setMatrixAt(idx, _mat);
 
-        _colTmp.copy(g.colorA).lerp(g.colorB, pu).multiplyScalar(g.hdr * (1.0 - 0.35 * pu));
+        _colTmp.copy(g.colorA).lerp(g.colorB, pu).multiplyScalar(Math.min(2.15, g.hdr * currentCrowdMul) * (1.0 - 0.35 * pu));
         bank.mesh.setColorAt(idx, _colTmp);
       }
       bank.dirtyMatrix = true;
@@ -766,7 +866,7 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
       _mat.compose(_pos, _quat, _scl);
       bank.mesh.setMatrixAt(idx, _mat);
 
-      _colTmp.copy(g.colorA).lerp(g.colorB, frac).multiplyScalar(g.hdr);
+      _colTmp.copy(g.colorA).lerp(g.colorB, frac).multiplyScalar(Math.min(2.15, g.hdr * currentCrowdMul));
       bank.mesh.setColorAt(idx, _colTmp);
     }
     bank.dirtyMatrix = true;
@@ -861,7 +961,8 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
         g.bank.dirtyMatrix = true;
         anyBankDirty = true;
         if (colorHex !== undefined && colorHex !== null) {
-          _colTmp.set(colorHex).multiplyScalar(hdrMul !== undefined ? hdrMul : g.hdr);
+          const rawHdr = hdrMul !== undefined ? hdrMul : g.hdr;
+          _colTmp.set(colorHex).multiplyScalar(Math.min(2.15, rawHdr * currentCrowdMul));
           g.bank.mesh.setColorAt(bankIdx, _colTmp);
           g.bank.dirtyColor = true;
         }
@@ -1002,12 +1103,102 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
   }
 
   // ---------------------------------------------------------------------------
-  // 6. Scrubbable Effect Timeline Runner (Pre-Allocated Slots)
+  // 6. Scrubbable Effect Timeline Runner (Pre-Allocated Slots, Priority Tiers, Zero-Alloc Scope)
   // ---------------------------------------------------------------------------
-  const MAX_EFFECTS = isLow ? 28 : 64;
-  let maxActiveEffects = Math.max(1, Math.min(MAX_EFFECTS, opts.maxActiveVfx || (isLowMode ? 8 : 28)));
+  const MAX_EFFECTS = useMobilePools ? 32 : 64;
+  function resolveActiveCap(settings) {
+    const low = !!(settings && (settings.lite || settings.lodMode === 'low'));
+    const med = !low && !!(settings && settings.lodMode === 'med');
+    const tierCap = low ? 14 : (med ? 28 : 48);
+    const req = settings && Number.isFinite(settings.maxActiveVfx) && settings.maxActiveVfx > 0
+      ? (settings.maxActiveVfx | 0)
+      : 0;
+    return Math.max(1, Math.min(MAX_EFFECTS, Math.max(tierCap, req)));
+  }
+  let maxActiveEffects = resolveActiveCap(opts);
   const effectSlots = new Array(MAX_EFFECTS);
   let activeEffectCount = 0;
+
+  function computeNonLocalCrowdMul() {
+    if (activeEffectCount <= 12) return 1.0;
+    const crowdT = clamp01((activeEffectCount - 12) / 16);
+    return 1.0 - 0.28 * crowdT; // Gently damp non-local HDR/opacity by up to ~28% under heavy 5v5 crowding
+  }
+
+  // Re-entrant zero-allocation scope trampoline for withFxScope(local, ult, x, y, fn)
+  let _cbSlot = null;
+  let _cbMode = 0; // 0 = onInit, 1 = onUpdate
+  let _cbInitFn = null;
+  let _cbT = 0;
+  let _cbDt = 0;
+
+  function _runScopedTrampoline() {
+    const s = _cbSlot;
+    if (!s) return;
+    if (_cbMode === 0) {
+      if (_cbInitFn) _cbInitFn(s.ctx);
+    } else if (s.onUpdate) {
+      s.onUpdate(_cbT, _cbDt, s.beats, s.ctx);
+    }
+  }
+
+  function invokeSlotInit(slot, initFn, crowdMul) {
+    const prevCrowd = currentCrowdMul;
+    currentCrowdMul = slot.scopeLocal ? 1.0 : crowdMul;
+    if (!slot.hasScope || typeof slot.scopeRunner !== 'function') {
+      try {
+        initFn(slot.ctx);
+      } finally {
+        currentCrowdMul = prevCrowd;
+      }
+      return;
+    }
+    const prevSlot = _cbSlot;
+    const prevMode = _cbMode;
+    const prevInit = _cbInitFn;
+    _cbSlot = slot;
+    _cbMode = 0;
+    _cbInitFn = initFn;
+    try {
+      slot.scopeRunner(slot.scopeLocal, slot.scopeUlt, slot.scopeX, slot.scopeY, _runScopedTrampoline);
+    } finally {
+      _cbSlot = prevSlot;
+      _cbMode = prevMode;
+      _cbInitFn = prevInit;
+      currentCrowdMul = prevCrowd;
+    }
+  }
+
+  function invokeSlotUpdate(slot, t, dt, crowdMul) {
+    if (!slot.onUpdate) return;
+    const prevCrowd = currentCrowdMul;
+    currentCrowdMul = slot.scopeLocal ? 1.0 : crowdMul;
+    if (!slot.hasScope || typeof slot.scopeRunner !== 'function') {
+      try {
+        slot.onUpdate(t, dt, slot.beats, slot.ctx);
+      } finally {
+        currentCrowdMul = prevCrowd;
+      }
+      return;
+    }
+    const prevSlot = _cbSlot;
+    const prevMode = _cbMode;
+    const prevT = _cbT;
+    const prevDt = _cbDt;
+    _cbSlot = slot;
+    _cbMode = 1;
+    _cbT = t;
+    _cbDt = dt;
+    try {
+      slot.scopeRunner(slot.scopeLocal, slot.scopeUlt, slot.scopeX, slot.scopeY, _runScopedTrampoline);
+    } finally {
+      _cbSlot = prevSlot;
+      _cbMode = prevMode;
+      _cbT = prevT;
+      _cbDt = prevDt;
+      currentCrowdMul = prevCrowd;
+    }
+  }
 
   function releaseEffectSlot(slot) {
     if (!slot.active) return;
@@ -1034,12 +1225,18 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
     }
     slot.ownedGroups.length = 0;
 
-    const data = slot.ctx.data;
-    for (const key in data) {
-      delete data[key];
-    }
+    // Replace with fresh fast-mode object to avoid V8 dictionary-mode deopt from `delete data[key]`.
+    slot.ctx.data = {};
 
     slot.active = false;
+    slot.priority = P_SKILL;
+    slot.hasScope = false;
+    slot.scopeLocal = false;
+    slot.scopeUlt = false;
+    slot.scopeX = 0;
+    slot.scopeY = 0;
+    slot.scopeRunner = null;
+    slot.scopeRelation = RELATION_NEUTRAL;
     slot.onUpdate = null;
     slot.onDispose = null;
     slot.ctx.meta = null;
@@ -1052,6 +1249,14 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
       id: 0,
       age: 0,
       dur: 1.0,
+      priority: P_SKILL,
+      hasScope: false,
+      scopeLocal: false,
+      scopeUlt: false,
+      scopeX: 0,
+      scopeY: 0,
+      scopeRunner: null,
+      scopeRelation: RELATION_NEUTRAL,
       rngState: 1,
       beatSpec: {
         dur: 1.0,
@@ -1062,6 +1267,8 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
         climaxEnd: undefined,
         sustainEnd: undefined,
         hdrPeak: 2.6,
+        instant: false,
+        kind: undefined,
       },
       beats: {
         beat: 'anticipation',
@@ -1093,22 +1300,24 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
     slot.ctx = {
       meta: null,
       dur: 1.0,
+      priority: P_SKILL,
+      relation: RELATION_NEUTRAL,
       data: {},
       cameraPos: camPos,
       rng: slotRng,
       rngRange(min, max) { return min + (max - min) * slotRng(); },
       mesh(kind, geoKey, palette) {
-        const h = borrowMesh(kind, geoKey, palette);
+        const h = borrowMesh(kind, geoKey, palette, slot.priority, slot);
         if (h) slot.ownedMeshes.push(h);
         return h;
       },
       lightning(palette) {
-        const h = borrowLightning(palette);
+        const h = borrowLightning(palette, slot.priority, slot);
         if (h) slot.ownedLightning.push(h);
         return h;
       },
       trail(palette) {
-        const h = borrowTrail(palette);
+        const h = borrowTrail(palette, slot.priority, slot);
         if (h) slot.ownedTrails.push(h);
         return h;
       },
@@ -1128,17 +1337,22 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
 
     slot.handle = {
       get id() { return slot.id; },
+      get priority() { return slot.priority; },
       isAlive() { return slot.active; },
       stop() { releaseEffectSlot(slot); },
       evaluateAt(t) {
         if (!slot.active) return;
         const clamped = t < 0 ? 0 : t > slot.dur ? slot.dur : t;
+        const cm = computeNonLocalCrowdMul();
         evaluateFiveBeat(clamped, slot.beatSpec, slot.beats);
-        if (slot.onUpdate) slot.onUpdate(clamped, 0, slot.beats, slot.ctx);
+        invokeSlotUpdate(slot, clamped, 0, cm);
+        const prevCrowd = currentCrowdMul;
+        currentCrowdMul = slot.scopeLocal ? 1.0 : cm;
         for (let gIdx = 0; gIdx < slot.ownedGroups.length; gIdx += 1) {
           const g = slot.ownedGroups[gIdx];
           if (!g.manual) evaluateGroup(g, clamped);
         }
+        currentCrowdMul = prevCrowd;
         flushDirtyBanks();
       },
     };
@@ -1146,42 +1360,93 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
     effectSlots[i] = slot;
   }
 
-  function findOldestActiveEffect() {
-    let oldest = null;
-    let maxProgress = -1;
-    for (let i = 0; i < MAX_EFFECTS; i += 1) {
-      const s = effectSlots[i];
-      if (!s.active) continue;
-      const p = s.age / Math.max(0.05, s.dur);
-      if (p > maxProgress || (p === maxProgress && oldest && s.id < oldest.id)) {
-        maxProgress = p;
-        oldest = s;
+  function slotOwnsResource(s, reqMeshKind, reqResource) {
+    if (reqMeshKind) {
+      for (let j = 0; j < s.ownedMeshes.length; j += 1) {
+        if (s.ownedMeshes[j].kind === reqMeshKind) return true;
       }
+      return false;
     }
-    return oldest;
+    if (reqResource === 'lightning') return s.ownedLightning.length > 0;
+    if (reqResource === 'trail') return s.ownedTrails.length > 0;
+    return true;
   }
 
-  function acquireEffectSlot() {
-    if (activeEffectCount >= maxActiveEffects) {
-      const oldest = findOldestActiveEffect();
-      if (oldest) {
-        releaseEffectSlot(oldest);
-        return oldest;
+  function findOldestActiveEffect(maxPriority = P_ULT, reqMeshKind = null, reqResource = null, excludeSlot = null) {
+    let best = null;
+    let bestPrio = P_ULT + 1;
+    let bestLocal = true;
+    let bestProgress = -1;
+    for (let i = 0; i < MAX_EFFECTS; i += 1) {
+      const s = effectSlots[i];
+      if (!s.active || s === excludeSlot) continue;
+      if (s.priority > maxPriority) continue;
+      if ((reqMeshKind || reqResource) && !slotOwnsResource(s, reqMeshKind, reqResource)) continue;
+      const p = s.age / Math.max(0.05, s.dur);
+      const isBetter = !best
+        || s.priority < bestPrio
+        || (s.priority === bestPrio && !s.scopeLocal && bestLocal)
+        || (s.priority === bestPrio && s.scopeLocal === bestLocal
+          && (p > bestProgress || (p === bestProgress && s.id < best.id)));
+      if (isBetter) {
+        best = s;
+        bestPrio = s.priority;
+        bestLocal = s.scopeLocal;
+        bestProgress = p;
       }
+    }
+    return best;
+  }
+
+  function acquireEffectSlot(incomingPriority) {
+    if (activeEffectCount >= maxActiveEffects) {
+      const victim = findOldestActiveEffect(incomingPriority);
+      if (victim) {
+        releaseEffectSlot(victim);
+        return victim;
+      }
+      // Never evict a strictly higher-priority effect (e.g., AA cannot evict Ult/Spell/Skill)
+      return null;
     }
     for (let i = 0; i < MAX_EFFECTS; i += 1) {
       const s = effectSlots[i];
       if (!s.active) return s;
     }
-    const oldest = findOldestActiveEffect();
-    if (oldest) releaseEffectSlot(oldest);
-    return oldest;
+    const victim = findOldestActiveEffect(incomingPriority);
+    if (victim) releaseEffectSlot(victim);
+    return victim;
   }
 
-  function spawnEffect(spec) {
+  function syncColorblindUniforms() {
+    const nextCb = isColorblindActive() ? 1.0 : 0.0;
+    if (nextCb === colorblindFlag) return;
+    colorblindFlag = nextCb;
+    for (let i = 0; i < allMeshSlots.length; i += 1) {
+      const u = allMeshSlots[i].mat.uniforms;
+      if (u && u.uColorblind) u.uColorblind.value = colorblindFlag;
+    }
+    for (let i = 0; i < lightningPool.length; i += 1) {
+      const u = lightningPool[i].mat.uniforms;
+      if (u && u.uColorblind) u.uColorblind.value = colorblindFlag;
+    }
+    for (let i = 0; i < trailPool.length; i += 1) {
+      const u = trailPool[i].mat.uniforms;
+      if (u && u.uColorblind) u.uColorblind.value = colorblindFlag;
+    }
+  }
+
+  function spawnEffect(spec, scopeOpts = null) {
     if (!spec) return null;
     syncCamera(cameraRef);
-    const slot = acquireEffectSlot();
+    syncColorblindUniforms();
+
+    const sc = scopeOpts || spec.scope || null;
+    const isUltScope = !!(sc && sc.ult);
+    const defaultPrio = isUltScope ? P_ULT : P_SKILL;
+    const rawPrio = spec.priority !== undefined ? spec.priority : (sc && sc.priority !== undefined ? sc.priority : undefined);
+    const priority = normalizeVfxPriority(rawPrio, defaultPrio);
+
+    const slot = acquireEffectSlot(priority);
     if (!slot) return null;
 
     const dur = spec.dur > 0.03 ? spec.dur : 1.0;
@@ -1189,7 +1454,28 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
     slot.id = nextEffectId++;
     slot.age = 0;
     slot.dur = dur;
+    slot.priority = priority;
     slot.rngState = (spec.seed !== undefined ? spec.seed : nextAutoSeed()) | 0;
+
+    if (sc && typeof sc.run === 'function') {
+      slot.hasScope = true;
+      slot.scopeLocal = !!sc.local;
+      slot.scopeUlt = isUltScope;
+      slot.scopeX = Number.isFinite(sc.x) ? sc.x : 0;
+      slot.scopeY = Number.isFinite(sc.y) ? sc.y : 0;
+      slot.scopeRunner = sc.run;
+    } else {
+      slot.hasScope = false;
+      slot.scopeLocal = !!(sc && sc.local);
+      slot.scopeUlt = isUltScope;
+      slot.scopeX = 0;
+      slot.scopeY = 0;
+      slot.scopeRunner = null;
+    }
+    const rawRel = spec.teamRelation !== undefined
+      ? spec.teamRelation
+      : (spec.relation !== undefined ? spec.relation : (sc && sc.relation !== undefined ? sc.relation : undefined));
+    slot.scopeRelation = normalizeTeamRelation(rawRel);
 
     const bs = slot.beatSpec;
     const bSrc = spec.beats || spec;
@@ -1201,24 +1487,33 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
     bs.climaxEnd = bSrc.climaxEnd;
     bs.sustainEnd = bSrc.sustainEnd;
     bs.hdrPeak = bSrc.hdrPeak !== undefined ? bSrc.hdrPeak : 2.6;
+    bs.instant = !!(bSrc.instant || spec.instant);
+    bs.kind = bSrc.kind || spec.kind || undefined;
 
     slot.onUpdate = typeof spec.onUpdate === 'function' ? spec.onUpdate : null;
     slot.onDispose = typeof spec.onDispose === 'function' ? spec.onDispose : null;
     slot.ctx.meta = spec.meta || null;
     slot.ctx.dur = dur;
+    slot.ctx.priority = priority;
+    slot.ctx.relation = slot.scopeRelation;
     activeEffectCount += 1;
 
+    const cm = computeNonLocalCrowdMul();
+
     if (typeof spec.onInit === 'function') {
-      spec.onInit(slot.ctx);
+      invokeSlotInit(slot, spec.onInit, cm);
     }
 
     // Immediate t=0 evaluation so frame-0 visual state is valid before next tick
     evaluateFiveBeat(0, slot.beatSpec, slot.beats);
-    if (slot.onUpdate) slot.onUpdate(0, 0, slot.beats, slot.ctx);
+    invokeSlotUpdate(slot, 0, 0, cm);
+    const prevCrowd = currentCrowdMul;
+    currentCrowdMul = slot.scopeLocal ? 1.0 : cm;
     for (let gIdx = 0; gIdx < slot.ownedGroups.length; gIdx += 1) {
       const g = slot.ownedGroups[gIdx];
       if (!g.manual) evaluateGroup(g, 0);
     }
+    currentCrowdMul = prevCrowd;
     flushDirtyBanks();
 
     return slot.handle;
@@ -1230,11 +1525,13 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
       return;
     }
     syncCamera(camera);
+    syncColorblindUniforms();
     if (paused) {
       flushDirtyBanks();
       return;
     }
     const step = dt > 0 ? Math.min(dt, 0.1) : 0;
+    const cm = computeNonLocalCrowdMul();
     if (activeEffectCount > 0) {
       for (let i = 0; i < MAX_EFFECTS; i += 1) {
         const slot = effectSlots[i];
@@ -1245,13 +1542,14 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
           continue;
         }
         evaluateFiveBeat(slot.age, slot.beatSpec, slot.beats);
-        if (slot.onUpdate) {
-          slot.onUpdate(slot.age, step, slot.beats, slot.ctx);
-        }
+        invokeSlotUpdate(slot, slot.age, step, cm);
+        const prevCrowd = currentCrowdMul;
+        currentCrowdMul = slot.scopeLocal ? 1.0 : cm;
         for (let gIdx = 0; gIdx < slot.ownedGroups.length; gIdx += 1) {
           const g = slot.ownedGroups[gIdx];
           if (!g.manual) evaluateGroup(g, slot.age);
         }
+        currentCrowdMul = prevCrowd;
       }
     }
     flushDirtyBanks();
@@ -1259,20 +1557,23 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
 
   function evaluateAt(t, camera) {
     syncCamera(camera);
+    syncColorblindUniforms();
     const targetT = t >= 0 ? t : 0;
+    const cm = computeNonLocalCrowdMul();
     for (let i = 0; i < MAX_EFFECTS; i += 1) {
       const slot = effectSlots[i];
       if (!slot.active) continue;
       const clamped = targetT > slot.dur ? slot.dur : targetT;
       slot.age = clamped;
       evaluateFiveBeat(clamped, slot.beatSpec, slot.beats);
-      if (slot.onUpdate) {
-        slot.onUpdate(clamped, 0, slot.beats, slot.ctx);
-      }
+      invokeSlotUpdate(slot, clamped, 0, cm);
+      const prevCrowd = currentCrowdMul;
+      currentCrowdMul = slot.scopeLocal ? 1.0 : cm;
       for (let gIdx = 0; gIdx < slot.ownedGroups.length; gIdx += 1) {
         const g = slot.ownedGroups[gIdx];
         if (!g.manual) evaluateGroup(g, clamped);
       }
+      currentCrowdMul = prevCrowd;
     }
     flushDirtyBanks();
   }
@@ -1289,11 +1590,11 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
     if (!settings || typeof settings !== 'object') return;
     const low = !!(settings.lite || settings.lodMode === 'low');
     isLowMode = low;
-    const targetMax = settings.maxActiveVfx || (low ? 8 : 28);
-    maxActiveEffects = Math.max(1, Math.min(MAX_EFFECTS, targetMax | 0));
+    // Update soft active cap cleanly without ever shrinking or disposing backing mesh pools.
+    maxActiveEffects = resolveActiveCap(settings);
     particleScale = low ? 0.35 : (settings.lodMode === 'med' ? 0.65 : 1.0);
     while (activeEffectCount > maxActiveEffects) {
-      const oldest = findOldestActiveEffect();
+      const oldest = findOldestActiveEffect(P_ULT);
       if (!oldest) break;
       releaseEffectSlot(oldest);
     }
@@ -1404,6 +1705,8 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
       if (hasIntensity) u.uIntensity.value = 0;
     };
 
+    // Warm ALL pooled shader families including lightningPool, trailPool, and instanced banks
+    // on every quality tier so zero first-cast shader compile stalls can occur in combat.
     for (let k = 0; k < meshKinds.length; k += 1) {
       const list = meshPools[meshKinds[k]];
       if (!list || !list.length) continue;
@@ -1414,23 +1717,21 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
         }
       }
     }
-    if (!lightMode) {
-      for (let i = 0; i < lightningPool.length; i += 1) {
-        if (!lightningPool[i].inUse) {
-          stageMesh(lightningPool[i].strip.mesh, true);
-          break;
-        }
+    for (let i = 0; i < lightningPool.length; i += 1) {
+      if (!lightningPool[i].inUse) {
+        stageMesh(lightningPool[i].strip.mesh, true);
+        break;
       }
-      for (let i = 0; i < trailPool.length; i += 1) {
-        if (!trailPool[i].inUse) {
-          stageMesh(trailPool[i].trail.mesh, true);
-          break;
-        }
+    }
+    for (let i = 0; i < trailPool.length; i += 1) {
+      if (!trailPool[i].inUse) {
+        stageMesh(trailPool[i].trail.mesh, true);
+        break;
       }
-      for (let i = 0; i < bankList.length; i += 1) {
-        if (bankList[i].activeCount === 0) {
-          stageMesh(bankList[i].mesh, false);
-        }
+    }
+    for (let i = 0; i < bankList.length; i += 1) {
+      if (bankList[i].activeCount === 0) {
+        stageMesh(bankList[i].mesh, false);
       }
     }
 
@@ -1513,6 +1814,7 @@ export function createVfxPoolRegistry(vfxRootGroup, atlas, depthShared, opts = {
   return {
     poolGroup,
     geoLib,
+    PRIORITY: VFX_PRIORITY,
     spawnEffect,
     borrowMesh,
     borrowLightning,
