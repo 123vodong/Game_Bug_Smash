@@ -390,7 +390,7 @@ export function createFx({
   const _camPosW = new THREE.Vector3();
   const _camDirW = new THREE.Vector3();
   const _camFocus = { x: 3000, y: 3000, valid: false };
-  const _fxScope = { local: false, ult: false, dist: 0, near: true, x: 3000, y: 3000 };
+  const _fxScope = { local: false, ult: false, dist: 0, near: true, x: 3000, y: 3000, relation: undefined };
   let _lastImpactPostMs = -1e9;
   let _lastBloomPulseMs = -1e9;
 
@@ -455,18 +455,22 @@ export function createFx({
     if (m.tid != null) { const e = ent(m.tid); if (e) checkPt(e.x, e.y); }
     if (m.to != null) { const e = ent(m.to); if (e) checkPt(e.x, e.y); }
     if (!Number.isFinite(bestD)) bestD = 0;
+    const relSid = m.sid != null ? m.sid : (m.casterId != null ? m.casterId : null);
     _fxScope.local = isLocal;
     _fxScope.ult = isUlt;
     _fxScope.dist = bestD;
     _fxScope.near = isLocal || bestD <= VFX_CULL_DIST;
     _fxScope.x = bestX;
     _fxScope.y = bestY;
+    _fxScope.relation = (relSid != null || m.team != null)
+      ? relationOf(relSid, m.team)
+      : (isLocal ? 'self' : undefined);
     return _fxScope;
   }
 
-  function withFxScope(local, ult, x, y, fn) {
+  function withFxScope(local, ult, x, y, fn, relation) {
     const prevLocal = _fxScope.local, prevUlt = _fxScope.ult, prevDist = _fxScope.dist;
-    const prevNear = _fxScope.near, prevX = _fxScope.x, prevY = _fxScope.y;
+    const prevNear = _fxScope.near, prevX = _fxScope.x, prevY = _fxScope.y, prevRelation = _fxScope.relation;
     const d = distToCamSim(x, y);
     _fxScope.local = !!local;
     _fxScope.ult = !!ult;
@@ -474,6 +478,11 @@ export function createFx({
     _fxScope.near = !!local || d <= VFX_CULL_DIST;
     _fxScope.x = x;
     _fxScope.y = y;
+    if (relation !== undefined) {
+      _fxScope.relation = relation;
+    } else if (local) {
+      _fxScope.relation = 'self';
+    }
     try {
       return fn();
     } finally {
@@ -483,6 +492,7 @@ export function createFx({
       _fxScope.near = prevNear;
       _fxScope.x = prevX;
       _fxScope.y = prevY;
+      _fxScope.relation = prevRelation;
     }
   }
 
@@ -598,10 +608,25 @@ export function createFx({
   }
   function spatialAt(simX, simY, isLocal = false) {
     if (!fin(simX, simY)) return null;
-    const d = isLocal ? 0 : distToCamSim(simX, simY);
-    if (!isLocal && d > 2400) return null;
     const cApi = getCamApi();
-    const cx = cApi && fin(cApi.tx) ? cApi.tx / S : simX;
+    const tgt = cApi && cApi.target;
+    let cx = simX;
+    let cz = simY;
+    let hasFocus = false;
+    if (tgt && fin(tgt.x, tgt.z)) {
+      cx = tgt.x / S;
+      cz = tgt.z / S;
+      hasFocus = true;
+    } else {
+      const cf = updateCamFocus();
+      if (cf && cf.valid) {
+        cx = cf.x;
+        cz = cf.y;
+        hasFocus = true;
+      }
+    }
+    const d = isLocal ? 0 : (hasFocus ? Math.hypot(simX - cx, simY - cz) : 0);
+    if (!isLocal && d > 2400) return null;
     const distNorm = isLocal ? 0 : Math.min(1, d / 2400);
     _spatialOut.gain = isLocal ? 1.0 : Math.max(0.06, 1.0 - distNorm * 0.92);
     _spatialOut.distNorm = distNorm;
@@ -638,6 +663,8 @@ export function createFx({
     camera: cameraRef,
     getCamera: () => cameraRef,
     getFxScope: () => _fxScope,
+    getRelation: relationOf,
+    getWorld: () => (source && source.world) || null,
     withFxScope,
   });
   const critSuppressUntil = new Map();
@@ -682,8 +709,25 @@ export function createFx({
     onScorch: (x, y, rW, cHex, styleId, dedupKey) => battlefield.spawnScorch(x, y, rW, cHex, styleId, dedupKey),
     quality: Q,
   });
+  let _warmupObjState = null;
+  const EMPTY_MAP = new Map();
+  const EMPTY_WARMUP_STATE = { champions: EMPTY_MAP, units: EMPTY_MAP };
+  const objectsSource = {
+    get localId() { return source ? source.localId : null; },
+    get world() { return source ? source.world : null; },
+    state() { return _warmupObjState || (source && typeof source.state === 'function' ? source.state() : null); },
+  };
+  const objectsEnt = (id) => {
+    if (_warmupObjState && id != null) {
+      const hit = (_warmupObjState.champions && _warmupObjState.champions.get(id))
+        || (_warmupObjState.units && _warmupObjState.units.get(id));
+      if (hit) return hit;
+    }
+    return ent(id);
+  };
   const spr = createSprites({ THREE, scene: vfxTarget, S, lite: isLite, ent, pos, source, isUpgraded: isSkillUpgraded });
-  const objects = createObjects({ THREE, scene: vfxTarget, source, sh, SH, tg, S, ent, CHAMPIONS, addShake, isNearCam: isNearCamSim, flair: (sid) => flairOf(sid).c2, depthShared: depthShared || null, atlas, rng, isLite, terrainHeight });
+  const objects = createObjects({ THREE, scene: vfxTarget, source: objectsSource, sh, SH, tg, S, ent: objectsEnt, CHAMPIONS, addShake, isNearCam: isNearCamSim, flair: (sid) => flairOf(sid).c2, depthShared: depthShared || null, atlas, rng, isLite, terrainHeight });
+  const objRoot = (vfxTarget && typeof vfxTarget.getObjectByName === 'function' ? vfxTarget.getObjectByName('fx-objects') : null) || vfxTarget;
   const styleOf = (m) => { if (!m || !m.sid || !m.slot) return null; const c = ent(m.sid); return (c && c.champ && resolveSkill(c.champ, m.slot)) || null; };
   const castStyle = (st, m) => { if (!st || !st.cast) return false; try { return st.cast(kit, m) === true; } catch (_) { return false; } };
   const landStyle = (st, m, x, y) => { if (st && st.land) { try { st.land(kit, m, x, y); } catch (_) { /* style bug must never break fx */ } } };
@@ -717,7 +761,30 @@ export function createFx({
         if (a && a.t != null && ent(a.t)) kit.socketPos(a.t, 'chest', _atkHit);
         else _atkHit.set(s.tx, s.ty, s.tz);
         if (h && typeof h.hit === 'function') {
-          try { h.hit(kit, a, _atkHit); } catch (_) { /* atk hit bug must never break fx */ }
+          const attId = a ? a.f : null;
+          const attEnt = attId != null ? ent(attId) : null;
+          const isLocalHit = !!(source && source.localId != null && (attId === source.localId || (a && a.t === source.localId)));
+          const hitX = _atkHit.x / S;
+          const hitY = _atkHit.z / S;
+          const prevLocal = _fxScope.local, prevUlt = _fxScope.ult, prevDist = _fxScope.dist;
+          const prevNear = _fxScope.near, prevX = _fxScope.x, prevY = _fxScope.y, prevRel = _fxScope.relation;
+          const hd = distToCamSim(hitX, hitY);
+          _fxScope.local = isLocalHit;
+          _fxScope.ult = false;
+          _fxScope.dist = hd;
+          _fxScope.near = isLocalHit || hd <= VFX_CULL_DIST;
+          _fxScope.x = hitX;
+          _fxScope.y = hitY;
+          _fxScope.relation = relationOf(attId, attEnt ? attEnt.team : null);
+          try { h.hit(kit, a, _atkHit); } catch (_) { /* atk hit bug must never break fx */ } finally {
+            _fxScope.local = prevLocal;
+            _fxScope.ult = prevUlt;
+            _fxScope.dist = prevDist;
+            _fxScope.near = prevNear;
+            _fxScope.x = prevX;
+            _fxScope.y = prevY;
+            _fxScope.relation = prevRel;
+          }
         }
         if (champId) playRangedImpactSfx(a ? a.f : null, champId, _atkHit.x / S, _atkHit.z / S, a ? a.t : null);
       }
@@ -2825,6 +2892,7 @@ export function createFx({
       _fxScope.near = true;
       _fxScope.x = t.x;
       _fxScope.y = t.y;
+      _fxScope.relation = relationOf(a.f, f.team);
       const fx = f.x * S, fz = f.y * S, tx = t.x * S, tz = t.y * S;
       const dx0 = t.x - f.x, dy0 = t.y - f.y, dist = Math.hypot(dx0, dy0) || 1, dx = dx0 / dist, dy = dy0 / dist, ang = Math.atan2(dy0, dx0);
       const def = f.champ ? CHAMPIONS[f.champ] : null, st = f.champ ? ATK_STYLE[f.champ] : null;
@@ -4242,27 +4310,382 @@ export function createFx({
   // Preload active match champion skills immediately if state is already populated.
   preloadFromState(source && typeof source.state === 'function' ? source.state() : null);
 
-  function warmup(gl, cam, wOpts = {}) {
-    if (disposed || !gl) return Promise.resolve(false);
+  // Match-scoped deployed-object warmup map (avoids compiling ~26 unused champions' niche shaders during boot).
+  const HEAVY_DEPLOY_KEYS = new Set([
+    'wall', 'barrier', 'guide', 'firewall', 'stack_portal', 'router_portal',
+  ]);
+  const MAX_BOOT_HEAVY_DEPLOY = 1;
+  const CHAMP_DEPLOY_WARMUP = {
+    pixel: ['wall'],
+    stack: ['stack_portal'],
+    router: ['router_portal'],
+    model: ['barrier', 'orbs'],
+    wire: ['guide'],
+    mod: ['firewall', 'pin_flag', 'zone_mod'],
+    indie: ['indie_beacon'],
+    roadmap: ['roadmap_beacon', 'charge'],
+    lint: ['pin_lint'],
+    lex: ['pin_exhibit'],
+    ticket: ['pin_ticket', 'tether_ticket'],
+    recruiter: ['pin_cv'],
+    ops: ['tether_ops'],
+    hr: ['link_hr', 'zone_hr'],
+    cleaner: ['zone_cleaner'],
+    ledger: ['zone_ledger'],
+    sprint: ['timebox'],
+    cache: ['echo'],
+    zero: ['shadow', 'suppress'],
+    appdev: ['reload'],
+    embedded: ['turret', 'pet_fallback', 'turret_burst'],
+    guard: ['barricade'],
+    tester: ['pet_tester'],
+    clip: ['pet_clip'],
+    courier: ['pkg'],
+    barista: ['orbs'],
+  };
+  const warmedDeployKeys = new Set();
+  const dripQueue = [];
+  const dripQueued = new Set();
+  let telegraphWarmed = false;
+
+  function makeMergedMap(baseMap, extras) {
+    return {
+      get(k) {
+        if (extras.has(k)) return extras.get(k);
+        return baseMap && typeof baseMap.get === 'function' ? baseMap.get(k) : undefined;
+      },
+      forEach(cb) {
+        if (baseMap && typeof baseMap.forEach === 'function') baseMap.forEach(cb);
+        extras.forEach(cb);
+      },
+    };
+  }
+
+  function collectMatchChampIds(wOpts) {
+    const out = new Set();
+    if (wOpts && wOpts.champs) {
+      const list = typeof wOpts.champs === 'string' ? [wOpts.champs] : wOpts.champs;
+      for (const id of list) { if (id) out.add(id); }
+    }
+    const st = source && typeof source.state === 'function' ? source.state() : null;
+    if (st && st.champions && typeof st.champions.forEach === 'function') {
+      st.champions.forEach((c) => { if (c && c.champ) out.add(c.champ); });
+    }
+    if (st && st.scores && typeof st.scores.forEach === 'function') {
+      st.scores.forEach((c) => { if (c && c.champ) out.add(c.champ); });
+    }
+    return out;
+  }
+
+  function queueMatchWarmup(champIds) {
+    if (disposed || !champIds) return;
+    const list = typeof champIds === 'string' ? [champIds] : champIds;
+    for (const cid of list) {
+      const keys = CHAMP_DEPLOY_WARMUP[cid];
+      if (!keys) continue;
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        if (!warmedDeployKeys.has(key) && !dripQueued.has(key)) {
+          dripQueued.add(key);
+          dripQueue.push(key);
+        }
+      }
+    }
+  }
+
+  // Stage a targeted list of deployed-object pool keys off-clip and return a synchronous teardown closure.
+  function stageDeployKeys(keys) {
+    const endMsgs = [];
+    const extraChamps = new Map();
+    const extraUnits = new Map();
+    let usedState = false;
+    let usedTg = false;
+
+    const addObj = (m) => {
+      objects.onFx(m);
+      endMsgs.push({ k: 'objEnd', oid: m.oid, boom: false });
+    };
+
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      switch (key) {
+        case 'core':
+          extraUnits.set('__wu_ward', { id: '__wu_ward', kind: 'ward', x: -90000, y: -90000, team: 'blue', alive: true });
+          extraChamps.set('__wu_core_c', { id: '__wu_core_c', champ: 'dev', team: 'blue', x: -90000, y: -90000, shield: 100, buffs: 'silenced', dead: false });
+          usedState = true;
+          break;
+        case 'wall':
+          addObj({ k: 'obj', oid: '__wu_wall', kind: 'wall', champ: 'pixel', team: 'blue', x: -90000, y: -90000, x2: -89800, y2: -90000, thick: 46, ms: 5000 });
+          break;
+        case 'barrier':
+          addObj({ k: 'obj', oid: '__wu_barrier', kind: 'barrier', champ: 'model', team: 'blue', x: -90000, y: -90000, x2: -89800, y2: -90000, thick: 46, ms: 5000 });
+          break;
+        case 'guide':
+          addObj({ k: 'obj', oid: '__wu_guide', kind: 'guide', champ: 'wire', team: 'blue', x: -90000, y: -90000, x2: -89800, y2: -90000, thick: 46, ms: 5000 });
+          break;
+        case 'firewall':
+          addObj({ k: 'obj', oid: '__wu_fw', kind: 'firewall', champ: 'mod', team: 'blue', x: -90000, y: -90000, x2: -89800, y2: -90000, thick: 46, ms: 5000 });
+          break;
+        case 'stack_portal':
+          addObj({ k: 'obj', oid: '__wu_sp1', kind: 'portal', pair: '__wu_sp', champ: 'stack', team: 'blue', x: -90000, y: -90000, r: 70, ms: 5000 });
+          addObj({ k: 'obj', oid: '__wu_sp2', kind: 'portal', pair: '__wu_sp', champ: 'stack', team: 'blue', x: -89800, y: -90000, r: 70, ms: 5000 });
+          break;
+        case 'router_portal':
+          addObj({ k: 'obj', oid: '__wu_rp1', kind: 'portal', pair: '__wu_rp', champ: 'router', team: 'blue', x: -90000, y: -90000, r: 70, ms: 5000 });
+          addObj({ k: 'obj', oid: '__wu_rp2', kind: 'portal', pair: '__wu_rp', champ: 'router', team: 'blue', x: -89800, y: -90000, r: 70, ms: 5000 });
+          break;
+        case 'indie_beacon':
+          addObj({ k: 'obj', oid: '__wu_ib', kind: 'beacon', champ: 'indie', team: 'blue', x: -90000, y: -90000, r: 70, ms: 5000 });
+          break;
+        case 'roadmap_beacon':
+          addObj({ k: 'obj', oid: '__wu_rb', kind: 'beacon', champ: 'roadmap', team: 'blue', x: -90000, y: -90000, r: 70, ms: 5000 });
+          break;
+        case 'pin_lint':
+          addObj({ k: 'obj', oid: '__wu_pn1', kind: 'pin', pin: 'nit', slot: 'q', champ: 'lint', team: 'blue', x: -90000, y: -90000, r: 70, ms: 5000 });
+          addObj({ k: 'obj', oid: '__wu_pn2', kind: 'pin', pin: 'block', slot: 'w', champ: 'lint', team: 'blue', x: -89900, y: -90000, r: 70, ms: 5000 });
+          addObj({ k: 'obj', oid: '__wu_pn3', kind: 'pin', pin: 'suggest', slot: 'e', champ: 'lint', team: 'blue', x: -89800, y: -90000, r: 70, ms: 5000 });
+          usedTg = true;
+          break;
+        case 'pin_exhibit':
+          addObj({ k: 'obj', oid: '__wu_pex', kind: 'pin', pin: 'exhibit', slot: 'w', champ: 'lex', team: 'blue', x: -90000, y: -90000, r: 70, ms: 5000 });
+          usedTg = true;
+          break;
+        case 'pin_flag':
+          addObj({ k: 'obj', oid: '__wu_pfl', kind: 'pin', pin: 'flag', slot: 'q', champ: 'mod', team: 'blue', x: -90000, y: -90000, r: 70, ms: 5000 });
+          usedTg = true;
+          break;
+        case 'pin_ticket':
+          addObj({ k: 'obj', oid: '__wu_ptk', kind: 'ticket', champ: 'ticket', team: 'blue', x: -90000, y: -90000, r: 70, ms: 5000 });
+          usedTg = true;
+          break;
+        case 'pin_cv':
+          addObj({ k: 'obj', oid: '__wu_pcv', kind: 'cv', champ: 'recruiter', team: 'blue', x: -90000, y: -90000, r: 70, ms: 5000 });
+          usedTg = true;
+          break;
+        case 'turret':
+          extraUnits.set('__wu_turret', { id: '__wu_turret', kind: 'obj', campId: 'turret', x: -90000, y: -90000, team: 'blue', alive: true });
+          usedState = true;
+          break;
+        case 'barricade':
+          extraUnits.set('__wu_barricade', { id: '__wu_barricade', kind: 'obj', campId: 'barricade', x: -90000, y: -90000, team: 'blue', alive: true });
+          usedState = true;
+          break;
+        case 'pet_tester':
+          extraChamps.set('__wu_own_tester', { id: '__wu_own_tester', champ: 'tester', team: 'blue', x: -90000, y: -90000, dead: false });
+          extraUnits.set('__wu_pet_tester', { id: '__wu_pet_tester', kind: 'pet', owner: '__wu_own_tester', x: -90000, y: -90000, team: 'blue', alive: true });
+          usedState = true;
+          break;
+        case 'pet_clip':
+          extraChamps.set('__wu_own_clip', { id: '__wu_own_clip', champ: 'clip', team: 'blue', x: -90000, y: -90000, dead: false });
+          extraUnits.set('__wu_pet_clip', { id: '__wu_pet_clip', kind: 'pet', owner: '__wu_own_clip', x: -90000, y: -90000, team: 'blue', alive: true });
+          usedState = true;
+          break;
+        case 'pet_fallback':
+          extraChamps.set('__wu_own_emb', { id: '__wu_own_emb', champ: 'embedded', team: 'blue', x: -90000, y: -90000, dead: false });
+          extraUnits.set('__wu_pet_emb', { id: '__wu_pet_emb', kind: 'pet', owner: '__wu_own_emb', x: -90000, y: -90000, team: 'blue', alive: true });
+          usedState = true;
+          break;
+        case 'orbs':
+          extraChamps.set('__wu_orbs_c', { id: '__wu_orbs_c', champ: 'model', team: 'blue', x: -90000, y: -90000, buffs: 'kit:orbs:1', dead: false });
+          usedState = true;
+          break;
+        case 'pkg':
+          extraChamps.set('__wu_pkg_c', { id: '__wu_pkg_c', champ: 'courier', team: 'blue', x: -90000, y: -90000, buffs: 'kit:pkg:1', dead: false });
+          usedState = true;
+          break;
+        case 'shadow':
+          objects.onFx({ k: 'shadow', sid: '__wu_sh', x: -90000, y: -90000, ms: 5000 });
+          endMsgs.push({ k: 'shadowEnd', sid: '__wu_sh' });
+          break;
+        case 'tether_ops':
+          objects.onFx({ k: 'tether', tid: '__wu_tops', sid: '__wu_ops', to: '__wu_ops', champ: 'ops', ms: 5000, color: 0x7ed957 });
+          endMsgs.push({ k: 'tetherEnd', tid: '__wu_tops' });
+          break;
+        case 'tether_ticket':
+          objects.onFx({ k: 'tether', tid: '__wu_ttik', sid: '__wu_tik', to: '__wu_tik', champ: 'ticket', ms: 5000, color: 0x38d9f5 });
+          endMsgs.push({ k: 'tetherEnd', tid: '__wu_ttik' });
+          break;
+        case 'link_hr':
+          objects.onFx({ k: 'link', lid: '__wu_lhr', a: '__wu_hr', b: '__wu_hr', sid: '__wu_hr', champ: 'hr', ms: 5000, color: 0x7ed957 });
+          endMsgs.push({ k: 'linkEnd', lid: '__wu_lhr' });
+          break;
+        case 'timebox':
+          objects.onFx({ k: 'timebox', sid: '__wu_tb', champ: 'sprint', x: -90000, y: -90000, ms: 5000, color: 0xffe066 });
+          endMsgs.push({ k: 'timeboxEnd', sid: '__wu_tb' });
+          break;
+        case 'echo':
+          objects.onFx({ k: 'echo', sid: '__wu_ec', champ: 'cache', x: -90000, y: -90000, ms: 5000 });
+          endMsgs.push({ k: 'echoFire', sid: '__wu_ec' });
+          break;
+        case 'suppress':
+          objects.onFx({ k: 'suppress', tid: '__wu_sup', sid: '__wu_sup', champ: 'zero', x: -90000, y: -90000, ms: 5000 });
+          endMsgs.push({ k: 'suppressEnd', tid: '__wu_sup' });
+          break;
+        case 'reload':
+          objects.onFx({ k: 'reload', sid: '__wu_rl', champ: 'appdev', x: -90000, y: -90000, ms: 1500, from: 500, to: 1000 });
+          endMsgs.push({ k: 'reloadEnd', sid: '__wu_rl' });
+          break;
+        case 'charge':
+          objects.onFx({ k: 'charge', sid: '__wu_chg', champ: 'roadmap', x: -90000, y: -90000, maxMs: 1200, color: 0xffe066 });
+          endMsgs.push({ k: 'chargeEnd', sid: '__wu_chg' });
+          break;
+        case 'zone_cleaner':
+          objects.onFx({ k: 'zone', tid: '__wu_z_cl', sid: '__wu_cl', champ: 'cleaner', x: -90000, y: -90000, r: 100, ms: 3000, color: 0x39c2ff });
+          endMsgs.push({ k: 'trapEnd', tid: '__wu_z_cl' });
+          break;
+        case 'zone_hr':
+          objects.onFx({ k: 'zone', tid: '__wu_z_hr', sid: '__wu_hr', champ: 'hr', x: -90000, y: -90000, r: 100, ms: 3000, color: 0x7ed957 });
+          endMsgs.push({ k: 'trapEnd', tid: '__wu_z_hr' });
+          break;
+        case 'zone_mod':
+          objects.onFx({ k: 'zone', tid: '__wu_z_mod', sid: '__wu_mod', champ: 'mod', x: -90000, y: -90000, r: 100, ms: 3000, color: 0xff6b6b });
+          endMsgs.push({ k: 'trapEnd', tid: '__wu_z_mod' });
+          break;
+        case 'zone_ledger':
+          objects.onFx({ k: 'zone', tid: '__wu_z_led', sid: '__wu_led', champ: 'ledger', x: -90000, y: -90000, r: 100, ms: 3000, color: 0xffd23f });
+          endMsgs.push({ k: 'trapEnd', tid: '__wu_z_led' });
+          break;
+        default:
+          break;
+      }
+    }
+
+    if (usedState) {
+      const realSt = source && typeof source.state === 'function' ? source.state() : null;
+      _warmupObjState = {
+        champions: makeMergedMap(realSt && realSt.champions, extraChamps),
+        units: makeMergedMap(realSt && realSt.units, extraUnits),
+      };
+      objects.update(0);
+    }
+
+    return () => {
+      for (let i = 0; i < endMsgs.length; i++) {
+        try { objects.onFx(endMsgs[i]); } catch (_) { /* ignore */ }
+      }
+      if (usedState) {
+        const realSt = source && typeof source.state === 'function' ? source.state() : null;
+        _warmupObjState = realSt ? null : EMPTY_WARMUP_STATE;
+        try { objects.update(0); } catch (_) { /* ignore */ }
+        _warmupObjState = null;
+      }
+      if (usedTg) {
+        try { tg.update(0); } catch (_) { /* ignore */ }
+      }
+    };
+  }
+
+  function dripWarmup(gl, cam, sc, frameMs = 99) {
+    if (disposed || !gl || typeof gl.compile !== 'function' || dripQueue.length === 0) return false;
+    if (!(frameMs < 14)) return false;
+    const camArg = cam || cameraRef;
+    if (!camArg) return false;
+    const scArg = sc || rootScene || vfxTarget;
+
+    while (dripQueue.length > 0) {
+      const key = dripQueue.shift();
+      dripQueued.delete(key);
+      if (warmedDeployKeys.has(key)) continue;
+      warmedDeployKeys.add(key);
+      if (key === 'turret_burst') {
+        try { turretBurst.warmup?.(gl, camArg, scArg); } catch (_) { /* ignore */ }
+        return true;
+      }
+      let teardown = null;
+      try {
+        teardown = stageDeployKeys([key]);
+        gl.compile(objRoot, camArg, scArg);
+      } catch (_) { /* ignore */ } finally {
+        if (teardown) teardown();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  async function warmup(gl, cam, wOpts = {}) {
+    if (disposed || !gl) return false;
     const camArg = cam || cameraRef;
     const scArg = (wOpts && wOpts.scene) || rootScene || null;
     const useLight = (wOpts && wOpts.light !== undefined) ? !!wOpts.light : isLite;
-    const targetRoot = useLight
-      ? vfxPool.poolGroup
-      : ((wOpts && wOpts.vfxRootGroup) || vfxTarget);
+    const force = !!(wOpts && wOpts.force);
 
-    // Pre-compile ALL lazy shader & material families across deployed objects, status overlays,
-    // turret bursts, battlefield decals/ripples/trails, flipbooks, pings, floating numbers & emotes at boot!
-    if (camArg && typeof gl.compile === 'function') {
-      try { objects.warmup?.(gl, camArg, scArg); } catch (_) { /* ignore */ }
-      try { statusFx.warmup?.(gl, camArg, scArg); } catch (_) { /* ignore */ }
-      try { turretBurst.warmup?.(gl, camArg, scArg); } catch (_) { /* ignore */ }
-      try { battlefield.warmup?.(gl, camArg, scArg); } catch (_) { /* ignore */ }
-      try { spr.warmup?.(gl, camArg, scArg); } catch (_) { /* ignore */ }
+    if (force) {
+      warmedDeployKeys.clear();
+      dripQueue.length = 0;
+      dripQueued.clear();
+      telegraphWarmed = false;
+    }
 
-      // Stage 1 dormant ping beacon, floating combat text sprite, and mastery emote sprite off-clip
-      let pSlot = null, nSp = null, mSlot = null;
-      try {
+    const matchChamps = collectMatchChampIds(wOpts);
+    const bootKeys = [];
+    let heavyBootCount = 0;
+    let warmTurretBurstNow = false;
+
+    if (!warmedDeployKeys.has('core')) {
+      bootKeys.push('core');
+      warmedDeployKeys.add('core');
+    }
+
+    for (const cid of matchChamps) {
+      const keys = CHAMP_DEPLOY_WARMUP[cid];
+      if (!keys) continue;
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        if (warmedDeployKeys.has(key)) continue;
+        if (key === 'turret_burst') {
+          warmTurretBurstNow = true;
+          warmedDeployKeys.add(key);
+          continue;
+        }
+        if (HEAVY_DEPLOY_KEYS.has(key)) {
+          if (heavyBootCount < MAX_BOOT_HEAVY_DEPLOY) {
+            heavyBootCount += 1;
+            bootKeys.push(key);
+            warmedDeployKeys.add(key);
+          } else if (!dripQueued.has(key)) {
+            dripQueued.add(key);
+            dripQueue.push(key);
+          }
+        } else {
+          bootKeys.push(key);
+          warmedDeployKeys.add(key);
+        }
+      }
+    }
+
+    // Stage universal core (telegraph, ward/shield/silenced, ping, float text, mastery) + match-only deployed objects
+    // BEFORE vfxPool.warmup triggers the single full-scene gl.compile pass.
+    let deployTeardown = null;
+    let teleWarmItem = null;
+    let pSlot = null, nSp = null, mSlot = null;
+    let compiledOnce = false;
+    const trackedGl = (camArg && typeof gl.compile === 'function')
+      ? {
+        compile(obj, c, sc) {
+          compiledOnce = true;
+          return gl.compile(obj, c, sc);
+        },
+      }
+      : gl;
+
+    try {
+      if (camArg && typeof gl.compile === 'function') {
+        if (!telegraphWarmed) {
+          teleWarmItem = tg.tele({ x: -90000, y: -90000, mode: 1, a: 1.0, ext: 1.1, color: 0xff5a5a, life: 1, tid: '__wu_tele', teamRelation: 2 });
+          if (teleWarmItem && teleWarmItem.mesh) {
+            teleWarmItem.mesh.position.set(0, -1000, 0);
+            if (teleWarmItem.mesh.material && teleWarmItem.mesh.material.uniforms && teleWarmItem.mesh.material.uniforms.uAlpha) {
+              teleWarmItem.mesh.material.uniforms.uAlpha.value = 0;
+            }
+          }
+          telegraphWarmed = true;
+        }
+
+        if (bootKeys.length > 0) {
+          deployTeardown = stageDeployKeys(bootKeys);
+        }
+
         pSlot = acquirePingBeacon();
         pSlot.pillar.position.set(0, -1000, 0);
         pSlot.pillar.visible = true;
@@ -4287,37 +4710,59 @@ export function createFx({
         }
         mSlot.sprite.position.set(0, -1000, 0);
         mSlot.sprite.visible = true;
+      }
 
-        gl.compile(root, camArg, scArg || vfxTarget);
-      } catch (_) { /* ignore */ } finally {
-        if (pSlot && !pSlot.active) {
-          pSlot.pillar.visible = false; pSlot.pillar.position.set(0, 0, 0);
-          pSlot.sprite.visible = false; pSlot.sprite.position.set(0, 0, 0);
-        }
-        if (nSp) {
-          nSp.material.map = null;
-          nSp.visible = true;
-          nSp.position.set(0, 0, 0);
-          root.remove(nSp);
-          numFree.push(nSp);
-        }
-        if (mSlot && !mSlot.active) {
-          mSlot.sprite.visible = false; mSlot.sprite.position.set(0, 0, 0);
+      const poolOk = await vfxPool.warmup(trackedGl, camArg, {
+        ...wOpts,
+        scene: scArg,
+        light: useLight,
+        root: vfxPool.poolGroup,
+      });
+
+      if (!compiledOnce && camArg && typeof gl.compile === 'function') {
+        gl.compile(scArg || vfxTarget, camArg);
+      }
+
+      if (camArg && typeof gl.compile === 'function') {
+        try { statusFx.warmup?.(gl, camArg, scArg); } catch (_) { /* ignore */ }
+        try { battlefield.warmup?.(gl, camArg, scArg); } catch (_) { /* ignore */ }
+        try { spr.warmup?.(gl, camArg, scArg); } catch (_) { /* ignore */ }
+        if (warmTurretBurstNow) {
+          try { turretBurst.warmup?.(gl, camArg, scArg); } catch (_) { /* ignore */ }
         }
       }
-    }
 
-    return vfxPool.warmup(gl, camArg, {
-      ...wOpts,
-      scene: scArg,
-      light: useLight,
-      root: targetRoot,
-    });
+      return poolOk;
+    } finally {
+      if (deployTeardown) {
+        try { deployTeardown(); } catch (_) { /* ignore */ }
+      }
+      if (teleWarmItem) {
+        try { tg.end('__wu_tele'); tg.update(0); } catch (_) { /* ignore */ }
+      }
+      if (pSlot && !pSlot.active) {
+        pSlot.pillar.visible = false; pSlot.pillar.position.set(0, 0, 0);
+        pSlot.sprite.visible = false; pSlot.sprite.position.set(0, 0, 0);
+      }
+      if (nSp) {
+        nSp.material.map = null;
+        nSp.visible = true;
+        nSp.position.set(0, 0, 0);
+        root.remove(nSp);
+        numFree.push(nSp);
+      }
+      if (mSlot && !mSlot.active) {
+        mSlot.sprite.visible = false; mSlot.sprite.position.set(0, 0, 0);
+      }
+    }
   }
 
   return {
     update(dtSec) {
       if (disposed) return;
+      _fxScope.local = false;
+      _fxScope.ult = false;
+      _fxScope.relation = undefined;
       vfxPool.setCamera(cameraRef);
       if (pausedForScreenshot) return;
       dtSec = Math.min(0.1, dtSec || 0);
@@ -4344,6 +4789,9 @@ export function createFx({
       shake *= Math.max(0, 1 - dtSec * 9);
     },
     preloadSkills: preloadSkillsList,
+    queueMatchWarmup,
+    dripWarmup,
+    get hasPendingWarmup() { return dripQueue.length > 0; },
     vfxPool,
     warmup,
     clickMark,
@@ -4361,7 +4809,8 @@ export function createFx({
     setViewport(hPx, fov) { parts.setViewport(hPx, fov || (cameraRef && cameraRef.fov) || 40); },
     stats,
     dispose() {
-      disposed = true; preloadedSkills.clear(); for (const o of offs) { try { o(); } catch (_) { /* ignore */ } }
+      disposed = true; preloadedSkills.clear(); warmedDeployKeys.clear(); dripQueue.length = 0; dripQueued.clear(); _warmupObjState = null;
+      for (const o of offs) { try { o(); } catch (_) { /* ignore */ } }
       for (let i = 0; i < MAX_ATK_HITS; i++) { atkHits[i].active = false; atkHits[i].handler = null; atkHits[i].a = null; atkHits[i].champId = ''; }
       clearRecalls(); clearReleaseSouls(); clearDeadlineAuras(); clearUnitSeen(); structAliveSeen.clear(); coreCollapseFired = false; disposePingBeacons(); disposeMasteryEmotes();
       bolts.length = 0; objs.length = 0; hpSeen.clear(); shieldSeen.clear(); lvSeen.clear(); deadSeen.clear(); silSeen.clear(); epicAliveSeen.clear(); epicInitDone = false;
