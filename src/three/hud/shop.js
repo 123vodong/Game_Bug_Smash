@@ -582,11 +582,16 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     return saved;
   }
 
+  function playUiError() {
+    if (AudioManager.uiError) AudioManager.uiError();
+    else AudioManager.uiClick?.();
+  }
+
   function addItemToCustomBuild(itemId) {
     if (!meRef || !meRef.champ) return;
     const it = ITEMS[itemId];
     if (!it || it.consumable) {
-      AudioManager.failure?.();
+      playUiError();
       toast({ icon: 'shop', text: tr('shop.customNoCons', 'Consumables cannot be added to custom builds') }, '#ff8a8a');
       return;
     }
@@ -620,7 +625,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
       }
     }
     if (cur.length >= MAX_ITEM_SET_SLOTS) {
-      AudioManager.failure?.();
+      playUiError();
       toast({ icon: 'warn', text: tr('shop.customFull', 'Custom build full (6/6) - remove a slot first') }, '#ff8a8a');
       return;
     }
@@ -834,7 +839,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
 
     // Case 4: Permanently blocked (already own boots/active, or inventory full with 0 buyable paths)
     if (groupBlocked || sbp.mode === 'blocked') {
-      AudioManager.failure?.();
+      playUiError();
       toast({ icon: 'shop', text: localizeBlocker(sbp.reason || blocker) }, '#ff8a8a');
       return;
     }
@@ -863,7 +868,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
       return;
     }
 
-    AudioManager.failure?.();
+    playUiError();
     toast({ icon: 'shop', text: localizeBlocker(sbp.reason || blocker) }, '#ff8a8a');
   }
 
@@ -896,7 +901,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     const it = ITEMS[buyId];
     if (!it) return;
     if (!ctxRef.canShop) {
-      AudioManager.failure?.();
+      playUiError();
       toast({ icon: 'shop', text: t('shop.returnShop') }, '#ff8a8a');
       return;
     }
@@ -906,7 +911,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
     const cost = it.consumable ? it.cost : plan.cost;
     const why = buyBlocker(items, buyId);
     if (why || gold < cost) {
-      AudioManager.failure?.();
+      playUiError();
       const msg = why ? localizeBlocker(why) : t('shop.needShort', { gold: cost - gold });
       toast({ icon: 'shop', text: msg }, '#ff8a8a');
       return;
@@ -926,7 +931,7 @@ export function createShop({ root, source, toast = () => {}, tooltip = null }) {
 
   function sell(slot) {
     if (!ctxRef.canShop) {
-      AudioManager.failure?.();
+      playUiError();
       toast({ icon: 'shop', text: t('shop.returnSell') }, '#ff8a8a');
       return;
     }

@@ -30,6 +30,7 @@ import { hudIconHtml, statIconHtml, itemIconHtml, teamIconHtml } from './shop.js
 import * as SelectIcons from './select-icons.js';
 
 const toArr = (a) => (!a ? [] : Array.isArray(a) ? a : Array.from(a));
+const tr = (key, fallback) => { const s = t(key); return s && s !== key ? s : fallback; };
 const pick = (a) => a[Math.floor(Math.random() * a.length)];
 const WIN = ['Merged to main, CI is green. Go home early.', 'Shipped on a Friday. Nothing broke. Legendary.', 'Zero bugs in prod. (Theirs, on the other hand...)'];
 const LOSE = ['Root cause: skill issue. Action items: 47.', 'It worked on your machine. It did not work in prod.', 'Your Production Server crashed. Post-mortem at 9am.'];
@@ -456,6 +457,16 @@ function ensureEndCss() {
 export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) {
   ensureEndCss();
   const box = document.createElement('div'); box.className = 'bsx-end bsh-pop'; box.hidden = true; root.appendChild(box);
+  const restoreBtn = document.createElement('button');
+  restoreBtn.type = 'button';
+  restoreBtn.className = 'bsx-end-restore bsh-pop';
+  restoreBtn.hidden = true;
+  restoreBtn.setAttribute('aria-label', 'Return to post-match summary');
+  const syncRestoreLabel = () => {
+    restoreBtn.innerHTML = `${hudIconHtml('trophy', 15, '#1b1300')}<span>${esc(tr('end.returnSummary', 'RETURN TO POST-MATCH SUMMARY'))}</span>`;
+  };
+  syncRestoreLabel();
+  root.appendChild(restoreBtn);
   let open = false, endedSince = 0, cached = null, rank = null, statsPayload = null;
   let activeTab = 'summary', activeMetric = 'dmgChamps';
   let disposed = false, fired = false, counted = false, gains = { missions: [], hats: [] }, subLine = '';
@@ -628,6 +639,7 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
   }
 
   const offLang = onLangChange(() => {
+    syncRestoreLabel();
     if (!disposed && open && cached) paint();
   });
 
@@ -719,6 +731,16 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
     }
   }
 
+  restoreBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (disposed || !open) return;
+    AudioManager.uiClick?.();
+    restoreBtn.hidden = true;
+    box.hidden = false;
+    box.classList.remove('min');
+  });
+
   box.addEventListener('click', (e) => {
     const tabBtn = e.target.closest('[data-tab]');
     if (tabBtn) {
@@ -744,7 +766,7 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
     if (tgt.dataset.a === 'again') { AudioManager.uiClick?.(); call('onPlayAgain', () => location.reload()); }
     else if (tgt.dataset.a === 'exit') { AudioManager.uiClick?.(); call('onExit', () => { location.href = buildMenuExitHref(); }); }
     else if (tgt.dataset.a === 'copy') copyResult(tgt);
-    else if (tgt.dataset.a === 'hide') { AudioManager.uiClick?.(); box.hidden = true; box.classList.add('min'); }
+    else if (tgt.dataset.a === 'hide') { AudioManager.uiClick?.(); box.hidden = true; box.classList.add('min'); restoreBtn.hidden = false; }
   });
 
   function collect(st, srvNow) {
@@ -1091,8 +1113,21 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
       try { source.send?.('statsReq', {}); } catch (_) { /* closed */ }
     }
     open = true;
+    restoreBtn.hidden = true;
+    box.classList.remove('min');
     box.hidden = false;
     paint();
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    clearFallbackTimer();
+    try { offLang && offLang(); } catch (_) { /* ignore */ }
+    try { offRank && offRank(); } catch (_) { /* ignore */ }
+    try { offStats && offStats(); } catch (_) { /* ignore */ }
+    restoreBtn.remove();
+    box.remove();
   }
 
   return {
@@ -1100,13 +1135,14 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
       if (disposed) return;
       if (phase !== 'ended' || !st || !st.winner) {
         if (open) {
-          open = false; box.hidden = true; endedSince = 0; cached = null; fired = false;
+          open = false; box.hidden = true; restoreBtn.hidden = true; endedSince = 0; cached = null; fired = false;
           counted = false; gains = { missions: [], hats: [] }; subLine = '';
           activeTab = 'summary'; activeMetric = 'dmgChamps';
           matchRecorded = false; recordedResult = null; recordedKey = ''; endedSalt = 0;
           clearFallbackTimer();
           box.classList.remove('min');
         } else {
+          restoreBtn.hidden = true;
           endedSince = 0;
           matchRecorded = false; recordedResult = null; recordedKey = ''; endedSalt = 0;
           clearFallbackTimer();
@@ -1118,14 +1154,8 @@ export function createEndScreen({ root, source, hooks = {}, toast = () => {} }) 
     },
     isOpen: () => open && !box.hidden,
     show(st, srvNow) { openWith(st, srvNow || Date.now()); },
-    hide() { open = false; box.hidden = true; },
-    dispose() {
-      disposed = true;
-      clearFallbackTimer();
-      try { offLang && offLang(); } catch (_) { /* ignore */ }
-      try { offRank && offRank(); } catch (_) { /* ignore */ }
-      try { offStats && offStats(); } catch (_) { /* ignore */ }
-      box.remove();
-    },
+    hide() { open = false; box.hidden = true; box.classList.remove('min'); restoreBtn.hidden = true; },
+    dispose,
+    destroy: dispose,
   };
 }

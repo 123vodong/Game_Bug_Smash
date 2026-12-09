@@ -21,6 +21,7 @@ import { champCrestSvg } from './select-icons.js';
 import { skillIconHtml } from './skill-icons.js';
 import { spellIconRichHtml } from './augment-spell-icons.js';
 import { resolveEmoteKind } from './emotewheel.js';
+import { resolvePingKind } from './pingwheel.js';
 
 const el = (parent, tag, cls, html) => {
   const e = document.createElement(tag);
@@ -39,20 +40,21 @@ const tr = (key, fallback, vars) => {
   return String(fallback).replace(/\{(\w+)\}/g, (_, k) => (vars[k] == null ? '' : String(vars[k])));
 };
 
-const TOUCH_PING_DEADZONE_PX = 24;
 const TOUCH_PING_CANCEL_PX = 128;
 const TOUCH_OBJ_SCAN_PAD_PX = 320;
+const VOL_PREVIEW_THROTTLE_MS = 180;
+const MINIMAP_BASE_PX = 160;
+const MINIMAP_SCALE_MIN = 0.85;
+const MINIMAP_SCALE_MAX = 1.5;
+
+function clampMinimapScale(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 1.0;
+  return Math.round(Math.max(MINIMAP_SCALE_MIN, Math.min(MINIMAP_SCALE_MAX, n)) * 100) / 100;
+}
 
 function resolveTouchPingKind(dx, dy) {
-  const dist = Math.hypot(dx, dy);
-  if (dist > TOUCH_PING_CANCEL_PX) return 'cancel';
-  if (dist < TOUCH_PING_DEADZONE_PX) return 'default';
-  const adx = Math.abs(dx);
-  const ady = Math.abs(dy);
-  if (dy < 0 && ady >= adx) return 'danger';
-  if (dx > 0 && adx >= ady) return 'omw';
-  if (dy > 0 && ady >= adx) return 'assist';
-  return 'missing';
+  return resolvePingKind(dx, dy, { allowCancel: true, cancelPx: TOUCH_PING_CANCEL_PX });
 }
 
 const evalAmt = (a, me) => {
@@ -467,6 +469,36 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
     SaveManager.setSettings({ reducedMotion: flag });
   }
 
+  function applyColorblind(v) {
+    const flag = !!v;
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.classList.toggle('bs-colorblind', flag);
+    }
+    if (typeof opts.setColorblind === 'function') opts.setColorblind(flag);
+    SaveManager.setSettings({ colorblind: flag });
+  }
+
+  function applyMinimapScale(scale) {
+    const clamped = clampMinimapScale(scale);
+    if (root) {
+      root.style.setProperty('--mm-scale', String(clamped));
+      const mmBox = root.querySelector('.bsh-mmbox');
+      if (mmBox) {
+        if (!root.classList.contains('bsh-compact') && clamped !== 1) {
+          const px = Math.round(MINIMAP_BASE_PX * clamped);
+          mmBox.style.width = `${px}px`;
+          mmBox.style.height = `${px}px`;
+        } else {
+          mmBox.style.width = '';
+          mmBox.style.height = '';
+        }
+      }
+    }
+    if (typeof opts.setMinimapScale === 'function') opts.setMinimapScale(clamped);
+    return clamped;
+  }
+  applyMinimapScale(SaveManager.getSettings?.().minimapScale);
+
   function pushInputSettings(settings) {
     try { input?.applySettings?.(settings); } catch (_) { /* ignore */ }
   }
@@ -776,6 +808,8 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
   let kbNoticeErr = false;
   let swappedPair = [];
   let pendingRenderer2d = false;
+  let lastVolPreviewAt = 0;
+  let suppressSettingsRender = false;
 
   pauseEl.innerHTML = `<div class="bsx-pause-box bsx-modal-v2" role="dialog" aria-label="Match Settings">`
     + `<div class="bsx-m-head">`
@@ -924,6 +958,9 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
     const curQuality = (opts.getQuality && opts.getQuality()) || s.quality || 'high';
     const redMotion = !!s.reducedMotion;
     const flashesOn = s.flashes !== false;
+    const colorblindOn = !!s.colorblind;
+    const mmScale = clampMinimapScale(s.minimapScale);
+    const mmScalePct = Math.round(mmScale * 100);
     const langCode = getLang() === 'vi' ? 'VI' : 'EN';
     const renOpts = [
       { id: 'auto', label: tr('set.renderer.auto', 'AUTO (3D)') },
@@ -955,6 +992,17 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
       + `<div class="bsx-srow">`
       + `<div class="bsx-srow-lbl"><b>Quality Preset</b><small>Controls shadows, bloom, MSAA, and VFX pool limits</small></div>`
       + `<div class="bsx-seg">${qBtns}</div></div>`
+      + `<div class="bsx-srow">`
+      + `<div class="bsx-srow-lbl"><b>${esc(tr('set.colorblind', 'Colorblind Mode'))}</b><small>${esc(tr('set.colorblindSub', 'High-contrast sky-blue, gold, and vermilion HP bars & team accents'))}</small></div>`
+      + `<button type="button" class="bsh-btn bsx-tog ${colorblindOn ? 'is-on' : 'is-off'}" data-act="toggle-colorblind">`
+      + `<span>${colorblindOn ? 'ON' : 'OFF'}</span>`
+      + `</button></div>`
+      + `<div class="bsx-srow">`
+      + `<div class="bsx-srow-lbl"><b>${esc(tr('set.minimapScale', 'Minimap Scale'))}</b><small>${esc(tr('set.minimapScaleSub', 'Adjust tactical minimap size (85% - 150%)'))}</small></div>`
+      + `<div class="bsx-range-wrap">`
+      + `<input type="range" class="bsx-range" min="${MINIMAP_SCALE_MIN}" max="${MINIMAP_SCALE_MAX}" step="0.05" value="${mmScale.toFixed(2)}" data-act="minimap-scale">`
+      + `<span class="bsx-range-val" data-val-for="minimap-scale">${mmScalePct}%</span>`
+      + `</div></div>`
       + `<div class="bsx-srow">`
       + `<div class="bsx-srow-lbl"><b>Reduced Motion</b><small>Disables impact shake, FOV punch, and chart slides</small></div>`
       + `<button type="button" class="bsh-btn bsx-tog ${redMotion ? 'is-on' : 'is-off'}" data-act="toggle-reduced-motion">`
@@ -1042,12 +1090,19 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
     const tgt = e.target;
     if (!tgt || tgt.tagName !== 'INPUT') return;
     if (tgt.dataset.bus && tgt.dataset.skey) {
+      const bus = tgt.dataset.bus;
       const pct = Math.max(0, Math.min(100, Number(tgt.value) || 0));
       const v = Math.round(pct) / 100;
-      const valEl = mBodyEl.querySelector(`[data-val-for="${tgt.dataset.bus}"]`);
+      const valEl = mBodyEl.querySelector(`[data-val-for="${bus}"]`);
       if (valEl) valEl.textContent = `${pct}%`;
-      AudioManager.setBusVolume?.(tgt.dataset.bus, v);
-      SaveManager.setSettings({ [tgt.dataset.skey]: v });
+      AudioManager.setBusVolume?.(bus, v);
+      suppressSettingsRender = true;
+      try { SaveManager.setSettings({ [tgt.dataset.skey]: v }); } finally { suppressSettingsRender = false; }
+      const nowT = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (v > 0 && !AudioManager.isMuted?.() && nowT - lastVolPreviewAt >= VOL_PREVIEW_THROTTLE_MS) {
+        lastVolPreviewAt = nowT;
+        AudioManager.volumePreview?.(bus);
+      }
       return;
     }
     if (tgt.dataset.act === 'cam-edge') {
@@ -1056,7 +1111,16 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
       const valEl = mBodyEl.querySelector('[data-val-for="cam-edge"]');
       if (valEl) valEl.textContent = `${pct}%`;
       opts.camera?.setEdgeSpeedMul?.(mul);
-      SaveManager.setSettings({ camEdgeSpeed: mul });
+      suppressSettingsRender = true;
+      try { SaveManager.setSettings({ camEdgeSpeed: mul }); } finally { suppressSettingsRender = false; }
+      return;
+    }
+    if (tgt.dataset.act === 'minimap-scale') {
+      const clamped = applyMinimapScale(tgt.value);
+      const valEl = mBodyEl.querySelector('[data-val-for="minimap-scale"]');
+      if (valEl) valEl.textContent = `${Math.round(clamped * 100)}%`;
+      suppressSettingsRender = true;
+      try { SaveManager.setSettings({ minimapScale: clamped }); } finally { suppressSettingsRender = false; }
     }
   });
 
@@ -1178,6 +1242,12 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
         AudioManager.uiClick?.();
         toast(`FX Quality: ${String(q || '').toUpperCase()}`, '#ffd23f');
         renderPauseModal();
+      } else if (act === 'toggle-colorblind') {
+        const next = !SaveManager.getSettings().colorblind;
+        applyColorblind(next);
+        AudioManager.uiClick?.();
+        toast(next ? 'Colorblind Mode: ON' : 'Colorblind Mode: OFF', '#38bdf8');
+        renderPauseModal();
       } else if (act === 'toggle-reduced-motion') {
         const next = !SaveManager.getSettings().reducedMotion;
         applyReducedMotion(next);
@@ -1240,7 +1310,9 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
     if (uMasteryBtn) uMasteryBtn.title = `${tr('touch.mastery', 'EMOTE')} (Hold T / Ctrl+6)`;
     if (tobjBtn) tobjStruct = null;
   }));
-  cleanup.push(SaveManager.onSettingsChange?.(() => {
+  cleanup.push(SaveManager.onSettingsChange?.((nextSettings) => {
+    if (suppressSettingsRender) return;
+    if (nextSettings && nextSettings.minimapScale !== undefined) applyMinimapScale(nextSettings.minimapScale);
     if (!pauseEl.hidden && !capturingAction && activeTab !== 'audio' && activeTab !== 'camera') {
       renderPauseModal();
     }
@@ -1471,7 +1543,6 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
       e.preventDefault();
       e.stopPropagation();
       if (isSpectator() || !meRef) return;
-      AudioManager.uiClick?.();
       try { tpingBtn.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
       let anchor = null;
       if (opts.camera && !opts.camera.locked && input && typeof input.getCameraFocusWorld === 'function') {
@@ -1486,7 +1557,8 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
       tpingBtn.classList.remove('is-cancel');
       if (tpingCancelEl) tpingCancelEl.hidden = true;
       const pw = getPingWheel();
-      if (pw && typeof pw.open === 'function') pw.open(e.clientX, e.clientY, { allowCancel: true });
+      if (pw && typeof pw.open === 'function') pw.open(e.clientX, e.clientY, { allowCancel: true, cancelPx: TOUCH_PING_CANCEL_PX });
+      else AudioManager.uiClick?.();
     });
     on(tpingBtn, 'pointermove', (e) => {
       if (!tpingSess || e.pointerId !== tpingSess.id) return;
@@ -1495,7 +1567,7 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
       const dy = e.clientY - tpingSess.y0;
       const localKind = resolveTouchPingKind(dx, dy);
       const pw = getPingWheel();
-      if (pw && typeof pw.update === 'function') pw.update(e.clientX, e.clientY);
+      if (pw && typeof pw.update === 'function') pw.update(e.clientX, e.clientY, { allowCancel: true, cancelPx: TOUCH_PING_CANCEL_PX });
       const isCancel = localKind === 'cancel';
       tpingBtn.classList.toggle('is-cancel', isCancel);
       const pwEl = root.querySelector('.bsh-pingwheel');
@@ -1512,9 +1584,9 @@ export function createExtras({ root, source, opts = {}, hudApi = {} }) {
       const localKind = resolveTouchPingKind(dx, dy);
       const pw = getPingWheel();
       let pwKind = null;
-      if (pw && typeof pw.update === 'function') pwKind = pw.update(e.clientX, e.clientY);
+      if (pw && typeof pw.update === 'function') pwKind = pw.update(e.clientX, e.clientY, { allowCancel: true, cancelPx: TOUCH_PING_CANCEL_PX });
       clearTouchPing();
-      const finalKind = (localKind === 'cancel' || pwKind === 'cancel') ? 'cancel' : localKind;
+      const finalKind = (localKind === 'cancel' || pwKind === 'cancel') ? 'cancel' : (pwKind || localKind);
       if (finalKind !== 'cancel') {
         if (input && typeof input.sendTouchPing === 'function') {
           input.sendTouchPing(finalKind, sess.anchor);
