@@ -356,9 +356,14 @@ function createLocalCache(THREE) {
   };
 }
 
-export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = false, cache = null }) {
+export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = false, cache = null, groundY = null }) {
   let lite = !!isLite;
   let disposed = false;
+  const gyAt = (wx, wz) => {
+    if (typeof groundY !== 'function') return 0;
+    const h = groundY(wx, wz);
+    return fin(h) ? h : 0;
+  };
 
   const ownCache = !cache;
   const resCache = cache || createLocalCache(THREE);
@@ -423,7 +428,7 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
   const _quat = new THREE.Quaternion();
   const _eul = new THREE.Euler();
 
-  // Optional zero-extra-draw-call ground ring via sh (when available)
+  // Optional zero-extra-draw-call ground ring via sh (shapes.js grounds z to terrainHeight automatically)
   const addGroundShape = (type, x, y, sx, color, z = 0.09, alpha = 0.65) => {
     if (!sh || !SH) return null;
     return sh.add({ type, x: x * S, y: y * S, z, rot: 0, sx, sz: sx, color, alpha, dur: 0, prio: 1 });
@@ -1281,7 +1286,8 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
         setSwapColor(ud.emblem, 0xffffff);
       }
       if (fin(rec.x, rec.y)) {
-        g.position.set(rec.x * S, 0, rec.y * S);
+        const wx = rec.x * S, wz = rec.y * S;
+        g.position.set(wx, gyAt(wx, wz), wz);
         g.visible = true;
       } else {
         g.visible = false;
@@ -1311,6 +1317,7 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
       g.visible = true;
       const ax = A.x * S, az = A.y * S;
       const bx = B.x * S, bz = B.y * S;
+      const gyBeam = (gyAt(ax, az) + gyAt(bx, bz)) * 0.5;
       const dx = bx - ax, dz = bz - az;
       const L = Math.max(0.05, Math.hypot(dx, dz));
       const ang = Math.atan2(dz, dx);
@@ -1318,7 +1325,7 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
       const pulse = 0.8 + 0.2 * Math.sin(time * 9 + ph);
 
       // Beam sits in world coordinates directly from A -> B
-      ud.beam.position.set(ax, 0.88, az);
+      ud.beam.position.set(ax, gyBeam + 0.88, az);
       ud.beam.rotation.set(0, -ang, 0);
       ud.beam.scale.set(L, 1, 1);
       ud.beam.material.opacity = 0.86 * pulse * fade;
@@ -1333,7 +1340,7 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
         // Buddy System Link: bidirectional converging streams + pulsing midpoint sync node
         if (count === 1) {
           const mp = 1.05 + 0.22 * Math.sin(time * 8 + ph);
-          _pos.set((ax + bx) * 0.5, 0.88 + archH, (az + bz) * 0.5);
+          _pos.set((ax + bx) * 0.5, gyBeam + 0.88 + archH, (az + bz) * 0.5);
           _eul.set(time * 1.6, time * 2.8, 0);
           _quat.setFromEuler(_eul);
           _scl.set(mp, mp, mp);
@@ -1345,7 +1352,7 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
           const u0 = uHalf;
           const env0 = Math.sin(u0 * Math.PI);
           const sc0 = (0.55 + 0.45 * Math.sin(u0 * Math.PI * 2)) * fade;
-          _pos.set(ax + dx * u0, 0.88 + env0 * archH, az + dz * u0);
+          _pos.set(ax + dx * u0, gyBeam + 0.88 + env0 * archH, az + dz * u0);
           _eul.set(time * 3.0, -ang, time * 2.0);
           _quat.setFromEuler(_eul);
           _scl.set(sc0, sc0, sc0);
@@ -1355,7 +1362,7 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
           // Instance 1: B -> midpoint
           const u1 = 1 - uHalf;
           const env1 = Math.sin(u1 * Math.PI);
-          _pos.set(ax + dx * u1, 0.88 + env1 * archH, az + dz * u1);
+          _pos.set(ax + dx * u1, gyBeam + 0.88 + env1 * archH, az + dz * u1);
           _eul.set(-time * 3.0, -ang + Math.PI, -time * 2.0);
           _quat.setFromEuler(_eul);
           _scl.set(sc0, sc0, sc0);
@@ -1364,7 +1371,7 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
 
           // Instance 2: midpoint pulsing handshake core
           const mp = (1.12 + 0.24 * Math.sin(time * 9 + ph)) * fade;
-          _pos.set((ax + bx) * 0.5, 0.88 + archH, (az + bz) * 0.5);
+          _pos.set((ax + bx) * 0.5, gyBeam + 0.88 + archH, (az + bz) * 0.5);
           _eul.set(time * 1.4, -time * 3.2, time * 0.9);
           _quat.setFromEuler(_eul);
           _scl.set(mp, mp, mp);
@@ -1379,7 +1386,7 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
           const env = Math.sin(u * Math.PI);
           const edgeScale = u < 0.12 ? u / 0.12 : u > 0.88 ? (1 - u) / 0.12 : 1;
           const sc = (0.88 + 0.22 * env) * edgeScale * fade;
-          _pos.set(ax + dx * u, 0.88 + env * archH, az + dz * u);
+          _pos.set(ax + dx * u, gyBeam + 0.88 + env * archH, az + dz * u);
           if (ud.variant === 'ticket') {
             // Crisp floating doc card facing travel direction with gentle flutter
             _eul.set(Math.sin(time * 5 + i * 2) * 0.18, -ang + Math.PI * 0.5 + Math.sin(time * 3 + i) * 0.25, 0.12);
@@ -1407,12 +1414,12 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
         return;
       }
       g.visible = true;
-      const wx = A.x * S, wz = A.y * S;
+      const wx = A.x * S, wz = A.y * S, gy = gyAt(wx, wz);
       const frac = clamp(left / dur, 0, 1);
       const shrink = 0.62 + frac * 0.54;
       const urgent = frac < 0.28 ? (0.78 + 0.22 * Math.sin(time * 22)) : 1;
 
-      g.position.set(wx, 0.22 + Math.sin(time * 4.5 + ph) * 0.025, wz);
+      g.position.set(wx, gy + 0.22 + Math.sin(time * 4.5 + ph) * 0.025, wz);
       g.scale.setScalar(shrink);
       ud.bezel.rotation.y = Math.sin(time * 1.2 + ph) * 0.06;
       // Sweep needle clockwise as timebox ticks down from 1 -> 0
@@ -1439,10 +1446,11 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
       g.visible = true;
       const wx = (A && fin(A.x, A.y) ? A.x : rec.x) * S;
       const wz = (A && fin(A.x, A.y) ? A.y : rec.y) * S;
+      const gy = gyAt(wx, wz);
       const bob = Math.sin(time * 3.6 + ph) * 0.08;
       const flicker = 0.88 + 0.12 * Math.sin(time * 13 + ph);
 
-      g.position.set(wx, 0.06 + bob, wz);
+      g.position.set(wx, gy + 0.06 + bob, wz);
       ud.prism.rotation.y = time * 0.95;
       ud.ring.rotation.y = -time * 2.2;
       ud.ring.rotation.z = Math.sin(time * 2.1 + ph) * 0.16;
@@ -1465,14 +1473,14 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
         return;
       }
       g.visible = true;
-      const wx = A.x * S, wz = A.y * S;
+      const wx = A.x * S, wz = A.y * S, gy = gyAt(wx, wz);
       const elapsed = Math.max(0, dur - left);
       const clampIn = clamp(elapsed / 0.22, 0, 1);
       const pulse = 0.76 + 0.24 * Math.sin(time * 14 + ph);
       const rad = 1.18 - clampIn * 0.42 + 0.03 * Math.sin(time * 16);
       const lean = 0.22 + clampIn * 0.14;
 
-      g.position.set(wx, 0, wz);
+      g.position.set(wx, gy, wz);
       const pylons = ud.pylons;
       setSwapOpacity(pylons, 0.95 * fade);
       for (let i = 0; i < 4; i++) {
@@ -1508,11 +1516,11 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
         return;
       }
       g.visible = true;
-      const wx = A.x * S, wz = A.y * S;
+      const wx = A.x * S, wz = A.y * S, gy = gyAt(wx, wz);
       const prog = clamp(1 - left / dur, 0, 1);
       const inWin = !ud.jammed && prog >= ud.winFrom && prog <= ud.winTo;
 
-      g.position.set(wx, 0, wz);
+      g.position.set(wx, gy, wz);
 
       // Outer calibration ring shrinks from 1.50 -> 0.70, crossing sweet-spot radius 1.10 at prog = 0.50
       const outerScale = 1.50 - prog * 0.80;
@@ -1541,14 +1549,14 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
         return;
       }
       g.visible = true;
-      const wx = A.x * S, wz = A.y * S;
+      const wx = A.x * S, wz = A.y * S, gy = gyAt(wx, wz);
       const elapsed = Math.max(0, dur - left);
       const frac = clamp(elapsed / Math.max(0.2, ud.maxDur || 1.2), 0, 1);
       const ang = fin(A.facing) ? A.facing : 0;
       const cosA = Math.cos(ang), sinA = Math.sin(ang);
 
       // Align entire group to champion position + facing (+X = forward)
-      g.position.set(wx, 0, wz);
+      g.position.set(wx, gy, wz);
       g.rotation.set(0, -ang, 0);
 
       const chevrons = ud.chevrons;
@@ -1592,7 +1600,8 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
       return;
     }
     g.visible = true;
-    g.position.set(rec.x * S, 0, rec.y * S);
+    const zwx = rec.x * S, zwz = rec.y * S;
+    g.position.set(zwx, gyAt(zwx, zwz), zwz);
     const bob = Math.sin(time * 3.2 + ph) * 0.055;
     const pulse = 0.85 + 0.15 * Math.sin(time * 6 + ph);
 
@@ -1681,6 +1690,31 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
     if (ownCache) resCache.dispose();
   }
 
+  function prepareWarmup() {
+    if (disposed) return () => {};
+    const staged = [];
+    const stagePool = (pool) => {
+      const g = pool.get();
+      g.position.set(0, -1000, 0);
+      g.visible = true;
+      staged.push([pool, g]);
+    };
+    for (const k in tetherPools) stagePool(tetherPools[k]);
+    for (const k in zonePools) stagePool(zonePools[k]);
+    stagePool(timeboxPool);
+    stagePool(echoPool);
+    stagePool(suppressPool);
+    stagePool(reloadPool);
+    stagePool(chargePool);
+    return () => {
+      for (let i = 0; i < staged.length; i++) {
+        const [pool, g] = staged[i];
+        g.position.set(0, 0, 0);
+        pool.put(g);
+      }
+    };
+  }
+
   return {
     acquireLive,
     updateLive,
@@ -1689,6 +1723,7 @@ export function createTetherAuraBuilders({ THREE, root, sh, SH, S, isLite = fals
     releaseEcho,
     acquireTimebox,
     releaseTimebox,
+    prepareWarmup,
     setLite,
     dispose,
   };
